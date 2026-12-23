@@ -3,9 +3,12 @@ mod native;
 use super::{
     Action, BenchmarkEvent, Period, UsageView, compact_tokens, currency, dispatch, emit_benchmark,
     profile_json,
+    settings_rows::{card, choices, hero, menu, surface},
     surface::{Rect, px},
+    tray::DISPLAY_LABELS,
 };
-use eframe::egui::{ComboBox, Context, Theme, Ui};
+use crate::desktop_locale::{self, Text};
+use eframe::egui::{Button, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -14,6 +17,7 @@ use std::sync::mpsc::Sender;
 #[serde(default, rename_all = "camelCase")]
 struct Layout {
     enabled: bool,
+    trigger: Trigger,
     show_tokens: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<Content>,
@@ -29,6 +33,54 @@ impl Layout {
             Content::Icon
         })
     }
+
+    /// The matching entry in `DISPLAY_LABELS`.
+    fn display(&self) -> usize {
+        let content = match self.content() {
+            Content::Tokens => 0,
+            Content::Cost => 1,
+            Content::Both => 2,
+            Content::Icon => return ICON_DISPLAY,
+        };
+        3 * self.period as usize + content
+    }
+
+    fn set_display(&mut self, index: usize) {
+        let content = if index == ICON_DISPLAY {
+            Content::Icon
+        } else {
+            self.period = TokenPeriod::CHOICES[index / 3];
+            [Content::Tokens, Content::Cost, Content::Both][index % 3]
+        };
+        self.content = Some(content);
+        self.show_tokens = content.shows_tokens();
+    }
+}
+
+const ICON_DISPLAY: usize = 9;
+const DISPLAYS: [usize; 10] = [ICON_DISPLAY, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Trigger {
+    #[default]
+    Click,
+    Hover,
+}
+
+impl Trigger {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Click => "Click",
+            Self::Hover => "Hover (preview)",
+        }
+    }
+}
+
+enum Event {
+    Open,
+    Move(Position),
+    Preview(Rect),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -41,23 +93,12 @@ enum Content {
 }
 
 impl Content {
-    const CHOICES: [Self; 4] = [Self::Icon, Self::Tokens, Self::Cost, Self::Both];
-
     fn shows_tokens(self) -> bool {
         matches!(self, Self::Tokens | Self::Both)
     }
 
     fn shows_cost(self) -> bool {
         matches!(self, Self::Cost | Self::Both)
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Icon => "Icon only",
-            Self::Tokens => "Tokens",
-            Self::Cost => "Estimated cost",
-            Self::Both => "Tokens and estimated cost",
-        }
     }
 }
 
@@ -78,14 +119,6 @@ impl TokenPeriod {
             Self::Today => Period::Today,
             Self::Month => Period::Month,
             Self::AllTime => Period::AllTime,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Today => "Today",
-            Self::Month => "This Month",
-            Self::AllTime => "Total",
         }
     }
 }
@@ -193,7 +226,6 @@ impl Readout {
 pub(super) struct Bubble {
     path: PathBuf,
     saved: Layout,
-    draft: Layout,
     message: Option<&'static str>,
     unreadable: bool,
     unavailable: bool,
@@ -210,7 +242,6 @@ impl Bubble {
         let saved = loaded.unwrap_or_default();
         Self {
             path,
-            draft: saved.clone(),
             saved,
             message: None,
             unreadable,
@@ -221,13 +252,17 @@ impl Bubble {
         }
     }
 
+    pub(super) fn enabled(&self) -> bool {
+        self.saved.enabled
+    }
+
     fn save(&mut self, layout: Layout) -> bool {
         match profile_json::write(&self.path, &layout) {
             Ok(()) => {
                 self.saved = layout;
                 self.unreadable = false;
                 self.unavailable = false;
-                self.message = Some("Floating bubble saved.");
+                self.message = None;
                 true
             }
             Err(_) => {
@@ -245,9 +280,7 @@ impl Bubble {
             position: Some(position),
             ..self.saved.clone()
         });
-        if saved {
-            self.draft.position.clone_from(&self.saved.position);
-        } else if let Some(window) = &mut self.window {
+        if !saved && let Some(window) = &mut self.window {
             window.restore(&self.saved);
         }
         if self.benchmark {
@@ -256,47 +289,34 @@ impl Bubble {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        ui.heading("Floating bubble");
-        ui.checkbox(&mut self.draft.enabled, "Enable floating bubble");
-        let mut content = self.draft.content();
-        ComboBox::from_label("Bubble display")
-            .selected_text(content.label())
-            .show_ui(ui, |ui| {
-                for choice in Content::CHOICES {
-                    ui.selectable_value(&mut content, choice, choice.label());
+        let mut next = self.saved.clone();
+        let label = DISPLAY_LABELS[next.display()];
+        let title = desktop_locale::text(ui, Text::FloatingBubble);
+        hero(
+            ui,
+            title,
+            "Collapse the widget into a slim draggable mini-window; click it to reopen.",
+            &format!("{} · {label}", next.trigger.label()),
+            &mut next.enabled,
+        );
+        surface(ui, next.enabled, |ui| {
+            card(ui, "Display & trigger", |ui| {
+                let triggers = [Trigger::Click, Trigger::Hover].map(|item| (item, item.label()));
+                choices(ui, "Open on", &mut next.trigger, &triggers);
+                let displays = DISPLAYS.map(|index| DISPLAY_LABELS[index]);
+                if let Some(index) = menu(ui, "Bubble display", label, displays.into_iter()) {
+                    next.set_display(DISPLAYS[index]);
+                }
+                if ui
+                    .add_enabled(next.position.is_some(), Button::new("Reset position"))
+                    .clicked()
+                {
+                    next.position = None;
                 }
             });
-        if content != self.draft.content() {
-            self.draft.content = Some(content);
-            self.draft.show_tokens = content.shows_tokens();
-        }
-        if content != Content::Icon {
-            ComboBox::from_label("Usage period")
-                .selected_text(self.draft.period.label())
-                .show_ui(ui, |ui| {
-                    for period in TokenPeriod::CHOICES {
-                        ui.selectable_value(&mut self.draft.period, period, period.label());
-                    }
-                });
-        }
-        ui.label("Drag the bubble to move it. Click it to open Home. It hides on the display where an app is fullscreen.");
-        if ui
-            .add_enabled(
-                self.draft.position.is_some(),
-                eframe::egui::Button::new("Reset position"),
-            )
-            .clicked()
-        {
-            self.draft.position = None;
-        }
-        if ui
-            .add_enabled(
-                self.draft != self.saved || self.unreadable,
-                eframe::egui::Button::new("Save floating bubble"),
-            )
-            .clicked()
-        {
-            self.save(self.draft.clone());
+        });
+        if next != self.saved {
+            self.save(next);
             ui.ctx().request_repaint();
         }
         if let Some(message) = if self.unavailable {
@@ -314,21 +334,23 @@ impl Bubble {
         &mut self,
         ctx: &Context,
         currency: currency::Display,
+        available: bool,
         usage: impl FnOnce() -> UsageView<'a>,
     ) {
-        if !self.saved.enabled {
+        if !self.saved.enabled || !available {
             self.window = None;
             return;
         }
         if self.window.is_none() && !self.unavailable {
             let wake = ctx.clone();
             let sender = self.sender.clone();
-            self.window = native::Window::new(self.benchmark, move |position| {
-                dispatch(
-                    &sender,
-                    &wake,
-                    position.map_or(Action::Show, Action::MoveBubble),
-                );
+            self.window = native::Window::new(self.benchmark, move |event| {
+                let action = match event {
+                    Event::Open => Action::Show,
+                    Event::Move(position) => Action::MoveBubble(position),
+                    Event::Preview(bounds) => Action::PreviewBubble(bounds),
+                };
+                dispatch(&sender, &wake, action);
             });
             self.unavailable = self.window.is_none();
         }
@@ -403,6 +425,28 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
         assert_eq!(restored.content(), Content::Cost);
         assert_eq!(restored.position, Some(position));
+    }
+
+    #[test]
+    fn hover_trigger_and_each_display_reopen_with_older_settings_intact() {
+        let old: Layout = serde_json::from_str(r#"{"enabled":true,"showTokens":true}"#).unwrap();
+        assert_eq!(old.trigger, Trigger::Click);
+        assert_eq!(DISPLAY_LABELS[old.display()], "Tokens Today");
+        assert_eq!(DISPLAY_LABELS[Layout::default().display()], "Icon only");
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut bubble = Bubble::open(root.path(), sender.clone(), false);
+        for index in DISPLAYS {
+            let mut next = Layout {
+                trigger: Trigger::Hover,
+                ..old.clone()
+            };
+            next.set_display(index);
+            assert!(bubble.save(next.clone()));
+            let reopened = Bubble::open(root.path(), sender.clone(), false);
+            assert_eq!(reopened.saved, next);
+            assert_eq!(reopened.saved.display(), index);
+        }
     }
 
     #[test]

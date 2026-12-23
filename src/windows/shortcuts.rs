@@ -1,9 +1,11 @@
 use super::{
     Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json,
+    settings_rows::note,
     surface::{Popup, popup_message},
 };
-use eframe::egui::{Context, Event, Key, Modifiers, TextEdit, Ui};
+use eframe::egui::{Align, Button, Context, Event, Key, Layout, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, mpsc::Sender};
@@ -179,7 +181,7 @@ pub(super) struct Settings {
     draft: String,
     recording: bool,
     unreadable: bool,
-    message: Option<&'static str>,
+    message: Option<Cow<'static, str>>,
     receiver: Option<Popup<Receiver>>,
     sender: Sender<Action>,
     ctx: Context,
@@ -224,7 +226,7 @@ impl Settings {
             .and_then(|receiver| receiver.state.borrow().active)
     }
 
-    fn apply(&mut self, save: bool) -> Result<(), &'static str> {
+    fn apply(&mut self, save: bool) -> Result<(), Cow<'static, str>> {
         let chord = Chord::parse(&self.draft)?;
         let previous = self.active();
         let changed = chord != previous.map(|binding| binding.chord);
@@ -247,7 +249,7 @@ impl Settings {
                     self.receiver = None;
                 }
                 self.report("unavailable");
-                return Err("Windows could not register this shortcut. Try another combination.");
+                return Err(unavailable(&chord).into());
             }
             next = Some(Binding { id, chord });
         } else if changed {
@@ -265,7 +267,7 @@ impl Settings {
                 if previous.is_none() {
                     self.receiver = None;
                 }
-                return Err("Could not save the shortcut.");
+                return Err("Could not save the shortcut.".into());
             }
             self.saved = value.toggle;
             self.draft.clone_from(&self.saved);
@@ -295,8 +297,7 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        ui.heading("Global shortcut");
-        let shortcut_label = ui.label("Show or hide window shortcut");
+        let mut changed = false;
         if !ui.input(|input| input.focused) {
             self.stop_recording();
         }
@@ -330,82 +331,77 @@ impl Settings {
                         && !modifiers.shift
                     {
                         self.draft.clear();
-                        self.message = None;
+                        changed = true;
                         self.stop_recording();
                         return false;
                     }
                     if let Ok(Some(chord)) = Chord::from_key(*key, *modifiers) {
                         self.draft = chord.to_string();
-                        self.message = None;
+                        changed = true;
                         self.stop_recording();
                         return false;
                     }
-                    self.message = Some(INVALID);
+                    self.message = Some(INVALID.into());
                     false
                 });
             });
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !self.recording,
-                    TextEdit::singleline(&mut self.draft)
-                        .desired_width(138.0)
-                        .hint_text("Ctrl+Alt+T"),
-                )
-                .labelled_by(shortcut_label.id)
-                .changed()
-            {
-                self.message = None;
-            }
-            if ui
-                .button(if self.recording { "Cancel" } else { "Record" })
-                .clicked()
-            {
-                self.recording = !self.recording;
-                self.message = None;
-            }
-            if ui.button("Clear").clicked() {
-                self.recording = false;
-                self.draft.clear();
-                self.message = None;
-            }
-        });
-        if self.recording {
-            ui.label("Press a shortcut or Escape to cancel.");
-        } else {
-            let status = self.active().map_or_else(
-                || {
-                    if self.saved.is_empty() {
-                        "Shortcut off.".into()
-                    } else {
-                        format!("{} is unavailable.", self.saved)
-                    }
-                },
-                |binding| format!("{} is active.", binding.chord),
-            );
-            ui.label(status);
+        if changed {
+            self.save_draft();
         }
-        let retry = !self.saved.is_empty() && self.active().is_none();
-        if ui
-            .add_enabled(
-                !self.recording && (self.draft != self.saved || retry || self.unreadable),
-                eframe::egui::Button::new("Save shortcut"),
-            )
-            .clicked()
-        {
-            self.message = Some(match self.apply(true) {
-                Ok(()) => "Shortcut saved.",
-                Err(message) => message,
+        ui.horizontal(|ui| {
+            ui.label("Shortcut");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let clear = ui.add_enabled(self.can_clear(), Button::new("Clear"));
+                if clear.clicked() {
+                    self.stop_recording();
+                    self.draft.clear();
+                    self.save_draft();
+                }
+                let value = if self.recording {
+                    "Recording..."
+                } else if self.saved.is_empty() {
+                    "Record"
+                } else {
+                    &self.saved
+                };
+                if ui.selectable_label(self.recording, value).clicked() {
+                    self.recording = !self.recording;
+                    self.message = None;
+                }
             });
-        }
-        if let Some(message) = self.message.or(self
-            .unreadable
-            .then_some("Could not read the saved shortcut."))
-        {
-            ui.label(message);
+        });
+        let status = self.message.clone().unwrap_or_else(|| self.status());
+        note(ui, &status);
+    }
+
+    fn status(&self) -> Cow<'static, str> {
+        if self.recording {
+            "Press a shortcut. Esc cancels.".into()
+        } else if self.unreadable {
+            "Could not read the saved shortcut.".into()
+        } else if !self.saved.is_empty() && self.active().is_none() {
+            unavailable(&self.saved).into()
+        } else {
+            "Record a global shortcut to show or hide the window.".into()
         }
     }
+
+    fn can_clear(&self) -> bool {
+        self.recording || self.unreadable || !self.saved.is_empty()
+    }
+
+    /// Saves a recorded or cleared shortcut. A failure keeps the previous one.
+    fn save_draft(&mut self) {
+        self.message = self.apply(true).err();
+        if self.message.is_some() {
+            self.draft.clone_from(&self.saved);
+        }
+    }
+}
+
+fn unavailable(shortcut: &impl Display) -> String {
+    format!("Could not register {shortcut}. It may conflict with another app.")
 }
 
 impl Drop for Settings {
@@ -467,8 +463,13 @@ mod tests {
         let taken = Chord::parse("Ctrl+Alt+Shift+F23").unwrap().unwrap();
         assert!(register(blocker.window, taken, 1));
         let mut settings = Settings::open(&scratch.0, tx, ctx, false);
+        assert!(!settings.can_clear());
+        settings.saved = taken.to_string();
+        assert_eq!(settings.status(), unavailable(&taken));
+        settings.saved.clear();
         settings.draft = "Ctrl+Alt+Shift+F22".into();
         settings.apply(true).unwrap();
+        assert!(settings.can_clear());
         let original = settings.active().unwrap().chord;
 
         settings.draft = taken.to_string();

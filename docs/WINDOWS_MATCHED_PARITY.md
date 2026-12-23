@@ -303,9 +303,9 @@ I replayed the Windows Appearance settings with generated Codex and Claude Code 
 
 ### Window level
 
-The Windows caption pin and Settings → Window share the saved Normal and Floating selection. The tests reopened both modes, checked an unreadable preference, and verified that a failed save keeps the existing selection.
+The Windows caption pin, the tray menu, and Settings → Window share the saved Floating, Normal, and Desktop Pinned selection. The tests reopened all three modes, checked an unreadable preference, and verified that a failed save keeps the existing selection.
 
-Javis v0.109.0 starts in Floating. Rust keeps Normal as the default for existing profiles. Desktop Pinned, matched window captures, and native window ordering remain open.
+Javis v0.109.0 starts in Floating. Rust keeps Normal as the default for existing profiles. Matched window captures and native window ordering remain open.
 
 ## Windows Codex Limits states
 
@@ -1103,7 +1103,7 @@ The date-range test verified a measured zero, mixed available and unavailable re
 
 Both apps offer **Hide taskbar icon** in the Tray section. The Windows captures use the same generated profile, Light theme, and 760 × 760 window at 100% scaling.
 
-Both settings started off, retained the enabled value after restarting, and retained the disabled value after another restart. Rust reopened Home through the scripted action used by the tray menu and displayed the same 290 tokens. Rust keeps the main taskbar entry available when the tray icon cannot be registered. The native taskbar button and the tray click itself are still open for verification.
+Both settings started off, retained the enabled value after restarting, and retained the disabled value after another restart. Rust reopened Home through the scripted action used by the tray menu and displayed the same 290 tokens. Rust keeps the main taskbar entry available when the tray icon cannot be registered. The native taskbar button and the tray click itself are still open for verification. The setting isn't shown with the tray icon off or in tray-only mode, as in Javis.
 
 | Setting | Rust | Javis v0.109.0 |
 | --- | --- | --- |
@@ -1269,6 +1269,21 @@ Right Arrow switched through Edge Dock and Floating bubble, End opened Tray, and
 | Tray tab | [Rust Tray](assets/windows-matched/window-tray-tab-rust.jpg) | [Javis Tray](assets/windows-matched/window-tray-tab-javis.jpg) |
 
 Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+
+### Remaining Window controls
+
+I compared every control in the four tabs with the Javis v0.108.0 source. Changes now save as I make them, so the Save buttons are gone. A dot on each optional tab shows whether that surface is on. The captures above are from before this change.
+
+| Tab | Matches Javis | Still different in Rust |
+| --- | --- | --- |
+| Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. Keep above taskbar is open. Windows-key shortcuts and F12 aren't accepted |
+| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours | Three fixed items, with no item composer, running indicator, or glass style. Low-limit colours apply to the Quota value |
+| Floating bubble | Click or hover, icon, tokens, cost, or both for three periods, hidden in tray-only and Desktop Pinned | No live rate, limit bars, or custom layout |
+| Tray | Show or hide the icon, ten display choices and Custom, tray-only mode, Hide taskbar icon | Rows appear in the tooltip and menu. No drawn tray bitmap, provider badge, live rate, or limit bars |
+
+Rust also keeps its display picker, **Hide during fullscreen**, **Reset position**, and local Codex quota rows. The new labels are in English. Existing settings files load with their previous choices.
+
+The tests cover defaults, reopening, older files, and which rows appear or are disabled. Native captures and pointer checks are still open.
 
 
 ## Windows Main model ranking

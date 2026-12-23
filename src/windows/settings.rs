@@ -1,5 +1,6 @@
 use super::appearance::Palette;
 use super::dashboard_backdrop::Background;
+use super::settings_rows::card;
 use super::{BenchmarkEvent, Page, TrayApp, UsageView, emit_benchmark, model_settings};
 use crate::desktop_locale::{self, Text};
 use chrono::Local;
@@ -21,7 +22,7 @@ enum Section {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-enum WindowSection {
+pub(super) enum WindowSection {
     #[default]
     Main,
     EdgeDock,
@@ -80,7 +81,7 @@ impl Navigation {
         self.open_window(WindowSection::EdgeDock);
     }
 
-    fn open_window(&mut self, window: WindowSection) {
+    pub(super) fn open_window(&mut self, window: WindowSection) {
         self.window = window;
         self.section = Some(Section::Window);
         self.scroll_to = self.section;
@@ -124,7 +125,7 @@ impl TrayApp {
             (
                 Section::Window,
                 language.text(Text::Window),
-                "Shortcuts and overlays",
+                language.text(self.chrome.window_mode().label()),
             ),
             (
                 Section::Appearance,
@@ -325,23 +326,31 @@ impl TrayApp {
                 self.sync_detail_visibility(ui.ctx());
             }
             Section::Window => {
-                let next = window_tabs(ui, self.settings.window);
+                let surfaces = [
+                    None,
+                    Some(self.edge_dock.enabled()),
+                    Some(self.bubble.enabled()),
+                    Some(self.tray.presence().show_icon),
+                ];
+                let next = window_tabs(ui, self.settings.window, surfaces);
                 if next != self.settings.window {
                     self.settings.window = next;
                     self.sync_settings_navigation();
                     ui.ctx().request_repaint();
                 }
-                ui.separator();
                 let update_quota = match self.settings.window {
                     WindowSection::Main => {
-                        self.chrome.window_settings(ui);
-                        ui.separator();
-                        self.shortcuts.ui(ui);
+                        let title = desktop_locale::text(ui, Text::MainWindow);
+                        card(ui, title, |ui| {
+                            self.chrome.window_settings(ui);
+                            self.shortcuts.ui(ui);
+                        });
                         false
                     }
                     WindowSection::Tray => {
-                        let update_quota = self.tray.settings_ui(ui);
-                        self.chrome.taskbar_settings(ui);
+                        let presence = self.tray.presence();
+                        let update_quota = self.tray.settings_ui(ui, &mut self.chrome);
+                        self.sync_tray_presence(ui.ctx(), presence);
                         update_quota
                     }
                     WindowSection::EdgeDock => {
@@ -466,7 +475,8 @@ impl TrayApp {
     }
 }
 
-fn window_tabs(ui: &mut Ui, selected: WindowSection) -> WindowSection {
+/// `surfaces` marks the optional surfaces and whether each one is on.
+fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]) -> WindowSection {
     use egui::{Align, EventFilter, FocusDirection, Key, Layout, Modifiers, Role, UiBuilder};
 
     const TAB_HEIGHT: f32 = 52.0;
@@ -558,6 +568,16 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection) -> WindowSection {
                     focus = Some(section);
                 }
                 paint_window_tab(ui, section, label, &response, active, &font);
+                if let Some(on) = surfaces[index] {
+                    let palette = Palette::workspace(ui);
+                    let color = if on {
+                        palette.accent
+                    } else {
+                        palette.secondary.gamma_multiply(0.4)
+                    };
+                    let center = rect.right_top() + egui::vec2(-7.0, 7.0);
+                    ui.painter().circle_filled(center, 2.5, color);
+                }
             }
         },
     );
@@ -751,7 +771,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| *selected = window_tabs(ui, *selected),
+                |ui| *selected = window_tabs(ui, *selected, [None; 4]),
             );
             output.textures_delta.clear();
             output
@@ -808,7 +828,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    window_tabs(ui, WindowSection::Main);
+                    window_tabs(ui, WindowSection::Main, [None; 4]);
                 },
             );
             output.textures_delta.clear();

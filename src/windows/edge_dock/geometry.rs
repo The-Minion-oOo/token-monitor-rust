@@ -3,6 +3,7 @@ use crate::windows::surface::{Rect, px};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
+pub(super) const RAIL_HEIGHT: i32 = 174;
 const CARD_TOP: i32 = 12;
 const CARD_LINE: i32 = 26;
 const CARD_HINT: i32 = 29;
@@ -31,6 +32,25 @@ impl Card {
     }
 }
 
+/// Effective DPI for the screen, the rail and its card. Margins and wake
+/// zones follow the screen so that the dock size never changes the reach.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Scales {
+    pub dpi: u32,
+    pub rail: u32,
+    pub card: u32,
+}
+
+impl From<u32> for Scales {
+    fn from(dpi: u32) -> Self {
+        Self {
+            dpi,
+            rail: dpi,
+            card: dpi,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Geometry {
     pub window: Rect,
@@ -39,7 +59,7 @@ pub(super) struct Geometry {
     pub edge_wake: Rect,
     pub near_wake: Rect,
     hit_margin: i32,
-    dpi: u32,
+    pub scales: Scales,
     line: i32,
 }
 
@@ -48,19 +68,26 @@ impl Geometry {
     pub fn new(
         work: Rect,
         edge: Edge,
-        dpi: u32,
+        scales: impl Into<Scales>,
         collapsed: bool,
         card_rows: Option<usize>,
     ) -> Self {
-        let rail_height = px(174, dpi).min(work.height);
+        let scales = scales.into();
+        let Scales { dpi, rail, card } = scales;
+        let rail_height = px(RAIL_HEIGHT, rail).min(work.height);
         let height = if collapsed {
-            px(72, dpi).min(rail_height)
+            px(72, rail).min(rail_height)
         } else {
             rail_height
         };
-        let rail_width = px(if collapsed { 6 } else { 64 }, dpi).min(work.width);
+        let rail_width = if collapsed {
+            px(6, rail).max(px(5, dpi))
+        } else {
+            px(64, rail)
+        }
+        .min(work.width);
         let card_width = if card_rows.is_some() {
-            px(280, dpi).min(work.width - rail_width)
+            px(280, card).min(work.width - rail_width)
         } else {
             0
         };
@@ -74,10 +101,10 @@ impl Geometry {
         let top = work.y + margin + ((travel * 3 + 5) / 10) as i32;
         // A tall card extends the window. The rail keeps its place on the screen.
         let lines = card_rows.unwrap_or(0) as i32 + 1;
-        let padding = px(CARD_TOP, dpi) + px(CARD_HINT, dpi);
+        let padding = px(CARD_TOP, card) + px(CARD_HINT, card);
         let window_height = if card_width > 0 {
             height
-                .max(padding + px(CARD_LINE, dpi) * lines)
+                .max(padding + px(CARD_LINE, card) * lines)
                 .min(work.height)
         } else {
             height
@@ -119,21 +146,21 @@ impl Geometry {
             }),
             edge_wake: wake(px(2, dpi), rail_height),
             near_wake: wake(px(24, dpi), px(88, dpi).min(rail_height)),
-            hit_margin: px(4, dpi).min(rail_width / 4),
-            dpi,
-            line: px(CARD_LINE, dpi).min((window_height - padding) / lines),
+            hit_margin: px(4, rail).min(rail_width / 4),
+            scales,
+            line: px(CARD_LINE, card).min((window_height - padding) / lines),
         }
     }
 
     /// The title is row 0 and the readouts follow it.
     pub fn card_row(self, index: usize) -> Range<i32> {
-        let top = px(CARD_TOP, self.dpi) + self.line * index as i32;
+        let top = px(CARD_TOP, self.scales.card) + self.line * index as i32;
         top..top + self.line
     }
 
     pub fn card_hint(self) -> Range<i32> {
         let bottom = self.window.height;
-        bottom - px(CARD_HINT, self.dpi)..bottom - px(5, self.dpi)
+        bottom - px(CARD_HINT, self.scales.card)..bottom - px(5, self.scales.card)
     }
 
     pub fn rail_item(self, screen_x: i32, screen_y: i32, order: [Card; 3]) -> Option<Card> {

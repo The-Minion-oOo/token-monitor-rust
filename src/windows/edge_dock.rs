@@ -4,15 +4,18 @@ mod native;
 
 use super::{
     Action,
-    appearance::{TextSize, muted},
-    compact_tokens, currency, dispatch, format_tokens, ordered_rows, profile_json, snapshot_totals,
-    surface::{Display, displays},
+    appearance::TextSize,
+    compact_tokens, currency, dispatch, format_tokens, ordered_rows, profile_json,
+    settings_rows::{card, choices, hero, menu, surface, switch_row},
+    snapshot_totals,
+    surface::{Display, Rect, displays},
 };
+use crate::desktop_locale::{self, Text};
 use crate::tray_quota::Observation;
 use crate::usage::{ByTool, ModelReport, Snapshot, Tool};
 use chrono::{Local, Utc};
-use eframe::egui::{self, Context, RichText, Ui};
-use geometry::{Card, Edge};
+use eframe::egui::{self, Context, Ui};
+use geometry::{Card, Edge, RAIL_HEIGHT, Scales};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -25,15 +28,96 @@ struct Layout {
     edge: Edge,
     display: Option<String>,
     auto_hide: bool,
+    /// Older settings only have `auto_hide`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<Visibility>,
+    trigger_range: TriggerRange,
     hide_on_fullscreen: bool,
+    size: Size,
+    custom_scale: u8,
+    /// `None` follows the rail.
+    detail_size: Option<Size>,
+    detail_custom_scale: u8,
+    warn_colors: bool,
     #[serde(deserialize_with = "read_order")]
     order: [Card; 3],
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Visibility {
+    AutoHide,
+    Always,
+    AlwaysExceptFullScreen,
+}
+
+impl Visibility {
+    const ALL: [Self; 3] = [Self::AutoHide, Self::Always, Self::AlwaysExceptFullScreen];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AutoHide => "Auto-hide",
+            Self::Always => "Always visible",
+            Self::AlwaysExceptFullScreen => "Fullscreen auto-hide",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TriggerRange {
+    #[default]
+    Rail,
+    Handle,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Size {
+    Small,
+    #[default]
+    Medium,
+    Large,
+    Custom,
+}
+
+impl Size {
+    const ALL: [(Self, &str); 4] = [
+        (Self::Small, "Small"),
+        (Self::Medium, "Medium"),
+        (Self::Large, "Large"),
+        (Self::Custom, "Custom"),
+    ];
+    const CUSTOM: std::ops::RangeInclusive<u8> = 75..=150;
+
+    fn percent(self, custom: u8) -> u32 {
+        match self {
+            Self::Small => 85,
+            Self::Medium => 100,
+            Self::Large => 125,
+            Self::Custom => custom
+                .clamp(*Self::CUSTOM.start(), *Self::CUSTOM.end())
+                .into(),
+        }
+    }
+}
+
+fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) {
+    ui.horizontal(|ui| {
+        let title = ui.label(label);
+        ui.add(
+            egui::Slider::new(percent, Size::CUSTOM)
+                .step_by(5.0)
+                .suffix("%"),
+        )
+        .labelled_by(title.id);
+    });
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Shortcut {
     Toggle,
-    AutoHide(bool),
+    Mode(Visibility),
     Side(Edge),
 }
 
@@ -47,8 +131,57 @@ impl Default for Layout {
             edge: Edge::Right,
             display: None,
             auto_hide: true,
+            mode: None,
+            trigger_range: TriggerRange::default(),
             hide_on_fullscreen: true,
+            size: Size::default(),
+            custom_scale: 100,
+            detail_size: None,
+            detail_custom_scale: 100,
+            warn_colors: false,
             order: Card::ALL,
+        }
+    }
+}
+
+impl Layout {
+    fn visibility(&self) -> Visibility {
+        self.mode.unwrap_or(if self.auto_hide {
+            Visibility::AutoHide
+        } else {
+            Visibility::Always
+        })
+    }
+
+    fn set_visibility(&mut self, mode: Visibility) {
+        if self.visibility() != mode {
+            self.mode = Some(mode);
+            self.auto_hide = mode == Visibility::AutoHide;
+        }
+    }
+
+    /// Fullscreen auto-hide keeps the handle within reach instead.
+    fn hides_on_fullscreen(&self) -> bool {
+        self.hide_on_fullscreen && !self.collapses_on_fullscreen()
+    }
+
+    fn collapses_on_fullscreen(&self) -> bool {
+        self.visibility() == Visibility::AlwaysExceptFullScreen
+    }
+
+    /// An enlarged rail stops growing when it reaches the work area.
+    fn scales(&self, dpi: u32, work: Rect) -> Scales {
+        let scale = |percent| (dpi * percent + 50) / 100;
+        let fitting = work.height.max(0) as u32 * 96 / (RAIL_HEIGHT as u32 + 16);
+        let rail = scale(self.size.percent(self.custom_scale));
+        let rail = rail.min(fitting.max(dpi));
+        let detail = self
+            .detail_size
+            .map(|size| scale(size.percent(self.detail_custom_scale)));
+        Scales {
+            dpi,
+            rail,
+            card: detail.unwrap_or(rail),
         }
     }
 }
@@ -80,6 +213,7 @@ where
 struct Readouts {
     rail: [String; 3],
     cards: [Vec<String>; 3],
+    quota_left: Option<f64>,
     dark: bool,
     text_size: TextSize,
 }
@@ -127,7 +261,6 @@ type Usage<'a> = (
 pub(super) struct Dock {
     path: PathBuf,
     saved: Layout,
-    draft: Layout,
     unreadable: bool,
     message: Option<&'static str>,
     unavailable: bool,
@@ -149,7 +282,6 @@ impl Dock {
         };
         Self {
             path,
-            draft: saved.clone(),
             saved,
             unreadable,
             message: None,
@@ -175,7 +307,7 @@ impl Dock {
     pub(super) fn checked(&self, shortcut: Shortcut) -> bool {
         match shortcut {
             Shortcut::Toggle => self.saved.enabled,
-            Shortcut::AutoHide(value) => self.saved.auto_hide == value,
+            Shortcut::Mode(mode) => self.saved.visibility() == mode,
             Shortcut::Side(edge) => self.saved.edge == edge,
         }
     }
@@ -184,29 +316,20 @@ impl Dock {
         if self.unreadable {
             return Err(READ_FAILED);
         }
-        fn update<T: Copy + Eq>(saved: &mut T, draft: &mut T, value: T) {
-            if draft == saved {
-                *draft = value;
-            }
-            *saved = value;
-        }
-
-        let previous = self.saved.clone();
-        let mut next = previous.clone();
-        let mut draft = self.draft.clone();
+        let enabled = self.saved.enabled;
+        let mut next = self.saved.clone();
         match shortcut {
-            Shortcut::Toggle => update(&mut next.enabled, &mut draft.enabled, !previous.enabled),
-            Shortcut::AutoHide(value) => update(&mut next.auto_hide, &mut draft.auto_hide, value),
-            Shortcut::Side(edge) => update(&mut next.edge, &mut draft.edge, edge),
+            Shortcut::Toggle => next.enabled = !enabled,
+            Shortcut::Mode(mode) => next.set_visibility(mode),
+            Shortcut::Side(edge) => next.edge = edge,
         }
-        if next == previous {
+        if next == self.saved {
             return Ok(false);
         }
         if !self.save_layout(next) {
             return Err(SAVE_FAILED);
         }
-        self.draft = draft;
-        Ok(previous.enabled != self.saved.enabled)
+        Ok(enabled != self.saved.enabled)
     }
 
     fn save_layout(&mut self, layout: Layout) -> bool {
@@ -217,67 +340,64 @@ impl Dock {
         self.saved = layout;
         self.unreadable = false;
         self.unavailable = false;
-        self.message = Some("Edge Dock saved.");
+        self.message = None;
         self.invalidate();
         true
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui, quota: Option<Observation>) -> bool {
         let enabled = self.enabled();
-        ui.heading("Edge Dock");
-        ui.checkbox(&mut self.draft.enabled, "Enable Edge Dock");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Screen edge");
-            for edge in [Edge::Left, Edge::Right] {
-                ui.selectable_value(&mut self.draft.edge, edge, edge.label());
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let display_label = ui.label("Display");
-            let monitors = self.displays.get_or_insert_with(displays);
-            let name = self.draft.display.as_deref().map_or_else(
-                || "Primary display".into(),
-                |name| {
-                    monitors
-                        .iter()
-                        .find(|display| display.matches(name))
-                        .map_or_else(|| "Saved display unavailable".into(), Display::label)
-                },
-            );
-            egui::ComboBox::from_id_salt("edge-dock-display")
-                .selected_text(name)
-                .show_ui(ui, |ui| {
-                    *monitors = displays();
-                    ui.selectable_value(&mut self.draft.display, None, "Primary display");
-                    for monitor in monitors {
-                        ui.selectable_value(
-                            &mut self.draft.display,
-                            Some(monitor.preferred_id().to_owned()),
-                            monitor.label(),
-                        );
-                    }
-                })
-                .response
-                .labelled_by(display_label.id);
-        });
-        ui.checkbox(
-            &mut self.draft.auto_hide,
-            "Auto-hide to a small edge handle",
+        let mut next = self.saved.clone();
+        let mut mode = next.visibility();
+        let title = desktop_locale::text(ui, Text::EdgeDock);
+        hero(
+            ui,
+            title,
+            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it.",
+            &format!("{} · {}", mode.label(), next.edge.label()),
+            &mut next.enabled,
         );
-        ui.checkbox(&mut self.draft.hide_on_fullscreen, "Hide during fullscreen");
-        ui.label("Rail order");
-        if let Some((from, to)) = ordered_rows::edit(ui, self.draft.order.map(Card::label), None) {
-            self.draft.order.swap(from, to);
-        }
-        ui.label(RichText::new("Hover over the edge handle or rail for Today, recent sessions, and local Codex quota.").color(muted(ui)));
-        if ui
-            .add_enabled(
-                self.draft != self.saved || self.unreadable,
-                egui::Button::new("Save Edge Dock"),
-            )
-            .clicked()
-            && self.save_layout(self.draft.clone())
-        {
+        surface(ui, next.enabled, |ui| {
+            card(ui, "Visibility & position", |ui| {
+                let modes = Visibility::ALL.map(|mode| (mode, mode.label()));
+                choices(ui, "Visibility", &mut mode, &modes);
+                next.set_visibility(mode);
+                if mode != Visibility::Always {
+                    let ranges = [
+                        (TriggerRange::Rail, "Dock span"),
+                        (TriggerRange::Handle, "Near the handle only"),
+                    ];
+                    choices(ui, "Reveal trigger area", &mut next.trigger_range, &ranges);
+                }
+                let edges = [Edge::Left, Edge::Right].map(|edge| (edge, edge.label()));
+                choices(ui, "Screen edge", &mut next.edge, &edges);
+                self.display_menu(ui, &mut next.display);
+                if mode != Visibility::AlwaysExceptFullScreen {
+                    switch_row(ui, "Hide during fullscreen", &mut next.hide_on_fullscreen);
+                }
+            });
+            card(ui, "Items & indicators", |ui| {
+                if let Some((from, to)) = ordered_rows::edit(ui, next.order.map(Card::label), None)
+                {
+                    next.order.swap(from, to);
+                }
+                switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
+            });
+            card(ui, "Size & appearance", |ui| {
+                choices(ui, "Size", &mut next.size, &Size::ALL);
+                if next.size == Size::Custom {
+                    scale_row(ui, "Custom size", &mut next.custom_scale);
+                }
+                let mut sizes = vec![(None, "Follow sidebar")];
+                sizes.extend(Size::ALL.map(|(size, name)| (Some(size), name)));
+                choices(ui, "Detail window size", &mut next.detail_size, &sizes);
+                if next.detail_size == Some(Size::Custom) {
+                    scale_row(ui, "Custom detail size", &mut next.detail_custom_scale);
+                }
+            });
+        });
+        if next != self.saved {
+            self.save_layout(next);
             ui.ctx().request_repaint();
         }
         if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
@@ -287,21 +407,44 @@ impl Dock {
             ui.label("Could not open the Edge Dock window.");
         }
         if self.enabled() {
-            ui.separator();
-            ui.heading("Local Codex quota");
-            let mut windows = quota
-                .iter()
-                .flat_map(|quota| quota.current(Utc::now()).0)
-                .peekable();
-            if windows.peek().is_none() {
-                ui.label("No recent local quota reading.");
-            } else {
+            card(ui, "Local Codex quota", |ui| {
+                let mut windows = quota
+                    .iter()
+                    .flat_map(|quota| quota.current(Utc::now()).0)
+                    .peekable();
+                if windows.peek().is_none() {
+                    ui.label("No recent local quota reading.");
+                }
                 for window in windows {
                     ui.label(window.remaining_label());
                 }
-            }
+            });
         }
         self.enabled() != enabled
+    }
+
+    fn display_menu(&mut self, ui: &mut Ui, selected: &mut Option<String>) {
+        let monitors = self.displays.get_or_insert_with(displays);
+        let name = selected.as_deref().map_or_else(
+            || "Primary display".into(),
+            |name| {
+                monitors
+                    .iter()
+                    .find(|display| display.matches(name))
+                    .map_or_else(|| "Saved display unavailable".into(), Display::label)
+            },
+        );
+        let names = std::iter::once_with(|| {
+            *monitors = displays();
+            let mut names = vec!["Primary display".to_owned()];
+            names.extend(monitors.iter().map(Display::label));
+            names
+        });
+        if let Some(index) = menu(ui, "Display", &name, names.flatten()) {
+            *selected = index
+                .checked_sub(1)
+                .map(|index| monitors[index].preferred_id().to_owned());
+        }
     }
 
     pub(super) fn update<'a>(
@@ -406,6 +549,7 @@ impl Dock {
                 Readouts {
                     rail,
                     cards,
+                    quota_left: lowest,
                     dark,
                     text_size,
                 },
@@ -420,7 +564,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn tray_shortcut_keeps_saved_display_fullscreen_choice_and_custom_draft() {
+    fn tray_shortcut_keeps_the_saved_display_and_fullscreen_choice() {
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();
         let mut dock = Dock::open(root.path(), sender.clone(), true);
@@ -430,18 +574,8 @@ mod tests {
             ..Layout::default()
         };
         assert!(dock.save_layout(saved.clone()));
-        dock.draft = Layout {
-            display: Some("draft-display".into()),
-            auto_hide: false,
-            ..saved.clone()
-        };
-        let draft = Layout {
-            edge: Edge::Left,
-            ..dock.draft.clone()
-        };
         assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
         assert!(dock.checked(Shortcut::Side(Edge::Left)));
-        assert_eq!(dock.draft, draft);
         let reopened = Dock::open(root.path(), sender, true);
         assert_eq!(
             reopened.saved,
@@ -451,13 +585,116 @@ mod tests {
             }
         );
 
-        assert!(dock.save_layout(dock.draft.clone()));
-        assert_eq!(dock.saved, draft);
-
         dock.path = dock.path.join("unwritable.json");
         assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Err(SAVE_FAILED));
         assert!(!dock.checked(Shortcut::Toggle));
-        assert_eq!(dock.draft, draft);
+    }
+
+    #[test]
+    fn older_visibility_choices_migrate_and_every_new_choice_reopens() {
+        for (raw, expected) in [
+            ("{}", Visibility::AutoHide),
+            (r#"{"autoHide":false}"#, Visibility::Always),
+        ] {
+            let layout: Layout = serde_json::from_str(raw).unwrap();
+            assert_eq!(layout.visibility(), expected);
+            assert_eq!(layout.trigger_range, TriggerRange::Rail);
+            assert_eq!((layout.size, layout.detail_size), (Size::Medium, None));
+            assert!(!layout.warn_colors);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        for mode in Visibility::ALL {
+            let mut layout = Layout {
+                trigger_range: TriggerRange::Handle,
+                size: Size::Custom,
+                custom_scale: 115,
+                detail_size: Some(Size::Large),
+                warn_colors: true,
+                ..Layout::default()
+            };
+            layout.set_visibility(mode);
+            assert!(dock.save_layout(layout.clone()));
+            let reopened = Dock::open(root.path(), sender.clone(), true).saved;
+            assert_eq!(reopened, layout);
+            assert_eq!(reopened.visibility(), mode);
+            assert_eq!(
+                reopened.hides_on_fullscreen(),
+                mode != Visibility::AlwaysExceptFullScreen
+            );
+        }
+    }
+
+    #[test]
+    fn dependent_rows_appear_only_with_the_choice_that_uses_them() {
+        use super::super::settings_rows::drawn;
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender, true);
+        dock.displays = Some(Vec::new());
+        let rows = [
+            "Reveal trigger area",
+            "Hide during fullscreen",
+            "Custom size",
+            "Custom detail size",
+        ];
+        let mut shown = |mode, size, detail_size| {
+            dock.saved.set_visibility(mode);
+            dock.saved.size = size;
+            dock.saved.detail_size = detail_size;
+            let labels = drawn(|ui| {
+                dock.ui(ui, None);
+            });
+            rows.map(|row| labels.contains_key(row))
+        };
+        assert_eq!(
+            shown(Visibility::AutoHide, Size::Medium, None),
+            [true, true, false, false]
+        );
+        assert_eq!(
+            shown(Visibility::Always, Size::Custom, None),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            shown(
+                Visibility::AlwaysExceptFullScreen,
+                Size::Large,
+                Some(Size::Custom)
+            ),
+            [true, false, false, true]
+        );
+        assert_eq!(dock.message, None);
+        assert!(!dock.path.exists());
+    }
+
+    #[test]
+    fn rail_and_detail_sizes_scale_separately_and_fit_the_work_area() {
+        let work = Rect {
+            height: 1040,
+            ..Rect::default()
+        };
+        let mut layout = Layout {
+            size: Size::Large,
+            ..Layout::default()
+        };
+        let sizes = |layout: &Layout, dpi, work| {
+            let scales = layout.scales(dpi, work);
+            (scales.dpi, scales.rail, scales.card)
+        };
+        assert_eq!(sizes(&Layout::default(), 144, work), (144, 144, 144));
+        assert_eq!(sizes(&layout, 96, work), (96, 120, 120));
+        layout.detail_size = Some(Size::Small);
+        assert_eq!(sizes(&layout, 96, work), (96, 120, 82));
+        layout.size = Size::Custom;
+        layout.custom_scale = 200;
+        assert_eq!(sizes(&layout, 96, work), (96, 144, 82));
+        let short = Rect {
+            height: 209,
+            ..work
+        };
+        assert_eq!(sizes(&layout, 96, short), (96, 105, 82));
     }
 
     #[test]

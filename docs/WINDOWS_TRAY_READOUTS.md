@@ -1,6 +1,8 @@
 # Windows tray readouts
 
-From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for per-tool rows and local Codex quota. Costs use the currency selected in Settings. The saved layout reopens with the app.
+From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for per-tool rows and local Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app.
+
+In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, closing the main window quits the app unless the Edge Dock is on. [Tray-only mode](#window-presentation)
 
 Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
@@ -39,28 +41,30 @@ flowchart LR
     Tray --> Custom["Custom → Windows Settings"]
 ```
 
-I checked the labels and selected state for all eleven shared choices against Javis v0.109.0's Windows menu template. In Rust, each preset updates the saved rows and tooltip. **Custom** opens the existing tray controls. The tests verify native checkmarks after rebuilding the menu, restart with a saved preset, and preserve a custom draft through a quick preset change. The Windows taskbar and pointer checks remain open. [Javis Windows menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+I checked the labels and selected state for all eleven shared choices against Javis v0.109.0's Windows menu template. In Rust, each preset updates the saved rows and tooltip. **Custom** opens the existing tray controls. The tests verify native checkmarks after rebuilding the menu, restart with a saved preset, and replace a custom layout from the menu. The Windows taskbar and pointer checks remain open. [Javis Windows menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
 ## Edge Dock from the tray
 
-Open the tray menu and choose **Edge Dock** to show or hide the dock, switch between Auto-hide and Always visible, or move it from one edge to the other. The display and fullscreen choice stay in **Settings → Window → Edge Dock**.
+Open the tray menu and choose **Edge Dock** to show or hide the dock, switch between Auto-hide, Always visible, and Fullscreen auto-hide, or move it from one edge to the other. The display and fullscreen choice stay in **Settings → Window → Edge Dock**.
 
 ```mermaid
 flowchart LR
     Tray["Tray → Edge Dock"] --> Show["Show Edge Dock"]
-    Tray --> Mode["Auto-hide · Always visible"]
+    Tray --> Mode["Auto-hide · Always visible · Fullscreen auto-hide"]
     Tray --> Side["Left · Right"]
 ```
 
-I compared the five shared labels, checkmarks, and callbacks with Javis v0.109.0's Windows menu template. The Rust tests checked native command IDs after rebuilding the tray menu and reopening with saved controls. Changing the edge from the tray kept the pending display and auto-hide edits. Saving those edits kept the edge selected from the tray. A failed save opens Edge Dock settings with the existing warning. Native taskbar delivery and the remaining Window Presentation controls stay open. [Edge Dock settings](WINDOWS_EDGE_DOCK.md) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+I compared the shared labels, checkmarks, and callbacks with the Javis Windows menu. The Rust tests check native command IDs after rebuilding the tray menu and reopening with saved controls. Changing the edge from the tray keeps the saved display and fullscreen choice. A failed save opens Edge Dock settings with the existing warning. Native taskbar delivery stays open. [Edge Dock settings](WINDOWS_EDGE_DOCK.md) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
 ## Window Presentation
 
-The Windows tray can switch between **Floating Above Apps** and **Normal Window**. Settings, the caption pin, and the tray share the saved selection. Choosing the current mode brings the window forward.
+The Windows tray can switch between **Tray Popover**, **Floating Above Apps**, **Normal Window**, and **Desktop Pinned**. Settings, the caption pin, and the tray share the saved selection. Choosing the current mode brings the window forward.
 
-The menu choices and checkmarks match those two modes in Javis v0.109.0. The Windows tests rebuild the native menu and check the saved selection after reopening. Tray Popover, Desktop Pinned, and direct keyboard delivery from the Windows taskbar remain open.
+**Tray Popover** is the same choice as **Tray-only mode** in Settings. The main window hides and leaves the taskbar. Clicking the tray icon opens it beside the icon, and it closes when it loses focus. Leaving the mode puts the window back where it was. **Desktop Pinned** keeps the window behind other apps at a fixed place and size.
 
-Use **Hide taskbar icon** in Window → Tray to keep Home on the desktop without its taskbar entry. The setting waits for the notification tray before applying. [Matched Windows settings](WINDOWS_MATCHED_PARITY.md#windows-taskbar-visibility)
+The menu choices and order match Javis. The Windows tests rebuild the native menu, check the saved selection after reopening, and check popover placement on each side of the taskbar. Clicking the tray icon, focus changes, and direct keyboard delivery on a real taskbar remain open.
+
+Use **Hide taskbar icon** in Window → Tray to keep Home on the desktop without its taskbar entry. The setting waits for the notification tray before applying. It isn't shown with the tray icon off or in tray-only mode. [Matched Windows settings](WINDOWS_MATCHED_PARITY.md#windows-taskbar-visibility)
 
 ## Earlier comparison with Javis
 

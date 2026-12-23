@@ -1,6 +1,6 @@
 # Windows shortcuts and launch at sign-in
 
-Open **Settings → Window → Main Window**. Click **Record** and press a combination, or enter it in the field. Click **Save shortcut** to make it active. The shortcut opens a hidden or unfocused window and hides it when it has focus. **Clear** and **Save shortcut** turn it off. A replacement that Windows cannot register leaves the previous shortcut active.
+Open **Settings → Window → Main Window**. Click **Record** and press a combination to save it and make it active. Esc cancels. The button then shows the shortcut, and clicking it records another. The shortcut opens a hidden or unfocused window and hides it when it has focus. **Clear** turns it off and is only available when there is a shortcut to clear. A replacement that Windows cannot register leaves the previous shortcut active.
 
 Use Ctrl or Alt, with optional Shift, and a letter, number, Space, Tab, Enter, or F1–F24 except F12. Windows reserves Windows-key shortcuts and F12. [Windows hotkey rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
 
