@@ -871,7 +871,10 @@ mod tests {
             "Not uploaded yet · Every 10 minutes"
         );
         assert!(!offer(&mut receiver, Some(3)));
-        // A pause in local readings doesn't restart the wait.
+        // A pause in local readings doesn't restart the wait once the Hub has the summary.
+        wait(&mut receiver, &ctx, |r| {
+            !r.connection.as_ref().unwrap().upload_waits()
+        });
         assert!(!offer(&mut receiver, None) && !offer(&mut receiver, Some(4)));
         receiver.uploaded.as_mut().unwrap().at -= Duration::from_secs(601);
         assert!(offer(&mut receiver, Some(4)));
