@@ -1425,6 +1425,8 @@ python benchmarks/windows_support_report.py --exe target/debug/token-monitor-rus
 
 I compared the Appearance code in Javis v0.108.0 with Rust. Rust now uses the same four theme choices, preset values, vendor colors, and theme code format. Its wording for these controls comes from Javis in all seven display languages.
 
+![Appearance settings with presets and vendor colors.](assets/windows-appearance-settings.png)
+
 | Preset | Accent | Chart | Background | Text | Muted text |
 | --- | --- | --- | --- | --- | --- |
 | Light | `#1F1E1C` | `#73BDF5` | `#FFFFFF` | `#1F1E1C` | `#54524E` |
