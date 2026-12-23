@@ -1569,10 +1569,10 @@ I compared both apps in Light and Dark at 480 × 900 with the same generated usa
 
 - The active middle date tab opens the list of ranges. The arrow keys, Home, End, and Escape work there and in the view menu.
 - The view button goes to the next view. The arrow beside it, a right-click, or holding the button opens the menu.
-- **Refresh** turns while a scan runs, then shows a green or an error state for a moment. Its tooltip has the time of the last refresh.
+- **Refresh** turns while a scan runs, then shows a green or an error state for a moment. Its tooltip has the time of the last refresh. A refresh without a reply for two minutes ends as failed. In Settings it reads the usage again, whichever view is behind.
 - The title shows the average output rate for the range under the pointer. The footer can show the live rate. [Live token rate](WINDOWS_LIVE_RATE.md)
-- Totals count up, bars grow, and names that are cut off scroll under the pointer. Each ends by itself. With Windows animations off, a cut-off name shows in a tooltip instead.
-- New profiles use the Javis order and hide **Status**. Existing profiles keep their order, hidden views, and last view.
+- Totals count up, bars grow, and names that are cut off scroll under the pointer. Each ends by itself. While another window has focus, new totals and bars show at once. With Windows animations off, a cut-off name shows in a tooltip instead.
+- New profiles use the Javis order and hide **Status**. Existing profiles keep their order, hidden views, and last view, also when the views were never changed.
 
 These parts are still different:
 
