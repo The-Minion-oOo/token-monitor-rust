@@ -24,7 +24,7 @@ import windows_ide_sources as ide
 import windows_regional_sources as regional
 from windows_cli_sources import amp_thread
 
-TEST = 'usage::wsl::tests::copied_homes_match_the_pinned_scanner'
+TESTS = ('copied_homes_match_the_pinned_scanner', 'a_windows_session_counts_once_after_opencode_claims_it')
 OPEN = []
 
 
@@ -232,23 +232,27 @@ def main():
     for module in (databases, desktop, ide, regional):
         module.open_db = open_wal
     today = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
-    with tempfile.TemporaryDirectory(prefix='token-monitor-wsl-sources-', ignore_cleanup_errors=True) as folder:
+    with tempfile.TemporaryDirectory(prefix='tm-wsl-', ignore_cleanup_errors=True) as folder:
         mount = Path(folder) / 'Fixture'
         linux_home(mount / 'home/sample', today)
         assert any(path.stat().st_size for path in mount.rglob('*-wal'))
         # The scanner also looks in app-data folders and tool variables. Start from an empty
         # environment so it can only find the generated files.
-        empty = Path(folder) / 'empty'
-        empty.mkdir()
-        env = {name: str(empty) for name in (
-            'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP', 'TOKSCALE_CONFIG_DIR',
-            'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME')}
-        env |= {name: os.environ[name] for name in ('SystemRoot', 'ComSpec')}
-        env |= {'TOKEN_MONITOR_TEST_SCANNER': str(scanner), 'TOKEN_MONITOR_TEST_WSL_MOUNT': str(mount)}
-        result = subprocess.run([test, TEST, '--exact', '--ignored', '--nocapture'], cwd=empty, env=env)
+        failed = False
+        for test_name in TESTS:
+            # A short name keeps the paths below it within SQLite's limit.
+            empty = Path(folder) / str(TESTS.index(test_name))
+            empty.mkdir()
+            env = {name: str(empty) for name in (
+                'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP', 'TOKSCALE_CONFIG_DIR',
+                'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME')}
+            env |= {name: os.environ[name] for name in ('SystemRoot', 'ComSpec')}
+            env |= {'TOKEN_MONITOR_TEST_SCANNER': str(scanner), 'TOKEN_MONITOR_TEST_WSL_MOUNT': str(mount)}
+            command = [test, f'usage::wsl::tests::{test_name}', '--exact', '--ignored', '--nocapture']
+            failed |= subprocess.run(command, cwd=empty, env=env).returncode != 0
         for db in OPEN:
             db.close()
-    raise SystemExit(result.returncode)
+    raise SystemExit(failed)
 
 
 if __name__ == '__main__':

@@ -17,6 +17,7 @@ mod live_totals;
 pub(crate) use dashboard_work::Row as WorkSessionRow;
 pub use dashboard_work::WorkReport;
 pub(crate) use live_totals::follow_lifetime;
+pub(crate) mod opencode_claims;
 mod source_paths;
 pub(crate) mod wsl;
 
@@ -1562,6 +1563,14 @@ pub enum DetailReport {
     },
 }
 
+/// Tells the history which Claude Code sessions OpenCode ran, after a scan.
+fn claim_sessions(config: &Config, store: &mut Store) {
+    store.claim(config.wsl_sources.claims());
+    if config.preserve_deleted {
+        store.opencode.refresh(config);
+    }
+}
+
 fn scan_activity(
     config: &Config,
     calendar: &Calendar,
@@ -1573,7 +1582,7 @@ fn scan_activity(
         .and_then(|days| {
             // Empty days need no new file. Saved session totals survive log removal.
             let mut saved = true;
-            store.claim(config.wsl_sources.claims());
+            claim_sessions(config, store);
             for day in days {
                 if cancelled() {
                     break;
@@ -2204,7 +2213,7 @@ impl Collector {
                                     observed_at: Instant::now(),
                                     revision,
                                 });
-                                store.claim(config.wsl_sources.claims());
+                                claim_sessions(&config, store);
                                 let archived = store.record(&snapshot).ok();
                                 let cached = !config.preserve_deleted
                                     || key.is_some_and(|key| {
@@ -2601,7 +2610,7 @@ impl Collector {
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
-                                    store.claim(config.wsl_sources.claims());
+                                    claim_sessions(&config, store);
                                     for day in days {
                                         if cancelled() {
                                             break;

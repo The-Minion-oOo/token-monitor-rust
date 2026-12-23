@@ -1050,7 +1050,7 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
-pub(crate) use sqlite::{ClaudeSession, claude_sessions};
+pub(crate) use sqlite::{ClaudeSession, claude_sessions, claude_sessions_of};
 
 pub struct Turns {
     pub canonical_session_id: Option<String>,

@@ -892,9 +892,15 @@ const CLAUDE_MESSAGE: &str = r#"INSERT INTO session_message VALUES
     "content":[{"native":{"sessionID":"one"}}]}')"#;
 
 fn opencode(fixture: &Fixture) -> Sqlite {
-    let path = fixture.home().join(".local/share/opencode/opencode.db");
-    let source = Sqlite::wal(&path);
-    source.run("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT)");
+    opencode_database(&fixture.home().join(".local/share/opencode/opencode.db"))
+}
+
+fn opencode_database(path: &Path) -> Sqlite {
+    let source = Sqlite::wal(path);
+    source.run(
+        "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT);
+         CREATE INDEX session_message_session_type_seq_idx ON session_message (session_id, type)",
+    );
     source
 }
 
@@ -1439,12 +1445,51 @@ fn tree(folder: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
     files
 }
 
-/// `benchmarks/windows_wsl_sources.py` generates the home and supplies the scanner.
 #[test]
-#[ignore = "needs the pinned scanner and a generated home"]
-fn copied_homes_match_the_pinned_scanner() {
+fn a_session_claimed_on_this_computer_is_looked_up_once() {
+    use crate::usage::opencode_claims::OpenCodeClaims;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("opencode.db");
+    let source = opencode_database(&path);
+    source.run(CLAUDE_MESSAGE);
+    source.run(
+        &CLAUDE_MESSAGE
+            .replace("'o'", "'other'")
+            .replace("one", "two"),
+    );
+    let claude = [row("claude", "one", 100), row("claude", "two", 30)];
+    let opencode = [row("opencode", "o", 120)];
+    let record = |claims: OpenCodeClaims, between: &dyn Fn()| {
+        let saved = Saved::new();
+        let mut store = saved.store();
+        store.opencode = claims;
+        for age in [2, 1, 0] {
+            store.record(&saved.snapshot(age, &claude)).unwrap();
+        }
+        store.record(&saved.snapshot(2, &[])).unwrap();
+        store.record(&saved.snapshot(1, &opencode)).unwrap();
+        between();
+        store.record(&saved.snapshot(0, &opencode)).unwrap();
+        saved.totals()
+    };
+    let claims = |list: &str| OpenCodeClaims::fixture(path.clone(), list);
+    // The scanner has not left out "one", so its row went missing for another reason.
+    assert_eq!(record(claims("two"), &|| ()), [130, 250, 250]);
+    // "two" ran in another OpenCode session, which has no usage on these days.
+    assert_eq!(record(claims("one two"), &|| ()), [130, 150, 150]);
+    // The second day uses the first answer.
+    let empty = || {
+        source.run("DELETE FROM session_message");
+    };
+    assert_eq!(record(claims("one two"), &empty), [130, 150, 150]);
+    // Without an index, a lookup would read the whole database.
+    source.run(CLAUDE_MESSAGE);
+    source.run("DROP INDEX session_message_session_type_seq_idx");
+    assert_eq!(record(claims("one two"), &|| ()), [130, 250, 250]);
+}
+
+fn isolated(name: &str) -> PathBuf {
     let path = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
-    let scanner = path("TOKEN_MONITOR_TEST_SCANNER");
     let mount = path("TOKEN_MONITOR_TEST_WSL_MOUNT");
     // The scanner reads app-data folders too, and those must not be this computer's.
     for name in [
@@ -1466,6 +1511,67 @@ fn copied_homes_match_the_pinned_scanner() {
             "{name} is not isolated"
         );
     }
+    path(name)
+}
+
+/// A Windows home, where the scanner reads both tools in place.
+#[test]
+#[ignore = "needs the pinned scanner and an empty environment"]
+fn a_windows_session_counts_once_after_opencode_claims_it() {
+    let mut fixture = Fixture::new();
+    fixture.config.scan_wsl = false;
+    fixture.config.scanner = isolated("TOKEN_MONITOR_TEST_SCANNER");
+    // The scanner can't save its list of claimed sessions at the end of a long path.
+    fixture.config.cache = isolated("TOKSCALE_CONFIG_DIR").join("c");
+    let write = |path: PathBuf, text: String| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    fs::create_dir_all(&fixture.config.cache).unwrap();
+    let now = chrono::Utc::now();
+    let reply = |session: &str, tokens: u64| {
+        json!({"type": "assistant", "sessionId": session, "timestamp": now.to_rfc3339(),
+            "requestId": session, "message": {"id": session, "role": "assistant",
+            "model": "claude-sonnet-4-5", "usage": {"input_tokens": tokens, "output_tokens": 0}}})
+        .to_string()
+    };
+    for (session, tokens) in [("one", 100), ("own", 5)] {
+        let path = format!("projects/work/{session}.jsonl");
+        write(
+            fixture.config.claude_home.join(path),
+            reply(session, tokens),
+        );
+    }
+    let data = isolated("XDG_DATA_HOME");
+    let source = opencode_database(&data.join("opencode/opencode.db"));
+    let saved = Saved::new();
+    let calendar = Calendar::read().unwrap();
+    let mut store = saved.store();
+    let mut scan = || {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        crate::usage::claim_sessions(&fixture.config, &mut store);
+        store.record(&today.snapshot).unwrap();
+        (today.snapshot.total, saved.totals())
+    };
+    assert_eq!(scan(), (105, vec![105]));
+    source.run(
+        &CLAUDE_MESSAGE
+            .replace(
+                "\"created\":1",
+                &format!("\"created\":{}", now.timestamp_millis()),
+            )
+            .replace("\"input\":9", "\"input\":120"),
+    );
+    assert_eq!(scan(), (125, vec![125]));
+}
+
+/// `benchmarks/windows_wsl_sources.py` generates the home and supplies the scanner.
+#[test]
+#[ignore = "needs the pinned scanner and a generated home"]
+fn copied_homes_match_the_pinned_scanner() {
+    let scanner = isolated("TOKEN_MONITOR_TEST_SCANNER");
+    let mount = isolated("TOKEN_MONITOR_TEST_WSL_MOUNT");
     let home = mount.join("home/sample");
     let mut fixture = Fixture::new();
     fixture.config.scanner = scanner;
