@@ -1,0 +1,325 @@
+//! Tool, vendor and provider logos, drawn from the SVG files in `logos`. Sources and licenses
+//! are in `scripts/packaging/licenses/logos.txt`. A logo without clear terms is a letter.
+
+use super::bold;
+use crate::scanner_report::Tool;
+use eframe::egui::emath::GuiRounding;
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, FontSelection, Id, Rect, TextureHandle, TextureOptions, Ui,
+    Vec2, pos2,
+};
+use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Stroke};
+use vello_cpu::peniko::{Color, Fill, Gradient};
+use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
+
+/// What a logo stands for. The same ID can have different logos, such as Gemini CLI and the
+/// Gemini models.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Mark<'a> {
+    Tool(Tool),
+    /// A model's vendor. An unknown one shows the app's own Σ.
+    Vendor(Option<&'a str>),
+    /// The account or plan a quota belongs to.
+    Provider(&'a str),
+}
+
+type Logo = (&'static str, &'static str);
+
+macro_rules! logos {
+    ($($name:literal)*) => {
+        fn logo(name: &str) -> Option<Logo> {
+            match name {
+                $($name => Some(($name, include_str!(concat!("logos/", $name, ".svg")))),)*
+                _ => None,
+            }
+        }
+        #[cfg(test)]
+        const LOGOS: &[&str] = &[$($name),*];
+    };
+}
+
+logos! {
+    "alibaba" "amp" "antigravity" "cherrystudio" "claude" "cline" "codebuddy" "codex" "cohere"
+    "copilot" "cursor" "deepseek" "doubao" "ernie" "gemini" "gemini-cli" "goose" "grok"
+    "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "manus" "meta" "minimax"
+    "mistral" "newapi" "notion" "nvidia" "openclaw" "opencode" "openrouter" "qoder" "qwen"
+    "thirdparty" "trae" "unsloth" "volcengine" "workbuddy" "xai" "zai"
+}
+
+/// The one logo that keeps its own colors.
+const FULL_COLOR: &str = "gemini-cli";
+
+impl Mark<'_> {
+    /// The logo, or the letter shown in its place.
+    pub(crate) fn logo(self) -> Result<Logo, char> {
+        let id = match self {
+            Self::Tool(Tool::Gemini) => FULL_COLOR,
+            Self::Tool(Tool::Grok) => "xai",
+            Self::Vendor(Some("xai")) => "grok",
+            Self::Vendor(None) => return Err('Σ'),
+            Self::Tool(tool) => tool.id(),
+            Self::Vendor(Some(id)) | Self::Provider(id) => id,
+        };
+        logo(match id {
+            "dsh" => "deepseek",
+            "hermes" => "hermes-agent",
+            "mcode" => "minimax",
+            "muse" => "meta",
+            "qodercn" => "qoder",
+            "zcode" | "zaiteam" => "zai",
+            _ => id,
+        })
+        .ok_or_else(|| id.chars().next().map_or('Σ', |c| c.to_ascii_uppercase()))
+    }
+}
+
+/// Adds a logo of `size` points in the text color.
+#[cfg(test)]
+pub(crate) fn mark(ui: &mut Ui, mark: Mark<'_>, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    paint(ui, mark, rect, ui.visuals().strong_text_color());
+    response
+}
+
+/// Paints a logo in the largest square around the center of `rect`.
+pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, rect: Rect, color: Color32) {
+    let size = rect.width().min(rect.height());
+    let logo = match mark.logo() {
+        Ok(logo) => logo,
+        Err(letter) => {
+            let text = bold(ui, letter).size(size * 1.1).color(color);
+            let text = egui::WidgetText::from(text).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                FontSelection::Default,
+            );
+            let place = Align2::CENTER_CENTER.anchor_size(rect.center(), text.size());
+            ui.painter().galley(place.min, text, color);
+            return;
+        }
+    };
+    // Drawn at the exact number of pixels, so that it stays sharp at every scale.
+    let scale = ui.pixels_per_point();
+    let pixels = (size * scale).round().max(1.0);
+    let corner = rect.center() - Vec2::splat(pixels / scale / 2.0);
+    let place = Rect::from_min_size(corner.round_to_pixels(scale), Vec2::splat(pixels / scale));
+    let key = Id::unique("logo").with((logo.0, pixels as u16));
+    let known = ui.data(|data| data.get_temp::<TextureHandle>(key));
+    let texture = known.unwrap_or_else(|| {
+        let bytes = self::pixels(logo, pixels as u16, Color32::WHITE);
+        let image = ColorImage::from_rgba_premultiplied([pixels as usize; 2], &bytes);
+        let texture = ui.ctx().load_texture(logo.0, image, TextureOptions::LINEAR);
+        ui.data_mut(|data| data.insert_temp(key, texture.clone()));
+        texture
+    });
+    let tint = if logo.0 == FULL_COLOR {
+        Color32::from_white_alpha(color.a())
+    } else {
+        color
+    };
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().image(texture.id(), place, whole, tint);
+}
+
+fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
+    let start = element.find(&format!(" {name}=\""))? + name.len() + 3;
+    element[start..].split('"').next()
+}
+
+/// The logo as rows of premultiplied RGBA, for windows that aren't drawn by egui.
+pub(crate) fn pixels((name, svg): Logo, size: u16, ink: Color32) -> Vec<u8> {
+    // Antigravity colors the shape of a mask, which comes first. The rest isn't needed here.
+    let svg = svg.split("</mask>").next().unwrap_or(svg);
+    // Clip paths and gradients come last.
+    let svg = svg.split("<defs>").next().unwrap_or(svg);
+    let (root, shapes) = svg[svg.find("<svg").expect("Logo")..]
+        .split_once('>')
+        .expect("Logo");
+    let view: Vec<f64> = attribute(root, "viewBox")
+        .expect("Logo")
+        .split(' ')
+        .map(|number| number.parse().expect("Logo"))
+        .collect();
+    let extent = view[2].max(view[3]);
+    let corner = [2, 3].map(|side| view[side - 2] - (extent - view[side]) / 2.0);
+    // One thread, as in egui. The default can start a pool for each logo.
+    let settings = RenderSettings {
+        num_threads: 0,
+        ..Default::default()
+    };
+    let mut canvas = RenderContext::new_with(size, size, settings);
+    let shift = Affine::translate((-corner[0], -corner[1]));
+    canvas.set_transform(Affine::scale(f64::from(size) / extent) * shift);
+    let [red, green, blue, alpha] = ink.to_srgba_unmultiplied();
+    let ink = Color::from_rgba8(red, green, blue, alpha);
+    let lines = attribute(root, "stroke").is_some();
+    for element in shapes.split('<').filter(|part| part.starts_with("path")) {
+        let path = BezPath::from_svg(attribute(element, "d").expect("Logo")).expect("Logo");
+        let opacity = attribute(element, "fill-opacity");
+        canvas.set_paint(ink.multiply_alpha(opacity.map_or(1.0, |a| a.parse().expect("Logo"))));
+        if name == FULL_COLOR {
+            canvas.set_paint(
+                Gradient::new_linear((24.0, 6.587), (0.0, 16.494)).with_stops([
+                    (0.0, Color::from_rgb8(0xee, 0x4d, 0x5d)),
+                    (0.328, Color::from_rgb8(0xb3, 0x81, 0xdd)),
+                    (0.476, Color::from_rgb8(0x20, 0x7c, 0xfe)),
+                ]),
+            );
+        }
+        if lines {
+            let stroke = Stroke::new(2.0)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round);
+            canvas.set_stroke(stroke);
+            canvas.stroke_path(&path);
+        } else {
+            let rule = attribute(element, "fill-rule").or_else(|| attribute(root, "fill-rule"));
+            canvas.set_fill_rule(match rule {
+                Some("evenodd") => Fill::EvenOdd,
+                _ => Fill::NonZero,
+            });
+            canvas.fill_path(&path);
+        }
+    }
+    let mut image = Pixmap::new(size, size);
+    canvas.flush();
+    canvas.render(&mut image, &mut Resources::new());
+    image.data_as_u8_slice().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Context, Pos2, RawInput, TextureId};
+    use std::collections::BTreeSet;
+
+    fn alpha(name: &str, size: u16) -> Vec<u8> {
+        pixels(logo(name).unwrap(), size, Color32::BLACK)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect()
+    }
+
+    #[test]
+    fn every_logo_draws_its_shape_at_small_and_large_sizes() {
+        for &name in LOGOS {
+            for size in [9, 12, 17, 48] {
+                let alpha = alpha(name, size);
+                let ink = alpha.iter().map(|&a| f32::from(a) / 255.0).sum::<f32>();
+                let share = ink / alpha.len() as f32;
+                assert!((0.1..0.9).contains(&share), "{name} {size} {share}");
+            }
+        }
+        // The ring of Codex has a hole, and the brackets of a custom API are lines.
+        let at = |name, x: usize, y: usize| alpha(name, 24)[y * 24 + x];
+        assert_eq!(at("opencode", 12, 10), 0);
+        assert_eq!(at("opencode", 5, 12), 255);
+        assert!(at("thirdparty", 1, 11) > 100);
+        assert_eq!(at("thirdparty", 6, 11), 0);
+        // LM Studio and Unsloth have lighter parts.
+        for name in ["lmstudio", "unsloth"] {
+            let alpha = alpha(name, 96);
+            let lighter = |value: &&u8| alpha.iter().filter(|other| other == value).count() > 90;
+            let shades: BTreeSet<_> = alpha.iter().filter(lighter).collect();
+            assert!(shades.len() > 2, "{name} {shades:?}");
+        }
+    }
+
+    #[test]
+    fn only_gemini_cli_keeps_its_own_colors() {
+        for &name in LOGOS {
+            let red = Color32::from_rgb(200, 30, 30);
+            let own = pixels(logo(name).unwrap(), 24, red)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[2] > pixel[0]);
+            assert_eq!(own, name == FULL_COLOR, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_id_has_its_logo_or_a_letter() {
+        let name = |mark: Mark<'_>| mark.logo().map(|logo| logo.0);
+        assert_eq!(name(Mark::Tool(Tool::Gemini)), Ok("gemini-cli"));
+        assert_eq!(name(Mark::Vendor(Some("gemini"))), Ok("gemini"));
+        assert_eq!(name(Mark::Tool(Tool::Grok)), Ok("xai"));
+        assert_eq!(name(Mark::Vendor(Some("xai"))), Ok("grok"));
+        assert_eq!(name(Mark::Provider("grok")), Ok("grok"));
+        assert_eq!(name(Mark::Provider("sub2api")), Err('S'));
+        assert_eq!(name(Mark::Vendor(None)), Err('Σ'));
+        let letters: Vec<_> = Tool::ALL
+            .into_iter()
+            .filter(|&tool| Mark::Tool(tool).logo().is_err())
+            .map(Tool::id)
+            .collect();
+        assert_eq!(
+            letters,
+            [
+                "zed",
+                "droid",
+                "pi",
+                "omp",
+                "senpi",
+                "mimo",
+                "proma",
+                "catpaw",
+                "commandcode",
+                "reasonix",
+                "devin",
+                "fx",
+                "prime-agent",
+                "jcode",
+                "opencodereview",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_logo_is_loaded_once_for_each_size_and_sits_on_whole_pixels() {
+        let ctx = Context::default();
+        let frame = |scale: f32| {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0))),
+                ..RawInput::default()
+            };
+            let viewport = input.viewports.entry(input.viewport_id).or_default();
+            viewport.native_pixels_per_point = Some(scale);
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.add_space(3.3);
+                for tool in [Tool::Claude, Tool::Codex, Tool::Claude] {
+                    mark(ui, Mark::Tool(tool), 10.0);
+                }
+            });
+            let logos: Vec<[usize; 2]> = output
+                .textures_delta
+                .set
+                .values()
+                .flatten()
+                .map(|delta| delta.image.resolution())
+                .filter(|size| size[0] < 64)
+                .collect();
+            output.textures_delta.clear();
+            let mut painted = 0;
+            for shape in &output.shapes {
+                if shape.shape.texture_id() != TextureId::default() {
+                    painted += 1;
+                    let rect = shape.shape.visual_bounding_rect();
+                    for edge in [rect.min.x, rect.min.y, rect.max.y] {
+                        let pixel = edge * scale;
+                        assert!((pixel - pixel.round()).abs() < 0.01, "{pixel}");
+                    }
+                }
+            }
+            assert_eq!(painted, 3);
+            logos
+        };
+        assert_eq!(frame(1.0), [[10, 10]; 2]);
+        assert!(frame(1.0).is_empty());
+        assert_eq!(frame(1.5), [[15, 15]; 2]);
+        assert!(frame(1.5).is_empty());
+    }
+}

@@ -1,5 +1,6 @@
 use crate::agent::scan::Scanner;
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::marks::{Mark, mark};
 use crate::desktop_ui::{icon_pixels, token_total, usage_row};
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
 use crate::source_stamp::{self, Sources};
@@ -186,7 +187,10 @@ fn show_report(ui: &mut Ui, dashboard: bool, today: bool, report: &ModelReport) 
     ui.separator();
     for tool in [Tool::Codex, Tool::Claude] {
         let count = report.tools.get(&tool).map_or(0, |row| row.tokens.total());
-        usage_row(ui, tool.name(), count);
+        ui.horizontal(|ui| {
+            mark(ui, Mark::Tool(tool), 10.0);
+            usage_row(ui, tool.name(), count);
+        });
         if dashboard && let Some(models) = report.models.get(&tool) {
             ui.indent(tool.id(), |ui| {
                 for (model, usage) in models {

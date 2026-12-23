@@ -8,7 +8,11 @@ use super::{
 };
 use crate::desktop_locale::{self, phrase};
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
-use crate::desktop_look::{Look, bold, icons, paint};
+use crate::desktop_look::{
+    Look, bold, icons,
+    marks::{self, Mark},
+    paint,
+};
 use crate::live_rate::RateUnit;
 use crate::usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS};
 use eframe::egui::{self, RichText, Ui};
@@ -79,27 +83,8 @@ pub(super) fn tool_mark(
     tool: crate::usage::Tool,
     color: egui::Color32,
 ) {
-    let stroke = egui::Stroke::new(0.85, color);
-    let paint = ui.painter();
-    match tool {
-        crate::usage::Tool::Codex => {
-            paint.circle_stroke(center, 3.45, stroke);
-            paint.circle_stroke(center, 1.55, stroke);
-        }
-        crate::usage::Tool::Claude => {
-            for axis in [
-                egui::vec2(4.0, 0.0),
-                egui::vec2(0.0, 4.0),
-                egui::vec2(2.8, 2.8),
-                egui::vec2(-2.8, 2.8),
-            ] {
-                paint.line_segment([center - axis, center + axis], stroke);
-            }
-        }
-        _ => {
-            paint.circle_filled(center, 2.4, color);
-        }
-    }
+    let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(10.0));
+    marks::paint(ui, Mark::Tool(tool), rect, color);
 }
 
 /// What Home shows when every section is hidden. Returns true to open its settings.

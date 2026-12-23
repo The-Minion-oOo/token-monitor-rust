@@ -1,11 +1,15 @@
-use super::{jump_mark, section_open, text_column, tool_mark};
+use super::{jump_mark, section_open, text_column};
 use crate::desktop_locale::phrase;
-use crate::desktop_look::{bold, icons};
+use crate::desktop_look::{
+    bold, icons,
+    marks::{self, Mark},
+};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ModelReport, Tool};
 use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
+    theme::model_vendor,
 };
 use eframe::egui::{self, RichText, Ui};
 use std::collections::BTreeMap;
@@ -51,6 +55,15 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
         }
     }
     models
+}
+
+/// The logo of the model's vendor. Codex reports some of its work under an unknown model.
+pub(in crate::windows) fn model_mark(model: &str, tool: Tool) -> Mark<'_> {
+    if model == "unknown" && tool == Tool::Codex {
+        Mark::Tool(tool)
+    } else {
+        Mark::Vendor(model_vendor(model))
+    }
 }
 
 fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
@@ -108,12 +121,9 @@ pub(in crate::windows) fn show(
                 egui::vec2(ui.available_width(), height),
                 egui::Sense::hover(),
             );
-            tool_mark(
-                ui,
-                egui::pos2(rect.left() + 5.0, rect.center().y),
-                row.tool,
-                palette.text,
-            );
+            let center = egui::pos2(rect.left() + 5.0, rect.center().y);
+            let mark = egui::Rect::from_center_size(center, egui::Vec2::splat(10.0));
+            marks::paint(ui, model_mark(row.model, row.tool), mark, palette.text);
             let right = rect.right();
             let share_left = right - font.size * 3.1;
             let count_left = share_left - font.size * 5.7;

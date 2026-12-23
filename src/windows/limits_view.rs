@@ -7,13 +7,14 @@ pub(super) mod list;
 
 use super::TrayApp;
 use super::appearance::Palette;
-use super::home::{fading_line, text_column, tool_mark};
+use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
 use super::limit_settings;
 use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, Ui, vec2};
@@ -190,18 +191,9 @@ pub(super) fn accounts(
     accounts.into_iter().map(|(_, account)| account).collect()
 }
 
-/// The provider's mark. The brand logos replace it here.
+/// The provider's logo.
 pub(super) fn mark(ui: &Ui, entry: &Entry, rect: Rect, color: Color32) {
-    let provider = Provider::find(entry.id);
-    let provider = provider.or_else(|| Provider::find(entry.adapters.first()?));
-    let scale = rect.width() / 10.0;
-    match provider.and_then(Provider::tool) {
-        Some(tool) => tool_mark(ui, rect.center(), tool, color),
-        None => {
-            ui.painter()
-                .circle_filled(rect.center(), 2.4 * scale, color);
-        }
-    }
+    marks::paint(ui, Mark::Provider(entry.id), rect, color);
 }
 
 /// The text beside a provider without a current reading.
