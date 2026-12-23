@@ -137,7 +137,9 @@ pub(super) enum Status {
     Pending,
     Ready,
     SignedOut,
-    /// Its CLI or its local source is missing or too old.
+    /// The provider refused the saved credential, or this Windows user can't open it.
+    Rejected,
+    /// Its CLI, its local source or its credential is missing, or the CLI is too old.
     NotSetUp,
     RateLimited,
     Unavailable,
@@ -156,6 +158,9 @@ pub(super) struct State {
     pub(super) provider: Provider,
     pub(super) status: Status,
     pub(super) quota: Option<Quota>,
+    /// The saved account it belongs to. `None` for a sign-in on this computer.
+    #[allow(dead_code)] // For the single Limits page.
+    pub(super) account: Option<u64>,
 }
 
 /// One account behind a reading. The key identifies it on the paired Hub, so it
@@ -335,6 +340,24 @@ impl Quota {
         (!quota.windows.is_empty()).then_some(quota)
     }
 
+    /// Adds what another account of the same provider has left.
+    pub(super) fn add(&mut self, mut other: Self) {
+        // Both need an owner, so the windows of one don't pass for the other's.
+        for quota in [&mut *self, &mut other] {
+            if quota.accounts.is_empty() {
+                quota.accounts.push(Account::default());
+            }
+        }
+        for window in &mut other.windows {
+            window.owner += self.accounts.len();
+        }
+        self.accounts.append(&mut other.accounts);
+        self.windows.append(&mut other.windows);
+        self.checked = self.checked.min(other.checked);
+        self.expires = self.expires.min(other.expires);
+        self.until = self.until.min(other.until);
+    }
+
     pub(super) fn local_codex(reading: &Observation, now: DateTime<Utc>) -> Option<Self> {
         let windows = reading.current(now).0.map(|window| {
             Window::timed(
@@ -415,6 +438,58 @@ fn lowest<'a>(windows: impl Iterator<Item = &'a Window>) -> Option<&'a Window> {
     windows
         .filter(|window| window.used.is_some())
         .min_by(|a, b| b.used.partial_cmp(&a.used).unwrap())
+}
+
+/// The states of the enabled tools in order. A tool without any says it isn't set up, and
+/// one of its checks that found no sign-in is left out beside another that did.
+pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -> Vec<State> {
+    let own = |entry: &limit_providers::Entry| {
+        let own = states.iter();
+        let own = own.filter(|state| state.provider.entry().id == entry.id);
+        let mut own: Vec<_> = own.cloned().collect();
+        if own.is_empty() {
+            let provider = entry.adapters.first().and_then(|id| Provider::find(id));
+            own.extend(provider.map(|provider| State {
+                provider,
+                status: Status::NotSetUp,
+                quota: None,
+                account: None,
+            }));
+        }
+        let missing = |state: &State| state.status == Status::NotSetUp && state.account.is_none();
+        let found = own.iter().any(|state| !missing(state));
+        let mut first = true;
+        own.retain(|state| !missing(state) || (!found && std::mem::take(&mut first)));
+        own
+    };
+    shown.into_iter().flat_map(own).collect()
+}
+
+/// One current reading for each provider: its checked accounts together, and `pasted` for
+/// what the Tool quotas page read itself.
+pub(super) fn merge(checked: Vec<Quota>, pasted: &[Quota], now: DateTime<Utc>) -> Vec<Quota> {
+    let mut readings: Vec<Quota> = Vec::new();
+    for quota in checked.iter().filter_map(|quota| quota.current(now)) {
+        match readings
+            .iter_mut()
+            .find(|known| known.provider == quota.provider)
+        {
+            Some(known) => known.add(quota),
+            None => readings.push(quota),
+        }
+    }
+    for quota in pasted.iter().filter_map(|quota| quota.current(now)) {
+        match readings
+            .iter_mut()
+            .find(|known| known.provider == quota.provider)
+        {
+            // A single pasted account doesn't stand for several saved ones.
+            Some(known) if known.checked >= quota.checked || known.accounts.len() > 1 => (),
+            Some(known) => *known = quota,
+            None => readings.push(quota),
+        }
+    }
+    readings
 }
 
 pub(super) fn find(quotas: &[Quota], provider: Provider) -> Option<&Quota> {
@@ -526,6 +601,78 @@ pub(super) mod tests {
         assert_eq!(later.until, now + TimeDelta::minutes(5));
         assert!(read(now + TimeDelta::minutes(5)).is_none());
         assert!(read(now - TimeDelta::seconds(1)).is_none());
+    }
+
+    #[test]
+    fn accounts_are_shown_together_and_a_missing_sign_in_only_alone() {
+        let now = Utc::now();
+        let provider = Provider::find("deepseek").unwrap();
+        let read = |used, plan: Option<&str>| {
+            let mut quota = quota(provider, vec![Window::timed(300, used, None)]);
+            quota.accounts.extend(plan.map(|plan| Account {
+                plan: Some(plan.into()),
+                ..Default::default()
+            }));
+            quota
+        };
+        let checked = vec![read(10.0, None), read(20.0, Some("Pro"))];
+        let oldest = checked[0].checked;
+        let pasted = [read(90.0, None)];
+        let merged = merge(checked.clone(), &pasted, Utc::now());
+        assert_eq!(merged.len(), 1);
+        let owners: Vec<_> = merged[0]
+            .windows
+            .iter()
+            .map(|window| (window.owner, window.used))
+            .collect();
+        assert_eq!(owners, [(0, Some(10.0)), (1, Some(20.0))]);
+        assert_eq!(merged[0].accounts[1].plan.as_deref(), Some("Pro"));
+        assert_eq!((merged[0].accounts.len(), merged[0].checked), (2, oldest));
+        // A newer pasted reading replaces a single account.
+        let mut one = checked[0].clone();
+        one.checked = now - TimeDelta::minutes(1);
+        let merged = merge(vec![one], &pasted, Utc::now());
+        assert_eq!(merged[0].windows[0].used, Some(90.0));
+
+        let state = |id: &str, status, account| State {
+            provider: Provider::find(id).unwrap(),
+            status,
+            quota: None,
+            account,
+        };
+        let shown = |states| -> Vec<_> {
+            let entry = |id| limit_providers::find(id).unwrap();
+            arrange(vec![entry("minimax"), entry("qoder")], states)
+                .into_iter()
+                .map(|state| (state.provider.0, state.status, state.account))
+                .collect()
+        };
+        let missing = ("qoder", Status::NotSetUp, None);
+        assert_eq!(shown(vec![])[0], ("minimax", Status::NotSetUp, None));
+        let states = vec![
+            state("minimax", Status::NotSetUp, None),
+            state("minimax-cn", Status::Ready, None),
+        ];
+        assert_eq!(
+            shown(states),
+            [("minimax-cn", Status::Ready, None), missing]
+        );
+        let states = vec![
+            state("minimax", Status::NotSetUp, None),
+            state("minimax-cn", Status::NotSetUp, None),
+        ];
+        let alone = ("minimax", Status::NotSetUp, None);
+        assert_eq!(shown(states), [alone, missing]);
+        let states = vec![
+            state("minimax", Status::Rejected, Some(1)),
+            state("minimax", Status::Ready, Some(2)),
+        ];
+        let accounts = [
+            ("minimax", Status::Rejected, Some(1)),
+            ("minimax", Status::Ready, Some(2)),
+            missing,
+        ];
+        assert_eq!(shown(states), accounts);
     }
 
     #[test]

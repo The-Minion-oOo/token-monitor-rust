@@ -49,6 +49,7 @@ mod hub_receiver;
 mod installed_tools;
 mod launch;
 mod limit_checks;
+mod limit_credentials;
 mod limit_providers;
 mod limit_readings;
 mod limit_settings;
@@ -2199,6 +2200,7 @@ struct TrayApp {
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
     limit_providers: limit_providers::Providers,
+    limit_credentials: limit_credentials::Credentials,
     limit_checks: limit_checks::Checks,
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
@@ -2356,8 +2358,9 @@ impl TrayApp {
         );
         let limits = limit_settings.saved();
         limit_settings::share(&ctx, limits);
+        let limit_credentials = limit_credentials::Credentials::open(&state_root);
         let limit_wake = ctx.clone();
-        let limit_checks = limit_checks::Checks::new(tool_limits::check_cli, move || {
+        let limit_checks = limit_checks::Checks::new(tool_limits::check_in_background, move || {
             limit_wake.request_repaint_of(egui::ViewportId::ROOT);
         });
         let codex_limits = codex_limits::Limits::new(
@@ -2411,6 +2414,7 @@ impl TrayApp {
             quota_enabled,
             limit_settings,
             limit_providers,
+            limit_credentials,
             limit_checks,
             codex_limits,
             claude_limits,
@@ -2617,7 +2621,7 @@ impl TrayApp {
         std::array::from_fn(|index| surfaces.iter().any(|wanted| wanted[index]))
     }
 
-    /// Every enabled provider in the saved order, with its last reading.
+    /// Every enabled provider in the saved order, with the last reading of each account.
     fn limit_states(&self) -> Vec<limit_readings::State> {
         let now = Utc::now();
         let codex = self.quota.as_ref();
@@ -2626,47 +2630,16 @@ impl TrayApp {
         let mut states = self.limit_checks.states();
         states.extend(self.codex_limits.state(codex, now));
         states.extend(self.claude_limits.state(claude, now));
-        self.limit_providers
-            .shown()
-            .into_iter()
-            .filter_map(|entry| {
-                let read = states
-                    .iter()
-                    .position(|state| state.provider.entry().id == entry.id);
-                match read {
-                    Some(index) => Some(states.swap_remove(index)),
-                    None => Some(limit_readings::State {
-                        provider: limit_readings::Provider::find(entry.adapters.first()?)?,
-                        status: limit_readings::Status::NotSetUp,
-                        quota: None,
-                    }),
-                }
-            })
-            .collect()
+        limit_readings::arrange(self.limit_providers.shown(), states)
     }
 
     /// The current readings of the enabled providers and of the Tool quotas page, in the
     /// saved order.
     fn limit_readings(&self) -> Vec<Quota> {
         let now = Utc::now();
-        let checked = self
-            .limit_states()
-            .into_iter()
-            .filter_map(|state| state.quota);
-        let mut readings: Vec<Quota> = Vec::new();
-        for quota in checked.chain(self.tool_limits.recent().iter().cloned()) {
-            let Some(quota) = quota.current(now) else {
-                continue;
-            };
-            let known = readings
-                .iter_mut()
-                .find(|known| known.provider == quota.provider);
-            match known {
-                Some(known) if known.checked >= quota.checked => (),
-                Some(known) => *known = quota,
-                None => readings.push(quota),
-            }
-        }
+        let states = self.limit_states().into_iter();
+        let checked = states.filter_map(|state| state.quota).collect();
+        let mut readings = limit_readings::merge(checked, self.tool_limits.recent(), now);
         readings.sort_by_key(|quota| self.limit_providers.rank(quota.provider.entry().id));
         readings
     }
@@ -3695,8 +3668,11 @@ impl TrayApp {
     fn configure_limits(&mut self) {
         let saved = self.limit_settings.saved();
         let background = !self.benchmark && !self.quitting;
-        let mut wanted = self.limit_providers.background();
-        wanted.retain(|_| background);
+        let wanted = if background {
+            self.limit_providers.background(&self.limit_credentials)
+        } else {
+            Vec::new()
+        };
         self.limit_checks.configure(wanted, saved);
         let codex = background && self.limit_providers.codex_in_background();
         self.codex_limits.configure(saved, codex);

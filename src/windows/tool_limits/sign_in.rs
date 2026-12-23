@@ -1,0 +1,298 @@
+//! Sign-ins and API keys that are already on this computer, for a provider the user
+//! turned on without saving a credential. Files are only read. An app that renews its
+//! own token does so itself, and an expired or sealed one is left alone.
+
+use super::{Credential, Error, MAX_KEY_LENGTH, Source, Team, web};
+use crate::desktop_import::read_local_file;
+use chrono::Utc;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use zeroize::{Zeroize, Zeroizing};
+
+const FILE_LIMIT: u64 = 1024 * 1024;
+
+/// The variables the desktop app reads, in its order.
+fn variables(source: Source) -> &'static [&'static str] {
+    match source {
+        Source::OpenCode => &["TOKEN_MONITOR_OPENCODE_API_KEY"],
+        Source::Cline => &["CLINE_API_KEY", "CLINEPASS_API_KEY"],
+        Source::Factory => &["FACTORY_API_KEY"],
+        Source::Kimi => &["KIMI_CODE_API_KEY"],
+        Source::DeepSeek => &["DEEPSEEK_API_KEY", "DEEPSEEK_KEY"],
+        Source::MiniMax | Source::MiniMaxCn => &["MINIMAX_CODING_API_KEY"],
+        Source::OpenRouterKey => &["TOKEN_MONITOR_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"],
+        Source::Ollama => &["TOKEN_MONITOR_OLLAMA_API_KEY", "OLLAMA_API_KEY"],
+        Source::ZaiGlobal | Source::ZaiChina => &[
+            "ZAI_API_KEY",
+            "Z_AI_API_KEY",
+            "GLM_API_KEY",
+            "ZHIPU_API_KEY",
+        ],
+        Source::ZaiTeam => &["ZAI_TEAM_API_KEY", "BIGMODEL_TEAM_API_KEY"],
+        Source::Copilot => &["COPILOT_API_TOKEN", "GITHUB_COPILOT_TOKEN"],
+        _ => &[],
+    }
+}
+
+pub(super) fn reads(source: Source) -> bool {
+    use web::Provider::{WorkBuddyCn, WorkBuddyInternational};
+    !variables(source).is_empty()
+        || matches!(source, Source::Web(WorkBuddyCn | WorkBuddyInternational))
+}
+
+pub(super) fn read(source: Source) -> Result<Credential, Error> {
+    read_with(source, &|name| std::env::var(name).ok())
+}
+
+type Environment<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
+fn read_with(source: Source, environment: &Environment) -> Result<Credential, Error> {
+    let set = |name: &str| {
+        let value = Zeroizing::new(environment(name)?);
+        let value = clean(&value);
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    if !matches_region(source, &set) {
+        return Err(Error::NoSignIn);
+    }
+    if let Some(key) = variables(source).iter().find_map(|name| set(name)) {
+        let mut credential = Credential::new(key, String::new());
+        if source == Source::ZaiTeam {
+            credential.team = Team {
+                organization: set("ZAI_TEAM_ORGANIZATION_ID").unwrap_or_default(),
+                project: set("ZAI_TEAM_PROJECT_ID").unwrap_or_default(),
+            };
+        }
+        return usable(source, credential);
+    }
+    let home = || set("USERPROFILE").map(PathBuf::from).ok_or(Error::NoSignIn);
+    let (key, workspace) = match source {
+        Source::OpenCode => (opencode(&set, home)?, String::new()),
+        Source::Cline => (cline(&cline_file(&set, home)?)?, String::new()),
+        Source::Factory => (factory(&home()?.join(".factory/.env"))?, String::new()),
+        Source::Web(web) => workbuddy(web, &set, home)?,
+        _ => return Err(Error::NoSignIn),
+    };
+    usable(source, Credential::new(key, workspace))
+}
+
+fn usable(source: Source, credential: Credential) -> Result<Credential, Error> {
+    let fits = credential.key.len() <= MAX_KEY_LENGTH && credential.fits(source);
+    fits.then_some(credential).ok_or(Error::NoSignIn)
+}
+
+/// A key from the environment belongs to one region. It is never tried in the other,
+/// and a Copilot token for an Enterprise server is not sent to github.com.
+fn matches_region(source: Source, set: &dyn Fn(&str) -> Option<String>) -> bool {
+    let first = |names: &[&str]| {
+        let value = names.iter().find_map(|name| set(name));
+        value.unwrap_or_default().to_ascii_lowercase()
+    };
+    match source {
+        Source::ZaiGlobal | Source::ZaiChina => {
+            let region = first(&[
+                "TOKEN_MONITOR_ZAI_API_REGION",
+                "ZAI_API_REGION",
+                "Z_AI_API_REGION",
+                "Z_AI_API_HOST",
+                "ZAI_API_HOST",
+            ]);
+            let china = matches!(region.as_str(), "bigmodel" | "bigmodel-cn" | "cn" | "china")
+                || region.contains("bigmodel.cn");
+            china == (source == Source::ZaiChina)
+        }
+        Source::MiniMax | Source::MiniMaxCn => {
+            let region = first(&[
+                "TOKEN_MONITOR_MINIMAX_API_REGION",
+                "MINIMAX_API_REGION",
+                "MINIMAX_API_HOST",
+            ]);
+            let china = matches!(region.as_str(), "cn" | "minimaxi.com" | "api.minimaxi.com");
+            china == (source == Source::MiniMaxCn)
+        }
+        Source::Copilot => first(&["COPILOT_ENTERPRISE_HOST", "GITHUB_ENTERPRISE_HOST"]).is_empty(),
+        _ => true,
+    }
+}
+
+/// A parsed file whose text is cleared, because these files also hold other credentials.
+struct Document(Value);
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        fn clear(value: &mut Value) {
+            match value {
+                Value::String(text) => text.zeroize(),
+                Value::Array(items) => items.iter_mut().for_each(clear),
+                Value::Object(fields) => fields.values_mut().for_each(clear),
+                _ => (),
+            }
+        }
+        clear(&mut self.0);
+    }
+}
+
+fn file(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
+    match read_local_file(path, FILE_LIMIT) {
+        Ok(Some(bytes)) => Ok(Zeroizing::new(bytes)),
+        Ok(None) => Err(Error::NoSignIn),
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => Err(Error::NoSignIn),
+        Err(_) => Err(Error::Unavailable),
+    }
+}
+
+fn document(bytes: &[u8]) -> Result<Document, Error> {
+    let value = serde_json::from_slice(bytes).map_err(|_| Error::NoSignIn)?;
+    Ok(Document(value))
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().map_or("", clean)
+}
+
+/// Without the spaces and the pair of quotes a copied value can have around it.
+fn clean(value: &str) -> &str {
+    let value = value.trim();
+    let bare = ['"', '\''].into_iter().find_map(|quote| {
+        let inner = value.strip_prefix(quote)?;
+        inner.strip_suffix(quote)
+    });
+    bare.unwrap_or(value).trim()
+}
+
+fn opencode(
+    set: &dyn Fn(&str) -> Option<String>,
+    home: impl FnOnce() -> Result<PathBuf, Error>,
+) -> Result<String, Error> {
+    // OpenCode uses this in place of its file, not beside it.
+    let given = set("OPENCODE_AUTH_CONTENT").map(Zeroizing::new);
+    let given = given.and_then(|given| document(given.as_bytes()).ok());
+    let (auth, checked) = match given {
+        Some(given) => (given, false),
+        None => {
+            let data = match set("XDG_DATA_HOME") {
+                Some(data) => PathBuf::from(data),
+                None => home()?.join(".local/share"),
+            };
+            (document(&file(&data.join("opencode/auth.json"))?)?, true)
+        }
+    };
+    let entry = &auth.0["opencode-go"];
+    let kind = text(&entry["type"]);
+    if kind != "api" && (checked || !kind.is_empty()) {
+        return Err(Error::NoSignIn);
+    }
+    Ok(text(&entry["key"]).into())
+}
+
+fn cline_file(
+    set: &dyn Fn(&str) -> Option<String>,
+    home: impl FnOnce() -> Result<PathBuf, Error>,
+) -> Result<PathBuf, Error> {
+    let data = if let Some(sessions) = set("CLINE_SESSION_DATA_DIR") {
+        let sessions = PathBuf::from(sessions);
+        sessions.parent().ok_or(Error::NoSignIn)?.to_owned()
+    } else if let Some(data) = set("CLINE_DATA_DIR") {
+        data.into()
+    } else if let Some(cline) = set("CLINE_DIR") {
+        PathBuf::from(cline).join("data")
+    } else {
+        home()?.join(".cline/data")
+    };
+    Ok(data.join("settings/providers.json"))
+}
+
+fn cline(path: &Path) -> Result<String, Error> {
+    let saved = document(&file(path)?)?;
+    let tokens = ["cline", "cline-pass"]
+        .map(|id| text(&saved.0["providers"][id]["settings"]["auth"]["accessToken"]));
+    let token = tokens.into_iter().find(|token| !token.is_empty());
+    let token = token.ok_or(Error::Unauthorized)?;
+    let prefix = token.get(..7).unwrap_or_default();
+    Ok(if prefix.eq_ignore_ascii_case("workos:") {
+        format!("workos:{}", &token[7..])
+    } else {
+        format!("workos:{token}")
+    })
+}
+
+fn factory(path: &Path) -> Result<String, Error> {
+    let bytes = file(path)?;
+    let lines = std::str::from_utf8(&bytes).map_err(|_| Error::NoSignIn)?;
+    let value = lines.lines().find_map(|line| {
+        let line = line.trim();
+        let line = line
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with([' ', '\t']))
+            .map_or(line, str::trim_start);
+        let value = line.strip_prefix("FACTORY_API_KEY")?.trim_start();
+        let value = value.strip_prefix('=')?;
+        // A comment starts at a # after a space.
+        let end = value
+            .match_indices('#')
+            .find(|(at, _)| value[..*at].ends_with([' ', '\t']))
+            .map_or(value.len(), |(at, _)| at);
+        Some(clean(&value[..end])).filter(|value| !value.is_empty())
+    });
+    value.map(str::to_owned).ok_or(Error::NoSignIn)
+}
+
+/// The WorkBuddy app's own session: its token, and the enterprise and user it belongs to.
+fn workbuddy(
+    web: web::Provider,
+    set: &dyn Fn(&str) -> Option<String>,
+    home: impl Fn() -> Result<PathBuf, Error>,
+) -> Result<(String, String), Error> {
+    let international = web == web::Provider::WorkBuddyInternational;
+    let name = if international {
+        "workbuddy-desktop-ai.info"
+    } else {
+        "workbuddy-desktop.info"
+    };
+    for (variable, folder) in [
+        ("LOCALAPPDATA", "AppData/Local"),
+        ("APPDATA", "AppData/Roaming"),
+    ] {
+        let root = match set(variable) {
+            Some(root) => PathBuf::from(root),
+            None => home()?.join(folder),
+        };
+        let directory = root.join("CodeBuddyExtension/Data/Public/auth");
+        if directory.join(format!("{name}.logged-out")).exists() {
+            return Err(Error::Unauthorized);
+        }
+        let saved = match file(&directory.join(name)) {
+            Err(Error::NoSignIn) => continue,
+            saved => document(&saved?)?,
+        };
+        let (auth, account) = (&saved.0["auth"], &saved.0["account"]);
+        // A newer app seals the token for itself. That is an object, not text.
+        let token = text(&auth["accessToken"]);
+        let user = text(&account["uid"]);
+        let domain = text(&auth["domain"]).to_ascii_lowercase();
+        let other = |site: &str| domain == site || domain.ends_with(&format!(".{site}"));
+        let own = if international {
+            matches!(domain.as_str(), "" | "workbuddy.ai" | "www.workbuddy.ai")
+        } else {
+            !other("workbuddy.ai") && !other("codebuddy.ai")
+        };
+        if token.is_empty() || user.is_empty() || !own {
+            return Err(Error::NoSignIn);
+        }
+        let expires = super::readings::number(&auth["expiresAt"]);
+        if expires.is_some_and(|at| at <= (Utc::now().timestamp_millis() + 30_000) as f64) {
+            return Err(Error::Unauthorized);
+        }
+        let enterprise = text(&account["enterpriseId"]);
+        let workspace = if enterprise.is_empty() {
+            String::new()
+        } else {
+            format!("{enterprise}/{user}")
+        };
+        return Ok((token.into(), workspace));
+    }
+    Err(Error::NoSignIn)
+}
+
+#[cfg(test)]
+mod tests;

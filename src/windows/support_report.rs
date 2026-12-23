@@ -388,7 +388,7 @@ impl Sources<'_> {
                 LimitStatus::Pending => ["pending", ""],
                 LimitStatus::Ready => ["ok", ""],
                 LimitStatus::NotSetUp => ["not-configured", ""],
-                LimitStatus::SignedOut => ["failed", "unauthorized"],
+                LimitStatus::SignedOut | LimitStatus::Rejected => ["failed", "unauthorized"],
                 LimitStatus::RateLimited => ["failed", "rateLimited"],
                 LimitStatus::Unavailable => ["failed", "unavailable"],
             };
@@ -733,6 +733,7 @@ pub(super) mod tests {
             ("codex", LimitStatus::Ready, true),
             ("antigravity", LimitStatus::RateLimited, true),
             ("volcengine", LimitStatus::NotSetUp, false),
+            ("deepseek", LimitStatus::Rejected, false),
         ]
         .map(|(id, status, loaded)| {
             let provider = limit_readings::Provider::find(id).unwrap();
@@ -740,6 +741,7 @@ pub(super) mod tests {
                 provider,
                 status,
                 quota: loaded.then(|| read(provider)),
+                account: (id == "deepseek").then_some(7_340_033),
             }
         })
         .into()
@@ -931,6 +933,10 @@ enabled: true
   - provider: volcengine
     state: not-configured
     lastSuccessAt: unknown
+  - provider: deepseek
+    state: failed
+    lastSuccessAt: unknown
+    failureCode: unauthorized
 
 [Findings]
 - collector-stale
@@ -1101,6 +1107,7 @@ systemFreeMemoryMb: 16000.0
                 hub.address.ip().to_string(),
                 snapshot.total.to_string(),
                 usage.tokens.total().to_string(),
+                "7340033".into(), // The slot of a saved credential.
             ] {
                 assert!(!report.contains(&value), "{value}\n{report}");
             }

@@ -3,6 +3,7 @@ mod cli;
 mod copilot;
 mod kiro;
 mod readings;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 mod third_party;
@@ -10,6 +11,8 @@ mod web;
 
 use chrono::{Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, Ui};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -21,6 +24,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
+use super::limit_checks::{Failure, Job, Origin};
 use super::limit_readings::{self, Quota, Status};
 use super::{
     BenchmarkEvent, appearance::Palette, emit_benchmark, limit_providers, limit_settings, usage_bar,
@@ -49,6 +53,9 @@ enum Source {
     Factory,
     DeepSeek,
     MiniMax,
+    MiniMaxCn,
+    MiniMaxBalance,
+    MiniMaxBalanceCn,
     Kimi,
     Cline,
     Copilot,
@@ -113,17 +120,87 @@ pub(super) fn installed(id: &str) -> bool {
     }
 }
 
-/// Reads a signed-in CLI without a pasted credential.
-pub(super) fn check_cli(
-    id: &str,
-    max_age: TimeDelta,
-    cancel: &AtomicBool,
-) -> Result<Quota, Status> {
-    let provider = Provider::find(id)
-        .filter(|provider| provider.source.local_command().is_some())
-        .ok_or(Status::NotSetUp)?;
-    let snapshot = check(provider.source, "", &Team::default(), cancel).map_err(Error::status)?;
-    Ok(snapshot.quota(provider.id, max_age))
+/// Whether this check can use a sign-in or an API key that is already on this computer.
+pub(super) fn reads_a_sign_in(id: &str) -> bool {
+    Provider::find(id).is_some_and(|provider| sign_in::reads(provider.source))
+}
+
+/// Where the credential is sent, once it has every field its check needs. A server the
+/// user chose has no fixed name here, because its address is part of the credential.
+pub(super) fn destination(id: &str, credential: &Credential) -> Option<&'static str> {
+    let source = Provider::find(id)?.source;
+    if !credential.fits(source) {
+        return None;
+    }
+    Some(match source {
+        Source::Copilot => "github.com",
+        Source::ThirdParty(_) => "",
+        Source::Web(web) => web.host(&credential.workspace)?,
+        _ => source.endpoint()?.0,
+    })
+}
+
+/// What to do about a check that needs a credential, in the desktop app's words.
+#[allow(dead_code)] // For the single Limits page.
+pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str> {
+    let source = Provider::find(id)?.source;
+    let key = source.endpoint().is_some() || source == Source::Copilot;
+    match status {
+        // The two reports are pasted each time, and a CLI has its own sign-in.
+        _ if matches!(source, Source::KiroReport | Source::TypeSafeReport) => None,
+        _ if source.local_command().is_some() => None,
+        Status::Rejected if key => Some("Update API key"),
+        Status::Rejected => Some("Update credential"),
+        Status::NotSetUp if key => Some("Add API key"),
+        Status::NotSetUp => Some("Add credential"),
+        _ => None,
+    }
+}
+
+/// One background check. A saved credential is decrypted here, on the check's own thread.
+pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
+    let provider = Provider::find(job.wanted.check).ok_or(Status::NotSetUp)?;
+    let source = provider.source;
+    let read = |credential: &Credential| source.check(credential, &job.cancelled);
+    let snapshot = match &job.wanted.origin {
+        Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
+        Origin::Cli => read(&Credential::default())?,
+        Origin::Saved(record) => {
+            let credential = record.open().ok_or(Status::Rejected)?;
+            read(&credential).map_err(|error| saved_failure(source, error))?
+        }
+        Origin::SignIn => check_sign_in(&sign_in::read(source)?, job.refused, read)?,
+    };
+    Ok(snapshot.quota(provider.id, job.max_age))
+}
+
+fn saved_failure(source: Source, error: Error) -> Failure {
+    match (error, source) {
+        (Error::Unauthorized, _) => Status::Rejected.into(),
+        // OpenCode answers this way without a Go plan or access to a workspace.
+        (Error::Forbidden, Source::OpenCode) => error.into(),
+        (Error::Forbidden, Source::Web(web::Provider::OpenCodeConsole)) => {
+            Status::Unavailable.into()
+        }
+        (Error::Forbidden, _) => Status::Rejected.into(),
+        _ => error.into(),
+    }
+}
+
+/// Sends a sign-in found on this computer, unless it is the one the provider refused last.
+fn check_sign_in(
+    credential: &Credential,
+    refused: Option<[u8; 32]>,
+    read: impl FnOnce(&Credential) -> Result<Snapshot, Error>,
+) -> Result<Snapshot, Failure> {
+    let sign_in = credential.fingerprint();
+    if refused == Some(sign_in) {
+        return Err(Failure::refused(sign_in));
+    }
+    read(credential).map_err(|error| match error {
+        Error::Unauthorized => Failure::refused(sign_in),
+        error => error.into(),
+    })
 }
 
 const PROVIDERS: &[Provider] = &[
@@ -159,11 +236,7 @@ const PROVIDERS: &[Provider] = &[
         "Command Code dashboard",
         Source::Web(web::Provider::CommandCode),
     ),
-    Provider::new(
-        "cursor",
-        "Cursor legacy personal spend",
-        Source::Web(web::Provider::CursorLegacy),
-    ),
+    Provider::new("cursor", "Cursor", Source::Web(web::Provider::Cursor)),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
     Provider::new(
         "devin",
@@ -181,7 +254,27 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
     Provider::new("mimo-plan-cn", "MiMo Token Plan (CN)", Source::MimoPlanCn),
+    Provider::new(
+        "mimo-console",
+        "MiMo console",
+        Source::Web(web::Provider::MimoConsole),
+    ),
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
+    Provider::new(
+        "minimax-cn",
+        "MiniMax Token Plan (China)",
+        Source::MiniMaxCn,
+    ),
+    Provider::new(
+        "minimax-balance",
+        "MiniMax API balance",
+        Source::MiniMaxBalance,
+    ),
+    Provider::new(
+        "minimax-balance-cn",
+        "MiniMax API balance (China)",
+        Source::MiniMaxBalanceCn,
+    ),
     Provider::new(
         "mistral",
         "Mistral Vibe console",
@@ -200,6 +293,11 @@ const PROVIDERS: &[Provider] = &[
     ),
     Provider::new("ollama", "Ollama Cloud", Source::Ollama),
     Provider::new("opencode", "OpenCode Go", Source::OpenCode),
+    Provider::new(
+        "opencode-console",
+        "OpenCode console",
+        Source::Web(web::Provider::OpenCodeConsole),
+    ),
     Provider::new("openrouter", "OpenRouter key usage", Source::OpenRouterKey),
     Provider::new(
         "openrouter-credits",
@@ -220,12 +318,12 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("volcengine", "Volcengine Ark", Source::Ark),
     Provider::new(
         "workbuddy",
-        "WorkBuddy Personal (CN)",
+        "WorkBuddy (CN)",
         Source::Web(web::Provider::WorkBuddyCn),
     ),
     Provider::new(
         "workbuddy-international",
-        "WorkBuddy Personal (International)",
+        "WorkBuddy (International)",
         Source::Web(web::Provider::WorkBuddyInternational),
     ),
     Provider::new("zai", "Z.ai / GLM Global", Source::ZaiGlobal),
@@ -290,23 +388,44 @@ enum Error {
     Unauthorized,
     Forbidden,
     Throttled,
+    ThrottledFor(Duration),
+    NotFound,
+    /// The address moved. Nothing is sent to the new one.
+    Redirected,
+    NoSignIn,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self {
+            wait: match error {
+                Error::ThrottledFor(wait) => Some(wait),
+                _ => None,
+            },
+            ..error.status().into()
+        }
+    }
 }
 
 impl Error {
     fn status(self) -> Status {
         match self {
             Self::Unauthorized | Self::CliSignedOut => Status::SignedOut,
-            Self::MissingCli | Self::OldCli | Self::CopilotCliVersion | Self::Forbidden => {
-                Status::NotSetUp
-            }
-            Self::Throttled => Status::RateLimited,
+            Self::MissingCli
+            | Self::OldCli
+            | Self::CopilotCliVersion
+            | Self::Forbidden
+            | Self::NoSignIn => Status::NotSetUp,
+            Self::Throttled | Self::ThrottledFor(_) => Status::RateLimited,
             _ => Status::Unavailable,
         }
     }
 
     fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "No quota or balance was available.",
+            Self::Unavailable | Self::NotFound | Self::Redirected => {
+                "No quota or balance was available."
+            }
             Self::Invalid => "The provider returned an invalid quota response.",
             Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
             Self::OldCli => "Update the CLI to a version with a supported usage command.",
@@ -318,9 +437,12 @@ impl Error {
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
+            Self::NoSignIn => "No sign-in was found on this computer.",
             Self::Unauthorized => "The provider rejected the credential.",
             Self::Forbidden => "This credential cannot read the requested account or plan.",
-            Self::Throttled => "The provider is limiting requests. Try again later.",
+            Self::Throttled | Self::ThrottledFor(_) => {
+                "The provider is limiting requests. Try again later."
+            }
         }
     }
 }
@@ -330,7 +452,10 @@ impl From<http::Error> for Error {
         match error {
             http::Error::Status(401) => Self::Unauthorized,
             http::Error::Status(403) => Self::Forbidden,
+            http::Error::Status(404) => Self::NotFound,
             http::Error::Status(429) => Self::Throttled,
+            http::Error::Status(300..=399) => Self::Redirected,
+            http::Error::Wait(wait) => Self::ThrottledFor(wait),
             _ => Self::Unavailable,
         }
     }
@@ -354,6 +479,21 @@ impl Source {
                 "www.minimax.io",
                 "/v1/token_plan/remains",
                 "MiniMax Token Plan API key",
+            ),
+            Self::MiniMaxCn => (
+                "api.minimaxi.com",
+                "/v1/token_plan/remains",
+                "MiniMax China Token Plan API key",
+            ),
+            Self::MiniMaxBalance => (
+                "api.minimax.io",
+                "/account/query_balance",
+                "MiniMax API key",
+            ),
+            Self::MiniMaxBalanceCn => (
+                "api.minimaxi.com",
+                "/account/query_balance",
+                "MiniMax China API key",
             ),
             Self::Kimi => ("api.kimi.com", "/coding/v1/usages", "Kimi Code API key"),
             Self::Cline => (
@@ -406,6 +546,11 @@ impl Source {
             Self::MimoPlanCn => Some("tp-"),
             _ => None,
         };
+        // Cline's own sign-in is sent with its prefix.
+        let key = match self {
+            Self::Cline => key.strip_prefix("workos:").unwrap_or(key),
+            _ => key,
+        };
         valid_key(key)
             && prefix.is_none_or(|prefix| {
                 key.strip_prefix(prefix)
@@ -423,6 +568,73 @@ impl Source {
             Self::AlibabaTeam => Some("bl token-plan list-seats --output json"),
             _ => None,
         }
+    }
+
+    fn check(self, credential: &Credential, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+        let key = credential.key.as_str();
+        match self {
+            Self::Web(web) => web.check(key, &credential.workspace, cancel),
+            Self::ThirdParty(mode) => {
+                let request = credential.third_party.request(mode);
+                request.ok_or(Error::Invalid)?.check(key, cancel)
+            }
+            Self::Copilot => copilot::check(key, cancel),
+            _ => check(self, key, &credential.team, cancel),
+        }
+    }
+}
+
+/// What one check sends: a pasted credential with the fields beside it. It has no `Debug`,
+/// and its text is cleared when it goes away.
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+pub(super) struct Credential {
+    key: String,
+    workspace: String,
+    team: Team,
+    third_party: third_party::Draft,
+}
+
+impl Credential {
+    pub(super) fn new(key: String, workspace: String) -> Self {
+        let mut credential = Self::default();
+        credential.key = key;
+        credential.workspace = workspace;
+        credential
+    }
+
+    fn fits(&self, source: Source) -> bool {
+        match source {
+            Source::Web(web) => web.configured(&self.key, &self.workspace),
+            Source::ThirdParty(mode) => {
+                valid_key(&self.key) && self.third_party.request(mode).is_some()
+            }
+            Source::ZaiTeam => source.accepts_key(&self.key) && self.team.valid(),
+            Source::Copilot => source.accepts_key(&self.key),
+            _ => source.endpoint().is_some() && source.accepts_key(&self.key),
+        }
+    }
+
+    /// Tells one sign-in from the next without keeping it.
+    fn fingerprint(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        for part in [&self.key, &self.workspace] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+        hash.finalize().into()
+    }
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        let Team {
+            organization,
+            project,
+        } = &mut self.team;
+        for text in [&mut self.key, &mut self.workspace, organization, project] {
+            text.zeroize();
+        }
+        self.third_party.clear();
     }
 }
 
@@ -442,10 +654,7 @@ fn valid_key(key: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Limits {
     selected: usize,
-    key: String,
-    workspace: String,
-    team: Team,
-    third_party: third_party::Draft,
+    input: Credential,
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
     reported_accounts: Option<Vec<String>>,
@@ -459,7 +668,7 @@ struct Task {
     local: bool,
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 struct Team {
     organization: String,
     project: String,
@@ -500,7 +709,7 @@ impl Drop for Task {
 
 impl Limits {
     pub fn close(&mut self) {
-        self.key.zeroize();
+        self.input.key.zeroize();
         self.discard_check();
     }
 
@@ -514,11 +723,10 @@ impl Limits {
         }
     }
 
-    fn begin(&mut self, ctx: Context, custom: Option<third_party::Request>) {
+    fn begin(&mut self, ctx: Context) {
         let source = PROVIDERS[self.selected].source;
-        let key = Zeroizing::new(std::mem::take(&mut self.key));
-        let workspace = self.workspace.clone();
-        let team = self.team.clone();
+        let credential = self.input.clone();
+        self.input.key.zeroize();
         let (sender, result) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         self.task = Some(Task {
@@ -528,16 +736,7 @@ impl Limits {
         });
         self.result = None;
         std::thread::spawn(move || {
-            let result = if let Some(request) = custom {
-                request.check(&key, &cancelled)
-            } else if let Source::Web(provider) = source {
-                provider.check(&key, &workspace, &cancelled)
-            } else if source == Source::Copilot {
-                copilot::check(&key, &cancelled)
-            } else {
-                check(source, &key, &team, &cancelled)
-            };
-            let _ = sender.send(result);
+            let _ = sender.send(source.check(&credential, &cancelled));
             ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
         });
     }
@@ -673,9 +872,7 @@ impl Limits {
         });
         if before != self.selected {
             self.close();
-            self.third_party = third_party::Draft::default();
-            self.workspace.clear();
-            self.team = Team::default();
+            self.input = Credential::default();
         }
         let provider = &PROVIDERS[self.selected];
         let report_labels = match provider.source {
@@ -692,10 +889,9 @@ impl Limits {
             _ => None,
         };
         let import_report = report_labels.is_some();
-        let mut custom = None;
         let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
             ui.label(format!("Read from {host}. The key is used for one check."));
-            if provider.source == Source::ZaiTeam && self.team.ui(ui) {
+            if provider.source == Source::ZaiTeam && self.input.team.ui(ui) {
                 self.close();
             }
             Some(label)
@@ -706,12 +902,10 @@ impl Limits {
             ui.label(instructions);
             Some(label)
         } else if let Source::ThirdParty(mode) = provider.source {
-            let changed = self.third_party.ui(ui, mode);
-            if changed {
+            if self.input.third_party.ui(ui, mode) {
                 self.close();
             }
-            custom = self.third_party.request(mode);
-            if let Some(request) = &custom {
+            if let Some(request) = self.input.third_party.request(mode) {
                 ui.label(format!(
                     "Read from {}. The key is used for one check.",
                     request.origin()
@@ -719,7 +913,7 @@ impl Limits {
             }
             Some(mode.key_label())
         } else if let Source::Web(web) = provider.source {
-            if let Some(host) = web.host(&self.workspace) {
+            if let Some(host) = web.host(&self.input.workspace) {
                 ui.label(format!(
                     "Read from {host}. The session is used for one check."
                 ));
@@ -729,7 +923,7 @@ impl Limits {
             if let Some((scope_label, limit)) = web.scope_field() {
                 let label = ui.label(scope_label);
                 if ui
-                    .add(egui::TextEdit::singleline(&mut self.workspace).char_limit(limit))
+                    .add(egui::TextEdit::singleline(&mut self.input.workspace).char_limit(limit))
                     .labelled_by(label.id)
                     .changed()
                 {
@@ -742,9 +936,9 @@ impl Limits {
         };
         let input_valid = if let Some(label) = key_label {
             let edit = if import_report {
-                egui::TextEdit::multiline(&mut self.key).desired_rows(4)
+                egui::TextEdit::multiline(&mut self.input.key).desired_rows(4)
             } else {
-                egui::TextEdit::singleline(&mut self.key).password(true)
+                egui::TextEdit::singleline(&mut self.input.key).password(true)
             };
             let mut field = edit
                 .id_salt(("tool-quota-key", provider.id))
@@ -756,7 +950,7 @@ impl Limits {
             if field.response.changed() {
                 self.discard_check();
             }
-            if self.key.len() > MAX_KEY_LENGTH {
+            if self.input.key.len() > MAX_KEY_LENGTH {
                 ui.label(if import_report {
                     "The usage report exceeds 8 KiB."
                 } else {
@@ -764,13 +958,9 @@ impl Limits {
                 });
                 false
             } else if import_report {
-                !self.key.trim().is_empty()
-            } else if let Source::Web(web) = provider.source {
-                web.configured(&self.key, &self.workspace)
+                !self.input.key.trim().is_empty()
             } else {
-                provider.source.accepts_key(&self.key)
-                    && (!matches!(provider.source, Source::ThirdParty(_)) || custom.is_some())
-                    && (provider.source != Source::ZaiTeam || self.team.valid())
+                self.input.fits(provider.source)
             }
         } else if let Some(command) = provider.source.local_command() {
             ui.label(format!("Read from your signed-in CLI using {command}."));
@@ -786,7 +976,7 @@ impl Limits {
             .clicked()
         {
             if import_report {
-                let report = Zeroizing::new(std::mem::take(&mut self.key));
+                let report = Zeroizing::new(std::mem::take(&mut self.input.key));
                 let observed = Utc::now();
                 self.finish(if provider.source == Source::TypeSafeReport {
                     readings::typesafe_report(&report, observed)
@@ -795,7 +985,7 @@ impl Limits {
                 });
                 ui.ctx().request_repaint();
             } else {
-                self.begin(ui.ctx().clone(), custom);
+                self.begin(ui.ctx().clone());
             }
         }
         if let Some(task) = &self.task {
@@ -1048,7 +1238,25 @@ fn check_api_with(
         }
         request(host, route, &headers)
     };
-    let mut snapshot = check_with(source, key, cancel, &mut request_for, cli::check)?;
+    let mut snapshot = check_with(
+        source,
+        key,
+        cancel,
+        |host, route, key| {
+            request_for(host, route, key).map_err(|error| match (source, error) {
+                // MiniMax answers a key from its other region this way.
+                (
+                    Source::MiniMax
+                    | Source::MiniMaxCn
+                    | Source::MiniMaxBalance
+                    | Source::MiniMaxBalanceCn,
+                    http::Error::Status(400),
+                ) => http::Error::Status(401),
+                (_, error) => error,
+            })
+        },
+        cli::check,
+    )?;
     let account = match source {
         Source::ZaiTeam => {
             if cancel.load(Ordering::Relaxed) {
@@ -1133,6 +1341,9 @@ fn display(
     ui.label(format!("Checked {}", local(snapshot.observed)));
     if snapshot.spending_enabled == Some(false) {
         ui.label("The provider reports that spending is unavailable.");
+    }
+    if let Some(plan) = &snapshot.plan {
+        ui.label(format!("Plan: {plan}"));
     }
     for notice in &snapshot.notices {
         ui.label(*notice);

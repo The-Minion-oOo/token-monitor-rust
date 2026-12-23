@@ -373,6 +373,7 @@ impl Limits {
     fn finish_timing(&mut self, result: Result<&Quota, Status>) {
         let now = Instant::now();
         let started = self.attempted.unwrap_or(now);
+        let result = result.map_err(Into::into);
         self.timing
             .finished(result, started, now, limit_checks::random());
     }
@@ -631,6 +632,7 @@ impl Limits {
                 provider: self.provider(),
                 status,
                 quota: current.or_else(last),
+                account: None,
             }
         })
     }

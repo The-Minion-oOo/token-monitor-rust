@@ -164,6 +164,7 @@ fn team_snapshot(
                     rows: Vec::new(),
                     observed,
                     spending_enabled: None,
+                    plan: None,
                     notices: vec!["No active Team Token Plan seats were returned."],
                 });
             }
@@ -184,6 +185,7 @@ fn team_snapshot(
                 rows: vec![row],
                 observed,
                 spending_enabled: None,
+                plan: None,
                 notices: Vec::new(),
             });
         }

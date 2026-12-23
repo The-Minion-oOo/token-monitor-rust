@@ -175,7 +175,7 @@ fn clinepass_handles_missing_quota_and_invalid_values() {
     for (status, expected) in [
         (401, Error::Unauthorized),
         (403, Error::Forbidden),
-        (404, Error::Unavailable),
+        (404, Error::NotFound),
         (429, Error::Throttled),
     ] {
         let result = check_api_with(

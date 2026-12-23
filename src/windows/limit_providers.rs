@@ -1,6 +1,8 @@
 //! Every AI tool with limits in Javis's order, and the saved choice of which
 //! ones are read and which comes first.
 
+use super::limit_checks::{Origin, Wanted};
+use super::limit_credentials::Credentials;
 use super::limit_settings;
 use super::profile_json::{self, Stored};
 use super::tool_limits;
@@ -52,7 +54,7 @@ pub(super) const CATALOG: [Entry; 35] = [
         ..entry(CLAUDE, "Claude", &[])
     },
     entry(CODEX, "Codex", &[]),
-    entry("opencode", "OpenCode", &["opencode"]),
+    entry("opencode", "OpenCode", &["opencode", "opencode-console"]),
     entry("cursor", "Cursor", &["cursor"]),
     cli("antigravity", "Antigravity", &["antigravity"]),
     entry("cline", "Cline", &["cline"]),
@@ -65,7 +67,11 @@ pub(super) const CATALOG: [Entry; 35] = [
     entry("copilot", "GitHub Copilot", &["copilot"]),
     entry("zed", "Zed", &["zed"]),
     entry("commandcode", "Command Code", &["commandcode"]),
-    entry("mimo", "Xiaomi MiMo", &["mimo", "mimo-plan-cn"]),
+    entry(
+        "mimo",
+        "Xiaomi MiMo",
+        &["mimo", "mimo-plan-cn", "mimo-console"],
+    ),
     cli("muse", "Muse", &["muse"]),
     Entry {
         settings_label: "Z.ai / GLM",
@@ -81,7 +87,16 @@ pub(super) const CATALOG: [Entry; 35] = [
     entry("qoder", "Qoder", &["qoder"]),
     entry("deepseek", "DeepSeek", &["deepseek"]),
     entry("devin", "Devin", &["devin"]),
-    entry("minimax", "Minimax", &["minimax"]),
+    entry(
+        "minimax",
+        "Minimax",
+        &[
+            "minimax",
+            "minimax-cn",
+            "minimax-balance",
+            "minimax-balance-cn",
+        ],
+    ),
     entry("mistral", "Mistral", &["mistral"]),
     entry("typesafe", "TypeSafe", &["typesafe"]),
     entry(
@@ -223,13 +238,33 @@ impl Providers {
         [placed.or(Some(order.len())), listed]
     }
 
-    /// The enabled tools that the background check reads, with the check for each.
-    pub(super) fn background(&self) -> Vec<(&'static str, &'static str)> {
-        CATALOG
-            .iter()
-            .filter(|entry| entry.background && self.enabled(entry.id))
-            .map(|entry| (entry.id, entry.adapters[0]))
-            .collect()
+    /// The checks the background makes for the enabled tools: one for each saved account,
+    /// or the sign-in on this computer without any. Nothing is opened or read here.
+    pub(super) fn background(&self, credentials: &Credentials) -> Vec<Wanted> {
+        let mut checks = Vec::new();
+        for entry in CATALOG.iter().filter(|entry| self.enabled(entry.id)) {
+            let wanted = |check, origin| Wanted {
+                tool: entry.id,
+                check,
+                origin,
+            };
+            let before = checks.len();
+            for &check in entry.adapters {
+                let saved = credentials.accounts(check).cloned();
+                checks.extend(saved.map(|record| wanted(check, Origin::Saved(record))));
+            }
+            if checks.len() > before {
+                continue;
+            }
+            if entry.background {
+                checks.push(wanted(entry.adapters[0], Origin::Cli));
+                continue;
+            }
+            let local = entry.adapters.iter().copied();
+            let local = local.filter(|check| tool_limits::reads_a_sign_in(check));
+            checks.extend(local.map(|check| wanted(check, Origin::SignIn)));
+        }
+        checks
     }
 
     pub(super) fn codex_in_background(&self) -> bool {
@@ -281,6 +316,18 @@ mod tests {
     fn limits(codex: bool, claude: bool) -> limit_settings::Saved {
         let saved = serde_json::json!({"codex": codex, "claude": claude});
         serde_json::from_value(saved).unwrap()
+    }
+
+    /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer
+    /// and `check#slot` for a saved account.
+    fn checks(providers: &Providers, credentials: &Credentials) -> Vec<String> {
+        let checks = providers.background(credentials).into_iter();
+        let name = |wanted: Wanted| match wanted.origin {
+            Origin::Cli => wanted.check.into(),
+            Origin::SignIn => format!("{}?", wanted.check),
+            Origin::Saved(record) => format!("{}#{}", wanted.check, record.id),
+        };
+        checks.map(name).collect()
     }
 
     fn shown(providers: &Providers) -> Vec<&'static str> {
@@ -336,7 +383,9 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let providers = Providers::open(root.path(), settings, claude_first);
             assert_eq!(shown(&providers), expected);
-            assert!(providers.background().is_empty() && !providers.codex_in_background());
+            let credentials = Credentials::open(root.path());
+            assert!(providers.background(&credentials).is_empty());
+            assert!(!providers.codex_in_background());
             // Reading the older settings writes nothing.
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         }
@@ -359,7 +408,13 @@ mod tests {
             let providers = open();
             assert_eq!(shown(&providers), expected);
             assert_eq!(providers.codex_in_background(), expected.contains(&"codex"));
-            assert_eq!(!providers.background().is_empty(), found.contains(&"muse"));
+            let checked = if found.contains(&"muse") {
+                &["muse"][..]
+            } else {
+                &[]
+            };
+            let credentials = Credentials::open(root.path());
+            assert_eq!(checks(&providers, &credentials), checked);
         }
     }
 
@@ -375,7 +430,8 @@ mod tests {
         .unwrap();
         let mut providers = open();
         assert_eq!(shown(&providers), ["muse", "claude", "codex"]);
-        assert_eq!(providers.background(), [("muse", "muse")]);
+        let credentials = Credentials::open(root.path());
+        assert_eq!(checks(&providers, &credentials), ["muse"]);
         providers.set_enabled(CLAUDE, false);
         providers.move_first(CODEX);
         assert_eq!(shown(&open()), ["codex", "muse"]);
@@ -386,6 +442,39 @@ mod tests {
         providers.set_enabled(CODEX, false);
         providers.set_enabled(CODEX, true);
         assert!(!providers.codex_in_background());
+    }
+
+    #[test]
+    fn saved_accounts_and_local_sign_ins_are_used_only_for_an_enabled_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let key = |key: &str| tool_limits::Credential::new(key.into(), String::new());
+        for (check, text) in [
+            ("deepseek", "fixture-a"),
+            ("deepseek", "fixture-b"),
+            ("zai-cn", "fixture-c"),
+        ] {
+            credentials.save(None, check, &key(text)).unwrap();
+        }
+        let mut providers = Providers::open(root.path(), limits(true, true), false);
+        assert!(checks(&providers, &credentials).is_empty());
+        for id in ["deepseek", "zai", "minimax", "qoder", "muse"] {
+            providers.set_enabled(id, true);
+        }
+        // Qoder keeps its sign-in in a browser, so there is nothing to read.
+        let expected = [
+            "muse",
+            "zai-cn#3",
+            "deepseek#1",
+            "deepseek#2",
+            "minimax?",
+            "minimax-cn?",
+        ];
+        assert_eq!(checks(&providers, &credentials), expected);
+        providers.set_enabled("deepseek", false);
+        credentials.remove(3).unwrap();
+        let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
+        assert_eq!(checks(&providers, &credentials), expected);
     }
 
     #[test]

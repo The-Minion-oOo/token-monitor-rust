@@ -61,15 +61,20 @@ where
 /// Keeps an unreadable file beside its replacement as `name.unreadable-1.json`.
 #[cfg(windows)]
 pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
+    fs::rename(path, unreadable(path)?)
+}
+
+/// The next free name for what couldn't be read from a file.
+#[cfg(windows)]
+pub(crate) fn unreadable(path: &Path) -> io::Result<PathBuf> {
     let mut number = 1;
-    let kept = loop {
+    loop {
         let kept = path.with_extension(format!("unreadable-{number}.json"));
         if !kept.try_exists()? {
-            break kept;
+            return Ok(kept);
         }
         number += 1;
-    };
-    fs::rename(path, kept)
+    }
 }
 
 /// Prepares a path whose first read failed for saving. Returns the saved value when it can be read

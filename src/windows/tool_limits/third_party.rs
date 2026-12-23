@@ -1,8 +1,10 @@
 use ::http::Uri;
 use chrono::{DateTime, Utc};
 use eframe::egui::{TextEdit, Ui};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use zeroize::Zeroize;
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +43,7 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub(super) struct Draft {
     server: String,
     user_id: String,
@@ -70,6 +73,19 @@ impl Default for Draft {
 }
 
 impl Draft {
+    pub fn clear(&mut self) {
+        for text in [
+            &mut self.server,
+            &mut self.user_id,
+            &mut self.endpoint,
+            &mut self.remaining,
+            &mut self.used,
+            &mut self.total,
+        ] {
+            text.zeroize();
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, mode: Mode) -> bool {
         let mut changed = input(ui, "HTTPS server address", &mut self.server, 256);
         if mode == Mode::NewApiAccount {
@@ -382,6 +398,7 @@ impl Request {
             rows,
             observed: Utc::now(),
             spending_enabled: None,
+            plan: None,
             notices,
         })
     }

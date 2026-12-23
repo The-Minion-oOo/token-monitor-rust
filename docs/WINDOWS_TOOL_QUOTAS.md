@@ -10,17 +10,19 @@ ClinePass shows the plan windows available to a pasted API key. [ClinePass resul
 
 Zed, Command Code and Mistral Vibe accept a pasted dashboard session for one check. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
-MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
+MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. MiMo console takes the Cookie of a signed-in console page and shows the plan, the balance and what was spent. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
 
-WorkBuddy Personal takes an access token for either CN or International and shows the combined credits of active packages. Desktop sign-in and enterprise allowances remain open. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
+WorkBuddy takes an access token for either CN or International and shows the combined credits of active packages. For an enterprise account, enter the enterprise ID and user ID as `enterprise/user` to see that member’s allowance. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
 
 GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. Usage past an allowance fills the meter and shows the full percentage, such as 130% used, with the request count. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
 
 Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
-Cursor legacy personal spend accepts the single `WorkosCursorSessionToken` cookie for one check. It verifies a legacy plan before showing individual on-demand spend, the cap and the billing reset. Team pools, unified plans and desktop sign-in remain open. [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
+Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
-Devin organization uses the web Authorization value and organization ID from the same Usage & Limits request. It checks the selected organization for Daily and Weekly quota and extra usage balance where available. Live validation and saved sign-in remain open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
+Devin organization uses the web Authorization value with the organization’s ID, its name or the address of one of its pages. It shows the plan, Daily and Weekly quota and extra usage balance where available. Live validation remains open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
+
+OpenCode console takes the `__Host-console_session` cookie and shows the Go windows and prepaid balance of one workspace. Without a workspace ID it uses the first one in the account. [OpenCode reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/opencode/console.js)
 
 Grok Build credits uses the OAuth access token and user ID from the same Grok Build account for one billing check. The experimental check shows the reported allowance, reset and prepaid credits where available. Signed-in compatibility and alternate sign-in routes remain open. [Grok Build billing source](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/billing.rs)
 
@@ -37,11 +39,25 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 | Antigravity | Runs the `agy` usage command |
 | Muse Code | Runs the `muse` usage command |
 
-Each command uses the sign-in that tool already saved and the network proxy from Settings. Volcengine and Alibaba can also be checked this way but start off. Every other tool needs a pasted key, so it is only checked from this page.
+Each command uses the sign-in that tool already saved and the network proxy from Settings. Volcengine and Alibaba can also be checked this way but start off.
+
+The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off. This version has no page to turn them on or save a credential yet.
+
+| Tool | What is read on this computer without a saved credential |
+| --- | --- |
+| OpenCode Go | `TOKEN_MONITOR_OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, or the Go key in OpenCode’s `auth.json` |
+| Cline | `CLINE_API_KEY`, `CLINEPASS_API_KEY`, or the sign-in in Cline’s `providers.json` |
+| Factory Droid | `FACTORY_API_KEY`, also from `~/.factory/.env` |
+| WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
+| DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
+
+These files are only read. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
+
+A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account slot and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved.
 
 A profile from an earlier version keeps the tools it had on. It gets no background requests, and Codex is still asked only while its page is open.
 
-After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart.
+After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. When the answer says how long to wait, nothing is sent to that server until then, for up to an hour, from this page either. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart. The same goes for a saved credential the service refused. A refused sign-in from another app is sent again only after it changes or after **Refresh**.
 
 The choices are saved in `limit-providers.json` in the app’s state folder.
 
@@ -52,7 +68,8 @@ The choices are saved in `limit-providers.json` in the app’s state folder.
 | OpenCode Go | Go API key | 5-hour, weekly and monthly usage when provided |
 | Factory Droid | Factory API key | Standard and Droid Core windows, unlimited periods and prepaid balance where returned |
 | DeepSeek | DeepSeek API key | Each currency balance and whether spending is available |
-| MiniMax Token Plan | International Token Plan key | 5-hour and weekly general coding quota |
+| MiniMax Token Plan | International or China Token Plan key | 5-hour and weekly general coding quota |
+| MiniMax API balance | International or China API key | What is left to spend, with vouchers |
 | Antigravity | Native `agy.exe` 1.5.22 or later | Available CLI quota pools |
 | Muse Code | Native `muse.exe` 1.4.13 or later | Session and weekly allowance |
 
@@ -62,7 +79,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder.
 
 All 21 provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-The reference also has OpenCode Zen, regional MiniMax and web Muse account routes. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+The reference also has a web Muse account route, the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 ## Fixture replay
 

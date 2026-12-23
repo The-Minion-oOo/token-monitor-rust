@@ -327,6 +327,7 @@ fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
         rows,
         observed: Utc::now(),
         spending_enabled: None,
+        plan: None,
         notices: Vec::new(),
     })
 }
