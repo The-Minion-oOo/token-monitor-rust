@@ -195,7 +195,12 @@ impl Drawer {
                     });
             });
             let name = desktop_locale::text(ui, Text::DashboardActivityClose);
+            let back = ui.painter().add(egui::Shape::Noop);
             let close = rows::icon_button(ui, icons::CLOSE, name);
+            let fill = Look::of(ui).overlay(0.055);
+            let frame = close.rect.expand(3.0);
+            ui.painter()
+                .set(back, egui::Shape::rect_filled(frame, 7, fill));
             if std::mem::take(&mut self.focus_close) {
                 close.request_focus();
             }

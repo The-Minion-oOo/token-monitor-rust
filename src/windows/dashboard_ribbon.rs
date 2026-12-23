@@ -324,11 +324,20 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.5), egui::Sense::hover());
     let mut left = rect.left();
     let widths = ribbon_widths(&ribbon.slices, rect.width(), 2.0, 3.0);
-    for (slice, width) in ribbon.slices.iter().zip(widths) {
+    let last = ribbon.slices.len() - 1;
+    for (index, (slice, width)) in ribbon.slices.iter().zip(widths).enumerate() {
         let right = (left + width).min(rect.right());
         let segment = egui::Rect::from_x_y_ranges(left.min(right)..=right, rect.y_range());
+        // Only the ends of the whole bar are fully round.
+        let [west, east] = [index == 0, index == last].map(|end| if end { 3 } else { 1 });
+        let corners = egui::CornerRadius {
+            nw: west,
+            sw: west,
+            ne: east,
+            se: east,
+        };
         ui.painter()
-            .rect_filled(segment, 1.0, slice.color(true, palette));
+            .rect_filled(segment, corners, slice.color(true, palette));
         left = right + 2.0;
     }
     ui.add_space(10.0);
