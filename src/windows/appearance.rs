@@ -189,6 +189,7 @@ impl Palette {
             surface: self.surface,
             overlay: self.overlay,
             line: self.line,
+            success: self.success(),
         }
     }
 

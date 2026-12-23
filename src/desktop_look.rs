@@ -21,6 +21,8 @@ pub(crate) struct Look {
     pub(crate) surface: Color32,
     pub(crate) overlay: Color32,
     pub(crate) line: Color32,
+    /// Something that works or is on. It does not follow a custom accent.
+    pub(crate) success: Color32,
 }
 
 fn look_id(theme: Theme) -> Id {
@@ -48,6 +50,7 @@ impl Look {
                 surface: visuals.panel_fill,
                 overlay: text,
                 line: text,
+                success: visuals.hyperlink_color,
             }
         })
     }

@@ -1,17 +1,23 @@
 mod data;
 mod worker;
 
-use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::{icons, rows};
-use chrono::Local;
-use data::PROVIDERS;
-use eframe::egui::{self, Context, RichText, Ui};
+use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_look::{Look, bold, icons, rows};
+use chrono::Utc;
+use data::{Health, PROVIDERS, Provider};
+use eframe::egui::{
+    self, Color32, Context, OpenUrl, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextStyle,
+    TextWrapMode, Ui, WidgetInfo, WidgetText, pos2, vec2,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use worker::{Report, Request, Source, Worker};
+
+/// How often the time since the last check moves on.
+const AGE_REFRESH: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,7 +338,6 @@ impl Status {
     }
 
     pub(crate) fn page(&mut self, ui: &mut Ui) {
-        ui.heading(phrase(ui, "Provider status"));
         if !self.saved.enabled {
             ui.label(phrase(
                 ui,
@@ -353,82 +358,88 @@ impl Status {
         }
         let sources = self.saved.shown();
         if sources.is_empty() {
-            ui.label(phrase(ui, "Choose a provider in Settings."));
+            ui.add_space(12.0);
+            let text = phrase(ui, "All services hidden");
+            ui.label(RichText::new(text).color(Look::of(ui).muted));
             return;
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.pending.is_none(),
-                    egui::Button::new(phrase(ui, "Check now")),
-                )
-                .clicked()
-            {
+        #[cfg(not(windows))]
+        {
+            let check = egui::Button::new(phrase(ui, "Check now"));
+            if ui.add_enabled(self.pending.is_none(), check).clicked() {
                 self.check(ui.ctx());
             }
-            if self.pending.is_some() {
-                ui.spinner();
-                ui.label(phrase(ui, "Checking status…"));
-            } else if self.unavailable {
-                ui.label(phrase(ui, "Could not start the status check."));
-            } else if let Some(report) = &self.report {
-                let time = report.checked.with_timezone(&Local);
-                let time = time.format("%Y-%m-%d %H:%M");
-                ui.small(fill(ui, "Checked {time}", &[("time", &time)]));
-            }
-        });
+        }
+        if self.report.is_some() {
+            ui.ctx().request_repaint_after(AGE_REFRESH);
+        }
         egui::ScrollArea::vertical()
             .id_salt("provider-status")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for index in sources {
-                    let provider = &PROVIDERS[index];
-                    let reading = self
-                        .report
-                        .as_ref()
-                        .and_then(|report| report.readings.get(&index));
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.hyperlink_to(provider.label, provider.page);
-                        let label = match reading {
-                            Some(Some(reading))
-                                if reading.maintenance_active
-                                    && reading.health == data::Health::Operational =>
-                            {
-                                "Maintenance in progress"
-                            }
-                            Some(Some(reading)) => reading.health.label(),
-                            Some(None) => "Status unavailable",
-                            None => "Waiting for first check",
-                        };
-                        ui.label(RichText::new(phrase(ui, label)).strong());
-                    });
-                    if let Some(Some(reading)) = reading {
-                        if let Some(title) = &reading.incident {
-                            ui.label(title);
-                        }
-                        if reading.incidents != 0 {
-                            let text = if reading.incidents == 1 {
-                                "{count} open incident"
-                            } else {
-                                "{count} open incidents"
-                            };
-                            ui.small(fill(ui, text, &[("count", &reading.incidents)]));
-                        }
-                        if reading.maintenance_active && reading.health != data::Health::Operational
-                        {
-                            ui.small(phrase(ui, "Maintenance in progress"));
-                        }
-                        if reading.scheduled_maintenance != 0 {
-                            let count = reading.scheduled_maintenance;
-                            let text = "Scheduled maintenance ({count})";
-                            ui.small(fill(ui, text, &[("count", &count)]));
-                        }
-                        if !reading.components.is_empty() {
-                            ui.small(reading.components.join(", "));
-                        }
-                    }
+                    provider_row(ui, &PROVIDERS[index], self.row(ui, index));
                 }
             });
+    }
+
+    /// What the last check said about a provider.
+    fn row(&self, ui: &Ui, index: usize) -> Row {
+        let report = self.report.as_ref();
+        let checked = report.and_then(|report| Some((report, report.readings.get(&index)?)));
+        let Some((report, reading)) = checked else {
+            let headline = if self.pending.is_some() {
+                "Checking status…"
+            } else if self.unavailable {
+                "Status check failed"
+            } else {
+                "Not checked"
+            };
+            return Row {
+                headline: phrase(ui, headline).to_owned(),
+                ..Row::default()
+            };
+        };
+        let age = desktop_locale::language(ui).age(report.checked, Utc::now());
+        let Some(reading) = reading else {
+            return Row {
+                headline: phrase(ui, "Status check failed").to_owned(),
+                about: age,
+                ..Row::default()
+            };
+        };
+        let healthy = reading.health == Health::Operational;
+        let affected = reading.components.join(", ");
+        let headline = match &reading.incident {
+            Some(title) => title.clone(),
+            None if healthy && reading.maintenance_active => {
+                phrase(ui, "Maintenance in progress").to_owned()
+            }
+            None if healthy => phrase(ui, "All systems operational").to_owned(),
+            None if affected.is_empty() => phrase(ui, reading.health.label()).to_owned(),
+            None => affected.clone(),
+        };
+        let maintenance = reading.scheduled_maintenance + usize::from(reading.maintenance_active);
+        let mut about: Vec<_> = [
+            ("Affected: {count}", reading.components.len()),
+            ("Incidents: {count}", reading.incidents),
+            ("Maintenance: {count}", maintenance),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(text, count)| fill(ui, text, &[("count", &count)]))
+        .collect();
+        if healthy && about.is_empty() {
+            about.push(phrase(ui, "No active issues").to_owned());
+        }
+        about.push(age);
+        Row {
+            health: Some(reading.health),
+            headline,
+            about: about.join(" · "),
+            affected,
+        }
     }
 
     pub(crate) fn evidence(&self) -> Value {
@@ -460,6 +471,95 @@ impl Status {
             "rows": rows,
         })
     }
+}
+
+/// One provider: its health, a headline and what is affected.
+#[derive(Default)]
+struct Row {
+    /// `None` until a check has read it.
+    health: Option<Health>,
+    headline: String,
+    about: String,
+    affected: String,
+}
+
+/// The whole row opens the provider's own status page.
+fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
+    let look = Look::of(ui);
+    let body = TextStyle::Body.resolve(ui.style()).size;
+    let size = |points: f32| body * points / 11.0;
+    let [head, headline, about] = [16.0, 14.0, 12.0].map(size);
+    let height = head + 5.0 + headline + 5.0 + about + 12.0;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    ui.add_space(11.0);
+    let health = phrase(ui, row.health.map_or("Unknown", Health::label));
+    let name = [provider.label, health, &row.headline, &row.about];
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), name.join(", ")));
+    let opens = fill(ui, "Open {name} status page", &[("name", &provider.label)]);
+    let note = [opens, row.affected]
+        .into_iter()
+        .filter(|part| !part.is_empty());
+    let note = note.collect::<Vec<_>>().join(" · ");
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(note.as_str()));
+    let hovered = response.hovered();
+    if response.clicked() {
+        ui.ctx().open_url(OpenUrl::new_tab(provider.page));
+    }
+    if ui.is_rect_visible(rect) {
+        let color = match row.health {
+            None => look.muted,
+            Some(Health::Operational) => look.success,
+            Some(Health::Degraded) => ui.visuals().warn_fg_color,
+            Some(Health::Outage) => ui.visuals().error_fg_color,
+        };
+        let galley = |text: RichText, width: f32| {
+            let cut = Some(TextWrapMode::Truncate);
+            WidgetText::from(text).into_galley(ui, cut, width, TextStyle::Body)
+        };
+        let paint = ui.painter();
+        let middle = rect.top() + head / 2.0;
+        let pill = galley(
+            RichText::new(health).size(size(9.0)).color(color),
+            rect.width(),
+        );
+        let shape = pill.size() + vec2(14.0, 4.0);
+        let shape =
+            Rect::from_min_size(pos2(rect.right() - shape.x, middle - shape.y / 2.0), shape);
+        let edge = if row.health.is_some() {
+            look.tint(color, 0.32)
+        } else {
+            look.line(0.14)
+        };
+        paint.rect_stroke(shape, 6, Stroke::new(1.0, edge), StrokeKind::Inside);
+        paint.galley(shape.min + vec2(7.0, 2.0), pill, color);
+        paint.circle_filled(pos2(rect.left() + 7.0, middle), 3.0, look.muted);
+        let left = rect.left() + 20.0;
+        let name = bold(ui, provider.label).size(size(12.0)).color(look.text);
+        let name = galley(name, shape.left() - 8.0 - left);
+        paint.galley(pos2(left, middle - name.size().y / 2.0), name, look.text);
+        let mut line = |top: f32, height: f32, text: &str, points: f32, color: Color32| {
+            let text = galley(
+                RichText::new(text).size(size(points)).color(color),
+                rect.width(),
+            );
+            let y = top + (height - text.size().y) / 2.0;
+            paint.galley(pos2(rect.left(), y), text, color);
+        };
+        let top = rect.top() + head + 5.0;
+        let shown = if hovered { look.text } else { look.readable() };
+        line(top, headline, &row.headline, 11.0, shown);
+        line(top + headline + 5.0, about, &row.about, 10.0, look.muted);
+        let rule = Stroke::new(1.0, look.line(0.06));
+        paint.hline(rect.x_range(), rect.bottom(), rule);
+        if response.has_focus() {
+            let ring = Stroke::new(1.0, look.tint(look.accent, 0.5));
+            paint.rect_stroke(rect.shrink2(vec2(0.0, 1.0)), 5, ring, StrokeKind::Inside);
+        }
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.on_hover_text(note);
 }
 
 fn until_next(refresh: Refresh, previous: Option<Instant>, now: Instant) -> Option<Duration> {
@@ -605,6 +705,82 @@ mod tests {
             desired.borrow().as_ref().unwrap().revision,
             request.revision
         );
+    }
+
+    #[test]
+    fn each_row_opens_its_page_and_says_what_is_affected() {
+        use egui::{Event, Key, Modifiers, OutputCommand, Pos2, RawInput};
+
+        let profile = tempfile::tempdir().unwrap();
+        for language in desktop_locale::Language::CHOICES {
+            for width in [212.5, 320.0, 480.0] {
+                let ctx = Context::default();
+                ctx.enable_accesskit();
+                desktop_locale::Settings::open(profile.path(), &ctx, true).choose(language, &ctx);
+                let mut status = Status::open(profile.path(), true);
+                status.saved.enabled = true;
+                status.claim();
+                status.saved.enabled = true;
+                let reading = data::Reading {
+                    health: Health::Degraded,
+                    incident: Some("Elevated errors on a long list of models".into()),
+                    incidents: 1,
+                    components: vec!["API".into(), "Console".into()],
+                    ..Default::default()
+                };
+                let healthy = data::Reading::default();
+                status.report = Some(Report {
+                    revision: 1,
+                    checked: Utc::now(),
+                    readings: [(0, Some(reading)), (1, Some(healthy)), (2, None)].into(),
+                });
+                let mut frame = |key: Option<Key>| {
+                    let press = |key| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    };
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.0))),
+                        events: key.map(press).into_iter().collect(),
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        status.page(ui);
+                        assert!(ui.min_rect().right() <= width.ceil());
+                    });
+                    output.textures_delta.clear();
+                    output.platform_output
+                };
+                frame(None);
+                frame(Some(Key::Tab));
+                let output = frame(Some(Key::Enter));
+                let page = PROVIDERS[0].page;
+                let opened = |command: &OutputCommand| matches!(command, OutputCommand::OpenUrl(open) if open.url == page);
+                assert!(output.commands.iter().any(opened), "{language:?} {width}");
+                let nodes = output.accesskit_update.unwrap().nodes;
+                let links: Vec<_> = nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == egui::accesskit::Role::Link)
+                    .map(|(_, node)| (node.label().unwrap(), node.description().unwrap()))
+                    .collect();
+                let phrase = |text| language.phrase(text);
+                let link = |index: usize| {
+                    let label = format!("{}, ", PROVIDERS[index].label);
+                    links
+                        .iter()
+                        .find(|link| link.0.starts_with(&label))
+                        .unwrap()
+                };
+                assert!(link(0).0.contains(phrase("Degraded")));
+                assert!(link(0).1.ends_with("API, Console"));
+                assert!(link(1).0.contains(phrase("No active issues")));
+                assert!(link(2).0.contains(phrase("Status check failed")));
+                assert!(link(3).0.contains(phrase("Not checked")));
+            }
+        }
     }
 
     #[test]
