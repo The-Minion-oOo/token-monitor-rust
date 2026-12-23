@@ -22,6 +22,9 @@ const ACTIVE_WINDOW: TimeDelta = TimeDelta::minutes(10);
 const MAX_ENTRIES_PER_DAY: usize = 2048;
 #[cfg(any(target_os = "macos", test))]
 const MAX_ROLLOUTS: usize = 24;
+/// How often the older day folders are searched for a resumed session.
+#[cfg(any(target_os = "macos", test))]
+const RESUMED_CHECK: TimeDelta = TimeDelta::seconds(30);
 const TAIL_BYTES: u64 = 1024 * 1024;
 const MAX_PENDING: usize = 32;
 
@@ -252,6 +255,9 @@ struct CachedTurn {
 pub(crate) struct CodexActivity {
     sessions: PathBuf,
     turns: BTreeMap<PathBuf, CachedTurn>,
+    /// Codex keeps writing a resumed session to the file in its first day's folder.
+    resumed: Vec<PathBuf>,
+    resumed_at: Option<DateTime<Utc>>,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -260,6 +266,8 @@ impl CodexActivity {
         Self {
             sessions: home.join("sessions"),
             turns: BTreeMap::new(),
+            resumed: Vec::new(),
+            resumed_at: None,
         }
     }
 
@@ -278,35 +286,31 @@ impl CodexActivity {
             return activity;
         }
         let today = now.with_timezone(&Local).date_naive();
-        let mut candidates = Vec::new();
-        for day in [today, today.pred_opt().unwrap_or(today)] {
-            let folder = root.join(day.format("%Y/%m/%d").to_string());
-            let Ok(folder) = folder.canonicalize() else {
-                continue;
-            };
-            if !folder.starts_with(&root) {
-                continue;
-            }
-            let Ok(entries) = folder.read_dir() else {
-                continue;
-            };
-            for entry in entries.take(MAX_ENTRIES_PER_DAY).flatten() {
-                let named = entry.file_name();
-                let Some(name) = named.to_str() else { continue };
-                if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
-                    continue;
-                }
-                let Ok(metadata) = entry.metadata() else {
-                    continue;
-                };
-                let Ok(modified) = metadata.modified() else {
-                    continue;
-                };
-                if metadata.is_file() && now - DateTime::<Utc>::from(modified) <= ACTIVE_WINDOW {
-                    candidates.push((modified, entry.path(), metadata));
-                }
-            }
+        let recent = [today, today.pred_opt().unwrap_or(today)]
+            .map(|day| root.join(day.format("%Y/%m/%d").to_string()));
+        if self
+            .resumed_at
+            .is_none_or(|at| at > now || now - at >= RESUMED_CHECK)
+        {
+            self.resumed_at = Some(now);
+            self.resumed = subfolders(&root)
+                .flat_map(|year| subfolders(&year))
+                .flat_map(|month| subfolders(&month))
+                .filter(|day| !recent.contains(day))
+                .flat_map(|day| active_rollouts(&day, now))
+                .map(|(_, path, _)| path)
+                .collect();
         }
+        let mut candidates: Vec<_> = recent
+            .iter()
+            .filter_map(|folder| folder.canonicalize().ok())
+            .filter(|folder| folder.starts_with(&root))
+            .flat_map(|folder| active_rollouts(&folder, now))
+            .collect();
+        candidates.extend(self.resumed.iter().filter_map(|path| {
+            let metadata = path.symlink_metadata().ok()?;
+            Some((active_since(&metadata, now)?, path.clone(), metadata))
+        }));
         candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let mut turns = BTreeMap::new();
         for (modified, path, metadata) in candidates.into_iter().take(MAX_ROLLOUTS) {
@@ -335,6 +339,46 @@ impl CodexActivity {
         self.turns = turns;
         activity
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn subfolders(path: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    path.read_dir()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+}
+
+/// The last write to a file, if it is recent enough for a running session.
+#[cfg(any(target_os = "macos", test))]
+fn active_since(metadata: &Metadata, now: DateTime<Utc>) -> Option<SystemTime> {
+    metadata.modified().ok().filter(|&modified| {
+        metadata.is_file() && now - DateTime::<Utc>::from(modified) <= ACTIVE_WINDOW
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn active_rollouts(
+    folder: &Path,
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = (SystemTime, PathBuf, Metadata)> + use<> {
+    folder
+        .read_dir()
+        .into_iter()
+        .flat_map(|entries| entries.take(MAX_ENTRIES_PER_DAY))
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+        })
+        .filter_map(move |entry| {
+            let metadata = entry.metadata().ok()?;
+            Some((active_since(&metadata, now)?, entry.path(), metadata))
+        })
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -876,6 +920,40 @@ mod tests {
         );
         fs::remove_file(rollout).unwrap();
         assert!(!activity.scan(now).active());
+    }
+
+    #[test]
+    fn a_session_resumed_from_an_older_day_counts_as_running() {
+        let home = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let folder = home.path().join("sessions/2026/01/05");
+        fs::create_dir_all(&folder).unwrap();
+        let rollout = folder.join("rollout-resumed.jsonl");
+        let write = |kind: &str, at: DateTime<Utc>| {
+            let row = json!({"timestamp": at, "type": "event_msg", "payload": {"type": kind}});
+            let mut file = File::options()
+                .create(true)
+                .append(true)
+                .open(&rollout)
+                .unwrap();
+            writeln!(file, "{row}").unwrap();
+        };
+        write("task_complete", now - TimeDelta::days(3));
+        let mut activity = CodexActivity::new(home.path());
+        assert!(!activity.scan(now).active());
+        write("task_started", now);
+        assert_eq!(activity.scan(now + TimeDelta::seconds(2)).running, 1);
+        // The next folder search is not due yet, but a known session is followed at every scan.
+        write("task_complete", now + TimeDelta::seconds(3));
+        assert!(!activity.scan(now + TimeDelta::seconds(4)).active());
+
+        let mut later = CodexActivity::new(home.path());
+        fs::rename(&rollout, home.path().join("away")).unwrap();
+        assert!(!later.scan(now).active());
+        fs::rename(home.path().join("away"), &rollout).unwrap();
+        write("task_started", now + TimeDelta::seconds(5));
+        assert!(!later.scan(now + TimeDelta::seconds(6)).active());
+        assert_eq!(later.scan(now + RESUMED_CHECK).running, 1);
     }
 
     #[test]
