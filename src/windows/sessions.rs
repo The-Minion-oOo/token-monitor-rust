@@ -456,6 +456,13 @@ impl SessionView {
                 .map(|(_, tokens, _)| tokens)
                 .max()
                 .unwrap_or(0);
+            self.id_rows = (0..self.matches.len())
+                .filter(|&place| {
+                    let position = self.matches[place];
+                    let grouped = groups.is_some_and(|groups| groups.contains_key(&position));
+                    row_id(&index.rows[position], grouped).is_some()
+                })
+                .collect();
             self.filtered_day = Some(today);
         }
         if std::mem::take(&mut self.select_first)
@@ -602,11 +609,17 @@ impl SessionView {
             }
             Some(position)
         });
+        let gap = ui.spacing().item_spacing.y;
+        let pending_before = |position| pending.partition_point(|(at, ..)| *at < position);
+        // A row with an ID has one more line than the others.
+        let row_top = |position: usize| {
+            let place = position - pending_before(position);
+            let taller = self.id_rows.partition_point(|&row| row < place);
+            position as f32 * (layout.height() + gap) + taller as f32 * layout.detail_height
+        };
         if let Some(position) = focus_position {
-            let pitch = layout.height() + ui.spacing().item_spacing.y;
-            if let Some(offset) =
-                scroll_offset_for_row(ui, salt, position as f32 * pitch, layout.height())
-            {
+            let height = row_top(position + 1) - row_top(position) - gap;
+            if let Some(offset) = scroll_offset_for_row(ui, salt, row_top(position), height) {
                 list = list.vertical_scroll_offset(offset);
             }
         } else if reset_scroll {
@@ -618,9 +631,16 @@ impl SessionView {
         let mut unmeasured = [0; 3];
         let mut focused = None;
         let mut opened = None;
-        list.show_rows(ui, layout.height(), count, |ui, visible| {
-            for position in visible {
-                let before = pending.partition_point(|(at, ..)| *at < position);
+        list.show_viewport(ui, |ui, visible| {
+            ui.set_height((row_top(count) - gap).max(0.0));
+            let first = first_row(count, |position| row_top(position + 1) > visible.top());
+            let end = first_row(count, |position| row_top(position) >= visible.bottom());
+            let mut area = ui.max_rect();
+            area.min.y += row_top(first);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            let ui = &mut ui;
+            for position in first..end {
+                let before = pending_before(position);
                 if let Some((_, id, title, state)) =
                     pending.get(before).filter(|(at, ..)| *at == position)
                 {
@@ -1470,6 +1490,28 @@ enum Opened {
     Process(String),
 }
 
+/// The first of `count` rows for which `reached` holds, or `count`. It holds for every later row.
+fn first_row(count: usize, reached: impl Fn(usize) -> bool) -> usize {
+    let (mut start, mut end) = (0, count);
+    while start < end {
+        let middle = start + (end - start) / 2;
+        if reached(middle) {
+            end = middle;
+        } else {
+            start = middle + 1;
+        }
+    }
+    start
+}
+
+/// The ID under a session that has only its project's name, which other sessions can share.
+fn row_id(row: &IndexedSession, grouped: bool) -> Option<Cow<'_, str>> {
+    let named = grouped || row.titled || row.is_retained() || row.session.projects.is_empty();
+    (!named)
+        .then(|| session_detail_id(row.session.tool, &row.session.id, None))
+        .flatten()
+}
+
 /// What a row shows while its session is live.
 #[derive(Clone, Copy, Default)]
 struct RowLive<'a> {
@@ -1937,7 +1979,9 @@ fn session_row(
     let mode = detail_tokens::Mode::read(ui);
     let bounds = ui.available_rect_before_wrap();
     let width = (bounds.right().min(ui.clip_rect().right()) - bounds.left()).max(0.0);
-    let (_, area) = ui.allocate_space(egui::vec2(width, layout.height()));
+    let own_id = row_id(row, view.group.is_some() || view.page.is_some());
+    let id_height = own_id.as_ref().map_or(0.0, |_| layout.detail_height);
+    let (_, area) = ui.allocate_space(egui::vec2(width, layout.height() + id_height));
     let left = area.left() + 17.0;
     let right = area.right() - 6.0;
     let top = area.top() + SessionRowLayout::TOP;
@@ -2142,10 +2186,16 @@ fn session_row(
             draw(count, left + end);
         }
     }
+    let lines_end = line_tops[1] + layout.detail_height;
+    if let Some(own_id) = own_id {
+        let label = text(&own_id, &layout.detail, right - left, palette.secondary);
+        ui.painter()
+            .galley(egui::pos2(left, lines_end), label, palette.secondary);
+    }
     let bar = egui::Rect::from_min_size(
         egui::pos2(
             area.left(),
-            line_tops[1] + layout.detail_height + SessionRowLayout::BAR_GAP,
+            lines_end + id_height + SessionRowLayout::BAR_GAP,
         ),
         egui::vec2((right - area.left()).max(0.0), SessionRowLayout::BAR_HEIGHT),
     );
@@ -3675,6 +3725,55 @@ mod tests {
         Setup {
             model: Some(model.to_owned()),
             effort: Some(effort.to_owned()),
+        }
+    }
+
+    #[test]
+    fn sessions_named_by_their_project_show_their_ids() {
+        let sessions = (0..60_i64).map(|place| {
+            let mut session = sample(Tool::Codex, &format!("id-{place}"), 0, &[("gpt-5.5", 50)]);
+            session.last_active_ms = Some(Utc::now().timestamp_millis() - place);
+            session.projects = ["harbor-web".into()].into();
+            if place % 3 == 0 {
+                session.metadata.title = Some(format!("Task {place}"));
+            }
+            session
+        });
+        let mut page = Page::new(sessions.collect(), Default::default());
+        let texts = page.texts();
+        for (label, shown) in [("id-1", true), ("id-2", true), ("id-3", false)] {
+            assert_eq!(texts.iter().any(|text| text == label), shown, "{texts:?}");
+        }
+        for (target, title) in [
+            ("id-59", "harbor-web"),
+            ("id-30", "Task 30"),
+            ("id-0", "Task 0"),
+        ] {
+            page.view.focus_result = Some((Tool::Codex, target.to_owned()));
+            page.frame(vec![]);
+            let tree = page.frame(vec![]).platform_output.accesskit_update.unwrap();
+            let mut rows: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label().is_some_and(|name| name.contains("tokens")))
+                .map(|(id, node)| (*id, node.label().unwrap(), node.bounds().unwrap()))
+                .collect();
+            rows.sort_by(|a, b| a.2.y0.total_cmp(&b.2.y0));
+            let focused = rows.iter().find(|(id, ..)| *id == tree.focus).unwrap();
+            assert!(focused.1.starts_with(title), "{}", focused.1);
+            assert!(
+                focused.2.y0 >= 0.0 && focused.2.y1 <= 550.5,
+                "{:?}",
+                focused.2
+            );
+            let gaps: Vec<_> = rows
+                .windows(2)
+                .map(|pair| pair[1].2.y0 - pair[0].2.y1)
+                .collect();
+            assert!(
+                gaps.iter().all(|gap| (gap - gaps[0]).abs() < 0.1),
+                "{gaps:?}"
+            );
         }
     }
 

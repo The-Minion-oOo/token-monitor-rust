@@ -2059,6 +2059,8 @@ struct SessionView {
     tool: Option<Tool>,
     range: SessionRange,
     matches: Vec<usize>,
+    /// The places in `matches` whose rows also show the session's ID.
+    id_rows: Vec<usize>,
     selected: Option<usize>,
     by_tokens: bool,
     period: Option<(NaiveDate, SessionRange, SessionPeriod)>,
