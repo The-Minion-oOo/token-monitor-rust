@@ -27,10 +27,12 @@ const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_HISTORY: usize = 24 * 1024 * 1024;
 const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
+mod offer;
+pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions};
 mod projects;
 pub(crate) use projects::ProjectRange;
 mod sender;
-pub(crate) use sender::{MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload, UploadStatus};
+pub(crate) use sender::UploadStatus;
 mod sessions;
 pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
@@ -186,7 +188,7 @@ struct ReadWorkers {
 }
 
 struct SendWorker {
-    requests: watch::Receiver<Option<Arc<Upload>>>,
+    offers: watch::Receiver<Option<Arc<Offer>>>,
     status: watch::Sender<UploadStatus>,
 }
 
@@ -204,7 +206,7 @@ pub struct Connection {
     session_replies: results::Receiver<SessionReply>,
     settings_requests: mpsc::Sender<SettingsRequest>,
     settings_replies: results::Receiver<SettingsReply>,
-    upload_requests: watch::Sender<Option<Arc<Upload>>>,
+    usage_offers: watch::Sender<Option<Arc<Offer>>>,
     upload_status: watch::Receiver<UploadStatus>,
     socket: Option<SocketAddr>,
     _cancel: oneshot::Sender<()>,
@@ -230,7 +232,7 @@ impl Connection {
         let (session_respond, session_replies) = results::channel();
         let (settings_requests, setting_commands) = mpsc::channel(1);
         let (setting_respond, settings_replies) = results::channel();
-        let (upload_requests, offers) = watch::channel(None);
+        let (usage_offers, offers) = watch::channel(None);
         let (upload_respond, upload_status) = watch::channel(UploadStatus::Idle);
         thread::Builder::new()
             .name("token-monitor-hub-client".to_owned())
@@ -252,7 +254,7 @@ impl Connection {
                     };
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = run(settings, send, wake, (commands, reply), reads, (setting_commands, setting_respond), SendWorker { requests: offers, status: upload_respond }) => (),
+                        _ = run(settings, send, wake, (commands, reply), reads, (setting_commands, setting_respond), SendWorker { offers, status: upload_respond }) => (),
                     }
                 });
             })?;
@@ -270,7 +272,7 @@ impl Connection {
             session_replies,
             settings_requests,
             settings_replies,
-            upload_requests,
+            usage_offers,
             upload_status,
             socket,
             _cancel: cancel,
@@ -333,14 +335,22 @@ impl Connection {
         self.socket == Some(address)
     }
 
-    pub(crate) fn offer_usage(&self, upload: Option<Arc<Upload>>) {
-        self.upload_requests.send_if_modified(|last| {
-            if *last == upload {
-                return false;
-            }
-            *last = upload;
-            true
+    pub(crate) fn offer_usage(&self, offer: Option<Offer>) {
+        self.usage_offers.send_if_modified(|last| {
+            let changed = last.is_some() || offer.is_some();
+            *last = offer.map(Arc::new);
+            changed
         });
+    }
+
+    /// Whether the last offer has not reached the Hub yet.
+    pub(crate) fn upload_waits(&self) -> bool {
+        let offer = self.usage_offers.borrow();
+        offer.as_ref().is_some_and(|offer| !offer.is_built())
+            || matches!(
+                *self.upload_status.borrow(),
+                UploadStatus::Sending | UploadStatus::Waiting | UploadStatus::Rejected
+            )
     }
 
     pub(crate) fn upload_status(&self) -> UploadStatus {
@@ -389,6 +399,7 @@ async fn run(
         report(&send, Status::Rejected, None, None, &wake);
         return;
     };
+    let (uploads, requests) = watch::channel(None);
     tokio::select! {
         _ = connect(&client, &settings, &send, &wake) => (),
         _ = remove_devices(&client, &settings, removal.0, removal.1, &wake) => (),
@@ -407,7 +418,8 @@ async fn run(
         }) => (),
         _ = sessions::receive(&client, &settings, reads.session_requests, reads.session_replies, &wake) => (),
         _ = receive_reports(shared, &wake, async |request| shared_settings::fetch(&client, &settings, request).await) => (),
-        _ = sender::run(&client, &settings, outbound.requests, outbound.status, &wake) => (),
+        _ = offer::build(outbound.offers, uploads) => (),
+        _ = sender::run(&client, &settings, requests, outbound.status, &wake) => (),
     }
 }
 

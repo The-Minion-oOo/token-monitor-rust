@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
-pub(crate) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ACK_BYTES: usize = 16 * 1024;
 const MIN_BACKOFF: Duration = Duration::from_millis(750);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
@@ -19,7 +19,7 @@ const MAX_REJECTED_BACKOFF: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct Upload {
+pub(super) struct Upload {
     pub device: Arc<str>,
     pub bytes: Bytes,
     pub daily_bytes: Option<Bytes>,
@@ -29,13 +29,13 @@ pub(crate) struct Upload {
 }
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct TitleOffer {
+pub(super) struct TitleOffer {
     pub owner: Arc<str>,
     pub plans: SessionUploads,
 }
 
 #[derive(Default, PartialEq, Eq)]
-pub(crate) enum SessionPages {
+pub(super) enum SessionPages {
     #[default]
     Disabled,
     Preparing,

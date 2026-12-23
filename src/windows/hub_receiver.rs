@@ -10,7 +10,7 @@ mod title_sharing;
 
 use crate::hub::LOCAL_DEVICE_ID;
 use crate::hub_client::{
-    Connection, Endpoint, NamedRange, ProjectRange, State, Status, Upload, UploadStatus,
+    Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
 };
 use account_sync::AccountSync;
 pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
@@ -337,7 +337,7 @@ impl Receiver {
         version: Option<u64>,
         complete: bool,
         own_hub: Option<SocketAddr>,
-        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Upload>,
+        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Offer>,
     ) {
         self.own_hub = own_hub;
         let titled = self.title_owner(own_hub).is_some();
@@ -383,16 +383,12 @@ impl Receiver {
                 return;
             }
         }
-        let upload = scope
-            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection))
-            .map(Arc::new);
+        let offer = scope
+            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection));
         // A pause in local readings keeps the slot unless the Hub never got the
         // summary.
-        let undelivered = matches!(
-            connection.upload_status(),
-            UploadStatus::Sending | UploadStatus::Waiting | UploadStatus::Rejected
-        );
-        self.uploaded = upload
+        let undelivered = connection.upload_waits();
+        self.uploaded = offer
             .as_ref()
             .zip(next)
             .map(|(_, (_, epoch, choices))| Uploaded {
@@ -402,7 +398,7 @@ impl Receiver {
                 complete,
             })
             .or(self.uploaded.filter(|_| next.is_none() && !undelivered));
-        connection.offer_usage(upload);
+        connection.offer_usage(offer);
         self.outbound = next;
     }
 

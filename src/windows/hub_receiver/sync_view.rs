@@ -699,7 +699,7 @@ mod tests {
     use super::*;
     use crate::desktop_look::rows::drawn;
     use crate::hub::HubSettings;
-    use crate::hub_client::{SessionPages, Upload};
+    use crate::hub_client::{Offer, Sessions};
     use crate::usage::Snapshot;
     use chrono::TimeDelta;
     use eframe::egui::Context;
@@ -918,14 +918,13 @@ mod tests {
         let mut sent = false;
         receiver.offer_usage(version, complete, None, |device, _, _| {
             sent = true;
-            Some(Upload {
-                device: device.into(),
-                bytes: b"{}".to_vec().into(),
-                daily_bytes: None,
-                expires: Utc::now(),
-                session_pages: SessionPages::Disabled,
-                titles: None,
-            })
+            Offer::new(
+                device,
+                json!({"periodWindows": {"today": {"endsAt": Utc::now()}}}),
+                Utc::now(),
+                Duration::ZERO,
+                Sessions::Disabled,
+            )
         });
         sent
     }
