@@ -397,7 +397,7 @@ impl Settings {
         if !self.fonts
             || next != self.active && (next.font().is_some() || self.active.font().is_some())
         {
-            ctx.set_fonts(crate::desktop_look::definitions(next.font()));
+            crate::desktop_look::install(ctx, next.font());
             self.fonts = true;
         }
         self.choice = choice;

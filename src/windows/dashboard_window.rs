@@ -16,7 +16,7 @@ use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::sans_style;
+use crate::desktop_look::{install_sans, sans_style};
 use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -404,6 +404,7 @@ impl Window {
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Focus);
         } else {
+            install_sans(ctx);
             self.builder = Some(self.initial_builder(ctx));
             self.minimized = false;
             self.hosted_devices = None;
