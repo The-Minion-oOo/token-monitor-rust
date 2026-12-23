@@ -1,4 +1,5 @@
 use super::profile_json::{self, Stored};
+use super::tool_list;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::rows::{
@@ -8,7 +9,7 @@ use crate::usage::{Config, FullScan, Tool};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
@@ -83,6 +84,24 @@ struct Profile {
     preserve_deleted: bool,
     catpaw: bool,
     scan_wsl: bool,
+    /// CatPaw is the only tool that starts untracked, so it has its own setting.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    untracked: BTreeSet<Tool>,
+}
+
+impl Profile {
+    fn untracked(&self) -> BTreeSet<Tool> {
+        let mut tools = self.untracked.clone();
+        if !self.catpaw {
+            tools.insert(Tool::CatPaw);
+        }
+        tools
+    }
+
+    fn set_untracked(&mut self, mut tools: BTreeSet<Tool>) {
+        self.catpaw = !tools.remove(&Tool::CatPaw);
+        self.untracked = tools;
+    }
 }
 
 impl Default for Profile {
@@ -94,6 +113,7 @@ impl Default for Profile {
             preserve_deleted: true,
             catpaw: false,
             scan_wsl: false,
+            untracked: BTreeSet::new(),
         }
     }
 }
@@ -102,6 +122,10 @@ fn load(path: &Path, base: &Config) -> io::Result<Profile> {
     let mut saved: Profile = profile_json::read(path)?;
     if !TREND_MINUTES.contains(&saved.trend_minutes) {
         saved.trend_minutes = DEFAULT_TREND_MINUTES;
+    }
+    saved.untracked.remove(&Tool::CatPaw);
+    if saved.untracked().len() == Tool::ALL.len() {
+        saved.untracked.clear();
     }
     let defaults = base.default_roots();
     saved.extra_roots.retain(|&tool, folders| {
@@ -178,7 +202,7 @@ impl Settings {
             cadence: self.saved.value.cadence,
             trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
             preserve_deleted: self.saved.value.preserve_deleted,
-            catpaw: self.saved.value.catpaw,
+            untracked: self.saved.value.untracked(),
             scan_wsl: self.saved.value.scan_wsl,
             wsl_sources: Default::default(),
             ..self.base.clone()
@@ -251,10 +275,19 @@ impl Settings {
         self.saved.save(next, |path| load(path, &self.base))
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> Change {
+    /// `used` tells which tools have usage.
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        tools: &mut tool_list::Settings,
+        used: impl Fn(Tool) -> bool,
+    ) -> Change {
         let mut change = Change::None;
         let shown = self.saved.value.clone();
         let mut next = shown.clone();
+        let mut untracked = next.untracked();
+        tools.ui(ui, &mut untracked, used);
+        next.set_untracked(untracked);
         card(ui, "Usage collection", |ui| {
             let cadence = next.cadence.label();
             menu_with(ui, "Collection frequency", cadence, |ui| {
@@ -319,7 +352,6 @@ impl Settings {
             }
         });
         card(ui, "Extra sources", |ui| {
-            switch_row(ui, "Collect CatPaw usage", &mut next.catpaw);
             if self.folders_ui(ui) {
                 change = Change::Restart;
             }
@@ -616,7 +648,9 @@ pub(super) mod tests {
     }
 
     fn draw(settings: &mut Settings, click: Option<&str>) -> Change {
-        frame(click, |ui| settings.ui(ui))
+        let root = settings.base.state_root();
+        let mut tools = tool_list::Settings::open(&root);
+        frame(click, |ui| settings.ui(ui, &mut tools, |_| false))
     }
 
     #[test]
@@ -626,7 +660,8 @@ pub(super) mod tests {
         let config = settings.config();
         assert!(config.cadence == Cadence::Live);
         assert_eq!(config.trend_interval, Duration::from_secs(900));
-        assert!(config.preserve_deleted && !config.scan_wsl && !config.catpaw);
+        assert!(config.preserve_deleted && !config.scan_wsl);
+        assert_eq!(config.untracked, [Tool::CatPaw].into());
         assert_eq!(draw(&mut settings, None), Change::None);
         assert!(!settings.saved.path.exists());
     }
@@ -663,7 +698,7 @@ pub(super) mod tests {
         assert_eq!(second, first);
 
         let reopened = Settings::open(base).config();
-        assert!(reopened.scan_wsl && reopened.catpaw && !reopened.preserve_deleted);
+        assert!(reopened.scan_wsl && reopened.untracked.is_empty() && !reopened.preserve_deleted);
         assert!(reopened.cadence == Cadence::Every15Minutes);
     }
 
@@ -698,14 +733,14 @@ pub(super) mod tests {
             .open(&path)
             .unwrap();
         let mut settings = Settings::open(base);
-        assert!(!settings.config().catpaw);
+        assert!(!settings.config().tracks(Tool::CatPaw));
         let click = Some("Scan tools inside WSL");
         assert_eq!(draw(&mut settings, click), Change::None);
         drop(locked);
         settings.input = extra.display().to_string();
         assert_eq!(draw(&mut settings, Some("Add folder")), Change::Restart);
         let config = settings.config();
-        assert!(config.catpaw && !config.scan_wsl && config.extra_roots.is_empty());
+        assert!(config.untracked.is_empty() && !config.scan_wsl && config.extra_roots.is_empty());
         assert_eq!(config.trend_interval, Duration::from_secs(900));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         // The folder is still typed in, so it can be added now.

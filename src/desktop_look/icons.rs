@@ -122,6 +122,9 @@ pub(crate) const SHOW: Icon = line(
 pub(crate) const HIDE: Icon = line(
     "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20",
 );
+pub(crate) const PIN: Icon = line(
+    "M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z",
+);
 pub(crate) const MORE: Icon = Icon(2.0, 20.0, 4.4, "M5 12h.01M12 12h.01M19 12h.01");
 pub(crate) const EXTERNAL_LINK: Icon =
     line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
@@ -372,6 +375,7 @@ mod tests {
             REMOVE,
             SHOW,
             HIDE,
+            PIN,
             MORE,
             BELL,
             ZAP,

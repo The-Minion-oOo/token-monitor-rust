@@ -374,15 +374,15 @@ impl TrayApp {
             let dark = ui.visuals().dark_mode;
             let text_size = self.appearance.text_size();
             let zoom = (ui.ctx().zoom_factor() * 100.0).round() as u8;
-            let tools = self.appearance.tool_rows();
-            let state = (dark, text_size, zoom, tools, total);
-            if self.reported_appearance != Some(state) {
-                self.reported_appearance = Some(state);
+            let tools = self.tool_list.first_two();
+            let state = Some((dark, text_size, zoom, tools.clone(), total));
+            if self.reported_appearance != state {
+                self.reported_appearance = state;
                 emit_benchmark(BenchmarkEvent::Appearance {
                     dark,
                     text_size,
                     zoom,
-                    tools: tools.visible().collect(),
+                    tools,
                     total,
                 });
             }

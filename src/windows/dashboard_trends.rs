@@ -3,7 +3,7 @@ use super::dashboard_day::DayDetail;
 use super::dashboard_drawer::Drawer;
 use super::{
     Aliases, BenchmarkEvent, ChartDay, Period, TrayApp, TrendBreakdown, activity::ActivityView,
-    appearance::ToolRows, chart_days, currency, data_card, emit_benchmark, history_date,
+    chart_days, currency, data_card, emit_benchmark, history_date,
 };
 use crate::desktop_locale;
 use crate::usage::{DetailView, ModelTrends, Tool};
@@ -341,7 +341,6 @@ pub(super) struct Frame {
     model_error: Option<&'static str>,
     aliases: Aliases,
     currency: currency::Display,
-    tool_rows: ToolRows,
 }
 
 impl PartialEq for Frame {
@@ -358,7 +357,6 @@ impl PartialEq for Frame {
             model_error,
             aliases,
             currency,
-            tool_rows,
         } = other;
         self.query == *query
             && self.today == *today
@@ -370,7 +368,6 @@ impl PartialEq for Frame {
             && self.model_error == *model_error
             && self.aliases == *aliases
             && self.currency == *currency
-            && self.tool_rows == *tool_rows
     }
 }
 
@@ -425,7 +422,6 @@ impl TrayApp {
             model_error,
             aliases: self.model_settings.aliases.clone(),
             currency: self.currency.display(),
-            tool_rows: self.appearance.tool_rows(),
         }
     }
 }

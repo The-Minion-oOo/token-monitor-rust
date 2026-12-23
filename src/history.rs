@@ -231,12 +231,13 @@ pub struct Sources {
     pub cursor: Option<String>,
     pub antigravity: Option<String>,
     pub amp: Option<String>,
-    pub catpaw: bool,
+    /// Tools whose saved usage stays out of the totals.
+    pub untracked: BTreeSet<Tool>,
 }
 
 impl Sources {
     fn tracks(&self, tool: Tool) -> bool {
-        tool != Tool::CatPaw || self.catpaw
+        !self.untracked.contains(&tool)
     }
 }
 

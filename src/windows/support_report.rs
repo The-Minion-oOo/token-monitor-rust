@@ -342,7 +342,7 @@ impl Sources<'_> {
 
         body.section("Configuration");
         body.line("preserveDeletedUsage", config.preserve_deleted);
-        body.line("catpawEnabled", config.catpaw);
+        body.line("catpawEnabled", config.tracks(Tool::CatPaw));
         body.line("wslScanEnabled", config.scan_wsl);
         body.line("networkProxySource", self.proxy);
 
@@ -722,7 +722,7 @@ mod tests {
             antigravity_cache_ready: true,
             amp_exports: root.join("amp"),
             amp_mirror: Default::default(),
-            catpaw: false,
+            untracked: [Tool::CatPaw].into(),
             scan_wsl: true,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),

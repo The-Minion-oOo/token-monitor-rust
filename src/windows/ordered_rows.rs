@@ -1,6 +1,6 @@
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::{icons, rows};
-use eframe::egui::{self, Response, Sense, Ui};
+use eframe::egui::{self, Key, Modifiers, Response, Sense, Ui};
 
 pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 28.0), Sense::click_and_drag());
@@ -22,6 +22,59 @@ pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), description)
     });
     response.on_hover_cursor(egui::CursorIcon::Grab)
+}
+
+/// Where the arrow, Home and End keys move the row whose control has the focus.
+pub(super) fn keys(ui: &Ui, control: &Response, index: usize, last: usize) -> Option<usize> {
+    if !control.has_focus() {
+        return None;
+    }
+    ui.memory_mut(|memory| {
+        let filter = egui::EventFilter {
+            vertical_arrows: true,
+            ..Default::default()
+        };
+        memory.set_focus_lock_filter(control.id, filter);
+    });
+    let target = ui.input_mut(|input| {
+        [
+            (Key::ArrowUp, index.saturating_sub(1)),
+            (Key::ArrowDown, (index + 1).min(last)),
+            (Key::Home, 0),
+            (Key::End, last),
+        ]
+        .into_iter()
+        .find_map(|(key, target)| input.consume_key(Modifiers::NONE, key).then_some(target))
+    })?;
+    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    Some(target)
+}
+
+/// Draws where a dragged row would land beside this one, and returns the row and its new
+/// place once it is dropped.
+pub(super) fn drop<T: Copy + PartialEq + Send + Sync + 'static>(
+    ui: &Ui,
+    row: &Response,
+    item: T,
+    index: usize,
+    shown: &[T],
+) -> Option<(T, usize)> {
+    let dragged = *row
+        .dnd_hover_payload::<T>()
+        .filter(|dragged| **dragged != item)?;
+    let source = shown.iter().position(|&other| other == dragged)?;
+    let pointer = ui.input(|input| input.pointer.interact_pos())?;
+    let after = pointer.y >= row.rect.center().y;
+    let edge = if after {
+        row.rect.bottom()
+    } else {
+        row.rect.top()
+    };
+    ui.painter()
+        .hline(row.rect.x_range(), edge, ui.visuals().selection.stroke);
+    let boundary = index + usize::from(after);
+    row.dnd_release_payload::<T>()
+        .map(|_| (dragged, boundary - usize::from(source < boundary)))
 }
 
 pub(super) fn edit<const N: usize>(

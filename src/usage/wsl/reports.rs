@@ -122,7 +122,7 @@ impl Copy {
             let mut command = Command::new(&config.scanner);
             command
                 .args(arguments)
-                .args(["--client", &self.snapshot.clients(), "--home"])
+                .args(["--client", &self.snapshot.clients(config), "--home"])
                 .arg(self.snapshot.path());
             let roots = Roots::default();
             let scanned = read_scanner(config, command, &roots, limit, read_bytes, cancelled);
@@ -177,6 +177,9 @@ pub(in crate::usage) fn add_copies(
     let prices = price_files(&config.cache);
     let mut merged = None;
     for copy in &wsl.copies {
+        if copy.snapshot.clients(config).is_empty() {
+            continue;
+        }
         let Some(copied) = copy.report(config, arguments, &prices, limit, cancelled)? else {
             continue;
         };

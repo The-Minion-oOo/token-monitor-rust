@@ -396,7 +396,7 @@ fn copies_a_database_with_its_wal_and_leaves_the_original_alone() {
     assert_ne!(index.as_deref(), Some(&b"live index"[..]));
     assert!(copied(&roots, ".local/share/opencode/auth.json").is_none());
     let copy = &roots.copies[0].snapshot;
-    assert_eq!(copy.clients(), "opencode");
+    assert_eq!(copy.clients(&fixture.config), "opencode");
     assert_eq!(
         fs::metadata(copy.path().join(path))
             .unwrap()
@@ -916,7 +916,10 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
     source.run(&CLAUDE_MESSAGE.replace("modelID", "other"));
     let roots = fixture.read();
     assert_eq!(roots.in_place, std::slice::from_ref(&projects));
-    assert_eq!(roots.copies[0].snapshot.clients(), "opencode");
+    assert_eq!(
+        roots.copies[0].snapshot.clients(&fixture.config),
+        "opencode"
+    );
     assert!(fixture.config.wsl_sources.claims().is_empty());
 
     source.run(CLAUDE_MESSAGE);
@@ -924,7 +927,13 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
     let roots = fixture.refresh();
     assert_eq!(roots.in_place, []);
     assert_eq!(roots.titles, [projects]);
-    assert_eq!(roots.copies[0].snapshot.clients(), "opencode,claude");
+    assert_eq!(
+        roots.copies[0].snapshot.clients(&fixture.config),
+        "opencode,claude"
+    );
+    let mut claude_only = fixture.config.clone();
+    claude_only.untracked.insert(Tool::OpenCode);
+    assert_eq!(roots.copies[0].snapshot.clients(&claude_only), "claude");
     let claims = fixture.config.wsl_sources.claims();
     assert_eq!(claims.len(), 1);
     assert!(claims[0].by_opencode);
@@ -1622,7 +1631,7 @@ fn copied_homes_match_the_pinned_scanner() {
     fs::copy(cached, amp.join("T-both.json")).unwrap();
     let reference = |mut command: Command| -> Value {
         command
-            .args(["--client", scanner_clients(false, false, false)])
+            .args(["--client", &scanner_clients(&fixture.config, false)])
             .arg("--home")
             .arg(&home);
         let result = run_scanner(&fixture.config, command, &Roots::default(), || false);

@@ -90,31 +90,20 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
-fn scanner_clients(
-    cursor_ready: bool,
-    antigravity_cache_ready: bool,
-    catpaw: bool,
-) -> &'static str {
-    static CLIENTS: [std::sync::OnceLock<String>; 8] = [const { std::sync::OnceLock::new() }; 8];
-    let index = usize::from(cursor_ready)
-        + 2 * usize::from(antigravity_cache_ready)
-        + 4 * usize::from(catpaw);
-    let clients = &CLIENTS[index];
-    clients.get_or_init(|| {
-        Tool::ALL
-            .into_iter()
-            .filter(|&tool| cursor_ready || tool != Tool::Cursor)
-            .filter(|&tool| antigravity_cache_ready || tool != Tool::Antigravity)
-            .filter(|&tool| catpaw || tool != Tool::CatPaw)
-            .map(Tool::scanner_id)
-            .chain(
-                SCANNER_ALIASES
-                    .into_iter()
-                    .filter_map(|(id, tool)| (id != tool.scanner_id()).then_some(id)),
-            )
-            .collect::<Vec<_>>()
-            .join(",")
-    })
+fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
+    let aliases = SCANNER_ALIASES
+        .into_iter()
+        .filter(|(id, tool)| *id != tool.scanner_id() && config.tracks(*tool))
+        .map(|(id, _)| id);
+    Tool::ALL
+        .into_iter()
+        .filter(|&tool| cursor_ready || tool != Tool::Cursor)
+        .filter(|&tool| config.antigravity_cache_ready || tool != Tool::Antigravity)
+        .filter(|&tool| config.tracks(tool))
+        .map(Tool::scanner_id)
+        .chain(aliases)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -869,7 +858,8 @@ pub struct Config {
     pub antigravity_cache_ready: bool,
     pub amp_exports: PathBuf,
     pub(crate) amp_mirror: Arc<amp_cache::Mirror>,
-    pub catpaw: bool,
+    /// Tools whose usage is neither collected nor counted.
+    pub untracked: BTreeSet<Tool>,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -883,6 +873,10 @@ impl Config {
         source_paths::roaming_app_data()
             .unwrap_or_else(|| home.join("AppData/Roaming"))
             .join("tokscale")
+    }
+
+    pub(crate) fn tracks(&self, tool: Tool) -> bool {
+        !self.untracked.contains(&tool)
     }
 
     fn cursor_ready(&self) -> bool {
@@ -993,7 +987,7 @@ impl Config {
             amp_exports: root.join("amp-cache"),
             amp_mirror: Default::default(),
             home,
-            catpaw: false,
+            untracked: [Tool::CatPaw].into(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1501,10 +1495,7 @@ fn read_with_sources<T: Send + 'static>(
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
-    command.args([
-        "--client",
-        scanner_clients(cursor, config.antigravity_cache_ready, config.catpaw),
-    ]);
+    command.arg("--client").arg(scanner_clients(config, cursor));
     let wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
@@ -2031,7 +2022,7 @@ impl Collector {
                     .map(|(_, path)| path)
                     .chain(source_paths::watch_roots(
                         &config.scanner_home,
-                        config.catpaw,
+                        config.tracks(Tool::CatPaw),
                     ))
                     .chain([config.amp_exports.clone()])
                     .chain(
@@ -2162,7 +2153,7 @@ impl Collector {
                     cursor: cursor_source,
                     antigravity: Some(antigravity_source),
                     amp: Some(amp_source),
-                    catpaw: config.catpaw,
+                    untracked: config.untracked.clone(),
                 };
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
@@ -3156,11 +3147,7 @@ fn scanner_key(config: &Config) -> Option<String> {
         path,
         meta.len(),
         modified.as_nanos(),
-        scanner_clients(
-            config.cursor_ready(),
-            config.antigravity_cache_ready,
-            config.catpaw,
-        ),
+        scanner_clients(config, config.cursor_ready()),
         cursor,
         config.antigravity_cache_ready.then(|| {
             config

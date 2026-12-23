@@ -291,6 +291,10 @@ pub(crate) fn note(ui: &mut Ui, text: impl AsRef<str>) {
 }
 
 pub(crate) fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> bool {
+    switch_response(ui, name, on).changed()
+}
+
+pub(crate) fn switch_response(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     let name = phrase(ui, name);
     let (rect, mut response) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
     if response.clicked() {
@@ -317,7 +321,7 @@ pub(crate) fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> bool {
         rect.left() + 10.0
     };
     painter.circle_filled(egui::pos2(x, rect.center().y), 7.0, knob);
-    response.changed()
+    response
 }
 
 /// `control` at the right and `title` in the space left of it, wrapped when it is long.

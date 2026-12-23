@@ -539,7 +539,7 @@ fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
         let name = bold(ui, provider.label).size(size(12.0)).color(look.text);
         let name = galley(name, shape.left() - 8.0 - left);
         paint.galley(pos2(left, middle - name.size().y / 2.0), name, look.text);
-        let mut line = |top: f32, height: f32, text: &str, points: f32, color: Color32| {
+        let line = |top: f32, height: f32, text: &str, points: f32, color: Color32| {
             let text = galley(
                 RichText::new(text).size(size(points)).color(color),
                 rect.width(),

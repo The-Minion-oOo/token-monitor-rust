@@ -82,7 +82,6 @@ fn local(count: u64, query: Query) -> Frame {
         model_error: None,
         aliases: Aliases::default(),
         currency: usd(),
-        tool_rows: ToolRows::default(),
     }
 }
 

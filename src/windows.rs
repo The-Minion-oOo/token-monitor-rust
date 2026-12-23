@@ -72,6 +72,7 @@ mod sync_settings;
 mod theme;
 mod token_rate;
 mod tool_limits;
+mod tool_list;
 mod tools_usage;
 mod top_ups;
 mod tray;
@@ -96,7 +97,7 @@ use crate::usage::{
     RecentModelReports, Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
-use appearance::{Palette, TextSize, ToolRows, muted};
+use appearance::{Palette, TextSize, muted};
 #[cfg(test)]
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -403,7 +404,7 @@ fn options() -> io::Result<Options> {
             antigravity_cache_ready: false,
             amp_exports,
             amp_mirror: Default::default(),
-            catpaw: false,
+            untracked: [Tool::CatPaw].into(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -2204,6 +2205,7 @@ struct TrayApp {
     model_settings: model_settings::Settings,
     currency: currency::Settings,
     collection_settings: collection_settings::Settings,
+    tool_list: tool_list::Settings,
     export: export::Settings,
     live_rate: live_rate::Tracker,
     live_rate_enabled: bool,
@@ -2273,7 +2275,7 @@ struct TrayApp {
     reported_total: Option<u64>,
     reported_history: Option<(NaiveDate, [u128; 3])>,
     reported_currency: Option<String>,
-    reported_appearance: Option<(bool, TextSize, u8, ToolRows, u128)>,
+    reported_appearance: Option<(bool, TextSize, u8, Vec<Tool>, u128)>,
 }
 
 impl TrayApp {
@@ -2385,6 +2387,7 @@ impl TrayApp {
             model_settings,
             currency,
             collection_settings,
+            tool_list: tool_list::Settings::open(&state_root),
             export,
             live_rate: live_rate::Tracker::default(),
             live_rate_enabled,
