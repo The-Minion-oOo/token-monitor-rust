@@ -43,7 +43,7 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 | Antigravity | Runs the `agy` usage command |
 | Muse Code | Runs the `muse` usage command |
 
-Each command uses the sign-in that tool already saved and the network proxy from Settings. Volcengine and Alibaba can also be checked this way but start off.
+Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Volcengine and Alibaba can also be checked this way but start off.
 
 The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off.
 
