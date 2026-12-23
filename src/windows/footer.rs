@@ -10,6 +10,7 @@ use std::time::Duration;
 const HOLD: f64 = 0.42;
 /// How long the menu stays open after the pointer leaves it.
 const LEAVE: f64 = 0.16;
+const MENU_PADDING: f32 = 7.0;
 /// How long the refresh button shows how a refresh ended.
 const SETTLED: f64 = 0.7;
 
@@ -153,6 +154,7 @@ impl Switcher {
             let popup = Popup::new(area.id.with("menu"), ui.ctx().clone(), rect, ui.layer_id())
                 .align(egui::RectAlign::TOP_START)
                 .gap(6.0)
+                .frame(menu_frame(ui))
                 .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
                 .show(|ui| menu(ui, views, current, rect.width(), focus));
             if let Some(popup) = popup {
@@ -249,6 +251,56 @@ fn galley(ui: &Ui, text: &str, width: f32) -> Arc<egui::Galley> {
     )
 }
 
+/// The surface behind the view and date menus.
+pub(super) fn menu_frame(ui: &Ui) -> egui::Frame {
+    let look = Look::of(ui);
+    egui::Frame::popup(ui.style())
+        .fill(look.panel.lerp_to_gamma(look.overlay, 0.05))
+        .stroke(Stroke::new(1.0, look.line(0.22)))
+        .corner_radius(7)
+        .inner_margin(4)
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(51),
+        })
+}
+
+/// One line of those menus. An icon shows at its given size.
+pub(super) fn menu_item(
+    ui: &mut Ui,
+    width: f32,
+    icon: Option<(icons::Icon, f32)>,
+    label: &str,
+    selected: bool,
+) -> Response {
+    let look = Look::of(ui);
+    let start = MENU_PADDING + if icon.is_some() { 23.0 } else { 0.0 };
+    let text = galley(ui, label, width - start - MENU_PADDING);
+    let (rect, item) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
+    item.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
+    let (fill, color) = match (selected, item.hovered() || item.has_focus()) {
+        (true, _) => (look.tint(look.accent, 0.12), look.accent),
+        (_, true) => (look.overlay(0.07), look.text),
+        _ => (egui::Color32::TRANSPARENT, look.muted),
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5, fill);
+    if item.has_focus() {
+        let ring = Stroke::new(1.5, look.accent);
+        painter.rect_stroke(rect, 5, ring, egui::StrokeKind::Inside);
+    }
+    if let Some((icon, size)) = icon {
+        let mark = rect.left_center() + egui::vec2(MENU_PADDING + 7.5, 0.0);
+        let mark = Rect::from_center_size(mark, egui::Vec2::splat(size));
+        paint(painter, icon, mark, color);
+    }
+    let at = rect.left_center() + egui::vec2(start, -text.size().y / 2.0);
+    painter.galley_with_override_text_color(at, text, color);
+    item
+}
+
 /// The views, then the Dashboard window. `focus` puts the focus on the current view.
 fn menu(
     ui: &mut Ui,
@@ -257,11 +309,9 @@ fn menu(
     min_width: f32,
     focus: bool,
 ) -> Option<Choice> {
-    const PADDING: f32 = 7.0;
-    const TEXT: f32 = PADDING + 15.0 + 8.0;
-    let look = Look::of(ui);
+    const EDGES: f32 = 2.0 * MENU_PADDING + 23.0;
     let screen = ui.ctx().content_rect().size();
-    let room = screen.x - 24.0 - ui.style().spacing.menu_margin.sum().x;
+    let room = screen.x - 24.0 - 10.0;
     let window = desktop_locale::text(ui, Text::OpenDashboardWindow);
     let items = views
         .iter()
@@ -273,13 +323,13 @@ fn menu(
         .chain([(Choice::DashboardWindow, icons::EXTERNAL_LINK, 13.0, window)]);
     let items: Vec<_> = items
         .map(|(choice, icon, size, label)| {
-            let text = galley(ui, label, room - TEXT - PADDING);
-            (choice, icon, size, label, text)
+            let text = galley(ui, label, room - EDGES).size().x;
+            (choice, (icon, size), label, text)
         })
         .collect();
     let width = items
         .iter()
-        .map(|(.., text)| TEXT + text.size().x + PADDING)
+        .map(|(.., text)| EDGES + text)
         .fold(min_width, f32::max)
         .min(room);
     ui.spacing_mut().item_spacing.y = 2.0;
@@ -291,34 +341,14 @@ fn menu(
         .show(ui, |ui| {
             let mut responses = Vec::with_capacity(items.len());
             let mut picked = None;
-            for (choice, icon, size, label, text) in items {
+            for (choice, icon, label, _) in items {
                 if choice == Choice::DashboardWindow {
                     let line = egui::vec2(width, 9.0);
                     let (line, _) = ui.allocate_exact_size(line, Sense::hover());
                     home::faded(ui, line.x_range().shrink(6.0), line.center().y, 0.12);
                 }
-                let (rect, item) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
                 let selected = choice == Choice::View(current);
-                item.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label)
-                });
-                let lit = item.hovered() || item.has_focus();
-                let (fill, color) = match (selected, lit) {
-                    (true, _) => (look.tint(look.accent, 0.12), look.accent),
-                    (_, true) => (look.overlay(0.07), look.text),
-                    _ => (egui::Color32::TRANSPARENT, look.muted),
-                };
-                let painter = ui.painter();
-                painter.rect_filled(rect, 5, fill);
-                if item.has_focus() {
-                    let ring = Stroke::new(1.5, look.accent);
-                    painter.rect_stroke(rect, 5, ring, egui::StrokeKind::Inside);
-                }
-                let mark = rect.left_center() + egui::vec2(PADDING + 7.5, 0.0);
-                let mark = Rect::from_center_size(mark, egui::Vec2::splat(size));
-                paint(painter, icon, mark, color);
-                let at = rect.left_center() + egui::vec2(TEXT, -text.size().y / 2.0);
-                painter.galley_with_override_text_color(at, text, color);
+                let item = menu_item(ui, width, Some(icon), label, selected);
                 if item.clicked() {
                     picked = Some(choice);
                 }

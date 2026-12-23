@@ -1,8 +1,9 @@
 //! The date tabs every view shares.
 
+use super::footer::{menu_frame, menu_item};
 use super::{Period, motion};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::Look;
+use crate::desktop_look::{Look, rows::text_width};
 use eframe::egui::{self, Key, Modifiers, Popup, RichText, SetOpenCommand, Ui};
 
 const HEIGHT: f32 = 22.0;
@@ -195,9 +196,19 @@ fn range_menu(
             .position(|&period| toggled && !open && period == middle)
     };
     menu.open_memory(command)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .frame(menu_frame(ui))
         .show(|ui| {
-            let items = Period::MIDDLE
-                .map(|period| ui.selectable_label(period == middle, language.text(period.title())));
+            let labels = Period::MIDDLE.map(|period| language.text(period.title()));
+            let widths = labels.map(|label| 14.0 + text_width(ui, label).ceil());
+            let width = widths.into_iter().fold(122.0, f32::max);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut index = 0;
+            let items = labels.map(|label| {
+                index += 1;
+                menu_item(ui, width, None, label, Period::MIDDLE[index - 1] == middle)
+            });
             if let Some(index) = items.iter().position(egui::Response::clicked) {
                 ui.close();
                 tab.request_focus();
