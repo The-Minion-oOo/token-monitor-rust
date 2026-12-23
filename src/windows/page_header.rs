@@ -3,7 +3,7 @@
 use super::currency;
 use super::date_control::DateControl;
 use super::*;
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::display;
 
 const SAVE_ERROR: &str = "Could not remember the date range.";
@@ -340,9 +340,11 @@ impl TrayApp {
                 (Period::Today, _) => phrase(ui, "Reading local usage…").to_owned(),
                 (Period::AllTime, _) => phrase(ui, "Reading All Time usage…").to_owned(),
                 (_, None) => phrase(ui, "Reading daily history…").to_owned(),
-                (_, Some(count)) => {
-                    format!("Range total unavailable. Missing daily totals: {count}.")
-                }
+                (_, Some(count)) => fill(
+                    ui,
+                    "Range total unavailable. Missing daily totals: {count}.",
+                    &[("count", &count)],
+                ),
             });
         }
         if notes.is_empty() {
