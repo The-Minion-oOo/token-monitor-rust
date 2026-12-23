@@ -1,6 +1,8 @@
-use super::{Content, Event, ICON_SIZE, Layout, Position, Readout, Trigger, dimensions, placement};
+use super::{
+    Content, Event, ICON_SIZE, Layout, Position, Readout, Trigger, dimensions, look, placement,
+};
 use crate::windows::{
-    BenchmarkEvent, emit_benchmark,
+    BenchmarkEvent, composition, emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
         paint, popup_message, px, rect, select_display, text,
@@ -24,6 +26,8 @@ use windows_sys::w;
 const DRAG_TIMER: usize = 1;
 const HOVER_TIMER: usize = 2;
 const HOVER_DELAY_MS: u32 = 250;
+const DRAWING_HEIGHT: i32 = 24;
+const DRAWING_PADDING: i32 = 8;
 
 pub(super) struct Window {
     _events: fullscreen::Watch,
@@ -41,8 +45,8 @@ struct State {
     layout: Layout,
     data: Option<Readout>,
     label: String,
-    cost_width: Option<(u32, i32)>,
-    price_size_pending: bool,
+    width: Option<(u32, i32)>,
+    size_pending: bool,
     displays: Vec<Display>,
     target: Option<usize>,
     bounds: Option<Rect>,
@@ -69,8 +73,8 @@ impl Window {
                 layout: Layout::default(),
                 data: None,
                 label: String::new(),
-                cost_width: None,
-                price_size_pending: false,
+                width: None,
+                size_pending: false,
                 displays: displays(),
                 target: None,
                 bounds: None,
@@ -100,14 +104,18 @@ impl Window {
         let changed = content_changed || state.data.as_ref() != Some(&data);
         if changed {
             let label = data.text(content);
-            state.price_size_pending |= content.shows_cost() && state.label != label;
+            let redrawn = state
+                .data
+                .as_ref()
+                .is_none_or(|old| old.parts != data.parts);
+            state.size_pending |= content.grows() && (state.label != label || redrawn);
             state.data = Some(data);
             state.label = label;
             invalidate(window);
         }
         if needs_placement {
             state.restore(window, layout);
-        } else if state.needs_price_resize() && state.press.is_none() {
+        } else if state.needs_resize() && state.press.is_none() {
             state.reflow(window);
         }
         if changed
@@ -151,18 +159,21 @@ impl State {
         };
         self.dpi = dpi(window);
         let content = self.layout.content();
-        self.cost_width = if content.shows_cost() {
-            measured_cost_width(&self.label, self.dpi).map(|width| (self.dpi, width))
-        } else {
-            None
+        let width = match (content, &self.data) {
+            (Content::Drawn, Some(data)) => {
+                drawing(data, self.dpi).map(|picture| picture.width + px(DRAWING_PADDING, self.dpi))
+            }
+            _ if content.shows_cost() => measured_cost_width(&self.label, self.dpi),
+            _ => None,
         };
-        self.price_size_pending = false;
+        self.width = width.map(|width| (self.dpi, width));
+        self.size_pending = false;
         let position = saved.filter(|position| display.matches(&position.display));
         let bounds = placement(
             display.work,
             self.dpi,
             content,
-            self.cost_width_at_dpi(),
+            self.width_at_dpi(),
             position,
         );
         let target = self
@@ -174,16 +185,16 @@ impl State {
         self.record_placement();
     }
 
-    fn cost_width_at_dpi(&self) -> Option<i32> {
-        self.cost_width.map(|(dpi, width)| {
+    fn width_at_dpi(&self) -> Option<i32> {
+        self.width.map(|(dpi, width)| {
             let dpi = u64::from(dpi);
             (width as u64 * u64::from(self.dpi)).div_ceil(dpi) as i32
         })
     }
 
-    fn needs_price_resize(&self) -> bool {
-        self.layout.content().shows_cost()
-            && (self.price_size_pending || self.cost_width.is_some_and(|(dpi, _)| dpi != self.dpi))
+    fn needs_resize(&self) -> bool {
+        self.layout.content().grows()
+            && (self.size_pending || self.width.is_some_and(|(dpi, _)| dpi != self.dpi))
     }
 
     fn place(&mut self, window: HWND, target: usize, bounds: Rect) {
@@ -335,12 +346,8 @@ impl State {
         if let Some(target) = target {
             let work = self.displays[target].work;
             self.dpi = dpi(window);
-            let (width, height) = dimensions(
-                work,
-                self.dpi,
-                self.layout.content(),
-                self.cost_width_at_dpi(),
-            );
+            let (width, height) =
+                dimensions(work, self.dpi, self.layout.content(), self.width_at_dpi());
             let bounds = Rect {
                 x: (at.x - press.offset.x.min(width - 1))
                     .clamp(work.x, work.x + work.width - width),
@@ -383,7 +390,7 @@ impl State {
             }
             (self.action)(Event::Open);
         }
-        if self.needs_price_resize() {
+        if self.needs_resize() {
             self.reflow(window);
         }
     }
@@ -494,6 +501,10 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+fn drawing(data: &Readout, dpi: u32) -> Option<composition::Picture> {
+    composition::picture(&data.parts, px(DRAWING_HEIGHT, dpi), look(data.palette))
+}
+
 fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &str, data: &Readout) {
     let palette = data.palette;
     let scale = |size| px(size, dpi);
@@ -504,7 +515,12 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &st
         height,
     };
     fill(dc, rect(bounds), palette.card);
-    if content == Content::Icon {
+    if let Some(picture) = drawing(data, dpi) {
+        let x = ((width - picture.width) / 2).max(0);
+        picture.paint(dc, x, (height - picture.height) / 2, palette.card);
+        return;
+    }
+    if matches!(content, Content::Icon | Content::Drawn) {
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
         text(
             dc,
@@ -569,6 +585,53 @@ mod tests {
             assert!(bounds.width > px(78, dpi));
             assert!(bounds.width - px(20, dpi) - px(6, dpi) >= text_width);
             assert_eq!(bounds.x + bounds.width, work.x + work.width);
+        }
+    }
+
+    #[test]
+    fn drawings_fit_the_bubble_at_every_scale() {
+        use crate::windows::{
+            appearance::Palette,
+            composition::{Drawn, tests::every_style, tests::resolved},
+            surface::tests::picture,
+        };
+
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 7680,
+            height: 4000,
+        };
+        let every = every_style();
+        let mut shown: Vec<_> = Drawn::PRESETS.iter().map(|(drawn, _)| *drawn).collect();
+        shown.push(Drawn::Custom);
+        for dpi in [96, 120, 144, 192, 240, 288] {
+            for (index, drawn) in shown.iter().enumerate() {
+                let data = Readout {
+                    palette: Palette::for_dark(index % 2 == 0),
+                    period: None,
+                    tokens: None,
+                    cost: None,
+                    parts: resolved(*drawn, &every[..12], false, true, None).parts,
+                };
+                let content = drawing(&data, dpi).unwrap();
+                assert_eq!(content.height, px(24, dpi));
+                let width = content.width + px(DRAWING_PADDING, dpi);
+                let (width, height) = dimensions(work, dpi, Content::Drawn, Some(width));
+                assert_eq!(height, px(ICON_SIZE, dpi));
+                assert!(width >= content.width + px(DRAWING_PADDING, dpi));
+                let pixels = picture(&format!("bubble-{index}-{dpi}"), (width, height), |dc| {
+                    draw(dc, width, height, dpi, Content::Drawn, "", &data);
+                });
+                let card = pixels[0];
+                assert!(pixels.iter().any(|pixel| *pixel != card));
+                // Nothing touches the edge the window region cuts.
+                let edge = pixels.iter().take(width as usize);
+                assert!(
+                    edge.chain(pixels.iter().rev().take(width as usize))
+                        .all(|pixel| *pixel == card)
+                );
+            }
         }
     }
 }

@@ -266,7 +266,6 @@ pub(super) fn paint(window: HWND, draw: impl FnOnce(HDC)) {
 }
 
 /// A picture in memory for the same drawing code as a window.
-#[cfg(test)]
 pub(super) struct Canvas {
     pub dc: HDC,
     bitmap: HBITMAP,
@@ -276,21 +275,9 @@ pub(super) struct Canvas {
     height: i32,
 }
 
-#[cfg(test)]
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Option<Self> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let info = bitmap_info(width, height);
         let mut pixels = null_mut();
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
@@ -322,7 +309,6 @@ impl Canvas {
     }
 }
 
-#[cfg(test)]
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
@@ -353,14 +339,100 @@ pub(super) fn fill(dc: HDC, bounds: RECT, color: Color32) {
     }
 }
 
+/// Copies blue, green, red and unused bytes to the surface.
+pub(super) fn pixels(dc: HDC, x: i32, y: i32, width: i32, pixels: &[[u8; 4]]) {
+    let height = pixels.len() as i32 / width.max(1);
+    let info = bitmap_info(width, height);
+    unsafe {
+        SetDIBitsToDevice(
+            dc,
+            x,
+            y,
+            width as u32,
+            height as u32,
+            0,
+            0,
+            0,
+            height as u32,
+            pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+        );
+    }
+}
+
+fn bitmap_info(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative for rows from the top.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A typeface and how wide its letters are.
+#[derive(Clone, Copy)]
+pub(super) struct Face {
+    name: PCWSTR,
+    width: f32,
+}
+
+impl Face {
+    pub fn plain(width: f32) -> Self {
+        let name = w!("Segoe UI");
+        Self { name, width }
+    }
+
+    pub fn mono() -> Self {
+        let name = w!("Consolas");
+        Self { name, width: 1.0 }
+    }
+}
+
 pub(super) struct Font(HFONT);
 
 impl Font {
     pub fn new(height: i32, weight: i32) -> Self {
+        Self::create(height, 0, weight, CLEARTYPE_QUALITY, Face::plain(1.0))
+    }
+
+    /// Text with grey edges, for pictures with transparency.
+    pub fn smooth(height: i32, weight: i32, face: Face) -> Self {
+        let font = Self::create(height, 0, weight, ANTIALIASED_QUALITY, face);
+        if face.width == 1.0 {
+            return font;
+        }
+        let Some(average) = font.average_width() else {
+            return font;
+        };
+        let width = (average as f32 * face.width).round().max(1.0) as i32;
+        Self::create(height, width, weight, ANTIALIASED_QUALITY, face)
+    }
+
+    fn average_width(&self) -> Option<i32> {
+        let mut metrics = TEXTMETRICW::default();
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let previous = SelectObject(dc, self.0);
+            let read = GetTextMetricsW(dc, &mut metrics) != 0;
+            SelectObject(dc, previous);
+            DeleteDC(dc);
+            read.then_some(metrics.tmAveCharWidth)
+        }
+    }
+
+    fn create(height: i32, width: i32, weight: i32, quality: FONT_QUALITY, face: Face) -> Self {
         Self(unsafe {
             CreateFontW(
                 -height,
-                0,
+                width,
                 0,
                 0,
                 weight,
@@ -370,9 +442,9 @@ impl Font {
                 DEFAULT_CHARSET.into(),
                 0,
                 0,
-                CLEARTYPE_QUALITY.into(),
+                quality.into(),
                 0,
-                w!("Segoe UI"),
+                face.name,
             )
         })
     }

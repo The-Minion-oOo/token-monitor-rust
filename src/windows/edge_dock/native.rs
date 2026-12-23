@@ -653,7 +653,8 @@ mod tests {
 
     /// Draws the rail with the card of `active` open.
     fn dock(name: &str, layout: Layout, dpi: u32, active: usize, first: usize) -> Vec<[u8; 3]> {
-        use super::super::items::{cells, tests::style, tests::with_facts};
+        use super::super::items::{cells, tests::style};
+        use crate::windows::surface_facts::tests::with_facts;
         let work = Rect {
             x: 0,
             y: 0,

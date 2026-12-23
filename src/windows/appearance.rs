@@ -1761,7 +1761,9 @@ mod tests {
                 dock.ui(ui, None, &[]);
             });
             let mut bubble = bubble::Bubble::open(path, sender.clone(), true);
-            check("bubble", &mut |ui| bubble.ui(ui));
+            check("bubble", &mut |ui| {
+                bubble.ui(ui, &[]);
+            });
             let mut money = currency::Settings::open(path);
             check("currency", &mut |ui| money.ui(ui));
             let mut billing = billing::Billing::open(path);

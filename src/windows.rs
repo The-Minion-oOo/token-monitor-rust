@@ -19,6 +19,7 @@ mod chrome;
 mod codex_limits;
 mod collection_settings;
 mod color_picker;
+mod composition;
 mod currency;
 mod dashboard;
 mod dashboard_attribution;
@@ -2362,7 +2363,10 @@ impl TrayApp {
             move || wake.request_repaint_of(eframe::egui::ViewportId::ROOT),
         );
         let quota_enabled = limits.codex
-            && (home_settings.show_limits() || tray.shows_quota() || edge_dock.wants()[0]);
+            && (home_settings.show_limits()
+                || tray.shows_quota()
+                || edge_dock.wants()[0]
+                || bubble.wants()[0]);
         if quota_enabled {
             collector.set_tray_quota(true);
         }
@@ -2576,6 +2580,13 @@ impl TrayApp {
         if !matches!(missing, ModelWatch::Off) {
             self.collector.request_models(missing);
         }
+    }
+
+    /// Whether the dock or the bubble shows the Codex quota, the Claude quota
+    /// or the live rate.
+    fn surface_wants(&self) -> [bool; 3] {
+        let (dock, bubble) = (self.edge_dock.wants(), self.bubble.wants());
+        std::array::from_fn(|index| dock[index] || bubble[index])
     }
 
     /// The limits already read by Home, the limits pages or a local file.
@@ -2876,7 +2887,7 @@ impl TrayApp {
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
             || self.dashboard_window.needs_flow_rate()
-            || self.edge_dock.wants()[2]
+            || self.surface_wants()[2]
             || (visible && overview);
         if live_rate != self.live_rate_enabled {
             self.live_rate_enabled = live_rate;
@@ -3601,7 +3612,7 @@ impl TrayApp {
         let enabled = self.limit_settings.saved().codex
             && (self.home_settings.show_limits()
                 || self.tray.shows_quota()
-                || self.edge_dock.wants()[0]
+                || self.surface_wants()[0]
                 || self.dashboard_window.show_limits());
         if enabled != self.quota_enabled {
             self.quota_enabled = enabled;
@@ -4459,7 +4470,7 @@ impl eframe::App for TrayApp {
         self.claude_quota = self.dashboard_window.sync_claude_limits(
             ctx,
             self.limit_settings.saved().claude,
-            self.edge_dock.wants()[1],
+            self.surface_wants()[1],
         );
         if !self.quitting
             && self.view_visible(ctx)
@@ -4548,13 +4559,6 @@ impl eframe::App for TrayApp {
         // A pinned or tray-only window never collapses into the bubble.
         let collapsible = !self.tray.presence().tray_only
             && self.chrome.window_mode() != chrome::WindowMode::Desktop;
-        self.bubble.update(ctx, currency, collapsible, || {
-            let mut readout = usage();
-            if !self.recent_reconciled {
-                readout.recent = None;
-            }
-            readout
-        });
         let facts = || surface_facts::Facts {
             usage: usage(),
             fresh,
@@ -4562,6 +4566,7 @@ impl eframe::App for TrayApp {
             quotas,
             rate: *rate,
         };
+        self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         if self.tray.update(ctx, currency, self.quota, usage) && self.benchmark {

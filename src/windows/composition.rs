@@ -1,0 +1,912 @@
+//! A composed readout for the floating bubble and the tray icon: the saved
+//! items, their settings, and the parts to draw from the app's readings.
+
+mod draw;
+
+use crate::desktop_look::rows::{choices, menu, note};
+pub(super) use draw::{Look, Picture, picture};
+
+use super::{
+    bubble::TokenPeriod,
+    compact_tokens, currency,
+    limit_readings::{self, Choice, Provider, Quota, Window},
+    limit_settings, ordered_rows,
+    surface_facts::{self, Facts},
+};
+use chrono::{DateTime, Utc};
+use eframe::egui::{self, Ui};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+pub(super) const MAX_ITEMS: usize = 12;
+const MAX_TEXT: usize = 40;
+const MISSING: &str = "--";
+
+/// The displays that replace the text with a drawing.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Drawn {
+    Limits,
+    LiveRate,
+    SessionBars,
+    WeeklyBars,
+    FirstBars,
+    LowestBars,
+    Custom,
+}
+
+impl Drawn {
+    pub(super) const PRESETS: [(Self, &str); 6] = [
+        (
+            Self::Limits,
+            "Limits: first two tools' primary quotas (12% · 34%)",
+        ),
+        (Self::LiveRate, "Live rate (tok/s)"),
+        (Self::SessionBars, "Limit bars: lowest session remaining"),
+        (Self::WeeklyBars, "Limit bars: lowest weekly remaining"),
+        (
+            Self::FirstBars,
+            "Limit bars: first two tools' primary quotas",
+        ),
+        (Self::LowestBars, "Limit bars: lowest remaining limit"),
+    ];
+
+    /// The Codex quota, the Claude quota and the live rate, when it shows them.
+    pub(super) fn wants(self, items: &[Item]) -> [bool; 3] {
+        match self {
+            Self::LiveRate => [false, false, true],
+            Self::Custom => items.iter().fold([false; 3], |mut wanted, item| {
+                for row in item.shown_rows() {
+                    let limits = |provider| {
+                        row.metric.is_limit() && row.provider.is_none_or(|own| own == provider)
+                    };
+                    wanted[0] |= limits(Provider::CODEX);
+                    wanted[1] |= limits(Provider::CLAUDE);
+                    wanted[2] |= row.metric == Metric::LiveRate;
+                }
+                wanted
+            }),
+            _ => [true, true, false],
+        }
+    }
+}
+
+/// Reads a saved display and ignores one from a newer version.
+pub(super) fn known_drawn<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Drawn>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Drawn::deserialize(value).ok())
+}
+
+pub(super) fn read_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Item>>, D::Error> {
+    Ok(surface_facts::known_items(deserializer)?.map(normalized))
+}
+
+/// A layout that was never edited shows the app icon.
+pub(super) fn first_items() -> Vec<Item> {
+    vec![Item::new(Style::AppIcon)]
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Style {
+    AppIcon,
+    ToolIcon,
+    SingleBar,
+    DoubleBar,
+    DoublePercent,
+    DoubleReset,
+    Percent,
+    PercentReset,
+    Reset,
+    Tokens,
+    Cost,
+    LiveRate,
+    DoubleInfo,
+    CustomText,
+    DoubleCustomText,
+    Spacer,
+    Dot,
+}
+
+impl Style {
+    const GROUPS: [(&str, &[(Self, &str)]); 4] = [
+        (
+            "Icons",
+            &[
+                (Self::AppIcon, "Token Monitor icon"),
+                (Self::ToolIcon, "AI tool icon"),
+            ],
+        ),
+        (
+            "Bars",
+            &[
+                (Self::SingleBar, "Single quota bar"),
+                (Self::DoubleBar, "Double quota bar"),
+                (Self::DoublePercent, "Double percentage"),
+                (Self::DoubleReset, "Double reset time"),
+            ],
+        ),
+        (
+            "Text",
+            &[
+                (Self::Percent, "Percentage"),
+                (Self::PercentReset, "Percentage + reset"),
+                (Self::Reset, "Reset time"),
+                (Self::Tokens, "Tokens"),
+                (Self::Cost, "Cost"),
+                (Self::LiveRate, "Live token rate"),
+                (Self::DoubleInfo, "Two-line information"),
+                (Self::CustomText, "Custom text"),
+                (Self::DoubleCustomText, "Double custom text"),
+            ],
+        ),
+        (
+            "Spacing",
+            &[(Self::Spacer, "Spacer"), (Self::Dot, "Separator dot")],
+        ),
+    ];
+
+    fn label(self) -> &'static str {
+        Self::GROUPS
+            .iter()
+            .flat_map(|(_, styles)| *styles)
+            .find(|(style, _)| *style == self)
+            .map_or("", |(_, label)| label)
+    }
+
+    fn is_double(self) -> bool {
+        matches!(
+            self,
+            Self::DoubleBar
+                | Self::DoublePercent
+                | Self::DoubleReset
+                | Self::DoubleInfo
+                | Self::DoubleCustomText
+        )
+    }
+
+    fn is_text(self) -> bool {
+        !matches!(
+            self,
+            Self::AppIcon
+                | Self::ToolIcon
+                | Self::SingleBar
+                | Self::DoubleBar
+                | Self::Spacer
+                | Self::Dot
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Metric {
+    PercentReset,
+    Reset,
+    Tokens,
+    Cost,
+    LiveRate,
+    Text,
+    #[default]
+    #[serde(other)]
+    Percent,
+}
+
+impl Metric {
+    const ALL: [(Self, &str); 6] = [
+        (Self::Percent, "Percentage"),
+        (Self::PercentReset, "Percentage + reset"),
+        (Self::Reset, "Reset time"),
+        (Self::Tokens, "Tokens"),
+        (Self::Cost, "Cost"),
+        (Self::LiveRate, "Live token rate"),
+    ];
+
+    fn is_limit(self) -> bool {
+        matches!(self, Self::Percent | Self::PercentReset | Self::Reset)
+    }
+}
+
+/// Which row names the icon beside bars and two-line text.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum RowIcon {
+    Second,
+    App,
+    None,
+    #[default]
+    #[serde(other)]
+    First,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Typeface {
+    Condensed,
+    MenuBar,
+    Mono,
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Align {
+    Left,
+    Right,
+    #[default]
+    #[serde(other)]
+    Automatic,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Size {
+    Narrow,
+    Wide,
+    #[default]
+    #[serde(other)]
+    Regular,
+}
+
+/// `Follow` uses the Used or Remaining choice in AI Tool Limits.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Value {
+    Remaining,
+    Used,
+    #[default]
+    #[serde(other)]
+    Follow,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Row {
+    metric: Metric,
+    /// `None` follows the provider with the least left.
+    provider: Option<Provider>,
+    window: Choice,
+    value: Value,
+    period: TokenPeriod,
+    full_cost: bool,
+    decimals: Option<u8>,
+    per_minute: bool,
+    text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Item {
+    style: Style,
+    #[serde(default)]
+    icon: RowIcon,
+    #[serde(default)]
+    typeface: Typeface,
+    #[serde(default)]
+    align: Align,
+    #[serde(default)]
+    size: Size,
+    #[serde(default)]
+    rows: [Row; 2],
+}
+
+impl Item {
+    fn new(style: Style) -> Self {
+        let mut rows = [Row::default(), Row::default()];
+        match style {
+            Style::DoubleInfo => rows[1].metric = Metric::Reset,
+            Style::CustomText | Style::DoubleCustomText => {
+                rows.iter_mut().for_each(|row| row.text = "Text".into());
+            }
+            _ => rows[1].window = Choice::Secondary,
+        }
+        let mut item = Self {
+            style,
+            icon: RowIcon::default(),
+            typeface: Typeface::default(),
+            align: Align::default(),
+            size: Size::default(),
+            rows,
+        };
+        item.normalize();
+        item
+    }
+
+    /// Every style but two-line information fixes what its rows show.
+    fn normalize(&mut self) {
+        let metric = match self.style {
+            Style::DoubleInfo => None,
+            Style::DoubleReset | Style::Reset => Some(Metric::Reset),
+            Style::PercentReset => Some(Metric::PercentReset),
+            Style::Tokens => Some(Metric::Tokens),
+            Style::Cost => Some(Metric::Cost),
+            Style::LiveRate => Some(Metric::LiveRate),
+            Style::CustomText | Style::DoubleCustomText => Some(Metric::Text),
+            _ => Some(Metric::Percent),
+        };
+        for row in &mut self.rows {
+            row.metric = metric.unwrap_or(row.metric);
+            row.decimals = row.decimals.map(|digits| digits.min(2));
+            if row.text.chars().any(char::is_control) || row.text.chars().count() > MAX_TEXT {
+                row.text = clean(&row.text);
+            }
+        }
+    }
+
+    /// The rows that read something.
+    fn shown_rows(&self) -> &[Row] {
+        match self.style {
+            Style::AppIcon | Style::Spacer | Style::Dot => &[],
+            style if style.is_double() => &self.rows,
+            _ => &self.rows[..1],
+        }
+    }
+
+    fn options(&mut self, ui: &mut Ui, quotas: &[Quota]) {
+        let style = self.style;
+        match style {
+            Style::AppIcon => note(ui, "Shows the Token Monitor icon."),
+            Style::Spacer | Style::Dot => {
+                let sizes = [
+                    (Size::Narrow, "Narrow"),
+                    (Size::Regular, "Regular"),
+                    (Size::Wide, "Wide"),
+                ];
+                choices(ui, "Width", &mut self.size, &sizes);
+            }
+            _ => {
+                let double = style.is_double();
+                for (index, row) in self
+                    .rows
+                    .iter_mut()
+                    .take(1 + usize::from(double))
+                    .enumerate()
+                {
+                    if double {
+                        ui.strong(["First row", "Second row"][index]);
+                    }
+                    ui.push_id(index, |ui| row.options(ui, style, quotas));
+                }
+            }
+        }
+        if style == Style::SingleBar || (style.is_double() && style != Style::DoubleCustomText) {
+            let icons = [
+                (
+                    RowIcon::First,
+                    if style == Style::SingleBar {
+                        "Tool"
+                    } else {
+                        "First row"
+                    },
+                ),
+                (RowIcon::Second, "Second row"),
+                (RowIcon::App, "Token Monitor"),
+                (RowIcon::None, "None"),
+            ];
+            let single =
+                |(icon, _): &(RowIcon, &str)| style.is_double() || *icon != RowIcon::Second;
+            let icons: Vec<_> = icons.into_iter().filter(single).collect();
+            choices(ui, "Icon", &mut self.icon, &icons);
+        }
+        if style.is_text() {
+            if style.is_double() {
+                let sides = [
+                    (Align::Automatic, "Automatic"),
+                    (Align::Left, "Left"),
+                    (Align::Right, "Right"),
+                ];
+                choices(ui, "Alignment", &mut self.align, &sides);
+            }
+            let faces = [
+                (Typeface::Normal, "Normal"),
+                (Typeface::Condensed, "Condensed"),
+                (Typeface::MenuBar, "Menu bar"),
+                (Typeface::Mono, "Mono"),
+            ];
+            choices(ui, "Font", &mut self.typeface, &faces);
+        }
+        self.normalize();
+    }
+}
+
+fn pick<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, all: &[(T, &'static str)]) {
+    let name = all.iter().find(|(item, _)| item == value);
+    let name = name.map_or(all[0].1, |(_, name)| name);
+    if let Some(index) = menu(ui, label, name, all.iter().map(|(_, name)| *name)) {
+        *value = all[index].0;
+    }
+}
+
+impl Row {
+    fn options(&mut self, ui: &mut Ui, style: Style, quotas: &[Quota]) {
+        if style == Style::DoubleInfo {
+            pick(ui, "Shows", &mut self.metric, &Metric::ALL);
+        }
+        match self.metric {
+            Metric::Text => {
+                // The text is saved when the field loses the focus.
+                let id = ui.scope_id().with("text");
+                let mut draft = ui
+                    .data(|data| data.get_temp(id))
+                    .unwrap_or_else(|| self.text.clone());
+                let label = ui.label("Text");
+                let edit = egui::TextEdit::singleline(&mut draft).char_limit(MAX_TEXT);
+                if ui.add(edit).labelled_by(label.id).has_focus() {
+                    ui.data_mut(|data| data.insert_temp(id, draft));
+                } else {
+                    ui.data_mut(|data| data.remove::<String>(id));
+                    self.text = draft;
+                }
+            }
+            Metric::LiveRate => {
+                let units = [(false, "Tokens per second"), (true, "Tokens per minute")];
+                choices(ui, "Rate", &mut self.per_minute, &units);
+            }
+            Metric::Tokens | Metric::Cost => {
+                let periods =
+                    TokenPeriod::CHOICES.map(|period| (period, period.usage_period().label()));
+                choices(ui, "Usage range", &mut self.period, &periods);
+                if self.metric == Metric::Cost {
+                    let formats = [(false, "Compact"), (true, "Full")];
+                    choices(ui, "Cost format", &mut self.full_cost, &formats);
+                    let digits = [
+                        (None, "Automatic"),
+                        (Some(0), "0"),
+                        (Some(1), "1"),
+                        (Some(2), "2"),
+                    ];
+                    choices(ui, "Decimals", &mut self.decimals, &digits);
+                }
+            }
+            Metric::Percent | Metric::PercentReset | Metric::Reset => {
+                let mut tools = vec![(None, "Lowest remaining")];
+                tools.extend(
+                    limit_readings::offered(quotas, self.provider)
+                        .into_iter()
+                        .map(|provider| (Some(provider), provider.label())),
+                );
+                pick(ui, "AI tool", &mut self.provider, &tools);
+                if style != Style::ToolIcon || self.provider.is_none() {
+                    pick(ui, "Quota window", &mut self.window, &Choice::ALL);
+                }
+                if style != Style::ToolIcon && self.metric != Metric::Reset {
+                    let values = [
+                        (Value::Follow, "Follow settings"),
+                        (Value::Remaining, "Remaining"),
+                        (Value::Used, "Used"),
+                    ];
+                    choices(ui, "Value", &mut self.value, &values);
+                }
+            }
+        }
+    }
+}
+
+fn clean(text: &str) -> String {
+    let visible = text.chars().filter(|letter| !letter.is_control());
+    visible.take(MAX_TEXT).collect()
+}
+
+fn normalized(mut items: Vec<Item>) -> Vec<Item> {
+    items.truncate(MAX_ITEMS);
+    items.iter_mut().for_each(Item::normalize);
+    items
+}
+
+/// Returns the edited list.
+pub(super) fn editor(
+    ui: &mut Ui,
+    salt: &str,
+    items: &[Item],
+    quotas: &[Quota],
+) -> Option<Vec<Item>> {
+    let mut next = items.to_vec();
+    ordered_rows::compose(
+        ui,
+        salt,
+        &mut next,
+        |item| item.style.label(),
+        |ui, item| item.options(ui, quotas),
+    );
+    note(
+        ui,
+        if items.is_empty() {
+            "Add your first item"
+        } else {
+            "Drag to reorder. Click an item to configure it."
+        },
+    );
+    ui.add_enabled_ui(items.len() < MAX_ITEMS, |ui| {
+        ui.menu_button("Add display item", |ui| {
+            for (group, styles) in Style::GROUPS {
+                ui.small(group);
+                for (style, label) in styles {
+                    if ui.button(*label).clicked() {
+                        next.push(Item::new(*style));
+                        ui.close();
+                    }
+                }
+            }
+        })
+    });
+    (next != items).then_some(next)
+}
+
+/// Shows the picture the surface draws. The texture changes with its content.
+pub(super) fn preview(ui: &mut Ui, salt: &str, parts: &[Part], look: Look) {
+    type Shown = (Vec<Part>, Look, i32, egui::TextureHandle);
+    let scale = ui.ctx().pixels_per_point();
+    let height = (24.0 * scale).round() as i32;
+    let id = ui.make_persistent_id((salt, "preview"));
+    let shown =
+        ui.data(|data| data.get_temp::<Shown>(id))
+            .filter(|(old, old_look, old_height, _)| {
+                old == parts && *old_look == look && *old_height == height
+            });
+    let shown = shown.or_else(|| {
+        let picture = picture(parts, height, look)?;
+        let size = [picture.width as usize, picture.height as usize];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, picture.pixels.as_flattened());
+        let texture = ui
+            .ctx()
+            .load_texture(salt, image, egui::TextureOptions::NEAREST);
+        let shown = (parts.to_vec(), look, height, texture);
+        ui.data_mut(|data| data.insert_temp(id, shown.clone()));
+        Some(shown)
+    });
+    ui.label("Live preview");
+    if let Some((_, _, _, texture)) = shown {
+        let size = texture.resolution_vec2() / scale;
+        ui.add(egui::Image::new((texture.id(), size)).shrink_to_fit());
+    }
+}
+
+/// Something to draw. Equal parts draw the same picture.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Part {
+    Icon(Mark),
+    Bars {
+        icon: Option<Mark>,
+        rows: Vec<Option<f64>>,
+    },
+    Text(Text, Typeface),
+    Stack {
+        icon: Option<Mark>,
+        rows: [Text; 2],
+        typeface: Typeface,
+        right: bool,
+    },
+    Space(Size),
+    Dot(Size),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Mark {
+    App,
+    Tool(Provider),
+}
+
+/// Text without a reading is drawn faintly.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Text {
+    text: String,
+    known: bool,
+}
+
+impl Text {
+    fn known(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            known: true,
+        }
+    }
+
+    fn missing() -> Self {
+        Self {
+            text: MISSING.into(),
+            known: false,
+        }
+    }
+}
+
+/// `next` is when a reading runs out or a countdown changes.
+pub(super) struct Resolved {
+    pub(super) parts: Vec<Part>,
+    pub(super) next: Option<Instant>,
+}
+
+pub(super) struct Reader<'a> {
+    pub(super) facts: &'a Facts<'a>,
+    pub(super) currency: currency::Display,
+    pub(super) show_used: bool,
+    pub(super) now: DateTime<Utc>,
+}
+
+impl Reader<'_> {
+    /// `wide` leaves room for icons. A square one has the readings only.
+    pub(super) fn resolve(&self, drawn: Drawn, items: &[Item], wide: bool) -> Resolved {
+        let mut waits = Vec::new();
+        let parts = match drawn {
+            Drawn::Custom => items
+                .iter()
+                .map(|item| self.part(item, &mut waits))
+                .collect(),
+            Drawn::LiveRate => self.live_rate(wide),
+            Drawn::Limits => self.limits(wide),
+            Drawn::SessionBars => self
+                .lowest(None, Choice::Session)
+                .or_else(|| self.lowest(None, Choice::Weekly))
+                .map_or_else(Vec::new, |(quota, _)| self.pair(quota, wide)),
+            Drawn::WeeklyBars => self
+                .lowest(None, Choice::Weekly)
+                .map_or_else(Vec::new, |(quota, _)| self.pair(quota, wide)),
+            Drawn::LowestBars => {
+                let left = |quota: &&Quota| {
+                    [Choice::Primary, Choice::Secondary]
+                        .into_iter()
+                        .filter_map(|choice| quota.headline(choice)?.left())
+                        .min_by(f64::total_cmp)
+                };
+                let quotas = self.facts.quotas.iter();
+                quotas
+                    .filter_map(|quota| Some((quota, left(&quota)?)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map_or_else(Vec::new, |(quota, _)| self.pair(quota, wide))
+            }
+            Drawn::FirstBars => match self.first_two()[..] {
+                [] => Vec::new(),
+                [quota] => self.pair(quota, wide),
+                ref quotas => vec![Part::Bars {
+                    icon: None,
+                    rows: quotas
+                        .iter()
+                        .map(|quota| self.bar(quota.headline(Choice::Primary), Value::Follow))
+                        .collect(),
+                }],
+            },
+        };
+        let wanted = drawn.wants(items);
+        if wanted[0] || wanted[1] {
+            let ends = self.facts.quotas.iter().map(|quota| quota.until - self.now);
+            waits.extend(ends.filter_map(|wait| wait.to_std().ok()));
+        }
+        let rate = self.facts.rate.filter(|_| wanted[2]);
+        let next = waits
+            .into_iter()
+            .min()
+            .map(|wait| Instant::now() + wait)
+            .into_iter()
+            .chain(rate.map(|reading| reading.expires))
+            .min();
+        Resolved { parts, next }
+    }
+
+    fn used(&self, value: Value) -> bool {
+        match value {
+            Value::Follow => self.show_used,
+            Value::Remaining => false,
+            Value::Used => true,
+        }
+    }
+
+    fn bar(&self, window: Option<&Window>, value: Value) -> Option<f64> {
+        Some(limit_settings::shown(window?.used?, self.used(value)).0)
+    }
+
+    fn first_two(&self) -> Vec<&Quota> {
+        let quotas = self.facts.quotas.iter();
+        let known = quotas.filter(|quota| quota.headline(Choice::Primary).is_some());
+        known.take(2).collect()
+    }
+
+    fn pair(&self, quota: &Quota, wide: bool) -> Vec<Part> {
+        let bar = |choice| self.bar(quota.headline(choice), Value::Follow);
+        vec![Part::Bars {
+            icon: wide.then_some(Mark::Tool(quota.provider)),
+            rows: vec![bar(Choice::Primary), bar(Choice::Secondary)],
+        }]
+    }
+
+    fn limits(&self, wide: bool) -> Vec<Part> {
+        let text = |quota: &Quota, choice| {
+            let window = quota.headline(choice);
+            window.map_or_else(Text::missing, |window| {
+                Text::known(window.value(self.show_used))
+            })
+        };
+        let readings: Vec<_> = match self.first_two()[..] {
+            [] => return Vec::new(),
+            [quota] => [Choice::Primary, Choice::Secondary]
+                .into_iter()
+                .filter(|choice| quota.headline(*choice).is_some())
+                .map(|choice| {
+                    let mark = (choice == Choice::Primary).then_some(quota.provider);
+                    (mark, text(quota, choice))
+                })
+                .collect(),
+            ref quotas => quotas
+                .iter()
+                .map(|quota| (Some(quota.provider), text(quota, Choice::Primary)))
+                .collect(),
+        };
+        if !wide && let [(_, first), (_, second)] = &readings[..] {
+            return vec![Part::Stack {
+                icon: None,
+                rows: [first.clone(), second.clone()],
+                typeface: Typeface::Normal,
+                right: true,
+            }];
+        }
+        let mut parts = Vec::new();
+        for (provider, text) in readings {
+            if wide {
+                if !parts.is_empty() {
+                    parts.push(Part::Dot(Size::Regular));
+                }
+                parts.extend(provider.map(|provider| Part::Icon(Mark::Tool(provider))));
+            }
+            parts.push(Part::Text(text, Typeface::Normal));
+        }
+        parts
+    }
+
+    fn live_rate(&self, wide: bool) -> Vec<Part> {
+        if wide {
+            let text = Part::Text(self.rate(false), Typeface::Normal);
+            return vec![Part::Icon(Mark::App), text];
+        }
+        let known = self.facts.rate.is_some();
+        let (value, unit) = surface_facts::rate(self.facts.rate, false);
+        vec![Part::Stack {
+            icon: None,
+            rows: [value, unit.into()].map(|text| Text { text, known }),
+            typeface: Typeface::Normal,
+            right: false,
+        }]
+    }
+
+    fn rate(&self, per_minute: bool) -> Text {
+        let (value, unit) = surface_facts::rate(self.facts.rate, per_minute);
+        Text {
+            text: format!("{value} {unit}"),
+            known: self.facts.rate.is_some(),
+        }
+    }
+
+    /// The provider with the least left in the window it is asked for.
+    fn lowest(&self, provider: Option<Provider>, choice: Choice) -> Option<(&Quota, &Window)> {
+        let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
+        self.facts
+            .quotas
+            .iter()
+            .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
+            .filter_map(|quota| Some((quota, quota.headline(choice)?)))
+            .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+    }
+
+    fn part(&self, item: &Item, waits: &mut Vec<Duration>) -> Part {
+        let reading = |row: &Row| {
+            let limit = row.metric.is_limit();
+            limit.then(|| self.lowest(row.provider, row.window))?
+        };
+        let rows = item.shown_rows();
+        let icon = || {
+            let tool = |row: &Row| {
+                let read = reading(row).map(|(quota, _)| quota.provider);
+                read.or(row.provider.filter(|_| row.metric.is_limit()))
+            };
+            match item.icon {
+                RowIcon::None => None,
+                RowIcon::App => Some(Mark::App),
+                RowIcon::First | RowIcon::Second => {
+                    let preferred = &rows[usize::from(item.icon == RowIcon::Second) % rows.len()];
+                    let tool = tool(preferred).or_else(|| rows.iter().find_map(tool));
+                    Some(tool.map_or(Mark::App, Mark::Tool))
+                }
+            }
+        };
+        let mut text = |row: &Row| self.text(row, reading(row), waits);
+        match item.style {
+            Style::AppIcon => Part::Icon(Mark::App),
+            Style::Spacer => Part::Space(item.size),
+            Style::Dot => Part::Dot(item.size),
+            Style::ToolIcon => {
+                let row = &rows[0];
+                let tool = row.provider.or_else(|| Some(reading(row)?.0.provider));
+                Part::Icon(tool.map_or(Mark::App, Mark::Tool))
+            }
+            Style::SingleBar | Style::DoubleBar => Part::Bars {
+                icon: icon(),
+                rows: rows
+                    .iter()
+                    .map(|row| self.bar(reading(row).map(|(_, window)| window), row.value))
+                    .collect(),
+            },
+            style if style.is_double() => Part::Stack {
+                icon: if style == Style::DoubleCustomText {
+                    None
+                } else {
+                    icon()
+                },
+                rows: item.rows.each_ref().map(text),
+                typeface: item.typeface,
+                right: match item.align {
+                    Align::Left => false,
+                    Align::Right => true,
+                    Align::Automatic => style == Style::DoublePercent,
+                },
+            },
+            _ => Part::Text(text(&rows[0]), item.typeface),
+        }
+    }
+
+    fn text(
+        &self,
+        row: &Row,
+        reading: Option<(&Quota, &Window)>,
+        waits: &mut Vec<Duration>,
+    ) -> Text {
+        match row.metric {
+            Metric::Text if row.text.trim().is_empty() => Text::missing(),
+            Metric::Text => Text::known(&*row.text),
+            Metric::LiveRate => self.rate(row.per_minute),
+            Metric::Tokens | Metric::Cost => {
+                let usage = self.facts.range(row.period.usage_period());
+                let text = if row.metric == Metric::Tokens {
+                    usage
+                        .totals
+                        .map(|totals| compact_tokens(totals.into_iter().sum::<u128>()))
+                } else {
+                    let price = usage.pricing.map(|report| report.pricing_totals());
+                    let total = usage.totals.map_or(0, |totals| totals.into_iter().sum());
+                    let known = |(_, unpriced): &(f64, u128)| *unpriced == 0 || *unpriced < total;
+                    price
+                        .filter(known)
+                        .map(|(usd, _)| self.currency.layout_cost(usd, row.full_cost, row.decimals))
+                };
+                text.map_or_else(Text::missing, Text::known)
+            }
+            Metric::Percent | Metric::PercentReset | Metric::Reset => {
+                let Some((_, window)) = reading else {
+                    return Text::missing();
+                };
+                let reset = window.reset.filter(|_| row.metric != Metric::Percent);
+                let reset = reset.map(|reset| {
+                    let (text, wait) = countdown((reset - self.now).to_std().unwrap_or_default());
+                    waits.push(wait);
+                    text
+                });
+                let value = window.value(self.used(row.value));
+                match (row.metric, reset) {
+                    (Metric::Reset, reset) => reset.map_or_else(Text::missing, Text::known),
+                    (_, Some(reset)) => Text::known(format!("{value} · {reset}")),
+                    (_, None) => Text::known(value),
+                }
+            }
+        }
+    }
+}
+
+/// The time to a reset and how long the text stays right.
+fn countdown(left: Duration) -> (String, Duration) {
+    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let minutes = seconds.div_ceil(60);
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    let (text, unit) = match hours {
+        0 => (format!("{minutes}m"), 1),
+        1..24 => (format!("{hours}h {rest:02}m"), 1),
+        _ => (format!("{}d {}h", hours / 24, hours % 24), rest + 1),
+    };
+    // One second past the change, so the next reading is the new text.
+    let until = seconds.saturating_sub(minutes.saturating_sub(unit) * 60);
+    (text, Duration::from_secs(until + 1))
+}
+
+#[cfg(test)]
+pub(super) mod tests;

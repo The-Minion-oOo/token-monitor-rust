@@ -1,19 +1,26 @@
 mod native;
 
 use super::{
-    Action, BenchmarkEvent, Period, UsageView,
+    Action, BenchmarkEvent, Period,
     appearance::Palette,
-    compact_tokens, currency, dispatch, emit_benchmark, profile_json,
+    compact_tokens,
+    composition::{self, Drawn, Look, Part, Reader},
+    currency, dispatch, emit_benchmark,
+    limit_readings::Quota,
+    limit_settings, profile_json,
     surface::{Rect, px},
+    surface_facts::Facts,
     tray::DISPLAY_LABELS,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, surface};
+use chrono::Utc;
 use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -25,10 +32,24 @@ struct Layout {
     content: Option<Content>,
     period: TokenPeriod,
     position: Option<Position>,
+    /// Replaces the text with a drawing.
+    #[serde(
+        deserialize_with = "composition::known_drawn",
+        skip_serializing_if = "Option::is_none"
+    )]
+    drawn: Option<Drawn>,
+    #[serde(
+        deserialize_with = "composition::read_items",
+        skip_serializing_if = "Option::is_none"
+    )]
+    items: Option<Vec<composition::Item>>,
 }
 
 impl Layout {
     fn content(&self) -> Content {
+        if self.drawn.is_some() {
+            return Content::Drawn;
+        }
         self.content.unwrap_or(if self.show_tokens {
             Content::Tokens
         } else {
@@ -36,31 +57,56 @@ impl Layout {
         })
     }
 
-    /// The matching entry in `DISPLAY_LABELS`.
+    fn items(&self) -> Vec<composition::Item> {
+        self.items.clone().unwrap_or_else(composition::first_items)
+    }
+
+    /// The matching entry in `displays`.
     fn display(&self) -> usize {
         let content = match self.content() {
+            Content::Icon => return 0,
             Content::Tokens => 0,
             Content::Cost => 1,
             Content::Both => 2,
-            Content::Icon => return ICON_DISPLAY,
+            Content::Drawn => {
+                let mut presets = Drawn::PRESETS.iter();
+                let preset = presets.position(|(drawn, _)| Some(*drawn) == self.drawn);
+                return FIRST_DRAWN + preset.unwrap_or(Drawn::PRESETS.len());
+            }
         };
-        3 * self.period as usize + content
+        1 + 3 * self.period as usize + content
     }
 
     fn set_display(&mut self, index: usize) {
-        let content = if index == ICON_DISPLAY {
-            Content::Icon
-        } else {
+        self.drawn = index.checked_sub(FIRST_DRAWN).map(|index| {
+            let preset = Drawn::PRESETS.get(index);
+            preset.map_or(Drawn::Custom, |(drawn, _)| *drawn)
+        });
+        if self.drawn.is_some() {
+            return;
+        }
+        let content = if let Some(index) = index.checked_sub(1) {
             self.period = TokenPeriod::CHOICES[index / 3];
             [Content::Tokens, Content::Cost, Content::Both][index % 3]
+        } else {
+            Content::Icon
         };
         self.content = Some(content);
         self.show_tokens = content.shows_tokens();
     }
 }
 
-const ICON_DISPLAY: usize = 9;
-const DISPLAYS: [usize; 10] = [ICON_DISPLAY, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+/// The icon and the nine usage texts come first.
+const FIRST_DRAWN: usize = 10;
+
+fn displays() -> Vec<&'static str> {
+    let (usage, rest) = DISPLAY_LABELS.split_at(FIRST_DRAWN - 1);
+    let mut labels = vec![rest[0]];
+    labels.extend(usage);
+    labels.extend(Drawn::PRESETS.map(|(_, label)| label));
+    labels.extend(rest.last());
+    labels
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,9 +138,17 @@ enum Content {
     Tokens,
     Cost,
     Both,
+    /// See `Layout::drawn`.
+    #[serde(skip)]
+    Drawn,
 }
 
 impl Content {
+    /// Its width follows what it shows.
+    fn grows(self) -> bool {
+        self.shows_cost() || self == Self::Drawn
+    }
+
     fn shows_tokens(self) -> bool {
         matches!(self, Self::Tokens | Self::Both)
     }
@@ -106,7 +160,7 @@ impl Content {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum TokenPeriod {
+pub(super) enum TokenPeriod {
     #[default]
     Today,
     Month,
@@ -114,9 +168,9 @@ enum TokenPeriod {
 }
 
 impl TokenPeriod {
-    const CHOICES: [Self; 3] = [Self::Today, Self::Month, Self::AllTime];
+    pub(super) const CHOICES: [Self; 3] = [Self::Today, Self::Month, Self::AllTime];
 
-    fn usage_period(self) -> Period {
+    pub(super) fn usage_period(self) -> Period {
         match self {
             Self::Today => Period::Today,
             Self::Month => Period::Month,
@@ -154,7 +208,7 @@ const ICON_SIZE: i32 = 34;
 
 fn dimensions(work: Rect, dpi: u32, content: Content, cost_width: Option<i32>) -> (i32, i32) {
     let default_width = px(
-        if content == Content::Icon {
+        if matches!(content, Content::Icon | Content::Drawn) {
             ICON_SIZE
         } else {
             78
@@ -194,6 +248,7 @@ struct Readout {
     period: Option<Period>,
     tokens: Option<u128>,
     cost: Option<CostReadout>,
+    parts: Vec<Part>,
 }
 
 #[derive(PartialEq)]
@@ -215,13 +270,22 @@ impl Readout {
     fn text(&self, content: Content) -> String {
         let tokens = || self.tokens.map_or_else(|| "—".into(), compact_tokens);
         match content {
-            Content::Icon | Content::Tokens => tokens(),
+            Content::Icon | Content::Tokens | Content::Drawn => tokens(),
             Content::Cost => self.cost_text().unwrap_or_else(|| "—".into()),
             Content::Both => {
                 let cost = self.cost_text();
                 format!("{} · {}", tokens(), cost.as_deref().unwrap_or("—"))
             }
         }
+    }
+}
+
+fn look(palette: Palette) -> Look {
+    Look {
+        ink: palette.text,
+        strength: 0.92,
+        track: 0.22,
+        palette,
     }
 }
 
@@ -232,6 +296,8 @@ pub(super) struct Bubble {
     unreadable: bool,
     unavailable: bool,
     window: Option<native::Window>,
+    /// What the preview in Settings shows.
+    parts: Vec<Part>,
     sender: Sender<Action>,
     benchmark: bool,
 }
@@ -249,6 +315,7 @@ impl Bubble {
             unreadable,
             unavailable: false,
             window: None,
+            parts: Vec::new(),
             sender,
             benchmark,
         }
@@ -256,6 +323,12 @@ impl Bubble {
 
     pub(super) fn enabled(&self) -> bool {
         self.saved.enabled
+    }
+
+    /// The Codex quota, the Claude quota and the live rate, when it shows them.
+    pub(super) fn wants(&self) -> [bool; 3] {
+        let drawn = self.saved.drawn.filter(|_| self.enabled());
+        drawn.map_or([false; 3], |drawn| drawn.wants(&self.saved.items()))
     }
 
     fn save(&mut self, layout: Layout) -> bool {
@@ -293,10 +366,13 @@ impl Bubble {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    /// Returns whether the bubble now needs other readings.
+    pub(super) fn ui(&mut self, ui: &mut Ui, quotas: &[Quota]) -> bool {
+        let wanted = self.wants();
         let mut next = self.saved.clone();
         let mut chosen = false;
-        let label = DISPLAY_LABELS[next.display()];
+        let displays = displays();
+        let label = displays[next.display()];
         let title = desktop_locale::text(ui, Text::FloatingBubble);
         hero(
             ui,
@@ -311,10 +387,23 @@ impl Bubble {
             card(ui, "Display & trigger", |ui| {
                 let triggers = [Trigger::Click, Trigger::Hover].map(|item| (item, item.label()));
                 chosen |= choices(ui, "Open on", &mut next.trigger, &triggers);
-                let displays = DISPLAYS.map(|index| DISPLAY_LABELS[index]);
                 if let Some(index) = menu(ui, "Bubble display", label, displays.into_iter()) {
                     chosen = true;
-                    next.set_display(DISPLAYS[index]);
+                    next.set_display(index);
+                }
+                if next.drawn == Some(Drawn::Custom)
+                    && let Some(items) =
+                        composition::editor(ui, "bubble-items", &next.items(), quotas)
+                {
+                    next.items = Some(items);
+                }
+                if next.drawn.is_some() && next.enabled {
+                    composition::preview(
+                        ui,
+                        "bubble",
+                        &self.parts,
+                        look(Palette::active(ui.ctx())),
+                    );
                 }
                 if ui
                     .add_enabled(
@@ -340,6 +429,7 @@ impl Bubble {
         } {
             ui.label(phrase(ui, message));
         }
+        self.wants() != wanted
     }
 
     pub(super) fn update<'a>(
@@ -347,7 +437,7 @@ impl Bubble {
         ctx: &Context,
         currency: currency::Display,
         available: bool,
-        usage: impl FnOnce() -> UsageView<'a>,
+        facts: impl FnOnce() -> Facts<'a>,
     ) {
         if !self.saved.enabled || !available {
             self.window = None;
@@ -368,8 +458,37 @@ impl Bubble {
         }
         if let Some(window) = &mut self.window {
             let content = self.saved.content();
+            if let Some(drawn) = self.saved.drawn {
+                let reader = Reader {
+                    facts: &facts(),
+                    currency,
+                    show_used: limit_settings::show_used(ctx),
+                    now: Utc::now(),
+                };
+                let resolved = reader.resolve(drawn, &self.saved.items(), true);
+                if let Some(next) = resolved.next {
+                    ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+                }
+                self.parts.clone_from(&resolved.parts);
+                let data = Readout {
+                    palette: Palette::active(ctx),
+                    period: None,
+                    tokens: None,
+                    cost: None,
+                    parts: resolved.parts,
+                };
+                window.update(&self.saved, data);
+                return;
+            }
             let period = (content != Content::Icon).then_some(self.saved.period.usage_period());
-            let usage = period.map(|period| usage().for_period(period));
+            let usage = period.map(|period| {
+                let facts = facts();
+                let mut usage = facts.usage;
+                if !facts.fresh.recent {
+                    usage.recent = None;
+                }
+                usage.for_period(period)
+            });
             let tokens = usage
                 .as_ref()
                 .and_then(|usage| usage.totals)
@@ -390,6 +509,7 @@ impl Bubble {
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
                     cost,
+                    parts: Vec::new(),
                 },
             );
         }
@@ -443,6 +563,7 @@ mod tests {
             period: Some(Period::Month),
             tokens: Some(660),
             cost: None,
+            parts: Vec::new(),
         };
         assert_eq!(reading.text(layout.content()), "660 · —");
     }
@@ -475,12 +596,12 @@ mod tests {
     fn hover_trigger_and_each_display_reopen_with_older_settings_intact() {
         let old: Layout = serde_json::from_str(r#"{"enabled":true,"showTokens":true}"#).unwrap();
         assert_eq!(old.trigger, Trigger::Click);
-        assert_eq!(DISPLAY_LABELS[old.display()], "Tokens Today");
-        assert_eq!(DISPLAY_LABELS[Layout::default().display()], "Icon only");
+        assert_eq!(displays()[old.display()], "Tokens Today");
+        assert_eq!(displays()[Layout::default().display()], "Icon only");
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();
         let mut bubble = Bubble::open(root.path(), sender.clone(), false);
-        for index in DISPLAYS {
+        for index in 0..displays().len() {
             let mut next = Layout {
                 trigger: Trigger::Hover,
                 ..old.clone()
@@ -491,6 +612,39 @@ mod tests {
             assert_eq!(reopened.saved, next);
             assert_eq!(reopened.saved.display(), index);
         }
+    }
+
+    #[test]
+    fn a_custom_drawing_reopens_and_older_files_keep_their_text() {
+        let old = r#"{"enabled":true,"showTokens":true,"content":"both","period":"month"}"#;
+        let layout: Layout = serde_json::from_str(old).unwrap();
+        assert_eq!(displays()[layout.display()], "Tokens + Cost This Month");
+        let written = serde_json::to_string(&layout).unwrap();
+        assert!(!written.contains("drawn") && !written.contains("items"));
+
+        let newer = r#"{"content":"cost","drawn":"hologram","items":[{"style":"hologram"}]}"#;
+        let layout: Layout = serde_json::from_str(newer).unwrap();
+        assert_eq!(displays()[layout.display()], "Cost Today ($1.23)");
+        assert!(layout.items().is_empty());
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut bubble = Bubble::open(root.path(), sender.clone(), false);
+        assert_eq!(bubble.wants(), [false; 3]);
+        assert!(bubble.save(Layout {
+            enabled: true,
+            drawn: Some(Drawn::Custom),
+            items: Some(composition::tests::every_style()[..12].to_vec()),
+            ..Layout::default()
+        }));
+        assert_eq!(bubble.wants(), [true; 3]);
+        let reopened = Bubble::open(root.path(), sender, false);
+        assert_eq!(reopened.saved, bubble.saved);
+        let labels = crate::desktop_look::rows::drawn(|ui| {
+            let mut bubble = Bubble::open(root.path(), std::sync::mpsc::channel().0, false);
+            assert!(!bubble.ui(ui, &[]));
+        });
+        assert!(labels.contains_key("Add display item") && labels.contains_key("Live preview"));
     }
 
     #[test]

@@ -364,10 +364,7 @@ impl TrayApp {
                         self.tray.sync_dock(&self.edge_dock);
                         update_quota
                     }
-                    WindowSection::Bubble => {
-                        self.bubble.ui(ui);
-                        false
-                    }
+                    WindowSection::Bubble => self.bubble.ui(ui, &self.limit_readings()),
                 };
                 if update_quota {
                     self.sync_quota_sources();

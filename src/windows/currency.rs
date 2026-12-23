@@ -221,6 +221,17 @@ impl Display {
         format!("{}{text}", self.currency.symbol)
     }
 
+    /// The cost in a composed readout.
+    pub(super) fn layout_cost(self, usd: f64, full: bool, digits: Option<u8>) -> String {
+        let amount = usd * self.rate;
+        match digits {
+            _ if !full && amount >= 1_000.0 => self.short_cost(usd),
+            Some(digits) => format!("{}{}", self.currency.symbol, fixed(amount, digits.into())),
+            None if full => self.dashboard_cost(Language::English, usd),
+            None => self.short_cost(usd),
+        }
+    }
+
     pub(super) fn compact_dashboard_cost(
         self,
         language: Language,
