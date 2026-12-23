@@ -79,7 +79,7 @@ use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
 use crate::projects::{ProjectHeadline, ProjectRange, ProjectReport};
-use crate::session_history::{SessionIndex, SessionPeriod, SessionRange};
+use crate::session_history::{GroupKind, SessionIndex, SessionPeriod, SessionRange};
 use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
@@ -2049,6 +2049,9 @@ fn scroll_offset_for_row(ui: &Ui, salt: &str, top: f32, height: f32) -> Option<f
     (visible != offset).then_some(visible)
 }
 
+/// The Home sessions last matched to rows, and the item for each matched row.
+type LiveRows = (Arc<[HomeSession]>, BTreeMap<usize, usize>);
+
 #[derive(Default)]
 struct SessionView {
     index: Option<SessionIndex>,
@@ -2070,6 +2073,9 @@ struct SessionView {
     claude_processes: BTreeMap<String, ClaudeProcessSession>,
     claude_positions: BTreeMap<String, usize>,
     presented_count: Option<usize>,
+    live: Option<LiveRows>,
+    /// The open group page, by its kind and the session that stands for it.
+    group: Option<(GroupKind, Tool, String)>,
     pending_layout: Vec<(usize, String)>,
     selected_claude_process: Option<String>,
     reset_scroll: bool,
@@ -2108,6 +2114,7 @@ impl SessionView {
                 // The session's cost may have changed.
                 self.prompts.invalidate();
                 self.match_claude_processes();
+                self.live = None;
                 self.filtered_day = None;
                 self.period = None;
             })
@@ -2117,6 +2124,7 @@ impl SessionView {
     fn open_from_home(&mut self, target: Option<(Tool, String)>) {
         self.selected = None;
         self.selected_claude_process = None;
+        self.group = None;
         self.pending_layout.clear();
         self.search.query.clear();
         self.search.open = false;
@@ -2145,6 +2153,8 @@ impl SessionView {
         self.matches.clear();
         self.selected = None;
         self.selected_claude_process = None;
+        self.group = None;
+        self.live = None;
         self.filtered_day = None;
         self.period = None;
         self.error = None;
@@ -4305,6 +4315,7 @@ impl eframe::App for TrayApp {
                     self.session_view.tool = None;
                     self.session_view.selected = None;
                     self.session_view.selected_claude_process = None;
+                    self.session_view.group = None;
                     self.session_view.search.focus = true;
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
