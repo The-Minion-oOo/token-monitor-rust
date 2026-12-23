@@ -61,6 +61,7 @@ pub(super) fn finish_frame(ctx: &Context) {
     });
     if changed {
         ctx.request_repaint();
+        ctx.request_repaint_of(super::dashboard_window::id());
     }
 }
 

@@ -1,5 +1,5 @@
 use super::appearance::Palette;
-use super::dashboard_backdrop::{Background, Native as NativeBackdrop, Presentation};
+use super::dashboard_backdrop::{self, Background, Native as NativeBackdrop, Presentation};
 use crate::desktop_locale::{self, Text};
 use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand, WindowLevel};
@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, WM_NCDESTROY, WM_NCHITTEST, WS_THICKFRAME,
+    SetWindowPos, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WS_THICKFRAME,
 };
 use winit::platform::windows::WindowExtWindows;
 
@@ -90,6 +90,7 @@ pub(super) struct Chrome {
 
 impl Chrome {
     pub(super) fn open(root: &Path, ctx: &Context) -> Self {
+        dashboard_backdrop::wake_on_policy_change(ctx);
         let window_path = root.join("window-mode.json");
         let (window_mode, window_error) = match profile_json::read_limited(&window_path, 4096) {
             Ok(mode) => (mode, None),
@@ -592,6 +593,9 @@ unsafe extern "system" fn frame_hit_test(
         && let Some(region) = hit_region(window, lparam, CaptionPixels::unpack(caption))
     {
         return region as LRESULT;
+    }
+    if message == WM_SETTINGCHANGE {
+        dashboard_backdrop::settings_changed();
     }
     if message == WM_NCDESTROY {
         unsafe { RemoveWindowSubclass(window, Some(frame_hit_test), subclass) };

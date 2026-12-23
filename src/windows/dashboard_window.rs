@@ -1160,17 +1160,17 @@ impl Window {
             return;
         }
         let evidence = scope.evidence(period, &usage);
-        if let Some(Frame::DeviceUsage(stored, display)) = &mut content.frame {
-            **stored = usage;
-            *display = currency;
-        } else {
+        if !matches!(
+            &content.frame,
+            Some(Frame::DeviceUsage(stored, display)) if **stored == usage && *display == currency
+        ) {
             content.frame = Some(Frame::DeviceUsage(Box::new(usage), currency));
+            ctx.request_repaint_of(id());
         }
         if benchmark && content.reported_scope != Some(evidence) {
             content.reported_scope = Some(evidence);
             emit_benchmark(BenchmarkEvent::DashboardDeviceScope { evidence });
         }
-        ctx.request_repaint_of(id());
     }
 
     pub(super) fn publish_overview(&self, ctx: &Context, frame: OverviewFrame) {
@@ -1178,12 +1178,9 @@ impl Window {
         if content.pane == Pane::Overview
             && content.period == self.period
             && !content.devices.scoped()
+            && !matches!(&content.frame, Some(Frame::Overview(stored)) if **stored == frame)
         {
-            if let Some(Frame::Overview(stored)) = &mut content.frame {
-                **stored = frame;
-            } else {
-                content.frame = Some(Frame::Overview(Box::new(frame)));
-            }
+            content.frame = Some(Frame::Overview(Box::new(frame)));
             ctx.request_repaint_of(id());
         }
     }
@@ -1193,6 +1190,7 @@ impl Window {
         if content.pane == Pane::Trends
             && content.trends.query() == frame.query
             && !content.devices.scoped()
+            && !matches!(&content.frame, Some(Frame::Trends(stored)) if *stored == frame)
         {
             content.frame = Some(Frame::Trends(frame));
             ctx.request_repaint_of(id());
@@ -1256,7 +1254,10 @@ impl Window {
         frame: dashboard_trends::scoped::Frame,
     ) {
         let mut content = self.content.lock().expect("Dashboard content");
-        if content.pane == Pane::Trends && content.devices.generation() == scope.generation() {
+        if content.pane == Pane::Trends
+            && content.devices.generation() == scope.generation()
+            && !matches!(&content.frame, Some(Frame::ScopedTrends(stored)) if *stored == frame)
+        {
             content.frame = Some(Frame::ScopedTrends(frame));
             ctx.request_repaint_of(id());
         }
@@ -1715,6 +1716,62 @@ mod tests {
         assert_eq!(reopened.preferences.display_mode, Mode::Desktop);
         assert_eq!(reopened.builder.as_ref().unwrap().resizable, Some(false));
         assert!(reopened.content.lock().unwrap().settings_error);
+    }
+
+    #[test]
+    fn publishing_repaints_the_dashboard_only_when_the_frame_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut window = Window::load(
+            directory.path(),
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
+        let currency = super::super::currency::Settings::open(directory.path()).display();
+        let scope = window.content.lock().unwrap().devices.clone();
+        let repaints = |publish: &dyn Fn(&Context)| {
+            let ctx = Context::default();
+            publish(&ctx);
+            ctx.has_requested_repaint_for(&id())
+        };
+
+        for (tokens, changed) in [(1, true), (1, false), (2, true)] {
+            assert_eq!(
+                repaints(&|ctx| window.publish_device_usage(
+                    ctx,
+                    &scope,
+                    window.period,
+                    DeviceUsage::from_local(Some(tokens), None, None, None),
+                    currency,
+                    false,
+                )),
+                changed
+            );
+        }
+
+        window.set_pane(&Context::default(), Pane::Trends);
+        let report = |days: &Arc<_>| RetainedTrends {
+            days: Arc::clone(days),
+            partial: false,
+            missing_detail: Arc::from([]),
+        };
+        let (first, next) = (Arc::default(), Arc::default());
+        for (days, changed) in [(&first, true), (&first, false), (&next, true)] {
+            assert_eq!(
+                repaints(&|ctx| window.publish_scoped_trends(
+                    ctx,
+                    &scope,
+                    dashboard_trends::scoped::Frame {
+                        scope: scope.mode(),
+                        today: chrono::NaiveDate::MIN,
+                        report: Some(report(days)),
+                        aliases: Default::default(),
+                        currency,
+                    },
+                )),
+                changed
+            );
+        }
     }
 
     #[test]

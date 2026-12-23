@@ -7,6 +7,7 @@ use crate::windows::dashboard_window::{DeviceMode, RetainedTrends};
 use chrono::{Datelike, Days};
 use serde::Serialize;
 
+#[derive(PartialEq)]
 pub(in crate::windows) struct Frame {
     pub scope: DeviceMode,
     pub today: NaiveDate,

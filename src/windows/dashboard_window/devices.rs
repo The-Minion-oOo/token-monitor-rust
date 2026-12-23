@@ -67,6 +67,14 @@ pub(in crate::windows) struct RetainedTrends {
     pub missing_detail: Arc<[NaiveDate]>,
 }
 
+impl PartialEq for RetainedTrends {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.days, &other.days)
+            && self.partial == other.partial
+            && self.missing_detail == other.missing_detail
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::windows) struct Usage {
     pub tokens: Option<u128>,
