@@ -132,9 +132,11 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
     })
 }
 
+/// Providers can report a little over 100% once a window is spent.
 fn percentage(value: Option<f64>) -> Result<f64, Error> {
     value
-        .filter(|n| (0.0..=100.0).contains(n))
+        .filter(|n| n.is_finite())
+        .map(|n| n.clamp(0.0, 100.0))
         .ok_or(Error::Invalid)
 }
 
@@ -528,11 +530,11 @@ fn muse(body: &Value) -> Result<(Vec<Reading>, Option<DateTime<Utc>>), Error> {
         if row.is_null() {
             continue;
         }
-        let mut reading = meter(
-            label,
-            Amount::Used(percentage(row["usedPercent"].as_f64())?),
-            epoch_ms(&row["resetsAtMs"])?,
-        );
+        let used = row["usedPercent"]
+            .as_f64()
+            .filter(|n| (0.0..=100.0).contains(n))
+            .ok_or(Error::Invalid)?;
+        let mut reading = meter(label, Amount::Used(used), epoch_ms(&row["resetsAtMs"])?);
         if !row["windowDurationMins"].is_null() {
             reading.minutes = Some(
                 row["windowDurationMins"]

@@ -118,6 +118,10 @@ pub(in crate::windows) fn record(
         limits
             .and_then(|limits| limits.get(name))
             .and_then(|row| Reading::deserialize(row).ok())
+            .map(|reading| Reading {
+                used_percentage: reading.used_percentage.clamp(0.0, 100.0),
+                ..reading
+            })
             .filter(|reading| reading.window(minutes).is_some())
     };
     let saved = Saved {
@@ -216,6 +220,30 @@ mod tests {
             [10080]
         );
         assert_eq!(send("personal", json!({})).windows().count(), 0);
+    }
+
+    #[test]
+    fn a_window_reported_over_its_limit_is_shown_as_spent() {
+        let dir = tempfile::tempdir().unwrap();
+        let reset = (Utc::now() + TimeDelta::hours(2)).timestamp();
+        let payload = json!({"rate_limits":{
+            "five_hour":{"used_percentage":100.4,"resets_at":reset},
+            "seven_day":{"used_percentage":40.0,"resets_at":reset},
+        }});
+        let mut line = Vec::new();
+        record(dir.path(), None, payload.to_string().as_bytes(), &mut line).unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "Claude Code 5h 0.0% left · 7d 60.0% left\n"
+        );
+        let quota = dashboard_quota(dir.path()).unwrap();
+        assert_eq!(
+            quota
+                .windows()
+                .map(|window| window.used)
+                .collect::<Vec<_>>(),
+            [100.0, 40.0]
+        );
     }
 
     #[test]

@@ -205,6 +205,28 @@ fn cli_fixtures_keep_usage_windows_and_the_provider_timestamp() {
 }
 
 #[test]
+fn a_value_past_its_limit_reads_as_spent_and_keeps_the_other_windows() {
+    let reset = "2026-12-15T00:00:00Z";
+    let opencode = json!({"usage":{
+        "rolling":{"status":"rate-limited","percent":100.4,"resetsAt":reset},
+        "weekly":{"status":"ok","percent":25,"resetsAt":reset},
+    }});
+    assert_eq!(
+        used(&parse(Source::OpenCode, &opencode).unwrap()),
+        [100.0, 25.0]
+    );
+    let minimax = json!({"model_remains":[{"model_name":"general",
+        "current_interval_remaining_percent":-2,"current_weekly_remaining_percent":60}]});
+    assert_eq!(
+        used(&parse(Source::MiniMax, &minimax).unwrap()),
+        [100.0, 40.0]
+    );
+    // The Muse schema is versioned, and the reference rejects a value outside it.
+    let muse = json!({"schemaVersion":1,"allowance":{"window":{"usedPercent":101}}});
+    assert_eq!(parse(Source::Muse, &muse), Err(Error::Invalid));
+}
+
+#[test]
 fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
     let fixture = fixture();
     let mut minimax = fixture["minimax"].clone();

@@ -138,7 +138,7 @@ pub(super) fn devin(body: &Value, organization: &str) -> Result<Vec<Reading>, Er
             .map_or(Ok(default), |value| value.as_bool().ok_or(Error::Invalid))
     };
     let percent = |value: &Value, inclusive| {
-        let number = number(value).filter(|n| (0.0..=100.0).contains(n))?;
+        let number = number(value).filter(|n| *n >= 0.0)?.min(100.0);
         Some(if number < 1.0 || (inclusive && number == 1.0) {
             number * 100.0
         } else {
@@ -235,8 +235,8 @@ pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, 
     let (used, start, end, kind) = if !config["creditUsagePercent"].is_null() {
         let used = config["creditUsagePercent"]
             .as_f64()
-            .filter(|n| (0.0..=100.0).contains(n))
-            .ok_or(Error::Invalid)?;
+            .ok_or(Error::Invalid)?
+            .clamp(0.0, 100.0);
         let period = &config["currentPeriod"];
         (
             Some(used),

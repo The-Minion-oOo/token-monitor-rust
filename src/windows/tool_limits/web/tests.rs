@@ -468,11 +468,11 @@ fn grok_build_rejects_an_api_key_and_an_unusable_account_scope() {
         parsers::grok_credits(&wrong, "fixture-user"),
         Err(Error::Invalid)
     );
-    let invalid =
+    let spent =
         json!({"config":{"creditUsagePercent":101.0,"monthlyLimit":{"val":100},"used":{"val":25}}});
     assert_eq!(
-        parsers::grok_credits(&invalid, "fixture-user"),
-        Err(Error::Invalid)
+        parsers::grok_credits(&spent, "fixture-user").unwrap()[0].amount,
+        Amount::Used(100.0)
     );
     let spending = json!({"config":{"onDemandCap":{"val":5000},"onDemandUsed":{"val":300}}});
     assert!(
@@ -598,6 +598,11 @@ fn devin_rejects_wrong_credentials_scopes_and_quota_shapes() {
         parsers::devin(&json!({"daily_limit":40}), "org_fixtureA")
             .unwrap()
             .is_empty()
+    );
+    let spent = json!({"daily_percentage":100.4,"weekly_percentage":25});
+    expected_meters(
+        &parsers::devin(&spent, "org_fixtureA").unwrap(),
+        &[100.0, 25.0],
     );
 }
 

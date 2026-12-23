@@ -183,7 +183,7 @@ struct Rate {
 
 fn window(value: &Value, bucket: Option<String>) -> Option<Window> {
     let rate = Rate::deserialize(value).ok()?;
-    if !(0.0..=100.0).contains(&rate.used_percent) || rate.window_duration_mins == 0 {
+    if rate.window_duration_mins == 0 {
         return None;
     }
     let reset = rate.resets_at.and_then(|value| {
@@ -195,7 +195,7 @@ fn window(value: &Value, bucket: Option<String>) -> Option<Window> {
     Some(Window {
         bucket,
         minutes: rate.window_duration_mins,
-        used: rate.used_percent,
+        used: rate.used_percent.clamp(0.0, 100.0),
         reset,
     })
 }
