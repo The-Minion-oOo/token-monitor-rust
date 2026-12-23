@@ -2,6 +2,7 @@ use crate::agent::scan::Scanner;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_ui::{icon_pixels, token_total, usage_row};
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
+use crate::source_stamp::{self, Sources};
 use eframe::egui::{self, Context, Ui};
 use std::io;
 use std::path::PathBuf;
@@ -64,7 +65,8 @@ pub(crate) type Reports = [ModelReport; 3];
 
 pub(crate) struct Collector {
     pub(crate) refresh: async_channel::Sender<()>,
-    pub(crate) updates: Receiver<io::Result<Reports>>,
+    /// The usage after each check, or nothing while it is unchanged.
+    pub(crate) updates: Receiver<io::Result<Option<Reports>>>,
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -76,9 +78,9 @@ impl Collector {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (refresh, mut commands) = async_channel::channel(1);
+        let (refresh, commands) = async_channel::channel(1);
         let (send, updates) = mpsc::channel();
-        let (shutdown, mut closing) = oneshot::channel();
+        let (shutdown, closing) = oneshot::channel();
         let worker = thread::Builder::new()
             .name("usage collection".into())
             .spawn(move || {
@@ -95,22 +97,17 @@ impl Collector {
                             return;
                         }
                     };
-                    loop {
-                        let result = tokio::select! {
-                            biased;
-                            _ = &mut closing => return,
-                            result = scanner.reports() => result,
-                        };
-                        if send.send(result).is_err() {
-                            return;
-                        }
+                    let sources = Sources::from_env(|key| std::env::var_os(key));
+                    let publish = |update| {
+                        let sent = send.send(update).is_ok();
                         ctx.request_repaint();
-                        tokio::select! {
-                            biased;
-                            _ = &mut closing => return,
-                            _ = commands.recv() => {},
-                            _ = tokio::time::sleep(REFRESH) => {},
-                        }
+                        sent
+                    };
+                    let scan = async || scanner.reports().await;
+                    tokio::select! {
+                        biased;
+                        _ = closing => {},
+                        _ = source_stamp::collect(&sources, scan, commands, publish, REFRESH) => {},
                     }
                 });
             })?;

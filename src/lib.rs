@@ -77,6 +77,12 @@ mod outbound;
 mod screen_geometry;
 #[cfg(any(windows, target_os = "macos", test))]
 mod session_activity;
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+mod source_stamp;
 
 #[cfg(windows)]
 #[path = "windows/atomic_file.rs"]

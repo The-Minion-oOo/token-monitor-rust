@@ -1,6 +1,29 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+use std::path::{Path, PathBuf};
+
+/// The folders with the logs that Codex and Claude write.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn transcript_roots(codex_home: &Path, claude_home: &Path) -> [(Tool, PathBuf); 4] {
+    [
+        (Tool::Codex, codex_home.join("sessions")),
+        (Tool::Codex, codex_home.join("archived_sessions")),
+        (Tool::Claude, claude_home.join("projects")),
+        (Tool::Claude, claude_home.join("transcripts")),
+    ]
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]

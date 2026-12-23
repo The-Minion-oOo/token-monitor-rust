@@ -793,7 +793,16 @@ impl eframe::App for Desktop {
         }
         while let Ok(update) = self.collector.updates.try_recv() {
             match update {
-                Ok(reports) => {
+                Ok(None) => {
+                    // Keeps the time of the widget's snapshot current.
+                    if let Some((widgets, reports)) =
+                        self.widgets.as_ref().zip(self.reports.as_ref())
+                    {
+                        widgets.record(reports);
+                    }
+                    continue;
+                }
+                Ok(Some(reports)) => {
                     if let Some(widgets) = &self.widgets {
                         widgets.record(&reports);
                     }

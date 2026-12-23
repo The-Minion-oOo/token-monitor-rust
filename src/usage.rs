@@ -871,12 +871,7 @@ impl Config {
     }
 
     pub fn default_roots(&self) -> [(Tool, PathBuf); 4] {
-        [
-            (Tool::Codex, self.codex_home.join("sessions")),
-            (Tool::Codex, self.codex_home.join("archived_sessions")),
-            (Tool::Claude, self.claude_home.join("projects")),
-            (Tool::Claude, self.claude_home.join("transcripts")),
-        ]
+        crate::scanner_report::transcript_roots(&self.codex_home, &self.claude_home)
     }
 
     pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
