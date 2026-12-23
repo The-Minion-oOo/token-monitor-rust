@@ -97,7 +97,11 @@ impl Switcher {
                 look.tint(look.accent, 0.24),
                 look.text,
             ),
-            false => (look.overlay(0.049), look.line(0.18), look.muted),
+            false => (
+                ui.visuals().widgets.inactive.weak_bg_fill,
+                ui.visuals().widgets.hovered.bg_stroke.color,
+                look.muted,
+            ),
         };
         let painter = ui.painter();
         let sides = [
@@ -291,11 +295,7 @@ fn menu(
                 if choice == Choice::DashboardWindow {
                     let line = egui::vec2(width, 9.0);
                     let (line, _) = ui.allocate_exact_size(line, Sense::hover());
-                    home::fading_line(
-                        ui,
-                        line.shrink2(egui::vec2(6.0, 0.0)).x_range(),
-                        line.center().y,
-                    );
+                    home::faded(ui, line.x_range().shrink(6.0), line.center().y, 0.12);
                 }
                 let (rect, item) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
                 let selected = choice == Choice::View(current);
@@ -422,7 +422,10 @@ impl Refresh {
         let look = Look::of(ui);
         let (fill, border, color) = match self.state {
             State::Idle if lit => (look.overlay(0.072), look.line(0.32), look.text),
-            State::Idle => (look.overlay(0.049), look.line(0.18), look.text),
+            State::Idle => {
+                let resting = ui.visuals().widgets.inactive;
+                (resting.weak_bg_fill, resting.bg_stroke.color, look.text)
+            }
             State::Busy(_) => (
                 look.tint(look.accent, 0.1),
                 look.tint(look.accent, 0.58),
@@ -445,6 +448,7 @@ impl Refresh {
         let painter = ui.painter();
         let stroke = Stroke::new(1.0, border);
         painter.rect(rect, 7, fill, stroke, egui::StrokeKind::Inside);
+        painter.add(look.inset(rect, 7.0, 0.08));
         if response.has_focus() {
             let ring = Stroke::new(1.5, look.accent);
             painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);

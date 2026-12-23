@@ -103,6 +103,8 @@ impl DateControl {
     fn tabs_ui(&self, ui: &mut Ui, width: f32, selected: &mut Period) -> Option<Period> {
         let language = desktop_locale::language(ui);
         let previous = *selected;
+        // Javis blurs what lies behind each tab, which draws the surface a second time.
+        let behind = ui.painter().add(egui::Shape::Noop);
         let marker = ui.painter().add(egui::Shape::Noop);
         let tabs: Vec<_> = self
             .tabs
@@ -119,18 +121,23 @@ impl DateControl {
                 tab
             })
             .collect();
+        let look = Look::of(ui);
+        let surface =
+            |tab: &egui::Response| egui::Shape::rect_filled(tab.rect, 6, look.overlay(0.026));
+        let surfaces = tabs.iter().map(surface).collect();
+        ui.painter().set(behind, egui::Shape::Vec(surfaces));
         if let Some(index) = self.tabs.iter().position(|period| period == selected) {
-            let look = Look::of(ui);
             let mut rect = tabs[index].rect;
             // The marker slides between tabs that share a line.
             let line = tabs.iter().all(|tab| tab.rect.top() == rect.top());
             let left = motion::slide(ui, "date-marker", rect.left(), line && motion::allowed());
             rect = rect.translate(egui::vec2(left - rect.left(), 0.0));
-            let stroke = egui::Stroke::new(1.0, look.line(0.13));
-            let fill = look.overlay(0.06);
+            let stroke = egui::Stroke::new(1.0, look.line(0.24));
+            let fill = look.overlay(0.12);
             let shape =
                 egui::epaint::RectShape::new(rect, 6, fill, stroke, egui::StrokeKind::Inside);
-            ui.painter().set(marker, shape);
+            let shapes = vec![shape.into(), look.inset(rect, 6.0, 0.15)];
+            ui.painter().set(marker, egui::Shape::Vec(shapes));
         }
         if !self.menu {
             return None;

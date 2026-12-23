@@ -4,7 +4,7 @@ mod fonts;
 pub(crate) mod icons;
 pub(crate) mod rows;
 
-use eframe::egui::{Color32, Context, Id, Theme, Ui};
+use eframe::egui::{Color32, Context, Id, Rect, Shape, Stroke, Theme, Ui};
 pub(crate) use fonts::{bold, definitions, display};
 pub(crate) use icons::paint;
 
@@ -53,6 +53,12 @@ impl Look {
     pub(crate) fn tint(self, color: Color32, strength: f32) -> Color32 {
         let [red, green, blue, _] = color.to_array();
         Color32::from_rgba_unmultiplied(red, green, blue, (strength * 255.0).round() as u8)
+    }
+
+    /// The faint line under the top edge of a raised control.
+    pub(crate) fn inset(self, rect: Rect, radius: f32, strength: f32) -> Shape {
+        let line = Stroke::new(1.0, self.overlay(strength));
+        Shape::hline(rect.x_range().shrink(radius), rect.top() + 1.5, line)
     }
 
     /// Muted text that stands on its own, such as a price or a second line.

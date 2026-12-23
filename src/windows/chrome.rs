@@ -591,7 +591,8 @@ fn control(
     } else if response.hovered() || focused {
         (look.overlay(0.072), look.line(0.32))
     } else {
-        (look.overlay(0.049), look.line(0.18))
+        let resting = ui.visuals().widgets.inactive;
+        (resting.weak_bg_fill, resting.bg_stroke.color)
     };
     painter.rect(
         rect,
@@ -600,6 +601,7 @@ fn control(
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
+    painter.add(look.inset(rect, 7.0, 0.08));
     if focused {
         let ring = egui::Stroke::new(1.5, look.accent);
         painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);

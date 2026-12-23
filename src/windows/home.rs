@@ -452,13 +452,17 @@ pub(super) fn empty(ui: &mut Ui) -> bool {
 pub(super) fn rule(ui: &mut Ui) {
     let size = egui::vec2(ui.available_width(), 13.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let line = egui::Stroke::new(1.0, Look::of(ui).line(0.13));
+    let line = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
     ui.painter().hline(rect.x_range(), rect.center().y, line);
 }
 
 /// A hairline inside a section, which fades out at both ends.
 pub(super) fn fading_line(ui: &Ui, x: egui::Rangef, y: f32) {
-    let line = Look::of(ui).line(0.13);
+    faded(ui, x, y, 0.06);
+}
+
+pub(super) fn faded(ui: &Ui, x: egui::Rangef, y: f32, strength: f32) {
+    let line = Look::of(ui).line(strength);
     let mut mesh = egui::Mesh::default();
     for (index, (at, color)) in [
         (0.0, egui::Color32::TRANSPARENT),

@@ -242,7 +242,7 @@ fn draw_grid(
                     ui.scroll_with_delta(egui::vec2(delta, 0.0));
                 }
             }
-            let empty = Look::of(ui).overlay(0.075);
+            let empty = Look::of(ui).overlay(0.03);
             let paint = ui.painter();
             let pointer = ui.input(|input| input.pointer.hover_pos());
             let clicked_at = layout
@@ -517,7 +517,7 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32, color: Co
         let y = point.y.min(baseline);
         fill.colored_vertex(
             egui::pos2(point.x, y),
-            color.gamma_multiply(0.44 * (baseline - y) / height),
+            color.gamma_multiply(0.22 * (baseline - y) / height),
         );
         fill.colored_vertex(egui::pos2(point.x, baseline), Color32::TRANSPARENT);
         if index != 0 {

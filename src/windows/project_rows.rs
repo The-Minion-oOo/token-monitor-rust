@@ -1,4 +1,5 @@
 use super::{appearance::Palette, detail_tokens, motion, overflow_text, project_shares::Share};
+use crate::desktop_look::Look;
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::ops::Range;
@@ -149,11 +150,8 @@ pub(super) fn show(
 }
 
 pub(super) fn draw_rule(ui: &Ui, width: egui::Rangef, y: f32) {
-    ui.painter().hline(
-        width,
-        y,
-        egui::Stroke::new(1.0, Palette::workspace(ui).secondary.gamma_multiply(0.13)),
-    );
+    ui.painter()
+        .hline(width, y, egui::Stroke::new(1.0, Look::of(ui).line(0.06)));
 }
 
 fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
