@@ -1,6 +1,6 @@
 use super::profile_json;
 use crate::desktop_locale::phrase;
-use crate::desktop_look::rows::{field, note, text_edit};
+use crate::desktop_look::rows::{hint_field, note, text_edit};
 use crate::outbound::{Policy, unquote};
 use axum::http::{Uri, uri::Authority};
 use eframe::egui::Ui;
@@ -207,14 +207,11 @@ impl Settings {
             Err(_) => "Invalid — requests blocked",
         };
         note(ui, status);
-        let address = text_edit(&mut self.draft.address)
-            .hint_text("http://127.0.0.1:7890")
-            .char_limit(LIMIT + 1);
-        field(ui, "Proxy URL", address);
-        let bypass = text_edit(&mut self.draft.bypass)
-            .hint_text("example.com, .internal.net, 10.0.0.1:8080")
-            .char_limit(LIMIT + 1);
-        field(ui, "Bypass proxy for", bypass);
+        let address = text_edit(&mut self.draft.address).char_limit(LIMIT + 1);
+        hint_field(ui, "Proxy URL", "http://127.0.0.1:7890", address);
+        let bypass = text_edit(&mut self.draft.bypass).char_limit(LIMIT + 1);
+        let example = "example.com, .internal.net, 10.0.0.1:8080";
+        hint_field(ui, "Bypass proxy for", example, bypass);
         ui.horizontal_wrapped(|ui| {
             let candidate = if ui.button(phrase(ui, "Save proxy")).clicked() {
                 Some(self.draft.clone())

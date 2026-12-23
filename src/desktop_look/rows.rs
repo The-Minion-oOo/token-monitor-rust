@@ -686,6 +686,27 @@ pub(crate) fn field(ui: &mut Ui, label: &str, text: egui::TextEdit<'_>) -> Respo
         .labelled_by(title.id)
 }
 
+/// A [`field`] with an example inside it, or below it when it is too long to fit.
+pub(crate) fn hint_field(
+    ui: &mut Ui,
+    label: &str,
+    hint: &str,
+    text: egui::TextEdit<'_>,
+) -> Response {
+    let hint = phrase(ui, hint);
+    if hint_fits(ui, hint, ui.available_width()) {
+        return field(ui, label, text.hint_text(hint));
+    }
+    let response = field(ui, label, text);
+    note(ui, hint);
+    response
+}
+
+/// Whether a text field this wide shows all of `hint`.
+pub(crate) fn hint_fits(ui: &Ui, hint: &str, width: f32) -> bool {
+    text_width(ui, hint) + 17.0 <= width
+}
+
 /// A read-only value in the shape of a text field.
 pub(crate) fn value(ui: &mut Ui, text: &str, width: f32) {
     let line = ui.visuals().widgets.inactive.bg_stroke;
@@ -821,15 +842,34 @@ pub(crate) fn disclosure(
 ) -> Response {
     let [badge, detail] = [badge, detail].map(|text| phrase(ui, text));
     let look = Look::of(ui);
+    // Rows inside a card start at its edge. Sections have their own margin.
+    let (margin, indent) = if icon.is_some() {
+        (11.0, 34.0)
+    } else {
+        (0.0, 0.0)
+    };
+    let name = [title.text(), badge, detail];
+    let name = name.into_iter().filter(|part| !part.is_empty());
+    let name = name.collect::<Vec<_>>().join(" · ");
+    let lay = |ui: &Ui, text: RichText, wrap, width: f32| {
+        egui::WidgetText::from(text).into_galley(ui, Some(wrap), width.max(0.0), TextStyle::Body)
+    };
+    let small = |ui: &Ui, text: &str, width| {
+        let text = RichText::new(text).small().color(look.muted);
+        lay(ui, text, TextWrapMode::Truncate, width)
+    };
+    let room = ui.available_width() - indent - margin - 17.0;
+    let detail = (!detail.is_empty()).then(|| small(ui, detail, (room * 0.5).clamp(0.0, 150.0)));
+    let room = room - detail.as_ref().map_or(0.0, |detail| detail.size().x + 10.0);
+    // The title may need a second line. The rest stays on one.
+    let title = lay(ui, title, TextWrapMode::Wrap, room);
+    let height = height.max(title.size().y + 6.0);
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let mut response = ui.interact(rect, id, Sense::click());
     let expanded = expanded ^ response.clicked();
     if response.clicked() {
         response.mark_changed();
     }
-    let name = [title.text(), badge, detail];
-    let name = name.into_iter().filter(|part| !part.is_empty());
-    let name = name.collect::<Vec<_>>().join(" · ");
     response.widget_info(|| WidgetInfo::labeled(Role::DisclosureTriangle, ui.is_enabled(), &name));
     ui.ctx()
         .accesskit_node_builder(id, |node| node.set_expanded(expanded));
@@ -839,61 +879,44 @@ pub(crate) fn disclosure(
         painter.rect_stroke(rect.shrink(1.0), 6, focus, StrokeKind::Inside);
     }
     let lit = response.hovered() || expanded;
-    // Rows inside a card start at its edge. Sections have their own margin.
-    let margin = if icon.is_some() { 11.0 } else { 0.0 };
     let middle = rect.center().y;
     let square = |x, size| Rect::from_center_size(egui::pos2(x, middle), vec2(size, size));
-    let mut left = rect.left() + margin;
     if let Some(icon) = icon {
         let color = if lit { look.text } else { look.muted };
-        paint(painter, icon, square(left + 7.5, 15.0), color);
-        left += 23.0;
+        paint(
+            painter,
+            icon,
+            square(rect.left() + margin + 7.5, 15.0),
+            color,
+        );
     }
     let chevron = if expanded {
         icons::CHEVRON_UP
     } else {
         icons::CHEVRON_DOWN
     };
-    let mut right = rect.right() - margin;
+    let right = rect.right() - margin;
     paint(painter, chevron, square(right - 6.0, 12.0), look.muted);
-    right -= 17.0;
-    let text = |text: RichText, width: f32, left: Option<f32>| {
-        let galley = egui::WidgetText::from(text).into_galley(
-            ui,
-            Some(TextWrapMode::Truncate),
-            width.max(0.0),
-            TextStyle::Body,
+    let place = |galley: std::sync::Arc<egui::Galley>, x: f32| {
+        let at = egui::pos2(x, middle - galley.size().y / 2.0);
+        painter.galley(at, galley, look.text);
+    };
+    if let Some(detail) = detail {
+        place(detail.clone(), right - 17.0 - detail.size().x);
+    }
+    let left = rect.left() + indent;
+    let title_width = title.size().x;
+    place(title, left);
+    let badge = (!badge.is_empty()).then(|| small(ui, badge, room - title_width - 20.0));
+    if let Some(badge) = badge.filter(|badge| badge.size().x > 0.0) {
+        let left = left + title_width + 14.0;
+        let rect = Rect::from_min_max(
+            egui::pos2(left - 6.0, middle - 8.5),
+            egui::pos2(left + badge.size().x + 6.0, middle + 8.5),
         );
-        let size = galley.size();
-        let x = left.unwrap_or(right - size.x);
-        let place = egui::pos2(x, middle - size.y / 2.0);
-        ui.painter().galley(place, galley, look.text);
-        size.x
-    };
-    let detail_width = ((right - left) * 0.5).clamp(0.0, 150.0);
-    let used = if detail.is_empty() {
-        0.0
-    } else {
-        text(
-            RichText::new(detail).small().color(look.muted),
-            detail_width,
-            None,
-        ) + 10.0
-    };
-    let badge = RichText::new(badge).small().color(look.muted);
-    let title = text(title, right - left - used, Some(left));
-    if !badge.is_empty() {
-        let left = left + title + 14.0;
-        let width = text(badge, right - left - used - 6.0, Some(left));
-        if width > 0.0 {
-            let rect = Rect::from_min_max(
-                egui::pos2(left - 6.0, middle - 8.5),
-                egui::pos2(left + width + 6.0, middle + 8.5),
-            );
-            let border = Stroke::new(1.0, look.line(0.2));
-            ui.painter()
-                .rect_stroke(rect, 4, border, StrokeKind::Inside);
-        }
+        let border = Stroke::new(1.0, look.line(0.2));
+        painter.rect_stroke(rect, 4, border, StrokeKind::Inside);
+        place(badge, left);
     }
     if response.gained_focus() {
         response.scroll_to_me(None);

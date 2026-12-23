@@ -2,7 +2,7 @@ use super::profile_json::{self, Stored};
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::rows::{
-    button_row, button_row_as, card, menu_with, note, switch_row, text_edit, text_width,
+    button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
 };
 use crate::usage::{Config, FullScan, Tool};
 use eframe::egui::{self, Ui};
@@ -396,12 +396,15 @@ impl Settings {
             }
         });
         let folder_label = ui.label(phrase(ui, "Extra source folder"));
+        let hint = phrase(ui, "Full folder path");
+        let button = text_width(ui, phrase(ui, "Add folder")) + 28.0;
+        let width = (ui.available_width() - button).max(100.0);
+        let fits = hint_fits(ui, hint, width);
         ui.horizontal(|ui| {
-            let button = text_width(ui, phrase(ui, "Add folder")) + 28.0;
             ui.add(
                 text_edit(&mut self.input)
-                    .hint_text(phrase(ui, "Full folder path"))
-                    .desired_width((ui.available_width() - button).max(100.0))
+                    .hint_text(if fits { hint } else { "" })
+                    .desired_width(width)
                     .char_limit(4096),
             )
             .labelled_by(folder_label.id);
@@ -418,6 +421,9 @@ impl Settings {
                 }
             }
         });
+        if !fits {
+            note(ui, hint);
+        }
         let mut remove = None;
         for (&tool, folders) in &self.saved.value.extra_roots {
             ui.label(tool.name());

@@ -1633,7 +1633,9 @@ mod tests {
                             };
                             let rect = shape.shape.visual_bounding_rect();
                             if rect.is_finite() {
+                                let elided = text.galley.elided;
                                 let text = text.galley.job.text.clone();
+                                assert!(!elided, "{language:?} {size:?} {text:?}");
                                 // The code field scrolls its own text.
                                 assert!(
                                     text.starts_with("TM1-")
@@ -1718,6 +1720,18 @@ mod tests {
                     });
                     output.textures_delta.clear();
                     assert!(width <= 292.5, "{language:?} {name} {width}");
+                    for shape in &output.shapes {
+                        let egui::epaint::Shape::Text(text) = &shape.shape else {
+                            continue;
+                        };
+                        let rect = shape.shape.visual_bounding_rect();
+                        let shown = &text.galley.job.text;
+                        // A text field scrolls the folder typed into it.
+                        let cut = rect.is_finite()
+                            && rect.right() > shape.clip_rect.right() + 0.5
+                            && !Path::new(shown).is_absolute();
+                        assert!(!text.galley.elided && !cut, "{language:?} {name} {shown:?}");
+                    }
                 }
             };
             let mut models = model_settings::Settings::open(path, path);

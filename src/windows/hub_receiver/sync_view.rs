@@ -6,7 +6,7 @@ use super::Receiver;
 use super::profiles::UPLOAD_MINUTES;
 use crate::desktop_locale::{self, Language, fill, phrase, tokens_label};
 use crate::desktop_look::rows::{
-    self, Side, card, field, fold_row, menu, note, rule, switch_row, text_edit,
+    self, Side, card, fold_row, hint_field, menu, note, rule, switch_row, text_edit,
 };
 use crate::desktop_look::{Look, icons};
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
@@ -234,9 +234,9 @@ impl Receiver {
 
     fn connection_form(&mut self, ui: &mut Ui) {
         let name = text_edit(&mut self.name).char_limit(120);
-        field(ui, "Hub name", name.hint_text("Home / Worker"));
+        hint_field(ui, "Hub name", "Home / Worker", name);
         let address = text_edit(&mut self.address).char_limit(2048);
-        if field(ui, "Hub URL", address.hint_text("http://hub-host:17321")).changed() {
+        if hint_field(ui, "Hub URL", "http://hub-host:17321", address).changed() {
             // A typed secret belongs to the address it was entered for.
             self.secret.zeroize();
         }
