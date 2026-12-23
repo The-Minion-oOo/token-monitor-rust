@@ -706,14 +706,6 @@ pub struct ModelTrends {
     pub pricing_error: Option<&'static str>,
 }
 
-impl ModelTrends {
-    #[cfg(windows)]
-    pub(crate) fn clear_pricing(&mut self) {
-        self.pricing = None;
-        self.pricing_error = None;
-    }
-}
-
 pub(crate) fn parse_lifetime(
     bytes: &[u8],
     graph: Option<&[u8]>,

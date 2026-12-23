@@ -612,9 +612,9 @@ impl Window {
                                 trends.draw_scoped(ui, frame, benchmark)
                             }
                             Some(Frame::Trends(frame)) if !scoped => {
-                                trends.draw(ui, Some(frame), benchmark, true)
+                                trends.draw(ui, Some(frame), benchmark)
                             }
-                            _ => trends.draw(ui, None, benchmark, true),
+                            _ => trends.draw(ui, None, benchmark),
                         },
                         Pane::Subscriptions => {
                             if let Some(Frame::Subscriptions(frame)) = frame {

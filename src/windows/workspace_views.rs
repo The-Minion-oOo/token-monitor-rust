@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// The views in the order a new profile shows them. A new view needs one line here.
 #[rustfmt::skip]
-const VIEWS: [View; 13] = [
+const VIEWS: [View; 14] = [
     View::shown(Page::Usage, Text::Home, icons::HOME),
     View::shown(Page::CodexLimits, Text::CodexLimits, icons::LIMITS),
     View::shown(Page::ClaudeLimits, Text::ClaudeLimits, icons::LIMITS),
@@ -19,6 +19,7 @@ const VIEWS: [View; 13] = [
     View::shown(Page::Models, Text::Models, icons::MODELS),
     View::shown(Page::Projects, Text::Projects, icons::PROJECTS),
     View::shown(Page::Sessions, Text::Sessions, icons::SESSIONS),
+    View::shown(Page::Trends, Text::Trends, icons::TRENDS),
     View::shown(Page::Dashboard, Text::Dashboard, icons::TRENDS),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
     View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
@@ -517,12 +518,13 @@ mod tests {
             Page::CodexLimits,
             Page::ClaudeLimits,
             Page::ToolLimits,
+            Page::Trends,
             Page::ProviderStatus,
             Page::Plugins,
             Page::Subscriptions,
             Page::TopUps,
         ];
-        assert_eq!(earlier.saved.order[..13], order);
+        assert_eq!(earlier.saved.order, order);
 
         // A saved layout keeps its own order, and only its own hidden views stay hidden.
         let saved = r#"{"order":["home","tools","models"],"hidden":["tools"]}"#;

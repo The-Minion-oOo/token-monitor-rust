@@ -407,11 +407,11 @@ impl MenuCommands {
         };
         let views = Submenu::new("Open View", true);
         views.append(&item("Home", || Action::Show))?;
-        views.append(&item("Dashboard", || Action::Dashboard(None)))?;
+        views.append(&item("Dashboard", || Action::Dashboard))?;
         views.append(&item("Projects", || Action::Projects(ProjectRange::Today)))?;
         views.append(&item("Sessions", || Action::Sessions))?;
         views.append(&item("Limits", || Action::CodexLimits))?;
-        views.append(&item("Trends", || Action::Dashboard(Some(Period::Last30))))?;
+        views.append(&item("Trends", || Action::Trends))?;
         views.append(&item("Status", || Action::ProviderStatus))?;
         let display = Submenu::new("Tray Display", true);
         let mut commands = Self {
@@ -870,11 +870,11 @@ mod tests {
                 matches!(
                     (name.as_str(), action.action()),
                     ("Home", Action::Show)
-                        | ("Dashboard", Action::Dashboard(None))
+                        | ("Dashboard", Action::Dashboard)
                         | ("Projects", Action::Projects(ProjectRange::Today))
                         | ("Sessions", Action::Sessions)
                         | ("Limits", Action::CodexLimits)
-                        | ("Trends", Action::Dashboard(Some(Period::Last30)))
+                        | ("Trends", Action::Trends)
                         | ("Status", Action::ProviderStatus)
                 ),
                 "Incorrect route for {name}"

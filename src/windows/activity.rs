@@ -282,7 +282,7 @@ fn calendar_range(today: NaiveDate, selected: Option<NaiveDate>) -> (NaiveDate, 
     (history::activity_start(today).min(selected), selected)
 }
 
-fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
+pub(super) fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
     let (mut current, mut longest) = (0, 0);
     for day in days {
         if day.total().unwrap_or(0) > 0 {

@@ -3,6 +3,7 @@ use super::scoped::{TrendAmount, TrendDay, TrendDays};
 use super::*;
 use crate::usage::{ModelReport, ModelUsage, Tokens, core_counts};
 use crate::windows::dashboard_window::{DeviceMode, RetainedTrends};
+use crate::windows::range_totals;
 use chrono::Days;
 use eframe::egui::{Context, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput};
 

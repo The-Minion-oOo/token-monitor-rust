@@ -150,7 +150,6 @@ pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
         ui.spacing_mut().item_spacing.x = 3.0;
         for (value, label) in [
             (DashboardTab::Overview, Text::Overview),
-            (DashboardTab::Trends, Text::Trends),
             (DashboardTab::Activity, Text::Activity),
         ] {
             ui.selectable_value(
@@ -992,7 +991,7 @@ fn attribution_report<'a>(
     }
 }
 
-fn overview_metrics(
+pub(super) fn overview_metrics(
     usage: UsageView<'_>,
     period: Period,
     days: &[ChartDay],

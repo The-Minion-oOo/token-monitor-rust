@@ -631,9 +631,6 @@ impl TrayApp {
         } else {
             self.refresh();
             let detail = match self.detail_view {
-                Some(DetailView::ModelTrends { pricing, .. }) => {
-                    page == Page::Dashboard && !pricing
-                }
                 Some(DetailView::Activity) => true,
                 _ => page == Page::Dashboard,
             };

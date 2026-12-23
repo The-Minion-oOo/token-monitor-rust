@@ -36,11 +36,11 @@ impl CalendarMetric<'_> {
 }
 
 pub(super) struct HomeActivity {
-    days: Vec<ChartDay>,
+    pub(super) days: Vec<ChartDay>,
     peak: u128,
-    ready: bool,
+    pub(super) ready: bool,
     loading: bool,
-    warning: Option<&'static str>,
+    pub(super) warning: Option<&'static str>,
     lifetime_days: Option<usize>,
 }
 
@@ -312,7 +312,7 @@ fn grid_key_scroll(ui: &Ui, focus: egui::Id, width: f32) -> Option<f32> {
     })
 }
 
-fn chart_key_delta<T>(
+pub(super) fn chart_key_delta<T>(
     ui: &Ui,
     focus: egui::Id,
     value: impl Fn(egui::Key) -> Option<T>,

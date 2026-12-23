@@ -32,7 +32,6 @@ mod dashboard_flow;
 mod dashboard_history_summary;
 mod dashboard_limits;
 mod dashboard_ribbon;
-mod dashboard_trend_costs;
 mod dashboard_trends;
 mod dashboard_window;
 mod dashboard_work;
@@ -75,6 +74,7 @@ mod tool_limits;
 mod tools_usage;
 mod top_ups;
 mod tray;
+mod trends;
 mod workspace_views;
 
 use crate::desktop_import;
@@ -100,7 +100,6 @@ use appearance::{Palette, TextSize, ToolRows, muted};
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
-use model_chart::ModelChart;
 use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use search_field::SearchField;
@@ -168,7 +167,8 @@ enum Action {
     PluginCommand(desktop_plugins::Command),
     Language(Language),
     Subscriptions(Option<NaiveDate>, Option<serde_json::Value>),
-    Dashboard(Option<Period>),
+    Dashboard,
+    Trends,
     OpenDashboardWindow,
     CloseDashboardWindow,
     MinimizeDashboardWindow,
@@ -201,7 +201,6 @@ enum Action {
     ObserveDashboardWindow(dashboard_window::ViewportObservation),
     NavigateFromDashboardWindow(dashboard::Destination),
     Overview(Period),
-    ModelTrends(Period, Option<dashboard_trends::ExtendedRange>),
     Activity,
     Projects(ProjectRange),
     SearchSessions(String),
@@ -596,14 +595,14 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 }
                 "subscriptions" => Action::Subscriptions(None, None),
                 "top-ups" => Action::TopUps(None),
-                "overview" => Action::Dashboard(None),
+                "overview" => Action::Dashboard,
                 line if line.starts_with("overview ") => {
                     let Ok(period) = serde_json::from_str(&line["overview ".len()..]) else {
                         continue;
                     };
                     Action::Overview(period)
                 }
-                "dashboard" => Action::Dashboard(Some(Period::Last30)),
+                "trends" => Action::Trends,
                 "dashboard-window" => Action::OpenDashboardWindow,
                 "dashboard-window-close" => Action::CloseDashboardWindow,
                 "dashboard-window-velocity-on" => Action::DashboardVelocity(true),
@@ -774,21 +773,6 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     Action::DashboardWindowTrendControls(controls)
                 }
                 "dashboard-window-week" => Action::DashboardWindowRange(Period::Week),
-                "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
-                "models-last30" => Action::ModelTrends(Period::Last30, None),
-                "models-last7" => Action::ModelTrends(Period::Last7, None),
-                "models-week" => Action::ModelTrends(Period::Week, None),
-                "models-last90" => Action::ModelTrends(
-                    Period::Last30,
-                    Some(dashboard_trends::ExtendedRange::Last90),
-                ),
-                "models-last365" => Action::ModelTrends(
-                    Period::Last30,
-                    Some(dashboard_trends::ExtendedRange::Last365),
-                ),
-                "models-all" => {
-                    Action::ModelTrends(Period::Last30, Some(dashboard_trends::ExtendedRange::All))
-                }
                 "activity" => Action::Activity,
                 "projects-today" => Action::Projects(ProjectRange::Today),
                 "projects-last7" => Action::Projects(ProjectRange::Last7),
@@ -1232,11 +1216,6 @@ enum BenchmarkEvent {
         complete: bool,
     },
     TurnsStopped,
-    Dashboard {
-        days: usize,
-        codex: u128,
-        claude: u128,
-    },
     DashboardCalendar {
         presentation: billing_calendar::Presentation,
     },
@@ -1254,12 +1233,6 @@ enum BenchmarkEvent {
     DashboardTrendsToolbar {
         width: f32,
         groups: [[f32; 4]; 5],
-    },
-    ModelTrends {
-        range: Period,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        extended_days: Option<u64>,
-        days: BTreeMap<NaiveDate, BTreeMap<String, u128>>,
     },
     Activity {
         first: NaiveDate,
@@ -1599,6 +1572,7 @@ enum Page {
     Subscriptions,
     TopUps,
     Dashboard,
+    Trends,
     #[serde(other)]
     Settings,
 }
@@ -1607,7 +1581,6 @@ enum Page {
 enum DashboardTab {
     #[default]
     Overview,
-    Trends,
     Activity,
 }
 
@@ -2228,7 +2201,6 @@ struct TrayApp {
     overview: dashboard::Overview,
     dashboard_window: dashboard_window::Window,
     chrome: chrome::Chrome,
-    trends: dashboard_trends::View,
     model_trends: Option<Arc<ModelTrends>>,
     model_trends_error: Option<&'static str>,
     activity_view: ActivityView,
@@ -2413,7 +2385,6 @@ impl TrayApp {
                 billing,
             ),
             chrome,
-            trends: dashboard_trends::View::default(),
             model_trends: None,
             model_trends_error: None,
             activity_view: ActivityView::default(),
@@ -2718,12 +2689,6 @@ impl TrayApp {
     fn refresh(&mut self) {
         self.message = None;
         self.refresh_button.usage = self.collector.refresh();
-        if matches!(
-            self.detail_view,
-            Some(DetailView::ModelTrends { pricing: true, .. })
-        ) {
-            self.refresh_detail();
-        }
     }
 
     fn open_home(&mut self, ctx: &Context) {
@@ -2759,21 +2724,7 @@ impl TrayApp {
             self.plugins.leave_settings();
         }
         if page == Page::Settings && self.page != Page::Settings {
-            self.settings.return_to = match self.page {
-                Page::CodexLimits
-                | Page::ClaudeLimits
-                | Page::ToolLimits
-                | Page::ProviderStatus
-                | Page::Plugins
-                | Page::Dashboard
-                | Page::Models
-                | Page::Tools
-                | Page::Projects
-                | Page::Sessions
-                | Page::Subscriptions
-                | Page::TopUps => self.page,
-                _ => Page::Usage,
-            };
+            self.settings.return_to = self.page;
         }
         let returning_to_sessions =
             self.page == Page::Settings && self.settings.return_to == Page::Sessions;
@@ -2805,9 +2756,6 @@ impl TrayApp {
         if page != Page::Sessions {
             self.session_view.home_target = None;
             self.session_view.home_target_missing = false;
-        }
-        if page == Page::Dashboard {
-            self.trends.reported_dashboard = None;
         }
         self.sync_detail_visibility(ctx);
         ctx.request_repaint();
@@ -2885,8 +2833,9 @@ impl TrayApp {
                             extended: false,
                         }),
                 ),
-                (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
-                (Page::Dashboard, DashboardTab::Trends) => self.trends.query().detail(false),
+                (Page::Dashboard, DashboardTab::Activity) | (Page::Trends, _) => {
+                    Some(DetailView::Activity)
+                }
                 (Page::Usage, _)
                     if self
                         .home_settings
@@ -2916,18 +2865,9 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
-            Some(DetailView::ModelTrends { pricing, extended }) => {
+            Some(DetailView::ModelTrends { .. }) => {
                 self.model_trends_error = None;
-                self.trends.reported_models = None;
-                if self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview {
-                    self.model_trends = None;
-                }
-                if extended {
-                    self.activity_view.load();
-                }
-                if pricing && let Some(report) = &mut self.model_trends {
-                    Arc::make_mut(report).clear_pricing();
-                }
+                self.model_trends = None;
             }
             Some(DetailView::DashboardWork(_)) | None => (),
         }
@@ -3174,7 +3114,6 @@ impl TrayApp {
         dashboard::tabs(ui, &mut self.dashboard_tab);
         ui.add_space(8.0);
         if self.dashboard_tab == DashboardTab::Overview {
-            self.sync_detail_visibility(ui.ctx());
             self.dashboard_overview(ui);
             return;
         }
@@ -3184,40 +3123,19 @@ impl TrayApp {
             .history
             .as_ref()
             .filter(|history| history.through == today);
-        if self.dashboard_tab == DashboardTab::Activity {
-            egui::ScrollArea::vertical()
-                .id_salt("activity-calendar")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    self.activity_view.ui(
-                        ui,
-                        today,
-                        history,
-                        self.snapshot.as_ref(),
-                        self.appearance.text_size(),
-                        self.benchmark,
-                    );
-                });
-            return;
-        }
-        if ui
-            .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
-            .clicked()
-        {
-            self.open_dashboard_window(ui.ctx());
-        }
-        let query = self.trends.query();
-        let frame = self.prepare_trends(
-            query,
-            &self.activity_view,
-            self.model_trends.as_ref(),
-            self.model_trends_error,
-        );
-        self.trends.draw(ui, Some(&frame), self.benchmark, false);
-        if query != self.trends.query() {
-            self.sync_detail_visibility(ui.ctx());
-            ui.ctx().request_repaint();
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("activity-calendar")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.activity_view.ui(
+                    ui,
+                    today,
+                    history,
+                    self.snapshot.as_ref(),
+                    self.appearance.text_size(),
+                    self.benchmark,
+                );
+            });
     }
 
     fn publish_hub(&mut self) {
@@ -3412,7 +3330,6 @@ impl TrayApp {
 
         let mut destination = None;
         let mut sessions_destination = None;
-        let mut home_dashboard_tab = DashboardTab::Activity;
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
@@ -3463,8 +3380,7 @@ impl TrayApp {
                             if let Some(activity) = &activity
                                 && activity.trend(ui, self.home_settings.show_exact_trend_tokens())
                             {
-                                home_dashboard_tab = DashboardTab::Trends;
-                                destination = Some(Page::Dashboard);
+                                destination = Some(Page::Trends);
                             }
                         }
                         home::Section::Activity => {
@@ -3477,7 +3393,6 @@ impl TrayApp {
                                     calendar_metric,
                                 )
                             {
-                                home_dashboard_tab = DashboardTab::Activity;
                                 destination = Some(Page::Dashboard);
                             }
                         }
@@ -3515,7 +3430,7 @@ impl TrayApp {
             if page == Page::Settings {
                 self.settings.open(settings::Section::Main);
             } else if page == Page::Dashboard {
-                self.dashboard_tab = home_dashboard_tab;
+                self.dashboard_tab = DashboardTab::Activity;
             }
             self.set_page(page, ui.ctx());
             self.opened_from_home = page != Page::Settings;
@@ -3552,14 +3467,7 @@ impl TrayApp {
     fn invalidate_detail_pricing(&mut self) {
         self.dashboard_window.refresh_detail(&self.collector);
         self.project_view.report = None;
-        let active_trends = matches!(
-            self.detail_view,
-            Some(DetailView::ModelTrends { pricing: true, .. })
-        );
-        if !active_trends && let Some(report) = &mut self.model_trends {
-            Arc::make_mut(report).clear_pricing();
-        }
-        if active_trends || matches!(self.detail_view, Some(DetailView::Projects(_))) {
+        if matches!(self.detail_view, Some(DetailView::Projects(_))) {
             self.refresh_detail();
         }
     }
@@ -3598,13 +3506,10 @@ impl TrayApp {
         self.drawn_total = None;
         self.reported_total = None;
         self.reported_history = None;
-        self.trends.reported_dashboard = None;
         self.dashboard_window.clear_detail();
         self.reported_currency = None;
         self.model_trends = None;
         self.model_trends_error = None;
-        self.trends.reported_models = None;
-        self.trends.reset_collection();
         self.session_view.reset();
         self.activity_view = ActivityView::default();
         self.project_view.report = None;
@@ -3804,7 +3709,6 @@ impl eframe::App for TrayApp {
                     self.history_reconciled = reconciled;
                     self.retained_history_days = retained_days;
                     self.hub_session_days = None;
-                    self.trends.reported_models = None;
                 }
                 Update::HistoryError(message) => {
                     self.history_error = Some(message);
@@ -3863,13 +3767,9 @@ impl eframe::App for TrayApp {
                             Ok(DetailReport::Activity(report)) => {
                                 self.activity_view.update(report);
                             }
-                            Ok(DetailReport::ModelTrends { report, activity }) => {
-                                if let Some(activity) = activity {
-                                    self.activity_view.update(activity);
-                                }
+                            Ok(DetailReport::ModelTrends { report, .. }) => {
                                 self.model_trends = Some(Arc::new(report));
                                 self.model_trends_error = None;
-                                self.trends.reported_models = None;
                             }
                             Err(error) => match self.detail_view {
                                 Some(DetailView::Sessions) => self.session_view.update(Err(error)),
@@ -3879,19 +3779,9 @@ impl eframe::App for TrayApp {
                                 Some(DetailView::Activity) => {
                                     self.activity_view.fail(error);
                                 }
-                                Some(DetailView::ModelTrends { extended, .. }) => {
+                                Some(DetailView::ModelTrends { .. }) => {
                                     self.model_trends_error = Some(error);
-                                    if self.page == Page::Dashboard
-                                        && self.dashboard_tab == DashboardTab::Overview
-                                    {
-                                        self.model_trends = None;
-                                    }
-                                    if extended {
-                                        self.activity_view.fail(error);
-                                    }
-                                    if let Some(report) = &mut self.model_trends {
-                                        Arc::make_mut(report).clear_pricing();
-                                    }
+                                    self.model_trends = None;
                                 }
                                 Some(DetailView::DashboardWork(_)) | None => (),
                             },
@@ -4396,37 +4286,18 @@ impl eframe::App for TrayApp {
                     self.open_from_overview(ctx, Some(destination));
                     self.set_visible(ctx, true);
                 }
-                Action::Dashboard(period) => {
-                    if let Some(period) = period {
-                        self.trends = dashboard_trends::View::default();
-                        self.dashboard_tab = DashboardTab::Trends;
-                        self.trends.set_query(dashboard_trends::Query {
-                            period,
-                            ..Default::default()
-                        });
-                    } else {
-                        self.dashboard_tab = DashboardTab::Overview;
-                    }
-                    self.trends.reported_dashboard = None;
+                Action::Dashboard => {
+                    self.dashboard_tab = DashboardTab::Overview;
                     self.set_page(Page::Dashboard, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::Trends => {
+                    self.set_page(Page::Trends, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::Overview(period) => {
                     self.dashboard_tab = DashboardTab::Overview;
                     self.set_period(period);
-                    self.set_page(Page::Dashboard, ctx);
-                    self.set_visible(ctx, true);
-                }
-                Action::ModelTrends(period, extended) => {
-                    self.trends = dashboard_trends::View::default();
-                    self.dashboard_tab = DashboardTab::Trends;
-                    self.trends.set_query(dashboard_trends::Query {
-                        period,
-                        breakdown: TrendBreakdown::Model,
-                        extended,
-                        ..Default::default()
-                    });
-                    self.trends.reported_models = None;
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -4563,8 +4434,8 @@ impl eframe::App for TrayApp {
             .snapshot
             .as_ref()
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
-        let overview_period = (self.page == Page::Dashboard
-            && self.dashboard_tab == DashboardTab::Overview
+        let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
+        let overview_period = ((overview || self.page == Page::Trends)
             && self.detail_view.is_some())
         .then_some(self.period);
         let window_period = self.dashboard_window.local_accounting_period();
@@ -4740,6 +4611,10 @@ impl eframe::App for TrayApp {
                         }
                         return;
                     }
+                    Page::Trends => {
+                        self.trends_ui(ui);
+                        return;
+                    }
                     Page::Dashboard => {
                         self.dashboard_ui(ui);
                         return;
@@ -4810,24 +4685,6 @@ fn data_card_frame(ui: &Ui) -> egui::Frame {
             },
             15,
         ))
-}
-
-fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
-    let palette = Palette::workspace(ui);
-    let language = desktop_locale::language(ui);
-    ui.horizontal_wrapped(|ui| {
-        let additional = Tool::ALL
-            .into_iter()
-            .filter(|tool| !tool.is_core() && totals[tool.index()] > 0);
-        for tool in tools.visible().chain(additional) {
-            let total = totals[tool.index()];
-            ui.label(
-                RichText::new(format!("{}  {}", tool.name(), language.count(total)))
-                    .small()
-                    .color(palette.tool_color(tool)),
-            );
-        }
-    });
 }
 
 fn estimated_cost(
@@ -5062,226 +4919,11 @@ fn usage_bar(
     ui.add_space(6.0);
 }
 
-fn show_range_summary(
-    ui: &mut Ui,
-    days: &[ChartDay],
-    totals: Option<ByTool<u128>>,
-    tools: ToolRows,
-) {
-    let language = desktop_locale::language(ui);
-    if let Some(totals) = totals {
-        ui.label(
-            RichText::new(format!(
-                "{} {}",
-                language.count(totals.into_iter().sum::<u128>()),
-                language.text(Text::RangeTotal),
-            ))
-            .strong(),
-        );
-        tool_summary(ui, totals, tools);
-    } else {
-        let count = days.iter().filter(|d| d.tokens.is_none()).count();
-        ui.label(format!(
-            "Range total unavailable. Missing daily totals: {count}."
-        ));
-    }
-}
-
-#[derive(Clone, Copy)]
-enum BarMode<'a> {
-    Tool,
-    Model(&'a ModelChart<'a>, &'a Aliases),
-}
-
-impl<'a> BarMode<'a> {
-    fn day_total(self, i: usize, day: &ChartDay) -> Option<u128> {
-        match self {
-            Self::Tool => day.total(),
-            Self::Model(chart, _) => day
-                .tokens
-                .filter(|_| !chart.incomplete_on_day(i))
-                .map(|_| chart.models(i).map(|(_, total)| total).sum()),
-        }
-    }
-
-    fn top_name(self, i: usize, day: &ChartDay) -> Option<&'a str> {
-        match self {
-            Self::Tool => {
-                let counts = day.tokens?;
-                Tool::ALL
-                    .into_iter()
-                    .zip(counts)
-                    .filter(|(_, n)| *n > 0)
-                    .max_by_key(|(_, n)| *n)
-                    .map(|(tool, _)| tool.name())
-            }
-            Self::Model(chart, aliases) => chart
-                .models(i)
-                .max_by_key(|(_, total)| *total)
-                .map(|(model, _)| model_label(aliases, model)),
-        }
-    }
-
-    fn day_label(self, index: usize, day: &ChartDay, expanded: bool, language: Language) -> String {
-        let mut label = day.label(language);
-        if let Self::Model(chart, aliases) = self {
-            let date = history_date(language, day.date);
-            let Some(total) = self.day_total(index, day) else {
-                return format!("{date} · {}", language.text(Text::UsageUnavailable));
-            };
-            label = format!(
-                "{date} · {} {}",
-                language.count(total),
-                language.text(Text::Tokens)
-            );
-            let mut append = |model, tokens| {
-                let model = model_label(aliases, model);
-                let _ = write!(label, "\n{model} · {}", language.count(tokens));
-            };
-            if expanded {
-                for (model, tokens) in chart.models(index) {
-                    append(model, tokens);
-                }
-            } else {
-                for (model, _, tokens) in chart.segments(index) {
-                    append(model, tokens);
-                }
-            }
-        }
-        label
-    }
-}
-
 fn history_date(language: Language, date: NaiveDate) -> String {
     if language == Language::English {
         date.format("%b %-d, %Y").to_string()
     } else {
         language.date(date)
-    }
-}
-
-fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
-    let palette = Palette::workspace(ui);
-    let language = desktop_locale::language(ui);
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let axis_color = palette.secondary.gamma_multiply(0.26);
-    let label_width = ui
-        .painter()
-        .layout_no_wrap(language.count(peak), font.clone(), palette.secondary)
-        .size()
-        .x;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 286.0),
-        egui::Sense::hover(),
-    );
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let painter = ui.painter_at(rect);
-    let plot = egui::Rect::from_min_max(
-        egui::pos2(
-            rect.left() + label_width + 8.0,
-            rect.top() + font.size * 0.7,
-        ),
-        egui::pos2(rect.right() - 3.0, rect.bottom() - font.size - 7.0),
-    );
-    let axis_ticks = peak.min(4) as u8;
-    for tick in 0..=axis_ticks {
-        let fraction = f32::from(tick) / f32::from(axis_ticks.max(1));
-        let value = peak * u128::from(tick) / u128::from(axis_ticks.max(1));
-        let y = plot.bottom() - plot.height() * fraction;
-        painter.hline(plot.x_range(), y, egui::Stroke::new(1.0, axis_color));
-        painter.text(
-            egui::pos2(plot.left() - 6.0, y),
-            egui::Align2::RIGHT_CENTER,
-            language.count(value),
-            font.clone(),
-            palette.secondary,
-        );
-    }
-    let slot = plot.width() / days.len() as f32;
-    let width = (slot * 0.7).min(34.0);
-    let baseline = plot.bottom();
-    for (i, day) in days.iter().enumerate() {
-        let x = plot.left() + slot * (i as f32 + 0.5);
-        match mode.day_total(i, day) {
-            Some(0) => {
-                painter.circle_filled(egui::pos2(x, baseline), 1.6, palette.secondary);
-            }
-            Some(n) => {
-                let height = ((n as f32 / peak as f32) * plot.height()).max(2.0);
-                let bar = egui::Rect::from_min_max(
-                    egui::pos2(x - width / 2.0, baseline - height),
-                    egui::pos2(x + width / 2.0, baseline),
-                );
-                if let BarMode::Model(chart, _) = mode {
-                    let mut bottom = bar.bottom();
-                    for (_, color, tokens) in chart.segments(i) {
-                        let top = (bottom - height * (tokens as f32 / n as f32)).max(bar.top());
-                        painter.rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(bar.left(), top),
-                                egui::pos2(bar.right(), bottom),
-                            ),
-                            0.0,
-                            color,
-                        );
-                        bottom = top;
-                    }
-                } else if matches!(mode, BarMode::Tool)
-                    && let Some(counts) = day.tokens
-                {
-                    let mut top = bar.top();
-                    for (tool, count) in Tool::ALL.into_iter().zip(counts).filter(|(_, n)| *n > 0) {
-                        let bottom = (top + height * (count as f32 / n as f32)).min(bar.bottom());
-                        painter.rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(bar.left(), top),
-                                egui::pos2(bar.right(), bottom),
-                            ),
-                            2.0,
-                            palette.tool_color(tool),
-                        );
-                        top = bottom;
-                    }
-                } else {
-                    painter.rect_filled(bar, 2.0, palette.chart_bar);
-                }
-            }
-            None => {
-                let center = egui::pos2(x, baseline - 1.0);
-                for slope in [-2.5, 2.5] {
-                    let offset = egui::vec2(2.5, slope);
-                    painter
-                        .line_segment([center - offset, center + offset], (1.2, palette.secondary));
-                }
-            }
-        }
-    }
-    let last = days.len() - 1;
-    let intervals = (plot.width() / (font.size * 6.0)).floor().clamp(1.0, 7.0) as usize;
-    let stride = last.div_ceil(intervals).max(1);
-    for index in (0..last)
-        .step_by(stride)
-        .filter(|&i| i == 0 || last - i >= stride)
-        .chain([last])
-    {
-        let label = painter.layout_no_wrap(
-            language.short_date(days[index].date),
-            font.clone(),
-            palette.secondary,
-        );
-        let min = plot.left();
-        let max = (plot.right() - label.size().x).max(min);
-        let center = plot.left() + slot * (index as f32 + 0.5);
-        let x = (center - label.size().x / 2.0).clamp(min, max);
-        painter.galley(egui::pos2(x, baseline + 4.0), label, palette.secondary);
-    }
-    if let Some(pos) = response.hover_pos().filter(|pos| plot.contains(*pos)) {
-        let index = ((pos.x - plot.left()) / slot) as usize;
-        if let Some(day) = days.get(index) {
-            response.on_hover_text(mode.day_label(index, day, false, language));
-        }
     }
 }
 
