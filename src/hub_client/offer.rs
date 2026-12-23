@@ -68,9 +68,9 @@ impl Offer {
     }
 
     /// What the person chose to share. Pages built for another choice are never sent.
-    fn choices(&self) -> (bool, Option<&str>) {
+    fn choices(&self) -> (bool, Option<Arc<str>>) {
         let owner = match &self.sessions {
-            Sessions::Ready(source) => source.titles.as_ref().map(|(owner, _)| &**owner),
+            Sessions::Ready(source) => source.titles.as_ref().map(|(owner, _)| owner.clone()),
             _ => None,
         };
         (!matches!(self.sessions, Sessions::Disabled), owner)
@@ -165,9 +165,14 @@ pub(super) async fn build(
             changed
         });
     };
+    let mut published = None;
     loop {
         let offer = offers.borrow_and_update().clone();
         if let Some(offer) = offer {
+            // An offer in between can be missed, so the last upload is checked as well.
+            if published.take_if(|last| *last != offer.choices()).is_some() {
+                publish(None);
+            }
             let source = offer.clone();
             let mut building = tokio::task::spawn_blocking(move || source.build());
             let mut withdrawn = false;
@@ -190,6 +195,7 @@ pub(super) async fn build(
                 }
             };
             if !withdrawn {
+                published = upload.is_some().then(|| offer.choices());
                 publish(upload.map(Arc::new));
             }
             offer.built.store(true, Ordering::Relaxed);
@@ -321,5 +327,38 @@ mod tests {
             worker.await.unwrap();
             assert_eq!(ready.borrow().is_some(), shares);
         }
+    }
+
+    #[tokio::test]
+    async fn an_upload_ends_before_the_next_choice_is_built() {
+        let (send, offers) = watch::channel(Some(Arc::new(offer(sessions(3)))));
+        let (uploads, mut ready) = watch::channel(None);
+        let worker = tokio::spawn(build(offers, uploads));
+        ready.wait_for(Option::is_some).await.unwrap();
+        ready.borrow_and_update();
+        // The channel keeps only the newest offer, so the worker never sees the withdrawal.
+        let Sessions::Ready(mut untitled) = sessions(4000) else {
+            unreachable!();
+        };
+        untitled.titles = None;
+        let next = Arc::new(offer(Sessions::Ready(untitled)));
+        send.send_replace(None);
+        send.send_replace(Some(next.clone()));
+        ready.changed().await.unwrap();
+        assert!(ready.borrow_and_update().is_none() && !next.is_built());
+        ready.changed().await.unwrap();
+        assert!(ready.borrow().as_ref().unwrap().titles.is_none());
+
+        // The same choices keep the last upload until the new one is ready.
+        let Sessions::Ready(mut newer) = sessions(5) else {
+            unreachable!();
+        };
+        newer.titles = None;
+        ready.borrow_and_update();
+        send.send_replace(Some(Arc::new(offer(Sessions::Ready(newer)))));
+        ready.changed().await.unwrap();
+        assert!(ready.borrow().is_some());
+        drop(send);
+        worker.await.unwrap();
     }
 }
