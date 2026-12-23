@@ -205,6 +205,8 @@ impl Palette {
         visuals.extreme_bg_color = self.panel.lerp_to_gamma(self.sunken, 0.48);
         visuals.override_text_color = Some(self.text);
         visuals.weak_text_color = Some(self.secondary);
+        visuals.warn_fg_color = self.warning;
+        visuals.error_fg_color = self.error;
         visuals.selection.bg_fill = self.selection;
         visuals.selection.stroke.color = self.accent;
         // egui takes strong text from here.
