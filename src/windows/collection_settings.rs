@@ -2,7 +2,7 @@ use super::profile_json::{self, Stored};
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::rows::{
-    button_row, card, menu_with, note, switch_row, text_edit, text_width,
+    button_row, button_row_as, card, menu_with, note, switch_row, text_edit, text_width,
 };
 use crate::usage::{Config, FullScan, Tool};
 use eframe::egui::{self, Ui};
@@ -364,7 +364,7 @@ impl Settings {
                 .inner;
         }
         let ready = self.clear != Clear::Running;
-        if button_row(ui, &retained, "Clear retained data", ready).clicked() {
+        if button_row_as(ui, "retained", &retained, "Clear retained data", ready).clicked() {
             self.clear = Clear::Confirming;
         }
         if self.clear == Clear::Failed {

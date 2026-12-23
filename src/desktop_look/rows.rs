@@ -1,7 +1,7 @@
 //! Cards, rows and controls shared by the settings pages.
 
 use super::{Look, bold, icons, icons::Icon, paint};
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{fill, phrase};
 use eframe::egui::{
     self, Align, Color32, Id, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke,
     StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, vec2,
@@ -343,9 +343,21 @@ pub(crate) fn row(
     width: f32,
     control: impl FnOnce(&mut Ui, Id),
 ) -> bool {
+    row_as(ui, title, title, undo, width, control)
+}
+
+/// A [`row`] whose title changes. `id` stays the same, so its control keeps the focus.
+fn row_as(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    undo: Option<&str>,
+    width: f32,
+    control: impl FnOnce(&mut Ui, Id),
+) -> bool {
     divider(ui);
     // The control keeps its place and its id when the reset button appears during a drag.
-    let builder = egui::UiBuilder::new().scope_id(ui.scope_id().with(title));
+    let builder = egui::UiBuilder::new().scope_id(ui.scope_id().with(id));
     let control = |ui: &mut Ui, title: Id| {
         ui.scope_builder(builder.layout(*ui.layout()), |ui| control(ui, title));
     };
@@ -377,9 +389,21 @@ pub(crate) fn row(
 
 /// A row that ends in one button.
 pub(crate) fn button_row(ui: &mut Ui, title: &str, button: &str, enabled: bool) -> Response {
+    button_row_as(ui, title, title, button, enabled)
+}
+
+/// A [`button_row`] whose title changes.
+pub(crate) fn button_row_as(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    button: &str,
+    enabled: bool,
+) -> Response {
     let button = phrase(ui, button);
+    let width = text_width(ui, button) + 20.0;
     let mut response = None;
-    row(ui, title, None, text_width(ui, button) + 20.0, |ui, _| {
+    row_as(ui, id, title, None, width, |ui, _| {
         response = Some(ui.add_enabled(enabled, egui::Button::new(button)));
     });
     response.expect("Button")
@@ -699,7 +723,7 @@ pub(crate) fn link(icon: Icon, text: &str) -> impl egui::Widget {
     }
 }
 
-/// A slider with its value at the right. Returns whether the reset button was pressed.
+/// A percentage slider with its value at the right. Returns whether the reset button was pressed.
 pub(crate) fn slider<N: egui::emath::Numeric>(
     ui: &mut Ui,
     title: &str,
@@ -711,7 +735,7 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
     let look = Look::of(ui);
     let width = (ui.available_width() * 0.42).clamp(90.0, 260.0);
     let mut response = None;
-    let pressed = row(ui, title, undo, width + 40.0, |ui, _| {
+    let pressed = row(ui, title, undo, width + 48.0, |ui, _| {
         let number = ui
             .scope(|ui| {
                 let widgets = &mut ui.visuals_mut().widgets;
@@ -723,6 +747,7 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
                 let number = egui::DragValue::new(value)
                     .range(range.clone())
                     .speed(step)
+                    .suffix("%")
                     .clamp_existing_to_range(false)
                     .update_while_editing(false);
                 ui.add(number)
@@ -749,8 +774,9 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
                 ui.add(slider)
             })
             .inner;
-        for id in [number.id, track.id] {
-            let name = phrase(ui, title);
+        let name = phrase(ui, title);
+        let value_name = fill(ui, "{name} value", &[("name", &name)]);
+        for (id, name) in [(track.id, name), (number.id, &value_name)] {
             ui.ctx()
                 .accesskit_node_builder(id, |node| node.set_label(name));
         }
@@ -1042,5 +1068,39 @@ mod tests {
             })]);
             assert!(on);
         }
+    }
+
+    #[test]
+    fn a_slider_names_its_track_and_its_number_and_a_changing_title_keeps_the_focus() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut percent = 40_u8;
+        let mut frame = |title: &str, focus: bool| {
+            let mut button = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                card(ui, "Data", |ui| {
+                    slider(ui, "Zoom", None, &mut percent, 0..=100, 1.0);
+                    let clear = button_row_as(ui, "retained", title, "Clear", true);
+                    if focus {
+                        clear.request_focus();
+                    }
+                    button = Some((clear.id, clear.has_focus()));
+                });
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            (tree.nodes, button.unwrap())
+        };
+        let (nodes, _) = frame("None kept", false);
+        let labels = |role| {
+            let nodes = nodes.iter().filter(move |(_, node)| node.role() == role);
+            nodes.map(|(_, node)| node.label()).collect::<Vec<_>>()
+        };
+        use egui::accesskit::Role;
+        assert_eq!(labels(Role::Slider), [Some("Zoom")]);
+        assert_eq!(labels(Role::SpinButton), [Some("Zoom value")]);
+        frame("None kept", true);
+        let (_, (before, _)) = frame("None kept", false);
+        assert_eq!(frame("3 kept", false).1, (before, true));
     }
 }
