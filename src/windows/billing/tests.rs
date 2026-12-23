@@ -418,12 +418,10 @@ fn an_unknown_currency_is_kept_and_leaves_totals_unavailable() {
         billing.settings_summary(rates, Language::English),
         "2 · Unavailable / mo"
     );
-    let (_, details) = settings_text(
-        &Context::default(),
-        &billing.records()[0],
-        day("2026-01-20"),
-    );
-    assert_eq!(details, "12.40 XYZ / mo · renews 2026-02-01");
+    let (_, details) = draw(None, |ui| {
+        settings_text(ui, &billing.records()[0], day("2026-01-20"))
+    });
+    assert_eq!(details, "12.40 XYZ / mo · renews 2/1/26");
 }
 
 #[test]
@@ -600,19 +598,20 @@ fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
 
 #[test]
 fn a_row_in_settings_shows_the_plan_price_and_next_date() {
-    let ctx = Context::default();
     let today = day("2026-02-10");
     let mut value = plan("a", "codex", "2026-01-31", 2000);
     value["customAccountName"] = json!("first.last@example.com");
-    let (title, details) = settings_text(&ctx, &record(value.clone()), today);
+    let (title, details) = draw(None, |ui| settings_text(ui, &record(value.clone()), today));
     assert_eq!(title, "Codex · first.last@example.com");
-    assert_eq!(details, "$20.00 USD / mo · renews 2026-02-28");
+    assert_eq!(details, "$20.00 USD / mo · renews 2/28/26");
     let terms = &mut value["periods"][0];
     terms["planName"] = json!("Plus");
     terms["intervalCount"] = json!(3);
     terms["autoRenew"] = json!(false);
-    limit_settings::tests::mask(&ctx);
-    let (title, details) = settings_text(&ctx, &record(value), today);
+    let (title, details) = draw(None, |ui| {
+        limit_settings::tests::mask(ui.ctx());
+        settings_text(ui, &record(value.clone()), today)
+    });
     assert_eq!(title, "Codex · f***t@example.com");
-    assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 2026-04-30");
+    assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 4/30/26");
 }

@@ -3,6 +3,8 @@
 use super::appearance::Palette;
 use super::subscriptions::{Binding, Record};
 use super::theme;
+use crate::desktop_locale::{self, Language};
+use crate::desktop_look::{Look, bold_font};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, Color32, Ui};
 
@@ -92,6 +94,15 @@ pub(super) fn name(record: &Record) -> &str {
     }
 }
 
+/// The [`name`] to show. Only the stand-in for a missing one is translated.
+pub(super) fn shown(language: Language, record: &Record) -> &str {
+    if record.is_custom() && record.custom_name.trim().is_empty() {
+        language.phrase("Custom service")
+    } else {
+        name(record)
+    }
+}
+
 fn automatic(seed: &str) -> Color32 {
     let hash = seed.encode_utf16().fold(0_u32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(unit.into())
@@ -119,21 +130,33 @@ pub(super) fn service_color(id: &str, palette: Palette) -> Color32 {
     }
 }
 
-/// A plain tile with the service's first letter, where its icon goes later.
-pub(super) fn tile(ui: &mut Ui, name: &str, color: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
-    paint_tile(ui.painter(), rect, name, color);
+/// The colour a service fills shapes with. One as black or white as the text uses softer ink.
+pub(super) fn fill(ui: &Ui, color: Color32) -> Color32 {
+    let text = Palette::workspace(ui).text;
+    let gray = color.r().abs_diff(color.b()) < 8 && color.r().abs_diff(color.g()) < 8;
+    if gray && (color.intensity() - text.intensity()).abs() < 0.2 {
+        Look::of(ui).overlay(0.5)
+    } else {
+        color
+    }
 }
 
-pub(super) fn paint_tile(painter: &egui::Painter, rect: egui::Rect, name: &str, color: Color32) {
+/// A tile with the service's first letter, where its icon goes later.
+pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, name: &str, color: Color32) {
+    let look = Look::of(ui);
     let size = rect.height();
-    painter.rect_filled(rect, size * 0.28, color.gamma_multiply(0.2));
+    let (color, radius) = (fill(ui, color), size * 0.28);
+    let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, look.sunken);
+    let inside = egui::StrokeKind::Inside;
+    painter.rect(rect, radius, color.gamma_multiply(0.24), line, inside);
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         name.chars().next().unwrap_or('+').to_uppercase(),
-        egui::FontId::proportional(size * 0.6),
-        color,
+        bold_font(ui, size * 0.46),
+        look.text,
     );
 }
 
@@ -145,13 +168,13 @@ pub(super) struct Account {
 }
 
 impl Account {
-    pub(super) fn label(&self) -> String {
-        label(&self.binding)
+    pub(super) fn label(&self, ui: &Ui) -> String {
+        label(desktop_locale::language(ui), &self.binding)
     }
 }
 
 /// The name of a bound account, or the start of its key.
-pub(super) fn label(binding: &Binding) -> String {
+pub(super) fn label(language: Language, binding: &Binding) -> String {
     [&binding.profile_name, &binding.account_email]
         .into_iter()
         .find(|name| !name.is_empty())
@@ -160,7 +183,7 @@ pub(super) fn label(binding: &Binding) -> String {
             let key = binding.account_key.trim_start_matches("sha256:");
             match key.chars().take(8).collect::<String>() {
                 key if key.is_empty() => key,
-                key => format!("Account {key}"),
+                key => language.fill("Account {number}", &[("number", &key)]),
             }
         })
 }

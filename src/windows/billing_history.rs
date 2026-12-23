@@ -4,13 +4,17 @@ use super::billing_cards::money;
 use super::billing_services as services;
 use super::billing_summary::{Data, Key};
 use super::subscriptions::{EventKind, events};
-use super::{BenchmarkEvent, emit_benchmark};
-use crate::desktop_locale;
+use super::{BenchmarkEvent, dashboard_drawer as drawer, emit_benchmark};
+use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_look::{Look, bold, font, rows};
 use chrono::{Datelike, Months, NaiveDate};
-use eframe::egui::{self, Color32, Ui};
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
 const MIN_MONTHS: u32 = 6;
 const MAX_MONTHS: u32 = 120;
+const HEIGHT: f32 = 312.0;
+/// The height of a line of the legend.
+const LINE: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,28 +160,36 @@ impl View {
     pub(super) fn draw(&mut self, ui: &mut Ui, data: Data<'_>, benchmark: bool) {
         let today = data.key.today;
         let empty = data.records.is_empty();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Monthly spend history");
+        rows::strip_row(ui, 11.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let title = RichText::new(phrase(ui, "Monthly spend history")).size(11.0);
+            ui.label(title.color(Look::of(ui).muted));
             if empty {
                 return;
             }
-            ui.separator();
-            for (mode, label) in [(Mode::Amortized, "Monthly avg"), (Mode::Cashflow, "Billed")] {
-                if ui.selectable_label(self.mode == mode, label).clicked() {
-                    self.apply(Control::Mode(mode));
-                }
+            let modes = [(Mode::Amortized, "Monthly avg"), (Mode::Cashflow, "Billed")];
+            let modes = modes.map(|(mode, name)| (mode, phrase(ui, name)));
+            let months = |count: u32| fill(ui, "{count}M", &[("count", &count)]);
+            let (six, twelve) = (months(MIN_MONTHS), months(12));
+            let ranges = [
+                (Range::Six, six.as_str()),
+                (Range::Twelve, &twelve),
+                (Range::All, phrase(ui, "All")),
+            ];
+            let widths = [
+                rows::segments_width(ui, 11.0, modes.iter().map(|(_, name)| *name)),
+                rows::segments_width(ui, 11.0, ranges.iter().map(|(_, name)| *name)),
+            ];
+            rows::push_right(ui, widths[0] + 8.0 + widths[1]);
+            let (mut mode, mut range) = (self.mode, self.range);
+            if rows::segments(ui, 11.0, &mut mode, &modes) {
+                self.apply(Control::Mode(mode));
             }
-            ui.separator();
-            for (range, label) in [
-                (Range::Six, "6M"),
-                (Range::Twelve, "12M"),
-                (Range::All, "All"),
-            ] {
-                if ui.selectable_label(self.range == range, label).clicked() {
-                    self.apply(Control::Range(range));
-                }
+            if rows::segments(ui, 11.0, &mut range, &ranges) {
+                self.apply(Control::Range(range));
             }
         });
+        ui.add_space(12.0);
         let count = if empty {
             12
         } else {
@@ -189,7 +201,7 @@ impl View {
         };
         let palette = Palette::workspace(ui);
         if empty {
-            draw_empty(ui, &months, palette);
+            draw_empty(ui, &months);
         } else {
             self.draw_services(ui, data, &months, palette);
         }
@@ -225,19 +237,112 @@ impl View {
                 .map(|(index, _)| *index)
                 .find(|index| groups[*index].key == *key)
         });
-        draw_bars(ui, data, months, self.mode, highlighted, &stacked, palette);
+        draw_bars(ui, data, months, self.mode, highlighted, &stacked);
+        ui.add_space(12.0);
         if self.mode == Mode::Cashflow {
+            // As tall as one line of the legend, so the page stays where it is.
+            ui.add_space(LINE);
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            for &(index, color) in &stacked {
-                let on = highlighted == Some(index);
-                let text = egui::RichText::new(&groups[index].name).color(color);
-                if ui.selectable_label(on, text).clicked() {
-                    self.highlighted = (!on).then(|| groups[index].key.clone());
-                }
-            }
-        });
+        if let Some(index) = legend(ui, data, &stacked, highlighted) {
+            let on = highlighted == Some(index);
+            self.highlighted = (!on).then(|| groups[index].key.clone());
+        }
+    }
+}
+
+/// The services in as many even columns as fit. Returns the pressed one.
+fn legend(
+    ui: &mut Ui,
+    data: Data<'_>,
+    stacked: &[(usize, Color32)],
+    highlighted: Option<usize>,
+) -> Option<usize> {
+    const GAP: egui::Vec2 = vec2(8.0, 3.0);
+    let look = Look::of(ui);
+    let language = desktop_locale::language(ui);
+    let width = ui.available_width();
+    let steps = [200.0, 320.0, 440.0, 560.0, 680.0];
+    let columns = 1 + steps.iter().filter(|&&step| width >= step).count();
+    let columns = columns.min(stacked.len()).max(1);
+    let small = font(ui, 10.5);
+    let names: Vec<_> = stacked
+        .iter()
+        .map(|&(index, _)| {
+            let name = services::shown(language, &data.records[data.overview.groups[index].lead]);
+            let text = ui.painter();
+            (
+                name,
+                text.layout_no_wrap(name.to_owned(), small.clone(), look.muted),
+            )
+        })
+        .collect();
+    let mut widths = vec![0.0_f32; columns];
+    for (place, (_, name)) in names.iter().enumerate() {
+        let column = &mut widths[place % columns];
+        *column = column.max(name.size().x + 27.0);
+    }
+    let spare = width - widths.iter().sum::<f32>() - GAP.x * (columns - 1) as f32;
+    let rows = stacked.len().div_ceil(columns) as f32;
+    let size = vec2(width, rows * (LINE + GAP.y) - GAP.y);
+    let (_, area) = ui.allocate_space(size);
+    let mut pressed = None;
+    let mut left = area.left();
+    for (place, (&(index, color), (name, _))) in stacked.iter().zip(&names).enumerate() {
+        let column = place % columns;
+        if column == 0 {
+            left = area.left();
+        }
+        let item = (widths[column] + spare / columns as f32).max(27.0);
+        let top = area.top() + (place / columns) as f32 * (LINE + GAP.y);
+        let rect = Rect::from_min_size(pos2(left, top), vec2(item, LINE));
+        left += item + GAP.x;
+        let on = highlighted == Some(index);
+        let id =
+            ui.make_persistent_id(("billing-history-service", &data.overview.groups[index].key));
+        let response = ui.interact(rect, id, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, *name));
+        drawer::row_background(ui, &response, 6.0);
+        if on {
+            ui.painter().rect_filled(rect, 6, look.overlay(0.1));
+        }
+        let mark = Rect::from_center_size(rect.left_center() + vec2(11.0, 0.0), vec2(10.0, 10.0));
+        ui.painter().rect_filled(mark, 3, services::fill(ui, color));
+        let at = rect.left_center() + vec2(21.0, 0.0);
+        let room = item - 27.0;
+        drawer::text(
+            ui,
+            at,
+            Align2::LEFT_CENTER,
+            name,
+            small.clone(),
+            look.muted,
+            room,
+        );
+        if response.clicked() {
+            pressed = Some(index);
+        }
+    }
+    pressed
+}
+
+/// The part of the chart that holds the bars.
+fn plot(area: Rect) -> Rect {
+    let margin = egui::Margin {
+        left: 64,
+        right: 4,
+        top: 12,
+        bottom: 30,
+    };
+    area - margin
+}
+
+/// How much of a month's space its bar takes.
+fn bar_share(months: usize) -> f32 {
+    match months {
+        0..=6 => 0.45,
+        7..=12 => 0.55,
+        _ => 0.7,
     }
 }
 
@@ -248,75 +353,64 @@ fn draw_bars(
     mode: Mode,
     highlighted: Option<usize>,
     stacked: &[(usize, Color32)],
-    palette: Palette,
 ) {
-    let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 176.0),
-        egui::Sense::hover(),
-    );
+    let size = vec2(ui.available_width(), HEIGHT);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
     if !ui.is_rect_visible(area) || buckets.is_empty() {
         return;
     }
     let language = desktop_locale::language(ui);
-    let font = egui::TextStyle::Small.resolve(ui.style());
+    let look = Look::of(ui);
     let money = |value| money(language, data.key.frame.rates, value);
     let peak = buckets
         .iter()
         .map(|bucket| bucket.total(mode))
         .fold(1.0_f64, f64::max);
     let painter = ui.painter_at(area);
-    let axis_width = painter
-        .layout_no_wrap(money(peak), font.clone(), palette.secondary)
-        .size()
-        .x
-        + 7.0;
-    let plot = egui::Rect::from_min_max(
-        egui::pos2(area.left() + axis_width, area.top() + font.size * 0.75),
-        egui::pos2(area.right() - 4.0, area.bottom() - month_label_band(ui)),
-    );
+    let plot = plot(area);
     if !plot.is_positive() {
         return;
     }
-    let ticks = 4;
-    for tick in 0..=ticks {
-        let fraction = tick as f32 / ticks as f32;
+    let small = font(ui, 9.5);
+    for tick in 0..=4 {
+        let fraction = tick as f32 / 4.0;
         let y = plot.bottom() - fraction * plot.height();
-        painter.hline(
-            plot.x_range(),
-            y,
-            egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.23)),
-        );
-        painter.text(
-            egui::pos2(plot.left() - 5.0, y),
-            egui::Align2::RIGHT_CENTER,
-            money(peak * f64::from(fraction)),
-            font.clone(),
-            palette.secondary,
-        );
+        let line = look.line(if tick == 0 { 0.28 } else { 0.08 });
+        painter.hline(plot.x_range(), y, (1.0, line));
+        let value = money(peak * f64::from(fraction));
+        let at = pos2(plot.left() - 8.0, y);
+        painter.text(at, Align2::RIGHT_CENTER, value, small.clone(), look.muted);
     }
 
-    draw_month_labels(ui, &painter, area, plot, buckets, palette);
+    draw_month_labels(ui, &painter, area, plot, buckets);
     let slot = plot.width() / buckets.len() as f32;
-    let width = (slot * 0.7).min(38.0);
+    let width = slot * bar_share(buckets.len());
     for (index, month) in buckets.iter().enumerate() {
         let x = plot.left() + slot * (index as f32 + 0.5);
+        let top = (month.total(mode) / peak) as f32 * plot.height();
+        let top = (plot.bottom() - top).max(plot.top());
         let bar = |bottom: &mut f32, amount: f64, color| {
             if amount > 0.0 {
                 let next = (*bottom - (amount / peak) as f32 * plot.height()).max(plot.top());
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(x - width / 2.0, next),
-                        egui::pos2(x + width / 2.0, *bottom),
-                    ),
-                    1.0,
-                    color,
+                // The highest part has round corners. The others leave a gap to the next one.
+                let highest = next < top + 0.5;
+                let (corner, gap) = if highest { (3, 0.0) } else { (0, 1.0) };
+                let part = Rect::from_min_max(
+                    pos2(x - width / 2.0, (next + gap).min(*bottom)),
+                    pos2(x + width / 2.0, *bottom),
                 );
+                let corners = egui::CornerRadius {
+                    nw: corner,
+                    ne: corner,
+                    ..Default::default()
+                };
+                painter.rect_filled(part, corners, color);
                 *bottom = next;
             }
         };
         let mut bottom = plot.bottom();
         match mode {
-            Mode::Cashflow => bar(&mut bottom, month.cashflow, palette.text),
+            Mode::Cashflow => bar(&mut bottom, month.cashflow, look.overlay(0.55)),
             Mode::Amortized => {
                 for &(index, color) in stacked {
                     let opacity = if highlighted.is_none_or(|active| active == index) {
@@ -324,66 +418,62 @@ fn draw_bars(
                     } else {
                         0.22
                     };
-                    let color = color.gamma_multiply(opacity);
+                    let color = services::fill(ui, color).gamma_multiply(opacity);
                     bar(&mut bottom, month.amortized[index], color);
                 }
             }
         }
         if !month.changes.is_empty() {
-            let dot = egui::pos2(x, plot.bottom() + 4.0);
-            painter.circle_filled(dot, 2.25, palette.accent);
+            let dot = pos2(x, plot.bottom() + 7.0);
+            painter.circle_filled(dot, 2.25, look.line(0.62));
         }
-        let hit = egui::Rect::from_min_max(
-            egui::pos2(x - slot / 2.0, plot.top()),
-            egui::pos2(x + slot / 2.0, area.bottom()),
+        let hit = Rect::from_min_max(
+            pos2(x - slot / 2.0, plot.top()),
+            pos2(x + slot / 2.0, area.bottom()),
         );
         ui.interact(
             hit,
             ui.make_persistent_id(("billing-history-month", month.start)),
-            egui::Sense::hover(),
+            Sense::hover(),
         )
         .on_hover_ui(|ui| {
-            ui.strong(format!(
-                "{} {}",
-                language.short_month(month.start),
-                month.start.year()
-            ));
-            ui.label(money(month.total(mode)));
+            let (month_name, total) = (language.month(month.start), money(month.total(mode)));
+            ui.label(bold(ui, format!("{month_name} · {total}")).size(11.0));
             if mode == Mode::Amortized {
-                for &(index, _) in stacked {
+                for &(index, color) in stacked.iter().rev() {
                     if month.amortized[index] > 0.0 {
-                        let name = &data.overview.groups[index].name;
-                        ui.label(format!("{name} · {}", money(month.amortized[index])));
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                            let color = services::fill(ui, color);
+                            ui.painter().circle_filled(dot.center(), 3.5, color);
+                            let lead = &data.records[data.overview.groups[index].lead];
+                            let name = services::shown(language, lead);
+                            ui.label(RichText::new(name).size(11.0).color(look.muted));
+                            ui.label(RichText::new(money(month.amortized[index])).size(11.0));
+                        });
                     }
                 }
             }
             for plan in &month.changes {
-                ui.small(format!("Plan change: {plan}"));
+                let change = fill(ui, "Plan change: {plan}", &[("plan", plan)]);
+                ui.label(RichText::new(change).size(10.5).color(look.muted));
             }
         });
     }
 }
 
-fn draw_empty(ui: &mut Ui, buckets: &[Month], palette: Palette) {
-    let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 176.0),
-        egui::Sense::hover(),
-    );
-    let plot = egui::Rect::from_min_max(
-        area.min + egui::vec2(12.0, 16.0),
-        area.max - egui::vec2(12.0, month_label_band(ui)),
-    );
+fn draw_empty(ui: &mut Ui, buckets: &[Month]) {
+    let size = vec2(ui.available_width(), HEIGHT);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    let plot = plot(area);
     if !ui.is_rect_visible(area) || buckets.is_empty() || !plot.is_positive() {
         return;
     }
+    let look = Look::of(ui);
     let painter = ui.painter_at(area);
     for tick in 0..=4 {
         let y = plot.bottom() - plot.height() * tick as f32 / 4.0;
-        painter.hline(
-            plot.x_range(),
-            y,
-            egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.18)),
-        );
+        painter.hline(plot.x_range(), y, (1.0, look.line(0.08)));
     }
     let slot = plot.width() / buckets.len() as f32;
     let ratios = [
@@ -391,13 +481,13 @@ fn draw_empty(ui: &mut Ui, buckets: &[Month], palette: Palette) {
     ];
     for (index, fraction) in ratios.into_iter().take(buckets.len()).enumerate() {
         let x = plot.left() + (index as f32 + 0.5) * slot;
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(x - slot * 0.275, plot.bottom() - plot.height() * fraction),
-            egui::pos2(x + slot * 0.275, plot.bottom()),
+        let bar = Rect::from_min_max(
+            pos2(x - slot * 0.275, plot.bottom() - plot.height() * fraction),
+            pos2(x + slot * 0.275, plot.bottom()),
         );
-        painter.rect_filled(bar, 3.0, palette.secondary.gamma_multiply(0.16));
+        painter.rect_filled(bar, 3.0, look.overlay(0.07));
     }
-    draw_month_labels(ui, &painter, area, plot, buckets, palette);
+    draw_month_labels(ui, &painter, area, plot, buckets);
 }
 
 fn draw_month_labels(
@@ -406,10 +496,9 @@ fn draw_month_labels(
     area: egui::Rect,
     plot: egui::Rect,
     buckets: &[Month],
-    palette: Palette,
 ) {
     let language = desktop_locale::language(ui);
-    let font = egui::TextStyle::Small.resolve(ui.style());
+    let (small, color) = (font(ui, 10.0), Look::of(ui).muted);
     let slot = plot.width() / buckets.len() as f32;
     let span_years = buckets
         .first()
@@ -429,7 +518,7 @@ fn draw_month_labels(
             } else {
                 language.short_month(month.start)
             };
-            let galley = painter.layout_no_wrap(text, font.clone(), palette.secondary);
+            let galley = painter.layout_no_wrap(text, small.clone(), color);
             let left = x - galley.size().x / 2.0;
             let right = x + galley.size().x / 2.0;
             if left >= area.left()
@@ -439,18 +528,11 @@ fn draw_month_labels(
                     .all(|&(start, end)| right + 4.0 <= start || left >= end + 4.0)
             {
                 occupied.push((left, right));
-                painter.galley(
-                    egui::pos2(left, plot.bottom() + 8.0),
-                    galley,
-                    palette.secondary,
-                );
+                let top = plot.bottom() + 22.0 - galley.size().y / 2.0;
+                painter.galley(pos2(left, top), galley, color);
             }
         }
     }
-}
-
-fn month_label_band(ui: &Ui) -> f32 {
-    (egui::TextStyle::Small.resolve(ui.style()).size + 12.0).max(27.0)
 }
 
 #[cfg(test)]

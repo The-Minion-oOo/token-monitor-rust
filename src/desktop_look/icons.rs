@@ -173,6 +173,15 @@ pub(crate) const DIAGNOSTICS: Icon = line(
     "M11 2v2M5 2v2M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1M8 15a6 6 0 0 0 12 0v-3M18 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
 );
 
+pub(crate) const PLUS: Icon = line("M5 12h14M12 5v14");
+pub(crate) const SWITCH: Icon = line("M8 3 4 7l4 4M4 7h16m-4 14 4-4-4-4M20 17H4");
+pub(crate) const HISTORY: Icon =
+    line("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2");
+pub(crate) const PAUSE: Icon = line("M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M10 15V9M14 15V9");
+pub(crate) const CALENDAR: Icon = line(
+    "M8 2v4M16 2v4M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18",
+);
+
 type Lines = Rc<[(Vec<Pos2>, bool)]>;
 thread_local! {
     static LINES: RefCell<HashMap<&'static str, Lines>> = RefCell::default();

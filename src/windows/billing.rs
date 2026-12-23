@@ -1,17 +1,20 @@
 //! Saved subscriptions and top-ups: where they are kept, and the places that show and edit them.
 
+use super::appearance::Palette;
 use super::billing_calendar::Calendar;
 use super::billing_cards::{self as cards, Press};
 use super::billing_editor::{Armed, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
+use super::dashboard_drawer::{self as drawer, Drawer};
 use super::subscriptions::{Binding, Document, Kind, Record, Status, Unreadable};
 use super::{
     BenchmarkEvent, billing_history, billing_services as services, currency, dashboard_window,
     data_card, emit_benchmark, limit_settings,
 };
-use crate::desktop_locale::Language;
-use crate::desktop_look::rows::note;
+use crate::desktop_locale::{self, Language, fill, phrase};
+use crate::desktop_look::rows::{self, note};
+use crate::desktop_look::{bold, icons};
 use crate::profile_json;
 use crate::usage::{ModelReport, YearUsage};
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeDelta, Utc};
@@ -31,14 +34,20 @@ const GONE: &str = "This record was deleted elsewhere, so changes can no longer 
 const CHANGED: &str =
     "This record was changed elsewhere. Close and reopen it to see the latest version.";
 /// The page is laid out in two columns from this width.
-const WIDE: f32 = 760.0;
-const DRAWER: f32 = 400.0;
+const WIDE: f32 = 857.0;
+/// The width of the calendar beside the figures.
+const SIDE: f32 = 340.0;
+/// The height of the buttons under the editor in the drawer.
+const FOOTER: f32 = 55.0;
 
 #[derive(Default)]
 pub(super) struct DashboardView {
     list: cards::View,
     pub(super) calendar: Calendar,
     pub(super) history: billing_history::View,
+    drawer: Drawer,
+    /// What the drawer shows: the step of the editor and the record it is about.
+    drawn: Option<(Step, Option<String>)>,
     reported: Option<Report>,
 }
 
@@ -364,38 +373,39 @@ impl Billing {
         benchmark: bool,
     ) {
         self.banner(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
         let held = self.overview(ui.ctx(), frame);
         let data = self.data(&held);
         let (history, calendar) = (&mut view.history, &mut view.calendar);
         let mut summary = |ui: &mut Ui| {
             data_card(ui, |ui| {
                 let press = cards::kpis(ui, data);
-                ui.add_space(8.0);
+                ui.add_space(18.0);
                 history.draw(ui, data, benchmark);
                 press
             })
         };
-        let (press, opened) = if ui.available_width() < WIDE {
-            (summary(ui), calendar.draw(ui, data, benchmark))
+        let width = ui.available_width();
+        let (press, opened) = if width < WIDE {
+            let press = summary(ui);
+            ui.add_space(cards::GAP);
+            (press, calendar.draw(ui, data, None, benchmark))
         } else {
-            ui.horizontal_top(|ui| {
-                let gap = ui.spacing().item_spacing.x;
-                let side = (ui.available_width() * 0.34).clamp(280.0, 360.0);
-                let main = ui.available_width() - side - gap;
-                let column = egui::Layout::top_down(egui::Align::Min);
-                let press = ui
-                    .allocate_ui_with_layout(egui::vec2(main, 0.0), column, summary)
-                    .inner;
-                let opened = ui
-                    .allocate_ui_with_layout(egui::vec2(side, 0.0), column, |ui| {
-                        calendar.draw(ui, data, benchmark)
-                    })
-                    .inner;
-                (press, opened)
-            })
-            .inner
+            let area = ui.available_rect_before_wrap();
+            let at = |left: f32, width: f32| {
+                let from = area.min + egui::vec2(left, 0.0);
+                let rect = egui::Rect::from_min_size(from, egui::vec2(width, area.height()));
+                egui::UiBuilder::new().max_rect(rect)
+            };
+            let main = width - SIDE - cards::GAP;
+            let shown = ui.scope_builder(at(0.0, main), summary);
+            // The calendar is as tall as the card beside it. Its payments scroll.
+            let height = shown.response.rect.height();
+            let mut side = ui.new_child(at(main + cards::GAP, SIDE));
+            let opened = calendar.draw(&mut side, data, Some(height), benchmark);
+            (shown.inner, opened)
         };
-        ui.add_space(8.0);
+        ui.add_space(18.0);
         let press = cards::list(ui, data, &mut view.list)
             .or(press)
             .or(opened.map(Press::Open));
@@ -409,7 +419,7 @@ impl Billing {
             }
         }
         self.press(ui.ctx(), press, Kind::Subscription);
-        let outcome = self.drawer(ui, &held);
+        let outcome = self.drawer(ui, &held, view);
         self.finish(ui.ctx(), outcome);
         self.overview = Some(held);
     }
@@ -426,10 +436,11 @@ impl Billing {
                     let outcome = self.contents(ui, &held);
                     self.finish(ui.ctx(), outcome);
                 } else {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     let mut view = std::mem::take(&mut self.pages[place]);
                     let data = self.data(&held);
                     let press = cards::kpis(ui, data);
-                    ui.add_space(8.0);
+                    ui.add_space(cards::GAP);
                     let press = cards::list(ui, data, &mut view).or(press);
                     self.pages[place] = view;
                     self.press(ui.ctx(), press, kind);
@@ -446,8 +457,9 @@ impl Billing {
     fn banner(&mut self, ui: &mut Ui) {
         if let Some(message) = self.problem.or(self.message) {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().error_fg_color, message);
-                if self.problem.is_some() && ui.button("Reload saved subscriptions").clicked() {
+                ui.colored_label(ui.visuals().error_fg_color, phrase(ui, message));
+                let reload = phrase(ui, "Reload saved subscriptions");
+                if self.problem.is_some() && ui.button(reload).clicked() {
                     self.reload();
                     repaint(ui.ctx());
                 }
@@ -495,58 +507,64 @@ impl Billing {
     /// Draws the editor's contents wherever this window holds them.
     fn contents(&mut self, ui: &mut Ui, held: &(Key, Overview)) -> Option<Outcome> {
         let mut editor = self.editor.take()?;
-        let outcome = editor.ui(ui, self.data(held));
+        let data = self.data(held);
+        let outcome = editor.ui(ui, data);
+        ui.add_space(6.0);
+        let outcome = editor.footer(ui, data).or(outcome);
         self.editor = Some(editor);
         outcome
     }
 
-    /// The panel at the right of the Dashboard that holds the editor. Nothing in the editor
-    /// depends on it, so its contents can move to another panel as they are.
-    fn drawer(&mut self, ui: &Ui, held: &(Key, Overview)) -> Option<Outcome> {
+    /// The Dashboard's drawer with the editor in it.
+    fn drawer(
+        &mut self,
+        ui: &Ui,
+        held: &(Key, Overview),
+        view: &mut DashboardView,
+    ) -> Option<Outcome> {
         if !self.edits(ui.ctx()) {
+            view.drawn = None;
+            view.drawer.rest(ui);
             return None;
         }
-        let id = egui::Id::unique("billing-drawer");
-        let window = ui.ctx().viewport_rect().size();
-        let area = egui::Modal::default_area(id).anchor(egui::Align2::RIGHT_TOP, egui::Vec2::ZERO);
-        let frame = egui::Frame::popup(ui.style())
-            .corner_radius(0)
-            .inner_margin(14);
-        let modal = egui::Modal::new(id).area(area).frame(frame);
-        let response = modal.show(ui.ctx(), |ui| {
-            ui.set_width(DRAWER.min(window.x - 40.0));
-            ui.set_height((window.y - 30.0).max(80.0));
-            let title = self.editor.as_ref().map_or("", Editor::title);
-            let closed = ui
-                .horizontal(|ui| {
-                    ui.heading(title);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let close = ui.button("×");
-                        close.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, "Close")
-                        });
-                        close.clicked()
-                    })
-                    .inner
-                })
-                .inner;
-            let outcome = egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| self.contents(ui, held))
-                .inner;
-            if closed {
-                Some(Outcome::Close)
-            } else {
-                outcome
+        let mut editor = self.editor.take()?;
+        let step = editor.step();
+        let saved = editor.saved.as_ref().map(|record| record.id.clone());
+        let now = Some((step, saved));
+        if view.drawn.is_none() {
+            let clicked = ui.ctx().interaction_snapshot(|now| now.clicked);
+            let focused = || ui.ctx().memory(|memory| memory.focused());
+            view.drawer
+                .open(clicked.or_else(focused).unwrap_or(ui.scope_id()));
+        } else if view.drawn != now {
+            view.drawer.turn_to(0.0);
+        }
+        view.drawn = now;
+        let (title, subtitle) = editor.heading(ui, held.0.today);
+        let head = drawer::Head {
+            mark: None,
+            title: &title,
+            subtitle: &subtitle,
+            tall: true,
+            form: step == Step::Form,
+        };
+        let data = self.data(held);
+        let shown = view.drawer.panel(ui, head, |drawer, ui, height| {
+            if step == Step::Picker {
+                return drawer.body(ui, height, |ui| editor.ui(ui, data));
             }
+            let mut foot = ui.available_rect_before_wrap();
+            foot.min.y += height - FOOTER;
+            foot.set_height(FOOTER);
+            let outcome = drawer.body(ui, height - FOOTER, |ui| editor.ui(ui, data));
+            let line = egui::Stroke::new(1.0, drawer::line(ui));
+            ui.painter().hline(foot.x_range(), foot.top(), line);
+            let inside = foot.shrink2(egui::vec2(18.0, 12.0));
+            let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+            editor.footer(&mut foot, data).or(outcome)
         });
-        // A press outside leaves the summary, but never throws away a form.
-        let typing = self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.step() == Step::Form);
-        let left = response.should_close() && !(typing && response.backdrop_response.clicked());
-        response.inner.or(left.then_some(Outcome::Close))
+        self.editor = Some(editor);
+        shown.contents.or(shown.closed.then_some(Outcome::Close))
     }
 
     fn finish(&mut self, ctx: &Context, outcome: Option<Outcome>) {
@@ -621,7 +639,8 @@ impl Billing {
             error: self
                 .editor
                 .as_ref()
-                .and_then(|editor| editor.error.clone())
+                .and_then(|editor| editor.error.as_ref())
+                .map(|error| error.text(Language::English))
                 .or(failed),
         }
     }
@@ -646,7 +665,7 @@ impl Billing {
     }
 
     /// How many records cost something now, and what they add up to for the month.
-    fn monthly(&self, rates: currency::BillingRates) -> (usize, String) {
+    fn monthly(&self, rates: currency::BillingRates, language: Language) -> (usize, String) {
         let today = self.today();
         let live = self
             .records()
@@ -659,7 +678,7 @@ impl Billing {
         let total = if total.is_finite() {
             rates.display().cost(total, 0, 0)
         } else {
-            "Unavailable".into()
+            language.phrase("Unavailable").into()
         };
         (live.count(), total)
     }
@@ -675,7 +694,7 @@ impl Billing {
         if self.records().is_empty() {
             return language.phrase("None yet").into();
         }
-        let (count, total) = self.monthly(rates);
+        let (count, total) = self.monthly(rates, language);
         language.fill(
             "{count} · {total} / mo",
             &[("count", &count), ("total", &total)],
@@ -714,55 +733,82 @@ impl Billing {
         let mut delete = None;
         for index in 0..self.records().len() {
             let record = &self.records()[index];
-            let (title, details) = settings_text(&ctx, record, today);
+            let (title, details) = settings_text(ui, record, today);
             let (id, top_ups) = (record.id.clone(), record.kind == Kind::TopUp);
             let editing = shown == Some(Some(id.clone()));
             ui.push_id(&id, |ui| {
-                ui.label(title);
-                note(ui, details);
-                ui.add_enabled_ui(free, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if top_ups {
-                            open_top_ups |= ui.button("Edit top-ups").clicked();
-                        } else if editing {
-                            if ui.button("Cancel").clicked() {
-                                outcome = Some(Outcome::Close);
-                            }
-                        } else if ui.button("Edit").clicked() {
-                            start = Some(index);
-                        }
-                        let label = if self.armed.is(&id) {
-                            "Click again to delete"
+                rows::frame(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let armed = self.armed.is(&id);
+                        let sure = phrase(ui, "Click again to delete");
+                        let buttons = if armed {
+                            rows::text_width(ui, sure) + 60.0
                         } else {
-                            "Delete"
+                            54.0
                         };
-                        if ui.button(label).clicked() && self.armed.press(&ctx, &id) {
-                            delete = Some(index);
-                        }
+                        let left = egui::vec2(ui.available_width() - buttons, 0.0);
+                        let column = egui::Layout::top_down(egui::Align::Min);
+                        let text = ui.allocate_ui_with_layout(left, column, |ui| {
+                            ui.set_width(left.x);
+                            ui.label(bold(ui, title));
+                            note(ui, details);
+                        });
+                        let right = egui::vec2(ui.available_width(), text.response.rect.height());
+                        let end = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.allocate_ui_with_layout(right, end, |ui| {
+                            ui.add_enabled_ui(free, |ui| {
+                                let button = if armed {
+                                    let error = Palette::workspace(ui).error;
+                                    let side = rows::Side::Left;
+                                    rows::text_button(ui, icons::REMOVE, side, sure, error)
+                                } else {
+                                    rows::icon_button(ui, icons::REMOVE, "Delete")
+                                };
+                                if button.clicked() && self.armed.press(&ctx, &id) {
+                                    delete = Some(index);
+                                }
+                                let (icon, label) = match (top_ups, editing) {
+                                    (true, _) => (icons::EDIT, "Edit top-ups"),
+                                    (_, true) => (icons::CLOSE, "Cancel"),
+                                    _ => (icons::EDIT, "Edit"),
+                                };
+                                if rows::icon_button(ui, icon, label).clicked() {
+                                    if top_ups {
+                                        open_top_ups = true;
+                                    } else if editing {
+                                        outcome = Some(Outcome::Close);
+                                    } else {
+                                        start = Some(index);
+                                    }
+                                }
+                            });
+                        });
                     });
+                    if let Some(held) = held.as_ref().filter(|_| editing) {
+                        rows::rule(ui);
+                        let pressed = self.contents(ui, held);
+                        outcome = outcome.take().or(pressed);
+                    }
                 });
-                if let Some(held) = held.as_ref().filter(|_| editing) {
-                    let pressed = ui.group(|ui| self.contents(ui, held)).inner;
-                    outcome = outcome.take().or(pressed);
-                }
             });
-            ui.separator();
         }
         if self.records().is_empty() && self.problem.is_none() {
             note(ui, "No subscriptions yet");
         }
         let adding = shown == Some(None);
-        let button = egui::Button::new("Add subscription").selected(adding);
+        let button = egui::Button::new(phrase(ui, "Add subscription")).selected(adding);
         let can_add = free && self.problem.is_none();
         let pressed = ui.add_enabled(can_add, button).clicked();
         if let Some(held) = held.as_ref().filter(|_| adding) {
-            let inner = ui.group(|ui| self.contents(ui, held)).inner;
+            let inner = rows::frame(ui, |ui| self.contents(ui, held));
             outcome = if pressed { Some(Outcome::Close) } else { inner };
         } else if pressed {
             self.press(&ctx, Some(Press::Add), Kind::Subscription);
         }
         if !self.records().is_empty() {
-            ui.strong(format!("Total {} / month", self.monthly(rates).1));
+            let total = self.monthly(rates, desktop_locale::language(ui)).1;
+            let total = fill(ui, "Total {total} / month", &[("total", &total)]);
+            ui.label(bold(ui, total));
         }
         if let Some(index) = start {
             let editor = Editor::edit(&self.records()[index], Step::Form, today);
@@ -794,24 +840,28 @@ impl Billing {
     }
 }
 
-/// A row in Settings, as in "Codex · Personal" over "Plus · $20.00 USD / mo · renews 2026-03-31".
-fn settings_text(ctx: &Context, record: &Record, today: NaiveDate) -> (String, String) {
-    let masked = |text: &str| limit_settings::account_label(ctx, text).into_owned();
+/// A row in Settings, as in "Codex · Personal" over "Plus · $20.00 USD / mo · renews 3/31/26".
+fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String) {
+    let language = desktop_locale::language(ui);
+    let masked = |text: &str| limit_settings::account_label(ui.ctx(), text).into_owned();
+    let on = |text: &str, day| language.fill(text, &[("date", &language.numeric_date(day))]);
     let account = if record.bound() {
-        services::label(&record.binding)
+        services::label(language, &record.binding)
     } else {
         record.custom_account_name.clone()
     };
-    let mut title = services::name(record).to_owned();
+    let mut title = services::shown(language, record).to_owned();
     if !account.is_empty() {
         title = format!("{title} · {}", masked(&account));
     }
     if record.kind == Kind::TopUp {
         let code = &record.terms.currency;
         let month = currency::recorded_price(code, record.topped_up_in_month(today));
+        let month = language.fill("{total} this month", &[("total", &month)]);
         let last = record.top_ups.first();
-        let last = last.map_or_else(String::new, |entry| format!(" · last {}", entry.date));
-        return (title, format!("{month} this month{last}"));
+        let last = last.map(|entry| on("last {date}", entry.date));
+        let parts: Vec<_> = std::iter::once(month).chain(last).collect();
+        return (title, parts.join(" · "));
     }
     let terms = record
         .current(today)
@@ -821,11 +871,11 @@ fn settings_text(ctx: &Context, record: &Record, today: NaiveDate) -> (String, S
         parts.push(masked(&terms.plan_name));
     }
     let price = currency::recorded_price(&terms.currency, terms.amount_minor);
-    parts.push(format!("{price} / {}", cards::cadence(terms)));
+    parts.push(format!("{price} / {}", cards::cadence(language, terms)));
     if let Some(renewal) = record.next_renewal(today) {
-        parts.push(format!("renews {renewal}"));
+        parts.push(on("renews {date}", renewal));
     } else if let Some(end) = record.ends() {
-        parts.push(format!("ends {end}"));
+        parts.push(on("ends {date}", end));
     }
     (title, parts.join(" · "))
 }

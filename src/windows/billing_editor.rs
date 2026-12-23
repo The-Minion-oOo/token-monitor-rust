@@ -10,12 +10,15 @@ use super::subscriptions::{
     date, events,
 };
 use super::top_ups::{Balance, TopUp};
-use super::{currency, limit_settings};
-use crate::desktop_locale;
-use crate::desktop_look::rows;
-use crate::desktop_look::rows::note;
+use super::{currency, dashboard_drawer as drawer, limit_settings};
+use crate::desktop_locale::{self, Language, phrase};
+use crate::desktop_look::icons::{self, Icon};
+use crate::desktop_look::rows::{self, note};
+use crate::desktop_look::{Look, bold, bold_font, font, paint};
 use chrono::NaiveDate;
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{
+    self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
 use std::time::{Duration, Instant};
 
 /// How long a delete button waits for its second press.
@@ -50,6 +53,22 @@ impl<T: Clone + PartialEq> Armed<T> {
             self.0 = None;
         }
         confirmed
+    }
+}
+
+/// Why something can't be saved yet, and the currency it is about, if there is one.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Problem(&'static str, String);
+
+impl From<&'static str> for Problem {
+    fn from(text: &'static str) -> Self {
+        Self(text, String::new())
+    }
+}
+
+impl Problem {
+    pub(super) fn text(&self, language: Language) -> String {
+        language.fill(self.0, &[("currency", &self.1)])
     }
 }
 
@@ -141,7 +160,7 @@ impl Plan {
     }
 
     /// The plan these fields describe. `next` is the start of the plan after it.
-    fn period(&self, next: Option<NaiveDate>, today: NaiveDate) -> Result<Period, String> {
+    fn period(&self, next: Option<NaiveDate>, today: NaiveDate) -> Result<Period, Problem> {
         let mut period = self.period.clone();
         let terms = &mut period.terms;
         terms.plan_name = terms.plan_name.trim().into();
@@ -240,8 +259,7 @@ impl Plan {
     fn ui(&mut self, ui: &mut Ui, latest: bool, today: NaiveDate) {
         let terms = &mut self.period.terms;
         field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus");
-        field(ui, "Amount", &mut self.price, "0.00");
-        currency_menu(ui, "Currency", &mut terms.currency);
+        money_field(ui, "Amount", &mut self.price, "0.00", &mut terms.currency);
         let mut cycle = match (self.custom_cycle, terms.interval) {
             (true, _) => None,
             (false, interval) => Some(interval),
@@ -251,7 +269,7 @@ impl Plan {
             (Some(Interval::Year), "Yearly"),
             (None, "Custom"),
         ];
-        if rows::choices(ui, "Interval", &mut cycle, &cycles) {
+        if rows::segments_row(ui, "Interval", &mut cycle, &cycles) {
             self.custom_cycle = cycle.is_none();
             if let Some(interval) = cycle {
                 terms.interval = interval;
@@ -259,19 +277,20 @@ impl Plan {
             }
         }
         if self.custom_cycle {
-            ui.horizontal(|ui| {
-                let label = ui.label("Every");
+            let units = [(Interval::Month, "Month"), (Interval::Year, "Year")];
+            let units = units.map(|(unit, name)| (unit, phrase(ui, name)));
+            let strip = rows::segments_width(ui, 11.0, units.iter().map(|(_, name)| *name));
+            rows::row(ui, "Every", None, strip + 50.0, |ui, title| {
+                rows::segments(ui, 11.0, &mut terms.interval, &units);
                 ui.add(egui::DragValue::new(&mut terms.interval_count).range(1..=24))
-                    .labelled_by(label.id);
-                ui.selectable_value(&mut terms.interval, Interval::Month, "Month");
-                ui.selectable_value(&mut terms.interval, Interval::Year, "Year");
+                    .labelled_by(title);
             });
         }
-        field(ui, "First charge", &mut self.start, "YYYY-MM-DD");
+        field(ui, "First charge", &mut self.start, DATE);
         if latest {
             let mut renewing = self.renewing;
             let states = [(true, "Renewing"), (false, "Cancelled")];
-            if rows::choices(ui, "Status", &mut renewing, &states) {
+            if rows::segments_row(ui, "Status", &mut renewing, &states) {
                 self.set_renewing(renewing, today);
             }
         }
@@ -283,24 +302,21 @@ impl Plan {
             (true, false) => "Valid until",
         };
         if automatic && !self.dated && self.date.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(label);
-                let language = desktop_locale::language(ui);
-                note(
-                    ui,
-                    match self.next_charge(today) {
-                        _ if !latest => "Until the next plan".into(),
-                        Some(day) => format!("{} · auto", language.date(day)),
-                        None => "—".into(),
-                    },
-                );
-                if ui.small_button("Set").clicked() {
-                    self.dated = true;
+            let language = desktop_locale::language(ui);
+            let value = match self.next_charge(today) {
+                _ if !latest => language.phrase("Until the next plan").into(),
+                Some(day) => {
+                    language.fill("{date} · auto", &[("date", &language.numeric_date(day))])
                 }
-            });
+                None => "—".into(),
+            };
+            let quiet = RichText::new(value).color(Look::of(ui).muted);
+            if fact(ui, label, quiet, Some((icons::CALENDAR, "Set"))) {
+                self.dated = true;
+            }
         } else {
-            field(ui, label, &mut self.date, "YYYY-MM-DD");
-            if automatic && ui.small_button("Auto").clicked() {
+            let auto = automatic.then_some((icons::UNDO, "Auto"));
+            if field_with(ui, label, &mut self.date, DATE, auto) {
                 self.date.clear();
                 self.dated = false;
                 if renews {
@@ -311,9 +327,11 @@ impl Plan {
     }
 }
 
+/// How a date is typed.
+const DATE: &str = "YYYY-MM-DD";
 const FUTURE: &str = "That date is in the future. Enter the date it actually happened.";
 
-fn money(text: &str, code: &str) -> Result<u64, String> {
+fn money(text: &str, code: &str) -> Result<u64, Problem> {
     let digits = currency::price_digits(code).unwrap_or(2);
     amount(text, digits).ok_or_else(|| {
         if digits == 0 && amount(text, 2).is_some() {
@@ -324,8 +342,8 @@ fn money(text: &str, code: &str) -> Result<u64, String> {
     })
 }
 
-fn whole(code: &str) -> String {
-    format!("Enter a whole-number amount for {code}.")
+fn whole(code: &str) -> Problem {
+    Problem("Enter a whole-number amount for {currency}.", code.into())
 }
 
 /// A top-up as it is typed.
@@ -349,7 +367,7 @@ impl Entry {
         }
     }
 
-    fn day(&self, today: NaiveDate) -> Result<NaiveDate, String> {
+    fn day(&self, today: NaiveDate) -> Result<NaiveDate, Problem> {
         let day = date(&self.date).ok_or("Pick the date of the top-up.")?;
         if day > today {
             return Err(FUTURE.into());
@@ -357,7 +375,7 @@ impl Entry {
         Ok(day)
     }
 
-    fn top_up(&self, currency: &str, today: NaiveDate, id: String) -> Result<TopUp, String> {
+    fn top_up(&self, currency: &str, today: NaiveDate, id: String) -> Result<TopUp, Problem> {
         let day = self.day(today)?;
         let paid = |text: &str, code: &str| {
             money(text, code).and_then(|minor| match minor {
@@ -394,7 +412,7 @@ fn unused<'a>(prefix: &str, used: impl Iterator<Item = &'a str> + Clone) -> Stri
 pub(super) struct Editor {
     /// The record as it was opened, or `None` for a new one.
     pub saved: Option<Record>,
-    pub error: Option<String>,
+    pub error: Option<Problem>,
     /// Everything but the plans, which `plans` holds as typed, oldest first.
     record: Record,
     plans: Vec<Plan>,
@@ -462,15 +480,30 @@ impl Editor {
         self.step
     }
 
-    pub(super) fn title(&self) -> &'static str {
-        match (self.step, &self.saved) {
-            (Step::Summary, _) => "Subscription",
-            (_, Some(_)) => "Edit subscription",
-            (_, None) => "Add subscription",
-        }
+    /// What the panel around the editor says it holds: a title and a line under it.
+    pub(super) fn heading(&self, ui: &Ui, today: NaiveDate) -> (String, String) {
+        let language = desktop_locale::language(ui);
+        let Some(saved) = &self.saved else {
+            let text =
+                ["Add subscription", "Subscriptions"].map(|text| language.phrase(text).into());
+            return text.into();
+        };
+        let plan = plan_name(ui, saved, today);
+        let kind = match saved.kind {
+            Kind::Subscription => "Subscription",
+            Kind::TopUp => "Top-ups",
+        };
+        let detail = if plan.is_empty() {
+            language.phrase(kind).into()
+        } else {
+            plan
+        };
+        (services::shown(language, saved).into(), detail)
     }
 
+    /// Everything but the [`Editor::footer`].
     pub(super) fn ui(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        style(ui);
         let outcome = match self.step {
             Step::Picker => {
                 self.picker(ui, data);
@@ -480,13 +513,40 @@ impl Editor {
             Step::Form => self.form(ui, data),
         };
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            let color = Palette::workspace(ui).error;
+            let error = error.text(desktop_locale::language(ui));
+            egui::Frame::new()
+                .fill(Look::of(ui).tint(color, 0.14))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(error).size(11.0).color(color));
+                });
         }
-        self.footer(ui, data).or(outcome)
+        outcome
     }
 
     fn picker(&mut self, ui: &mut Ui, data: Data<'_>) {
-        field(ui, "Search services", &mut self.search, "");
+        let look = Look::of(ui);
+        let language = desktop_locale::language(ui);
+        let hint = language.phrase("Search services");
+        let search = rows::text_edit(&mut self.search)
+            .margin(egui::Margin {
+                left: 25,
+                right: 8,
+                top: 6,
+                bottom: 6,
+            })
+            .hint_text(hint)
+            .desired_width(f32::INFINITY);
+        let search = ui.add(search);
+        ui.ctx()
+            .accesskit_node_builder(search.id, |node| node.set_label(hint));
+        let mark = search.rect.left_center() + vec2(14.0, 0.0);
+        let mark = Rect::from_center_size(mark, Vec2::splat(12.0));
+        paint(ui.painter(), icons::SEARCH, mark, look.muted);
+
         let search = self.search.trim().to_lowercase();
         let accounts = |id: &str| {
             let of = data.accounts.iter().filter(|account| account.service == id);
@@ -494,15 +554,14 @@ impl Editor {
         };
         let mut found: Vec<_> = SERVICES
             .into_iter()
+            .filter(|(_, name)| name.to_lowercase().contains(&search))
             .map(|(id, name)| (id, name, accounts(id)))
-            .chain([(CUSTOM, "Custom", 0)])
-            .filter(|(_, name, _)| name.to_lowercase().contains(&search))
             .collect();
-        found.sort_by_key(|(id, name, _)| (*id == CUSTOM, name.to_lowercase()));
-        if found.is_empty() {
-            note(ui, "No matches");
-        }
+        found.sort_by_key(|(_, name, _)| name.to_lowercase());
+        found.push((CUSTOM, language.phrase("Custom"), 0));
         let palette = Palette::workspace(ui);
+        const GAP: f32 = 6.0;
+        const HEIGHT: f32 = 64.0;
         for (heading, signed_in) in [("Signed-in accounts", true), ("All services", false)] {
             let listed: Vec<_> = found
                 .iter()
@@ -511,21 +570,46 @@ impl Editor {
             if listed.is_empty() {
                 continue;
             }
-            ui.strong(heading);
-            for &&(id, name, count) in &listed {
-                let picked = cards::row(ui, id, name, |ui| {
-                    let (letter, color) = if id == CUSTOM {
-                        ("+", palette.secondary)
-                    } else {
-                        (name, services::service_color(id, palette))
-                    };
-                    services::tile(ui, letter, color, 22.0);
-                    ui.label(name);
-                    if count > 0 {
-                        ui.small(count.to_string());
-                    }
-                });
-                if picked {
+            ui.add_space(7.0);
+            let heading = language.phrase(heading).to_uppercase();
+            ui.label(bold(ui, heading).size(10.0).color(look.muted));
+            ui.add_space(4.0);
+            let width = ui.available_width();
+            let columns = (((width + GAP) / (68.0 + GAP)) as usize).max(1);
+            let tile = (width + GAP) / columns as f32 - GAP;
+            let lines = listed.len().div_ceil(columns) as f32;
+            let size = vec2(width, lines * (HEIGHT + GAP) - GAP);
+            let (_, area) = ui.allocate_space(size);
+            for (place, &&(id, name, count)) in listed.iter().enumerate() {
+                let (row, column) = ((place / columns) as f32, (place % columns) as f32);
+                let from = area.min + vec2(column * (tile + GAP), row * (HEIGHT + GAP));
+                let rect = Rect::from_min_size(from, vec2(tile, HEIGHT));
+                let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                let line = if response.hovered() { 0.28 } else { 0.14 };
+                let line = Stroke::new(1.0, look.line(line));
+                let fill = look.surface(0.22);
+                ui.painter().rect(rect, 9, fill, line, StrokeKind::Inside);
+                drawer::row_background(ui, &response, 9.0);
+                let (letter, color) = if id == CUSTOM {
+                    ("+", palette.text)
+                } else {
+                    (name, services::service_color(id, palette))
+                };
+                let icon = rect.center_top() + vec2(0.0, 24.0);
+                let icon = Rect::from_center_size(icon, Vec2::splat(28.0));
+                services::paint_tile(ui, icon, letter, color);
+                let small = |size| font(ui, size);
+                let middle = rect.center_bottom() - vec2(0.0, 13.0);
+                let (center, room) = (Align2::CENTER_CENTER, tile - 6.0);
+                drawer::text(ui, middle, center, name, small(9.5), look.text, room);
+                if count > 0 {
+                    let corner = rect.right_top() + vec2(-6.0, 5.0);
+                    let count = count.to_string();
+                    let at = Align2::RIGHT_TOP;
+                    ui.painter().text(corner, at, count, small(8.5), look.muted);
+                }
+                if response.clicked() {
                     self.pick(id);
                 }
             }
@@ -548,24 +632,34 @@ impl Editor {
     /// The service, its plan and what it has cost so far.
     fn head(&self, ui: &mut Ui, data: Data<'_>) {
         let language = desktop_locale::language(ui);
-        let palette = Palette::workspace(ui);
-        let name = services::name(&self.record);
-        let color = services::color(&self.record, palette);
+        let look = Look::of(ui);
+        let mut name = services::shown(language, &self.record).to_owned();
+        let color = services::color(&self.record, Palette::workspace(ui));
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 36.0));
+        let tile = Rect::from_min_size(rect.min, Vec2::splat(36.0));
+        services::paint_tile(ui, tile, &name, color);
         let facts = match &self.saved {
-            None => "New record".into(),
+            None => language.phrase("New record").into(),
             Some(record) => {
+                let plan = plan_name(ui, record, data.key.today);
+                if !plan.is_empty() {
+                    name = format!("{name} · {plan}");
+                }
                 let first = record
                     .periods
                     .first()
                     .map(|plan| plan.start_date)
                     .or_else(|| record.top_ups.last().map(|entry| entry.date));
-                let since = first.map(|day| format!("Since {}", language.date(day)));
-                let word = if record.kind == Kind::TopUp {
-                    "Topped up"
+                let since = first.map(|day| {
+                    language.fill("Since {date}", &[("date", &language.numeric_date(day))])
+                });
+                let text = if record.kind == Kind::TopUp {
+                    "Topped up {total}"
                 } else {
-                    "Paid"
+                    "Paid {total}"
                 };
-                let paid = format!("{word} {}", paid_to_date(ui, record, data));
+                let paid = paid_to_date(ui, record, data);
+                let paid = language.fill(text, &[("total", &paid)]);
                 since
                     .into_iter()
                     .chain([paid])
@@ -573,58 +667,73 @@ impl Editor {
                     .join(" · ")
             }
         };
-        ui.horizontal(|ui| {
-            services::tile(ui, name, color, 32.0);
-            let facts = RichText::new(facts).color(palette.secondary);
-            cards::titled(ui, name, std::iter::empty(), facts);
-        });
+        let response = ui.interact(rect, ui.make_persistent_id("head"), Sense::hover());
+        let label = format!("{name} {facts}");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        let (left, width) = (tile.right() + 10.0, rect.right() - tile.right() - 10.0);
+        let (above, below) = (rect.center().y - 7.5, rect.center().y + 10.5);
+        let at = Align2::LEFT_CENTER;
+        let title = bold_font(ui, 14.0);
+        drawer::text(ui, pos2(left, above), at, &name, title, look.text, width);
+        let small = font(ui, 11.0);
+        drawer::text(ui, pos2(left, below), at, &facts, small, look.muted, width);
+        ui.add_space(9.0);
     }
 
     fn summary(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
         self.head(ui, data);
+        rows::sheet(ui, |ui| self.facts(ui, data))
+    }
+
+    fn facts(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
         let language = desktop_locale::language(ui);
         let today = data.key.today;
         let record = self.saved.clone()?;
         let on = |day: NaiveDate| {
-            let left = cards::days_text((day - today).num_days());
-            format!("{} · {left}", language.date(day))
+            let left = cards::days_text(language, (day - today).num_days());
+            format!("{} · {left}", language.numeric_date(day))
         };
         if record.kind == Kind::TopUp {
-            let entries = format!("{} entries", record.top_ups.len());
+            let count = record.top_ups.len();
+            let entries = language.fill("{count} entries", &[("count", &count)]);
             let last = record.top_ups.first().map(|entry| {
                 let code = &record.terms.currency;
                 let paid = currency::spoken_price(language, code, entry.amount_minor);
-                format!("{} · {paid}", language.date(entry.date))
+                format!("{} · {paid}", language.numeric_date(entry.date))
             });
+            let add = Some((icons::PLUS, "Add top-up"));
             let (label, value) =
                 last.map_or(("Entries", entries.clone()), |last| ("Last top-up", last));
-            if fact(ui, label, &value, Some("Add top-up")) {
+            if fact(ui, label, value, add) {
                 self.step = Step::Form;
             }
             if label != "Entries" {
-                fact(ui, "Entries", &entries, None);
+                fact(ui, "Entries", entries, None);
             }
         } else if let Some(plan) = record.current(today) {
             let name = limit_settings::account_label(ui.ctx(), &plan.terms.plan_name);
             let separator = if name.is_empty() { "" } else { " · " };
             let plan = format!("{name}{separator}{}", plan_price(language, &plan.terms));
-            if fact(ui, "Plan", &plan, Some("Switch plan")) {
+            if fact(ui, "Plan", plan, Some((icons::SWITCH, "Switch plan"))) {
                 self.switch(today);
             }
             let next = record.next_renewal(today);
             match (next, record.ends()) {
                 (Some(next), _) => {
-                    if fact(ui, "Next charge", &on(next), Some("Stop renewing")) {
+                    let stop = Some((icons::PAUSE, "Stop renewing"));
+                    if fact(ui, "Next charge", on(next), stop) {
                         self.set_renewing(false, today);
                     }
                 }
                 (None, Some(end)) if end > today => {
-                    if fact(ui, "Valid until", &on(end), Some("Resume")) {
+                    let resume = Some((icons::REFRESH, "Resume"));
+                    if fact(ui, "Valid until", on(end), resume) {
                         self.set_renewing(true, today);
                     }
                 }
                 (None, Some(end)) => {
-                    if fact(ui, "Ended", &language.date(end), Some("Resubscribe")) {
+                    let again = Some((icons::REFRESH, "Resubscribe"));
+                    if fact(ui, "Ended", language.numeric_date(end), again) {
                         self.switch(today);
                     }
                 }
@@ -632,7 +741,7 @@ impl Editor {
             }
         }
 
-        let account = cards::account_name(ui.ctx(), &record, data);
+        let account = cards::account_name(ui, &record, data);
         let choices = services::choices(data.records, data.accounts);
         // One account can hold a plan and a top-up ledger. The other one starts from here.
         let other = match record.kind {
@@ -642,20 +751,20 @@ impl Editor {
         let held = services::matched(&record, &choices);
         let missing = held.filter(|held| taken(data, &choices, held, other, None).is_none());
         let action = missing.map(|_| match other {
-            Kind::TopUp => "Add top-up",
-            Kind::Subscription => "Add plan",
+            Kind::TopUp => (icons::PLUS, "Add top-up"),
+            Kind::Subscription => (icons::PLUS, "Add plan"),
         });
         let mut outcome = None;
         if !record.is_custom() || !account.is_empty() {
-            let shown = if account.is_empty() {
-                "Not bound"
-            } else {
-                &account
-            };
             let label = if record.bound() || account.is_empty() {
                 "Account"
             } else {
                 "Account name"
+            };
+            let shown = if account.is_empty() {
+                language.phrase("Not bound").into()
+            } else {
+                account
             };
             if fact(ui, label, shown, action) {
                 outcome = missing.map(|held| {
@@ -671,12 +780,34 @@ impl Editor {
         }
         if !record.note.is_empty() {
             let text = limit_settings::account_label(ui.ctx(), &record.note);
-            fact(ui, "Note", &text, None);
+            fact(ui, "Note", text.as_ref(), None);
         }
         if record.periods.len() > 1 {
-            ui.strong("History");
-            for period in record.periods.iter().rev() {
-                history_line(ui, period, today);
+            rows::rule(ui);
+            title(ui, "History");
+            let color = services::color(&record, Palette::workspace(ui));
+            for (index, period) in record.periods.iter().enumerate().rev() {
+                let start = language.numeric_date(period.start_date);
+                let stop = period.stop();
+                let live = stop.is_none_or(|stop| stop > today);
+                let dates = plan_dates(
+                    language,
+                    &start,
+                    stop.map(|stop| language.numeric_date(stop)).as_deref(),
+                    period.terms.auto_renew && stop.is_none(),
+                );
+                let price = plan_price(language, &period.terms);
+                let name = shown_plan(ui, &period.terms.plan_name);
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), PLAN));
+                paint_plan(ui, rect, &name, &dates, &price, live.then_some(color));
+                let id = ui.make_persistent_id(("plan", index));
+                let label = format!("{name} {dates} {price}");
+                let role = egui::Role::Label;
+                ui.interact(rect, id, Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(role, true, &label));
+                if index > 0 {
+                    rail(ui, rect.left(), rect.bottom() - 12.0, rect.bottom() + 15.0);
+                }
             }
         }
         outcome
@@ -782,33 +913,36 @@ impl Editor {
     }
 
     fn form(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
-        if self.picked && ui.button("‹ Services").clicked() {
+        if self.picked && link(ui, icons::CHEVRON_LEFT, "Services").clicked() {
             self.step = Step::Picker;
             self.error = None;
         }
         self.head(ui, data);
         if self.record.is_custom() {
-            let name = "e.g. ChatGPT Web, Midjourney";
-            field(ui, "Service name", &mut self.record.custom_name, name);
-            ui.label("Brand color");
-            let automatic = services::color(&self.record, Palette::workspace(ui));
-            cards::swatches(ui, &mut self.record.custom_color, automatic);
+            rows::sheet(ui, |ui| {
+                let name = "e.g. ChatGPT Web, Midjourney";
+                field(ui, "Service name", &mut self.record.custom_name, name);
+                let automatic = services::color(&self.record, Palette::workspace(ui));
+                rows::row(ui, "Brand color", None, f32::INFINITY, |ui, _| {
+                    cards::swatches(ui, &mut self.record.custom_color, automatic);
+                });
+            });
         }
         if self.saved.is_none() {
-            let kinds = [
-                (Kind::Subscription, "Subscription"),
-                (Kind::TopUp, "Top-ups"),
-            ];
-            rows::choices(ui, "Record", &mut self.record.kind, &kinds);
+            kinds(ui, &mut self.record.kind);
+            ui.add_space(9.0);
         }
-        let outcome = self.account(ui, data);
+        let outcome = rows::sheet(ui, |ui| self.account(ui, data));
         let today = data.key.today;
         match self.record.kind {
             Kind::Subscription => self.plans_ui(ui, today),
             Kind::TopUp => self.top_ups_ui(ui, today),
         }
-        let hint = "optional, e.g. Team seat / promo";
-        field(ui, "Note", &mut self.record.note, hint);
+        ui.add_space(6.0);
+        rows::sheet(ui, |ui| {
+            let hint = "optional, e.g. Team seat / promo";
+            field(ui, "Note", &mut self.record.note, hint);
+        });
         outcome
     }
 
@@ -823,21 +957,23 @@ impl Editor {
                 .filter(|choice| choice.service == self.record.provider)
                 .collect();
             let masked = |ui: &Ui, account: &Account| {
-                limit_settings::account_label(ui.ctx(), &account.label()).into_owned()
+                limit_settings::account_label(ui.ctx(), &account.label(ui)).into_owned()
             };
-            ui.horizontal(|ui| {
-                ui.label("Account");
-                let name = match &held {
-                    Some(held) => masked(ui, held),
-                    None if self.record.bound() => "Account unspecified".into(),
-                    None => "Not bound".into(),
-                };
-                ui.strong(name);
-                if (!mine.is_empty() || self.record.bound()) && ui.small_button("Change").clicked()
-                {
-                    self.choosing_account = !self.choosing_account;
-                }
-            });
+            let name = match &held {
+                Some(held) => masked(ui, held),
+                None if self.record.bound() => phrase(ui, "Account unspecified").into(),
+                None => phrase(ui, "Not bound").into(),
+            };
+            let name = RichText::new(name).color(Look::of(ui).muted);
+            let change = !mine.is_empty() || self.record.bound();
+            if fact(
+                ui,
+                "Account",
+                name,
+                change.then_some((icons::SWITCH, "Change")),
+            ) {
+                self.choosing_account = !self.choosing_account;
+            }
             if self.choosing_account {
                 let id = self.saved.as_ref().map(|record| record.id.as_str());
                 for choice in mine {
@@ -845,7 +981,7 @@ impl Editor {
                     let selected = held.as_ref() == Some(choice);
                     let mut name = masked(ui, choice);
                     if holder.is_some() {
-                        name.push_str(" · Already recorded");
+                        name = format!("{name} · {}", phrase(ui, "Already recorded"));
                     }
                     if ui.selectable_label(selected, name).clicked() {
                         if let Some(holder) = holder {
@@ -859,7 +995,7 @@ impl Editor {
                 }
                 let unbound = !self.record.bound();
                 if ui
-                    .selectable_label(unbound, "Not bound to an account")
+                    .selectable_label(unbound, phrase(ui, "Not bound to an account"))
                     .clicked()
                 {
                     self.record.binding = Binding::default();
@@ -884,40 +1020,65 @@ impl Editor {
         let language = desktop_locale::language(ui);
         let count = self.plans.len();
         let start = self.plans[self.open].start.clone();
+        ui.add_space(6.0);
         if count > 1 {
-            ui.strong("History");
+            title(ui, "History");
         }
+        let color = services::color(&self.record, Palette::workspace(ui));
         let mut open = self.open;
+        let mut remove = false;
         for index in (0..count).rev() {
+            let next = self.plans.get(index + 1).map(|next| next.start.clone());
             let plan = &mut self.plans[index];
-            if count > 1 {
-                let name = match plan.period.terms.plan_name.trim() {
-                    "" => "Unnamed plan",
-                    name => name,
-                };
-                let end = match plan.date.trim() {
-                    _ if index + 1 == count && plan.renewing => None,
-                    "" => None,
-                    end => Some(end),
-                };
-                let dates = end.map_or_else(
-                    || format!("Since {}", plan.start),
-                    |end| format!("{} → {end}", plan.start),
-                );
-                let price = amount(&plan.price, 2).map_or_else(String::new, |minor| {
-                    let price =
-                        currency::spoken_price(language, &plan.period.terms.currency, minor);
-                    format!(" · {price} / {}", cards::cadence(&plan.period.terms))
-                });
-                let label = format!("{name}{price} · {dates}");
-                if ui.selectable_label(index == self.open, label).clicked() {
-                    open = index;
-                }
-            }
-            if index == self.open {
-                ui.push_id(plan.period.id.clone(), |ui| {
-                    plan.ui(ui, index + 1 == count, today);
-                });
+            let (latest, chosen) = (index + 1 == count, index == self.open);
+            let line = if chosen && count > 1 { 0.34 } else { 0.14 };
+            let sheet = ui.push_id(plan.period.id.clone(), |ui| {
+                rows::sheet_with(ui, line, |ui| {
+                    if count > 1 {
+                        let renewing = latest && plan.renewing;
+                        let day = |text: &str| {
+                            date(text).map_or(text.into(), |day| language.numeric_date(day))
+                        };
+                        let end = match (plan.date.trim(), &next) {
+                            ("", Some(next)) => next.trim(),
+                            (end, _) => end,
+                        };
+                        let end = (!renewing && !end.is_empty()).then(|| day(end));
+                        let dates =
+                            plan_dates(language, &day(&plan.start), end.as_deref(), renewing);
+                        let terms = &plan.period.terms;
+                        let price = amount(&plan.price, 2).map_or_else(String::new, |minor| {
+                            let price = currency::spoken_price(language, &terms.currency, minor);
+                            format!("{price} / {}", cards::cadence(language, terms))
+                        });
+                        let name = shown_plan(ui, terms.plan_name.trim());
+                        let label = format!("{name} {dates} {price}");
+                        let row = drawer::click_row(ui, "plan", PLAN, &label);
+                        let ended = date(&plan.date).is_some_and(|day| day <= today);
+                        let live = latest && (plan.renewing || !ended);
+                        let rect = row.rect.shrink2(drawer::INSET);
+                        paint_plan(ui, rect, &name, &dates, &price, live.then_some(color));
+                        if row.clicked() {
+                            open = index;
+                        }
+                    }
+                    if chosen {
+                        if count > 1 {
+                            let line = Stroke::new(1.0, Look::of(ui).line(0.08));
+                            let top = ui.cursor().top();
+                            ui.painter().hline(ui.max_rect().x_range(), top, line);
+                            ui.add_space(1.0);
+                        }
+                        plan.ui(ui, latest, today);
+                        if count > 1 {
+                            remove = link(ui, icons::REMOVE, "Remove this plan").clicked();
+                        }
+                    }
+                })
+            });
+            let rect = sheet.inner.response.rect;
+            if index > 0 {
+                rail(ui, rect.left() + 11.0, rect.bottom(), rect.bottom() + 9.0);
             }
         }
         let moved = self.plans[self.open].start != start;
@@ -929,27 +1090,28 @@ impl Editor {
         if moved && date(&self.plans[self.open].start).is_some() {
             self.sort_plans();
         }
+        if remove {
+            self.remove_plan();
+        }
         ui.horizontal_wrapped(|ui| {
-            if count > 1 && ui.button("Remove this plan").clicked() {
-                self.remove_plan();
-            }
-            if ui.button("Switch plan").clicked() {
+            ui.add_space(5.0);
+            if link(ui, icons::SWITCH, "Switch plan").clicked() {
                 self.switch(today);
             }
-            if ui.button("Add an earlier plan").clicked() {
+            if link(ui, icons::HISTORY, "Add an earlier plan").clicked() {
                 self.add_earlier(today);
             }
         });
     }
 
     fn top_ups_ui(&mut self, ui: &mut Ui, today: NaiveDate) {
-        let terms = &mut self.record.terms;
-        field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus");
-        currency_menu(ui, "Currency", &mut terms.currency);
-        ui.strong("Top-ups");
-        if self.record.top_ups.is_empty() {
-            note(ui, "No top-ups recorded yet.");
-        }
+        ui.add_space(6.0);
+        rows::sheet(ui, |ui| {
+            let terms = &mut self.record.terms;
+            field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus");
+            currency_menu(ui, "Currency", &mut terms.currency);
+        });
+        title(ui, "Top-ups");
         let language = desktop_locale::language(ui);
         let code = &self.record.terms.currency;
         let top_ups = self.record.top_ups.iter().map(|entry| {
@@ -963,46 +1125,64 @@ impl Editor {
         let balances = self.record.balances.iter().enumerate();
         let balances = balances.map(|(index, balance)| {
             let left = currency::recorded_price(code, balance.amount_minor);
-            let text = format!("Balance {left}");
+            let text = language.fill("Balance {balance}", &[("balance", &left)]);
             (format!("balance {index}"), balance.date, text)
         });
-        let mut removed = None;
-        for (id, day, text) in top_ups.chain(balances) {
-            ui.push_id(&id, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} · {text}", language.date(day)));
-                    let label = if self.armed.is(&id) {
-                        "Click again to remove"
-                    } else {
-                        "Remove"
-                    };
-                    if ui.small_button(label).clicked() && self.armed.press(ui.ctx(), &id) {
-                        removed = Some(id.clone());
-                    }
-                });
+        let entries: Vec<_> = top_ups.chain(balances).collect();
+        if entries.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                note(ui, "No top-ups recorded yet.");
+                ui.add_space(8.0);
             });
-        }
-        if let Some(removed) = removed {
-            match removed.strip_prefix("balance ").map(str::parse) {
-                Some(Ok(index)) => drop(self.record.balances.remove(index)),
-                _ => self.record.top_ups.retain(|entry| entry.id != removed),
+        } else {
+            let mut removed = None;
+            rows::sheet(ui, |ui| {
+                for (id, day, text) in &entries {
+                    ui.push_id(id, |ui| {
+                        rows::row(ui, &language.numeric_date(*day), None, 170.0, |ui, _| {
+                            let button = if self.armed.is(id) {
+                                let color = Palette::workspace(ui).error;
+                                let sure = "Click again to remove";
+                                rows::text_button(ui, icons::CLOSE, rows::Side::Left, sure, color)
+                            } else {
+                                rows::icon_button(ui, icons::CLOSE, "Remove")
+                            };
+                            if button.clicked() && self.armed.press(ui.ctx(), id) {
+                                removed = Some(id.clone());
+                            }
+                            ui.label(text);
+                        });
+                    });
+                }
+            });
+            if let Some(removed) = removed {
+                match removed.strip_prefix("balance ").map(str::parse) {
+                    Some(Ok(index)) => drop(self.record.balances.remove(index)),
+                    _ => self.record.top_ups.retain(|entry| entry.id != removed),
+                }
             }
         }
-        field(ui, "Date", &mut self.entry.date, "YYYY-MM-DD");
-        field(ui, "Paid", &mut self.entry.paid, "0.00");
-        field(ui, "Credited", &mut self.entry.credit, "Optional");
-        let credited = "Credited currency";
-        currency_menu(ui, credited, &mut self.entry.credit_currency);
-        if ui.button("Add this top-up").clicked() {
+        let entry = &mut self.entry;
+        rows::sheet(ui, |ui| {
+            field(ui, "Date", &mut entry.date, DATE);
+            field(ui, "Paid", &mut entry.paid, "0.00");
+            let currency = &mut entry.credit_currency;
+            money_field(ui, "Credited", &mut entry.credit, "Optional", currency);
+        });
+        if link(ui, icons::PLUS, "Add this top-up").clicked() {
             self.error = self.add_top_up(today).err();
         }
-        field(ui, "Balance left", &mut self.entry.balance, "Optional");
-        if ui.button("Add this balance").clicked() {
+        ui.add_space(6.0);
+        rows::sheet(ui, |ui| {
+            field(ui, "Balance left", &mut self.entry.balance, "Optional");
+        });
+        if link(ui, icons::PLUS, "Add this balance").clicked() {
             self.error = self.add_balance(today).err();
         }
     }
 
-    fn add_top_up(&mut self, today: NaiveDate) -> Result<(), String> {
+    fn add_top_up(&mut self, today: NaiveDate) -> Result<(), Problem> {
         let used = self.record.top_ups.iter().map(|entry| entry.id.as_str());
         let id = unused("top", used);
         let entry = self.entry.top_up(&self.record.terms.currency, today, id)?;
@@ -1013,7 +1193,7 @@ impl Editor {
         Ok(())
     }
 
-    fn add_balance(&mut self, today: NaiveDate) -> Result<(), String> {
+    fn add_balance(&mut self, today: NaiveDate) -> Result<(), Problem> {
         self.record.balances.push(Balance {
             date: self.entry.day(today)?,
             amount_minor: money(&self.entry.balance, &self.record.terms.currency)?,
@@ -1022,43 +1202,59 @@ impl Editor {
         Ok(())
     }
 
-    fn footer(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+    /// The buttons that go under the rest of the editor.
+    pub(super) fn footer(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
         let today = data.key.today;
         let mut outcome = None;
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| match self.step {
-            Step::Picker => {
-                if ui.button("Cancel").clicked() {
+        style(ui);
+        let cancel = |ui: &mut Ui| {
+            let text = phrase(ui, "Cancel");
+            ui.add(egui::Button::new(text).frame_when_inactive(false))
+                .clicked()
+        };
+        let accent = Look::of(ui).accent;
+        ui.horizontal(|ui| {
+            if let Some(saved) = self.saved.as_ref().filter(|_| self.step != Step::Picker) {
+                let id = saved.id.clone();
+                let delete = if self.armed.is(&id) {
+                    let (color, sure) = (Palette::workspace(ui).error, "Confirm deletion");
+                    rows::text_button(ui, icons::REMOVE, rows::Side::Left, sure, color)
+                } else {
+                    rows::icon_button(ui, icons::REMOVE, "Delete")
+                };
+                if delete.clicked() && self.armed.press(ui.ctx(), &id) {
+                    outcome = Some(Outcome::Delete);
+                }
+            }
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(layout, |ui| {
+                let mut primary = |icon, label| {
+                    let font = font(ui, 11.5);
+                    rows::outlined_button(ui, icon, label, font, Some(accent)).clicked()
+                };
+                match self.step {
+                    Step::Picker => {}
+                    Step::Summary => {
+                        if primary(icons::EDIT, "Edit") {
+                            self.step = Step::Form;
+                        }
+                        return;
+                    }
+                    Step::Form => {
+                        let save = if self.saved.is_some() {
+                            "Update subscription"
+                        } else {
+                            "Save subscription"
+                        };
+                        if primary(icons::CHECK, save) {
+                            outcome = self.save(data);
+                        }
+                    }
+                }
+                if cancel(ui) {
                     outcome = Some(Outcome::Close);
                 }
-            }
-            Step::Summary | Step::Form => {
-                if self.step == Step::Summary {
-                    if ui.button("Edit").clicked() {
-                        self.step = Step::Form;
-                    }
-                } else {
-                    let save = if self.saved.is_some() {
-                        "Update subscription"
-                    } else {
-                        "Save subscription"
-                    };
-                    if ui.button(save).clicked() {
-                        outcome = self.save(data);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        outcome = Some(Outcome::Close);
-                    }
-                }
-                if let Some(saved) = &self.saved {
-                    let id = saved.id.clone();
-                    let armed = self.armed.is(&id);
-                    let label = if armed { "Confirm deletion" } else { "Delete" };
-                    if ui.button(label).clicked() && self.armed.press(ui.ctx(), &id) {
-                        outcome = Some(Outcome::Delete);
-                    }
-                }
-            }
+            });
         });
         // Cancelling an edit goes back to the summary it was opened from.
         if outcome == Some(Outcome::Close)
@@ -1091,7 +1287,7 @@ impl Editor {
     }
 
     /// The record this form describes, or why it can't be saved yet.
-    fn record(&mut self, data: Data<'_>) -> Result<Record, String> {
+    fn record(&mut self, data: Data<'_>) -> Result<Record, Problem> {
         let today = data.key.today;
         if self.record.provider.is_empty() {
             return Err("Choose a service first.".into());
@@ -1190,9 +1386,126 @@ fn taken<'a>(
     })
 }
 
-fn plan_price(language: desktop_locale::Language, terms: &Terms) -> String {
+/// The settings look, with rows as tall as Javis gives a form.
+fn style(ui: &mut Ui) {
+    rows::style(ui);
+    ui.spacing_mut().interact_size.y = 31.0;
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    let text = bold(ui, phrase(ui, text)).size(11.0);
+    ui.label(text);
+    ui.add_space(4.0);
+}
+
+fn link(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
+    let color = Look::of(ui).muted;
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        rows::text_button(ui, icon, rows::Side::Left, label, color)
+    })
+    .inner
+}
+
+/// The two kinds of record as halves of one strip.
+fn kinds(ui: &mut Ui, kind: &mut Kind) {
+    let (_, strip) = ui.allocate_space(vec2(ui.available_width(), 31.0));
+    rows::segment_strip(ui, strip);
+    let inside = egui::UiBuilder::new().max_rect(strip.shrink(3.0));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut ui = ui.new_child(inside.layout(layout));
+    ui.spacing_mut().item_spacing.x = 2.0;
+    let half = (strip.width() - 8.0) / 2.0;
+    for (value, name) in [
+        (Kind::Subscription, "Subscription"),
+        (Kind::TopUp, "Top-ups"),
+    ] {
+        let name = phrase(&ui, name);
+        if rows::segment_button(&mut ui, 11.0, name, *kind == value, half).clicked() {
+            *kind = value;
+        }
+    }
+}
+
+/// The plan a record is on, or was last on.
+fn plan_name(ui: &Ui, record: &Record, today: NaiveDate) -> String {
+    let terms = record
+        .current(today)
+        .map_or(&record.terms, |plan| &plan.terms);
+    limit_settings::account_label(ui.ctx(), &terms.plan_name).into_owned()
+}
+
+fn shown_plan(ui: &Ui, name: &str) -> String {
+    if name.is_empty() {
+        phrase(ui, "Unnamed plan").into()
+    } else {
+        limit_settings::account_label(ui.ctx(), name).into_owned()
+    }
+}
+
+/// When a plan ran, as in "Since 8/10/26 · renewing" or "3/10/26 → 8/10/26".
+fn plan_dates(language: Language, start: &str, end: Option<&str>, renewing: bool) -> String {
+    if let Some(end) = end {
+        return format!("{start} → {end}");
+    }
+    let text = if renewing {
+        "Since {date} · renewing"
+    } else {
+        "Since {date}"
+    };
+    language.fill(text, &[("date", &start)])
+}
+
+/// The height of a plan in the history.
+const PLAN: f32 = 42.0;
+
+/// A plan of the history. The one that runs now has a dot in its service's color.
+fn paint_plan(ui: &Ui, rect: Rect, name: &str, dates: &str, price: &str, live: Option<Color32>) {
+    let look = Look::of(ui);
+    let dot = rect.left_center() + vec2(4.0, 0.0);
+    match live {
+        Some(color) => {
+            let color = services::fill(ui, color);
+            ui.painter().circle_filled(dot, 4.0, color);
+        }
+        None => {
+            let line = Stroke::new(1.25, look.muted);
+            ui.painter().circle_stroke(dot, 3.5, line);
+        }
+    }
+    let color = if live.is_some() {
+        look.text
+    } else {
+        look.muted
+    };
+    let (end, size) = (rect.right_center(), font(ui, 12.0));
+    let price = drawer::text(
+        ui,
+        end,
+        Align2::RIGHT_CENTER,
+        price,
+        size,
+        color,
+        f32::INFINITY,
+    );
+    let (left, at) = (rect.left() + 18.0, Align2::LEFT_CENTER);
+    let width = price.left() - 8.0 - left;
+    let (above, below) = (rect.center().y - 7.5, rect.center().y + 8.5);
+    let strong = bold_font(ui, 12.0);
+    drawer::text(ui, pos2(left, above), at, name, strong, look.text, width);
+    let small = font(ui, 10.0);
+    drawer::text(ui, pos2(left, below), at, dates, small, look.muted, width);
+}
+
+/// The line from a plan to the one before it. `left` is where their dots start.
+fn rail(ui: &Ui, left: f32, top: f32, bottom: f32) {
+    let line = Stroke::new(1.0, Look::of(ui).line(0.2));
+    ui.painter().vline(left + 4.0, top..=bottom, line);
+}
+
+fn plan_price(language: Language, terms: &Terms) -> String {
     let price = currency::spoken_price(language, &terms.currency, terms.amount_minor);
-    format!("{price} / {}", cards::cadence(terms))
+    format!("{price} / {}", cards::cadence(language, terms))
 }
 
 /// Every payment so far, exact in the record's currency when it only ever used one.
@@ -1216,44 +1529,88 @@ fn paid_to_date(ui: &Ui, record: &Record, data: Data<'_>) -> String {
     }
 }
 
-fn history_line(ui: &mut Ui, period: &Period, today: NaiveDate) {
-    let language = desktop_locale::language(ui);
-    let name = match period.terms.plan_name.as_str() {
-        "" => "Unnamed plan".into(),
-        name => limit_settings::account_label(ui.ctx(), name),
-    };
-    let start = language.date(period.start_date);
-    let dates = match period.stop() {
-        None => format!("Since {start}"),
-        Some(stop) => format!("{start} → {}", language.date(stop)),
-    };
-    let ended = period.stop().is_some_and(|stop| stop <= today);
-    ui.add_enabled_ui(!ended, |ui| {
-        ui.label(format!("{name} · {}", plan_price(language, &period.terms)));
-    });
-    note(ui, dates);
-}
-
-/// A line of the summary. Returns true when its action is pressed.
-fn fact(ui: &mut Ui, label: &str, value: &str, action: Option<&str>) -> bool {
-    note(ui, label);
-    ui.horizontal_wrapped(|ui| {
+/// A value with a link beside it. Returns true when the link is pressed.
+fn fact(
+    ui: &mut Ui,
+    label: &str,
+    value: impl Into<RichText>,
+    action: Option<(Icon, &str)>,
+) -> bool {
+    let value = value.into();
+    let width = |ui: &Ui, text| rows::text_width(ui, phrase(ui, text));
+    let link_width = action.map_or(0.0, |(_, name)| width(ui, name) + 34.0);
+    let width = rows::text_width(ui, value.text()) + link_width;
+    let mut pressed = false;
+    rows::row(ui, label, None, width, |ui, _| {
+        pressed = action.is_some_and(|(icon, name)| link(ui, icon, name).clicked());
         ui.label(value);
-        action.is_some_and(|action| ui.small_button(action).clicked())
-    })
-    .inner
+    });
+    pressed
 }
 
-fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str) {
-    let label = ui.label(name);
-    let width = ui.available_width().min(360.0);
-    ui.add(
-        egui::TextEdit::singleline(value)
+/// A field without an outline until it is used, with its text at the right.
+fn edit(ui: &mut Ui, value: &mut String, hint: &str, width: f32, title: egui::Id) {
+    ui.scope(|ui| {
+        let idle = &mut ui.visuals_mut().widgets.inactive;
+        idle.bg_stroke = Stroke::NONE;
+        let field = rows::text_edit(value)
+            .background_color(Color32::TRANSPARENT)
+            .align(Align2::RIGHT_CENTER)
             .char_limit(200)
             .desired_width(width)
-            .hint_text(hint),
-    )
-    .labelled_by(label.id);
+            .hint_text(phrase(ui, hint));
+        ui.add(field).labelled_by(title);
+    });
+}
+
+fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
+    field_with(ui, label, value, hint, None);
+}
+
+/// A row that ends in a field and maybe a link. Returns true when the link is pressed.
+fn field_with(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    action: Option<(Icon, &str)>,
+) -> bool {
+    let link_width = action.map_or(0.0, |(_, name)| {
+        rows::text_width(ui, phrase(ui, name)) + 34.0
+    });
+    let taken = rows::text_width(ui, phrase(ui, label)) + 34.0;
+    let width = (ui.available_width() - taken).max(150.0);
+    let mut pressed = false;
+    rows::row(ui, label, None, width, |ui, title| {
+        pressed = action.is_some_and(|(icon, name)| link(ui, icon, name).clicked());
+        edit(ui, value, hint, width - link_width, title);
+    });
+    pressed
+}
+
+/// A row with a field for an amount and a menu for its currency.
+fn money_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, code: &mut String) {
+    let menu = rows::menu_width(ui, code);
+    let field = 96.0;
+    rows::row(ui, label, None, menu + field + 8.0, |ui, title| {
+        ui.scope(|ui| {
+            let idle = &mut ui.visuals_mut().widgets.inactive;
+            idle.bg_stroke = Stroke::NONE;
+            idle.weak_bg_fill = Color32::TRANSPARENT;
+            let combo = rows::combo("currency", code.as_str()).width(menu);
+            let response = combo.show_ui(ui, |ui| {
+                for option in currency::codes() {
+                    if ui.selectable_label(option == code, option).clicked() {
+                        *code = option.into();
+                    }
+                }
+            });
+            let name = phrase(ui, "Currency");
+            ui.ctx()
+                .accesskit_node_builder(response.response.id, |node| node.set_label(name));
+        });
+        edit(ui, value, hint, field, title);
+    });
 }
 
 fn currency_menu(ui: &mut Ui, label: &str, value: &mut String) {

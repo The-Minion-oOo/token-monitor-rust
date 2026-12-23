@@ -3,11 +3,14 @@ use super::billing_cards::{self as cards, money};
 use super::billing_services as services;
 use super::billing_summary::{Data, Key};
 use super::subscriptions::{Event, EventKind, Record, events};
-use super::{BenchmarkEvent, currency, data_card, emit_benchmark};
-use crate::desktop_locale;
+use super::{BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark};
+use crate::desktop_locale::{self, phrase};
+use crate::desktop_look::{Look, bold, font, icons, rows};
 use chrono::{Datelike, Days, Months, NaiveDate};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde::Serialize;
+
+const ROW: f32 = 47.0;
 
 #[derive(Clone, Copy)]
 pub(super) enum Control {
@@ -57,25 +60,36 @@ impl Calendar {
         }
     }
 
-    /// Returns the record of a pressed payment.
-    pub(super) fn draw(&mut self, ui: &mut Ui, data: Data<'_>, benchmark: bool) -> Option<usize> {
+    /// Draws a card that is `height` tall, or as tall as a few payments need. Returns the record
+    /// of a pressed one.
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut Ui,
+        data: Data<'_>,
+        height: Option<f32>,
+        benchmark: bool,
+    ) -> Option<usize> {
         let today = data.key.today;
         data_card(ui, |ui| {
             let language = desktop_locale::language(ui);
+            let look = Look::of(ui);
+            let muted = |text: String| RichText::new(text).size(9.5).color(look.muted);
+            // The frame has a margin of 15 and an outline above and below.
+            let bottom = height.map(|height| ui.cursor().top() + height - 32.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
+                ui.set_min_height(22.0);
                 let shown = self.start(today);
-                ui.strong(format!("{} {}", language.short_month(shown), shown.year()));
+                ui.label(bold(ui, language.month(shown)).size(13.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (label, name, control) in [
-                        ("›", "Next month", Control::Later),
-                        ("‹", "Previous month", Control::Earlier),
+                    for (icon, name, control) in [
+                        (icons::CHEVRON_RIGHT, "Next month", Control::Later),
+                        (icons::CHEVRON_LEFT, "Previous month", Control::Earlier),
                     ] {
                         let there = adjacent(shown, matches!(control, Control::Later)).is_some();
-                        let button = ui.add_enabled(there, egui::Button::new(label));
-                        button.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, there, name)
-                        });
-                        if button.on_hover_text(name).clicked() {
+                        let button =
+                            ui.add_enabled_ui(there, |ui| rows::icon_button(ui, icon, name));
+                        if button.inner.clicked() {
                             self.apply(today, control);
                         }
                     }
@@ -97,7 +111,11 @@ impl Calendar {
             if let Some(day) = month_grid(ui, start, end, self.selected, &entries, data) {
                 self.toggle_date(day);
             }
-            ui.add_space(6.0);
+            ui.add_space(14.0);
+            let line = Stroke::new(1.0, drawer::line(ui));
+            let across = ui.max_rect().x_range();
+            ui.painter().hline(across, ui.cursor().top(), line);
+            ui.add_space(8.0);
 
             let rates = data.key.frame.rates;
             let total: f64 = entries
@@ -107,21 +125,25 @@ impl Calendar {
             let upcoming = &data.overview.upcoming;
             ui.horizontal(|ui| match self.selected {
                 Some(day) => {
-                    ui.strong(language.date(day));
+                    ui.label(bold(ui, language.date(day)).size(11.0));
                 }
                 None => {
-                    ui.strong("Upcoming renewals");
+                    ui.label(bold(ui, phrase(ui, "Upcoming renewals")).size(11.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small(format!("This month {}", money(language, rates, total)));
+                        let total = money(language, rates, total);
+                        let total = language.fill("This month {total}", &[("total", &total)]);
+                        ui.label(muted(total));
                     });
                 }
             });
+            ui.add_space(8.0);
+            let left = bottom.map_or(5.0 * ROW, |bottom| bottom - ui.cursor().top());
             let opened = egui::ScrollArea::vertical()
                 .id_salt("billing-calendar-entries")
-                .max_height(220.0)
+                .max_height(left.max(ROW))
                 .show(ui, |ui| {
                     if self.selected.is_none() && upcoming.is_empty() {
-                        ui.label("No upcoming renewals");
+                        ui.label(muted(phrase(ui, "No upcoming renewals").into()));
                     }
                     let list = if self.selected.is_some() {
                         &entries
@@ -129,16 +151,26 @@ impl Calendar {
                         upcoming
                     };
                     let mut opened = None;
-                    for (index, entry) in list.iter().enumerate() {
-                        if self.selected.is_none_or(|day| day == entry.day)
-                            && payment_row(ui, index, entry, self.selected.is_none(), data)
-                        {
+                    let day = self.selected;
+                    let list = list
+                        .iter()
+                        .filter(|entry| day.is_none_or(|day| day == entry.day));
+                    for (index, entry) in list.enumerate() {
+                        if index > 0 {
+                            let top = ui.cursor().top();
+                            let line = Stroke::new(1.0, look.line(0.07));
+                            ui.painter().hline(across, top, line);
+                        }
+                        if payment_row(ui, index, entry, day.is_none(), data) {
                             opened = Some(entry.record);
                         }
                     }
                     opened
                 })
                 .inner;
+            if let Some(bottom) = bottom {
+                ui.add_space((bottom - ui.cursor().top()).max(0.0));
+            }
             if benchmark {
                 let state = Presentation {
                     month: start,
@@ -175,87 +207,82 @@ fn month_grid(
     entries: &[Event],
     data: Data<'_>,
 ) -> Option<NaiveDate> {
-    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const TILE: f32 = 11.0;
-    let width = (ui.available_width() / 7.0 - 3.0).max(24.0);
-    let cell = egui::vec2(width, 34.0);
-    let start_pad = start.weekday().num_days_from_monday();
-    let mut picked = None;
+    const GAP: f32 = 3.0;
+    const CELL: f32 = 40.0;
+    const TILE: f32 = 16.0;
+    let look = Look::of(ui);
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
-    egui::Grid::new("billing-calendar-month")
-        .spacing([3.0, 3.0])
-        .show(ui, |ui| {
-            for day in DAYS {
-                ui.allocate_ui(egui::vec2(width, 14.0), |ui| {
-                    ui.small(day);
-                });
+    let width = (ui.available_width() - 6.0 * GAP) / 7.0;
+    let start_pad = start.weekday().num_days_from_monday();
+    let weeks = (start_pad + end.day()).div_ceil(7);
+    let below = 24.0;
+    let size = vec2(
+        ui.available_width(),
+        below + weeks as f32 * (CELL + GAP) - GAP,
+    );
+    let (_, area) = ui.allocate_space(size);
+    let place = |index: u32| {
+        let (row, column) = ((index / 7) as f32, (index % 7) as f32);
+        let from = vec2(column * (width + GAP), below + row * (CELL + GAP));
+        Rect::from_min_size(area.min + from, vec2(width, CELL))
+    };
+    for (index, name) in language.phrase("M T W T F S S").split(' ').enumerate() {
+        let at = pos2(place(index as u32).center().x, area.top() + 13.0);
+        let small = font(ui, 9.0);
+        ui.painter()
+            .text(at, Align2::CENTER_CENTER, name, small, look.muted);
+    }
+    let mut picked = None;
+    for offset in 0..end.day() {
+        let day = start
+            .checked_add_days(Days::new(u64::from(offset)))
+            .expect("day in month");
+        let cell = place(start_pad + offset);
+        let chosen = Some(day) == selected;
+        let due: Vec<_> = entries.iter().filter(|entry| entry.day == day).collect();
+        let past = if day < data.key.today { 0.45 } else { 1.0 };
+        ui.painter().rect_filled(cell, 6, look.overlay(0.025));
+        if chosen {
+            ui.painter().rect_filled(cell, 6, look.overlay(0.08));
+        }
+        let mut outline = (day == data.key.today).then(|| Stroke::new(1.0, look.line(0.5)));
+        if !due.is_empty() {
+            let id = ui.make_persistent_id(("billing-calendar-day", offset));
+            let response = ui.interact(cell, id, Sense::click());
+            let name = language.date(day);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &name)
+            });
+            if response.has_focus() {
+                outline = Some(Stroke::new(1.5, look.accent));
+            } else if response.hovered() {
+                ui.painter().rect_filled(cell, 6, look.overlay(0.05));
             }
-            ui.end_row();
-            let cells = (start_pad + end.day()).div_ceil(7) * 7;
-            for index in 0..cells {
-                if let Some(offset) = index
-                    .checked_sub(start_pad)
-                    .filter(|&offset| offset < end.day())
-                {
-                    let day = start
-                        .checked_add_days(Days::new(u64::from(offset)))
-                        .expect("day in month");
-                    let due = entries.iter().filter(|entry| entry.day == day);
-                    let count = due.clone().count();
-                    let response = ui.add_enabled(
-                        count > 0,
-                        egui::Button::selectable(Some(day) == selected, "")
-                            .min_size(cell)
-                            .frame_when_inactive(day == data.key.today),
-                    );
-                    let color = if count > 0 {
-                        palette.text
-                    } else {
-                        palette.secondary
-                    };
-                    ui.painter().text(
-                        response.rect.center_top() + egui::vec2(0.0, 4.0),
-                        egui::Align2::CENTER_TOP,
-                        day.day(),
-                        egui::TextStyle::Small.resolve(ui.style()),
-                        color,
-                    );
-                    if count > 0 {
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
-                                true,
-                                Some(day) == selected,
-                                language.date(day),
-                            )
-                        });
-                        let shown = count.min(((width / (TILE + 1.0)) as usize).max(1));
-                        let left = response.rect.center().x - shown as f32 * (TILE + 1.0) / 2.0;
-                        for (index, entry) in due.take(shown).enumerate() {
-                            let record = &data.records[entry.record];
-                            let tile = egui::Rect::from_min_size(
-                                egui::pos2(
-                                    left + index as f32 * (TILE + 1.0),
-                                    response.rect.bottom() - TILE - 3.0,
-                                ),
-                                egui::Vec2::splat(TILE),
-                            );
-                            let color = services::color(record, palette);
-                            services::paint_tile(ui.painter(), tile, services::name(record), color);
-                        }
-                    }
-                    if response.clicked() {
-                        picked = Some(day);
-                    }
-                } else {
-                    ui.allocate_space(cell);
-                }
-                if index % 7 == 6 {
-                    ui.end_row();
-                }
+            if response.clicked() {
+                picked = Some(day);
+            }
+            response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if let Some(line) = outline {
+            ui.painter().rect_stroke(cell, 6, line, StrokeKind::Inside);
+        }
+        ui.scope(|ui| {
+            ui.multiply_opacity(past);
+            let (at, small) = (cell.min + vec2(5.0, 9.0), font(ui, 9.0));
+            ui.painter()
+                .text(at, Align2::LEFT_CENTER, day.day(), small, look.text);
+            let fits = ((width - 4.0) / (TILE + 2.0)) as usize;
+            for (index, entry) in due.iter().take(fits.max(1)).enumerate() {
+                let record = &data.records[entry.record];
+                let left = cell.left() + 4.0 + index as f32 * (TILE + 2.0);
+                let at = pos2(left, cell.bottom() - TILE - 4.0);
+                let tile = Rect::from_min_size(at, Vec2::splat(TILE));
+                let color = services::color(record, palette);
+                services::paint_tile(ui, tile, services::name(record), color);
             }
         });
+    }
     picked
 }
 
@@ -268,36 +295,54 @@ fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data
         EventKind::Charge => "Charged",
     };
     let detail = if upcoming {
-        language.short_date(entry.day)
+        language.weekday_date(entry.day)
     } else {
-        state.to_owned()
+        language.phrase(state).to_owned()
     };
     let price = match entry.kind {
-        EventKind::Ends if upcoming => "Ends".to_owned(),
+        EventKind::Ends if upcoming => language.phrase("Ends").to_owned(),
         EventKind::Ends => "—".to_owned(),
         _ => currency::spoken_price(language, entry.currency(data.records), entry.amount),
     };
     let days = (entry.day - data.key.today).num_days();
+    let left = if upcoming {
+        cards::days_text(language, days)
+    } else {
+        String::new()
+    };
     let record = &data.records[entry.record];
-    let (title, service) = cards::payment_name(ui.ctx(), entry.record, data);
+    let (title, service) = cards::payment_name(ui, entry.record, data);
     let detail = service.map_or(detail.clone(), |service| format!("{service} · {detail}"));
+    let plan = entry.plan(data.records);
+    let tags = (!plan.is_empty() && *plan != title).then(|| plan.to_owned());
+    let name = [
+        &title,
+        tags.as_deref().unwrap_or_default(),
+        &detail,
+        &price,
+        &left,
+    ];
+    let name = name.into_iter().filter(|part| !part.is_empty());
+    let name = name.collect::<Vec<_>>().join(" ");
+    let row = drawer::click_row(ui, id, ROW, &name);
+    let mut rect = row.rect.shrink2(drawer::INSET);
     let color = services::color(record, Palette::workspace(ui));
-    cards::row(ui, id, &format!("{title} {detail} {price}"), |ui| {
-        services::tile(ui, services::name(record), color, 22.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let left = upcoming.then(|| (cards::days_text(days), days <= 3));
-            cards::reading(
-                ui,
-                &price,
-                left.as_ref().map(|(text, urgent)| (text.as_str(), *urgent)),
-            );
-            let plan = entry.plan(data.records);
-            let tags = [plan]
-                .into_iter()
-                .filter(|plan| !plan.is_empty() && *plan != title);
-            cards::titled(ui, &title, tags, RichText::new(&detail));
-        });
-    })
+    let tile =
+        Align2::LEFT_CENTER.anchor_size(rect.left_center() + vec2(2.0, 0.0), Vec2::splat(20.0));
+    services::paint_tile(ui, tile, services::shown(language, record), color);
+    let end = rect.right_center();
+    let start = cards::reading(
+        ui,
+        end,
+        &price,
+        12.5,
+        (&left, upcoming && days <= cards::SOON),
+    );
+    rect.min.x = tile.right() + 9.0;
+    rect.max.x = start - 8.0;
+    let quiet = Look::of(ui).muted;
+    cards::caption(ui, rect, &title, tags.as_slice(), (&detail, quiet));
+    row.clicked()
 }
 
 pub(super) fn first_of_month(day: NaiveDate) -> NaiveDate {

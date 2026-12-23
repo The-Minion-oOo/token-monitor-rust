@@ -588,10 +588,12 @@ pub(super) mod tests {
             let tree = output.platform_output.accesskit_update.unwrap();
             (result.unwrap(), tree)
         };
-        let (result, tree) = draw(Vec::new());
+        let (result, _) = draw(Vec::new());
         let Some(name) = click else {
             return result;
         };
+        // A drawer is only measured in its first frame.
+        let (_, tree) = draw(Vec::new());
         let (target, node) = tree
             .nodes
             .iter()

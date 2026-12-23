@@ -126,7 +126,7 @@ fn rows_say_where_each_record_stands() {
         ]
     );
     assert_eq!(rows[0].tags, ["Plus", "Not bound"]);
-    assert_eq!(rows[0].detail, "renews February 28, 2026 · Team seat");
+    assert_eq!(rows[0].detail, "renews 2/28/26 · Team seat");
     assert_eq!(rows[0].days, Some(2));
     assert_eq!(
         (rows[0].price.as_str(), rows[0].unit.as_str()),
@@ -134,10 +134,10 @@ fn rows_say_where_each_record_stands() {
     );
     assert_eq!(rows[1].detail, "$10.50 this month");
     assert_eq!(rows[1].price, "$15.50");
-    assert_eq!(rows[2].detail, "ends February 28, 2026");
-    assert_eq!(rows[3].detail, "Starts March 1, 2026");
+    assert_eq!(rows[2].detail, "ends 2/28/26");
+    assert_eq!(rows[3].detail, "Starts 3/1/26");
     assert_eq!(rows[3].unit, "/ yr");
-    assert_eq!(rows[4].detail, "Ended February 1, 2025");
+    assert_eq!(rows[4].detail, "Ended 2/1/25");
 }
 
 #[test]
@@ -151,25 +151,16 @@ fn a_card_sets_what_it_costs_against_what_its_usage_is_worth() {
     let shared = || json!([plan("a", "codex", json!({}))]);
     let page = Page::new(shared(), "2026-02-10", Some(costs("codex", 50.0, false)));
     let shown = list(&page);
-    assert!(
-        shown.contains_key("Pays $20 · usage worth $50"),
-        "{shown:?}"
-    );
-    assert!(shown.contains_key("2.5×"));
-    assert!(shown.contains_key("$20 to date"));
+    assert!(shown.contains_key("Pays $20 · usage worth $50 2.5×"));
+    assert!(shown.contains_key("Codex $20 to date $20 / mo"));
 
     // Missing prices are marked, and a service without any gives no multiple.
     let page = Page::new(shared(), "2026-02-10", Some(costs("codex", 50.0, true)));
     let shown = list(&page);
-    assert!(shown.contains_key("Pays $20 · usage worth $50 (partial)"));
-    assert!(shown.contains_key("≥2.5×"));
+    assert!(shown.contains_key("Pays $20 · usage worth $50 (partial) ≥2.5×"));
     let page = Page::new(shared(), "2026-02-10", Some(costs("codex", 0.0, true)));
     let shown = list(&page);
-    assert!(
-        shown
-            .keys()
-            .any(|text| text.starts_with("Pays $20 · usage: "))
-    );
+    assert!(shown.contains_key("No pricing available"));
     assert!(!shown.keys().any(|text| text.ends_with('×')));
     let page = Page::new(shared(), "2026-02-10", None);
     assert!(!list(&page).keys().any(|text| text.starts_with("Pays")));
@@ -205,9 +196,9 @@ fn filters_count_services_and_give_way_when_they_empty() {
     assert_eq!(view.filter, Filter::All);
     assert!(shown.contains_key("Active 2") && shown.contains_key("Ended 2"));
     assert!(!shown.keys().any(|text| text.starts_with("Top-ups")));
-    assert!(shown.contains_key("⏵ 1 ended"));
+    assert!(shown.contains_key("1 ended"));
     assert!(shown.contains_key("2 services · 4 records"));
-    draw(Some("⏵ 1 ended"), |ui| list(ui, page.data(), &mut view));
+    draw(Some("1 ended"), |ui| list(ui, page.data(), &mut view));
     assert!(view.unfolded.contains("codex"));
 }
 
@@ -233,16 +224,16 @@ fn accounts_of_one_service_are_told_apart() {
         },
     };
     page.accounts = vec![account("sha256:1234567890"), account("sha256:bbbb")];
-    let ctx = egui::Context::default();
-    let name = |index| payment_name(&ctx, index, page.data());
+    let name = |index| draw(None, |ui| payment_name(ui, index, page.data()));
     assert_eq!(name(0), ("Account 12345678".into(), Some("Codex".into())));
     assert_eq!(name(1), ("Work".into(), Some("Codex".into())));
     let mut view = View::default();
     let shown = drawn(|ui| {
         list(ui, page.data(), &mut view);
     });
-    assert!(shown.contains_key("Account not found · needs re-linking"));
-    assert!(shown.contains_key("3 accounts · $60 to date"), "{shown:?}");
+    let says = |text: &str| shown.keys().any(|label| label.contains(text));
+    assert!(says("Account not found · needs re-linking"));
+    assert!(says("3 accounts · $60 to date"));
 }
 
 #[test]

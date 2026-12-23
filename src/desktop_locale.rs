@@ -245,6 +245,55 @@ impl Language {
         }
     }
 
+    /// A date in figures, as in "1/9/27".
+    #[cfg(windows)]
+    pub(crate) fn numeric_date(self, date: NaiveDate) -> String {
+        let format = match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese => "%Y/%-m/%-d",
+            Self::Japanese => "%Y/%m/%d",
+            Self::Korean => "%y. %-m. %-d.",
+            Self::Portuguese => "%d/%m/%Y",
+            Self::Spanish => "%-d/%-m/%y",
+            _ => "%-m/%-d/%y",
+        };
+        date.format(format).to_string()
+    }
+
+    /// A day this year or next, as in "Sat, Dec 26".
+    #[cfg(windows)]
+    pub(crate) fn weekday_date(self, date: NaiveDate) -> String {
+        let weekday = date.weekday().num_days_from_monday() as usize;
+        let mut names = self.phrase("Mon Tue Wed Thu Fri Sat Sun").split(' ');
+        let name = names.nth(weekday).unwrap_or_default();
+        let (day, month) = (self.short_date(date), self.short_month(date));
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese => format!("{day}{name}"),
+            Self::Japanese => format!("{day}({name})"),
+            Self::Korean => format!("{day} ({name})"),
+            Self::Portuguese => format!("{name}, {} de {month}.", date.day()),
+            Self::Spanish => format!("{name}, {} {month}", date.day()),
+            _ => format!("{name}, {month} {}", date.day()),
+        }
+    }
+
+    /// A month, as in "December 2026".
+    #[cfg(windows)]
+    pub(crate) fn month(self, date: NaiveDate) -> String {
+        let (year, month) = (date.year(), date.month());
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => {
+                format!("{year}年{month}月")
+            }
+            Self::Korean => format!("{year}년 {month}월"),
+            Self::Portuguese | Self::Spanish => {
+                let date = self.date(date);
+                date.split_once(" de ")
+                    .map_or_else(String::new, |(_, month)| month.to_owned())
+            }
+            _ => date.format("%B %Y").to_string(),
+        }
+    }
+
     fn font(self) -> Option<&'static [u8]> {
         Some(match self {
             Self::TraditionalChinese => include_bytes!("desktop_locale/fonts/tc.otf"),

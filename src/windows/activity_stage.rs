@@ -646,6 +646,7 @@ impl View {
             title: &history_date(desktop_locale::language(ui), day.day),
             subtitle: &day.day.to_string(),
             tall: true,
+            form: false,
         };
         let shown = self.drawer.show(ui, head, |ui| {
             let days = day::details(day, frame.trends.as_deref(), &frame.aliases, palette);

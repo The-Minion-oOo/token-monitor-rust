@@ -19,12 +19,14 @@ fn build(editor: &mut Editor, records: &[Record], accounts: &[Account]) -> Resul
             year: None,
         },
     };
-    editor.record(Data {
+    let data = Data {
         records,
         accounts,
         overview: &Overview::new(records, &key),
         key: &key,
-    })
+    };
+    let record = editor.record(data);
+    record.map_err(|problem| problem.text(Language::English))
 }
 
 fn save(editor: &mut Editor) -> Result<Record, String> {
