@@ -62,6 +62,8 @@ const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
 const UNMATCHED_RETRIES: u8 = 3;
 /// Minimum gap between activity-driven model scans.
 const MODEL_SPACING: Duration = Duration::from_secs(30);
+/// How long a stopped collector may take before it is left behind.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1888,7 +1890,7 @@ impl Collector {
             thread::spawn(move || {
                 if let Some((worker, updates)) = previous {
                     // A settings change must finish the old scans before loading the new scope.
-                    let _ = worker.join();
+                    join(worker, STOP_WAIT);
                     let clear = clear_archive.then(|| config.state_root());
                     if let Some(cleared) = finish_clear(&updates, clear) {
                         let _ = publish.send(Update::ArchiveCleared(cleared));
@@ -3075,14 +3077,41 @@ impl Drop for Collector {
     fn drop(&mut self) {
         self.stop();
         if let Some(thread) = self.worker.take() {
-            let _ = thread.join();
+            join(thread, STOP_WAIT);
         }
     }
+}
+
+/// Waits for a stopped worker. One that hangs on an unreachable folder is left to end
+/// by itself, and it checks for the stop before it saves a report.
+fn join(worker: JoinHandle<()>, wait: Duration) {
+    let end = Instant::now() + wait;
+    while !worker.is_finished() {
+        if Instant::now() >= end {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = worker.join();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hung_worker_does_not_block_its_collector() {
+        let (release, wait) = mpsc::channel::<()>();
+        let hung = thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        let start = Instant::now();
+        join(hung, Duration::from_millis(50));
+        assert!(start.elapsed() < STOP_WAIT);
+        drop(release);
+        join(thread::spawn(|| ()), STOP_WAIT);
+        assert!(start.elapsed() < STOP_WAIT);
+    }
 
     #[test]
     fn another_restart_passes_on_an_unread_clear_result() {
