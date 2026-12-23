@@ -2,7 +2,10 @@ use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
-use super::{Period, SessionView, detail_tokens, format_tokens, home, scroll_offset_for_row};
+use super::{
+    Period, SessionView, detail_tokens, format_tokens, home, motion, overflow_text,
+    scroll_offset_for_row,
+};
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::icons;
 use crate::desktop_look::rows::{self, Side};
@@ -1449,19 +1452,10 @@ fn claude_process_row(
         ..Default::default()
     };
     paint_state(ui, mark, live, palette);
-    let label = egui::WidgetText::from(
-        RichText::new(title)
-            .font(layout.title.clone())
-            .color(palette.text),
-    )
-    .into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (right - left - 34.0).max(1.0),
-        egui::TextStyle::Body,
-    );
-    ui.painter()
-        .galley(egui::pos2(left, top), label, palette.text);
+    let title = RichText::new(title)
+        .font(layout.title.clone())
+        .color(palette.text);
+    fading(ui, egui::pos2(left, top), right - left - 34.0, title);
     ui.painter().text(
         egui::pos2(right, top),
         egui::Align2::RIGHT_TOP,
@@ -1821,8 +1815,7 @@ fn you_color(palette: Palette) -> egui::Color32 {
 fn context_color(left: u8, palette: Palette) -> Option<egui::Color32> {
     match left {
         0..=10 => Some(palette.warning),
-        11..=30 if palette.dark => Some(egui::Color32::from_rgb(0xf1, 0xd9, 0x73)),
-        11..=30 => Some(egui::Color32::from_rgb(0x7a, 0x5c, 0x00)),
+        11..=30 => Some(palette.caution()),
         _ => None,
     }
 }
@@ -1846,6 +1839,24 @@ fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palet
         }
         State::Idle => {}
     }
+}
+
+/// Draws a line that fades and scrolls when it's wider than `width`. Returns its area.
+fn fading(ui: &Ui, at: egui::Pos2, width: f32, text: RichText) -> egui::Rect {
+    let galley = egui::WidgetText::from(text.clone()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let width = width.max(1.0).min(galley.size().x);
+    let area = egui::Rect::from_min_size(at, egui::vec2(width, galley.size().y));
+    if galley.size().x > width {
+        overflow_text::inside(ui, area, text);
+    } else {
+        ui.painter().galley(at, galley, egui::Color32::PLACEHOLDER);
+    }
+    area
 }
 
 /// Draws the context meter, or the prompt cache once the context is quiet, up to `right`.
@@ -1876,11 +1887,12 @@ fn paint_status(
         fill.set_width(METER.x * f32::from(used) / 100.0);
         ui.painter()
             .rect_filled(meter, 1, palette.secondary.gamma_multiply(0.25));
-        ui.painter().rect_filled(
-            fill,
-            1,
-            tone.unwrap_or(palette.secondary.gamma_multiply(0.75)),
-        );
+        let bar = match tone {
+            // The bar needs no reading, so it keeps the bright yellow in a light window.
+            Some(tone) if tone == palette.caution() => egui::Color32::from_rgb(0xf1, 0xd9, 0x73),
+            tone => tone.unwrap_or(palette.secondary.gamma_multiply(0.75)),
+        };
+        ui.painter().rect_filled(fill, 1, bar);
         ui.painter().galley(
             right_top - egui::vec2(text.size().x, 0.0),
             text,
@@ -2118,72 +2130,44 @@ fn session_row(
     );
 
     let text_width = right - left - metrics_width - 8.0;
-    let title = text(&shown.title, &layout.title, text_width, palette.text);
-    let mut line_rects = [egui::Rect::from_min_size(egui::pos2(left, top), title.size()); 2];
-    ui.painter()
-        .galley(egui::pos2(left, top), title, palette.text);
-    let metrics: Vec<_> = [calls, cache, speed].into_iter().flatten().collect();
-    let metrics = metrics.join(" · ");
-    for (line, y) in line_tops.into_iter().enumerate() {
-        let mut width = match (line, status) {
+    let line = |label: &str, font: &egui::FontId, color, at, width| {
+        fading(
+            ui,
+            at,
+            width,
+            RichText::new(label).font(font.clone()).color(color),
+        )
+    };
+    let title = egui::pos2(left, top);
+    let title = line(&shown.title, &layout.title, palette.text, title, text_width);
+    let mut line_rects = [title; 2];
+    let metrics = [calls, cache, speed].into_iter().flatten();
+    let activity = std::iter::once(activity).chain(metrics);
+    let activity = activity.collect::<Vec<_>>().join(" · ");
+    for (index, y) in line_tops.into_iter().enumerate() {
+        let mut width = match (index, status) {
             (0, _) => text_width,
             (_, Some(status)) => status.left() - left - 6.0,
             (_, None) => right - left,
         };
-        let draw = |label: Arc<egui::Galley>, x| {
-            ui.painter()
-                .galley(egui::pos2(x, y), label, palette.secondary);
-        };
-        let count = shown.count.as_ref().filter(|_| line == 0).map(|count| {
-            let count = text(
-                &format!(" · {count}"),
-                &layout.detail,
-                width,
-                palette.secondary,
-            );
+        let count = shown.count.as_ref().filter(|_| index == 0).map(|count| {
+            let count = format!(" · {count}");
+            let count = text(&count, &layout.detail, width, palette.secondary);
             width -= count.size().x;
             count
         });
-        let small = |label: &str, width| text(label, &layout.detail, width, palette.secondary);
-        let end = match &shown.lines[line] {
-            RowLine::Text(label) => {
-                let label = small(label, width);
-                let end = label.size().x;
-                if line == 0 {
-                    line_rects[1] = egui::Rect::from_min_size(egui::pos2(left, y), label.size());
-                }
-                draw(label, left);
-                end
-            }
-            RowLine::Activity if metrics.is_empty() => {
-                let label = small(&activity, width);
-                let end = label.size().x;
-                draw(label, left);
-                end
-            }
-            RowLine::Activity => {
-                let label = small(&format!("{activity} · {metrics}"), width);
-                if label.elided {
-                    let metrics = small(&metrics, width);
-                    let x = left + width - metrics.size().x;
-                    let room = x - left - 6.0;
-                    if room > 0.0 {
-                        let activity = small(&activity, room);
-                        if activity.size().x <= room {
-                            draw(activity, left);
-                        }
-                    }
-                    draw(metrics, x);
-                    width
-                } else {
-                    let end = label.size().x;
-                    draw(label, left);
-                    end
-                }
-            }
+        let label = match &shown.lines[index] {
+            RowLine::Text(label) => label,
+            RowLine::Activity => &activity,
         };
+        let at = egui::pos2(left, y);
+        let area = line(label, &layout.detail, palette.secondary, at, width);
+        if index == 0 {
+            line_rects[1] = area;
+        }
         if let Some(count) = count {
-            draw(count, left + end);
+            ui.painter()
+                .galley(area.right_top(), count, palette.secondary);
         }
     }
     let lines_end = line_tops[1] + layout.detail_height;
@@ -2203,6 +2187,7 @@ fn session_row(
         .rect_filled(bar, 2, palette.secondary.gamma_multiply(0.20));
     if has_usage && tokens > 0 {
         let fraction = (tokens as f32 / max.max(1) as f32).clamp(0.02, 1.0);
+        let fraction = motion::bar(ui, id, fraction, motion::watched(ui));
         let fill =
             egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, bar.height()));
         ui.painter().rect_filled(fill, 2, color);
@@ -2409,22 +2394,6 @@ fn show_turns(
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        let mut label = egui::text::LayoutJob::default();
-                        let mut add = |text: &str, color| {
-                            let font = egui::TextStyle::Monospace.resolve(ui.style());
-                            label.append(text, 0.0, egui::TextFormat::simple(font, color));
-                        };
-                        if prompt.title.is_some() {
-                            add(phrase(ui, "You"), you_color(palette));
-                            add(" › ", palette.secondary);
-                        }
-                        add(title, palette.text);
-                        let title_text = egui::WidgetText::from(label).into_galley(
-                            ui,
-                            Some(egui::TextWrapMode::Truncate),
-                            width - 28.0,
-                            egui::TextStyle::Body,
-                        );
                         let icon = if expanded {
                             icons::CHEVRON_DOWN
                         } else {
@@ -2435,14 +2404,19 @@ fn show_turns(
                             egui::Vec2::splat(12.0),
                         );
                         icons::paint(ui.painter(), icon, mark, palette.secondary);
-                        ui.painter().galley(
-                            egui::pos2(
-                                rect.left() + 22.0,
-                                rect.center().y - title_text.size().y / 2.0,
-                            ),
-                            title_text,
-                            palette.text,
-                        );
+                        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                        let mut at =
+                            egui::pos2(rect.left() + 22.0, rect.center().y - height / 2.0);
+                        let mut add = |text: &str, color| {
+                            let room = rect.right() - 6.0 - at.x;
+                            let text = RichText::new(text).monospace().color(color);
+                            at.x = fading(ui, at, room, text).right();
+                        };
+                        if prompt.title.is_some() {
+                            add(phrase(ui, "You"), you_color(palette));
+                            add(" › ", palette.secondary);
+                        }
+                        add(title, palette.text);
                         button.on_hover_text(title);
                         if clicked {
                             toggle = Some(group.source);
@@ -2522,7 +2496,9 @@ fn show_turns(
                         egui::vec2(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
-                    paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.chart_bar);
+                    let ratio = group.tokens as f32 / peak as f32;
+                    let ratio = motion::bar(ui, group.source, ratio, motion::watched(ui));
+                    paint_bar(ui, area, ratio, palette.chart_bar);
                 });
                 debug_assert!(
                     row.response.rect.height() <= height + 0.5,
@@ -4115,7 +4091,7 @@ mod tests {
             })],
         );
         assert_eq!(draw(&mut view).0, Some(15));
-        assert!(view.search.open && view.search.query.is_empty());
+        assert!(view.search.focus && view.search.query.is_empty());
         view.search.query = "aisle CLAUDE inventory".into();
         view.invalidate_results();
         assert_eq!(draw(&mut view).0, Some(1));
