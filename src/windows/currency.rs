@@ -198,33 +198,7 @@ impl Display {
         if usd == 0.0 && unpriced > 0 && unpriced == tokens {
             return language.text(Text::NoPricing).into();
         }
-        let amount = usd * self.rate;
-        if self.currency.code == "USD" || !amount.is_finite() {
-            // Keep the existing Windows precision for small USD estimates.
-            return match usd {
-                cost if cost > 0.0 && cost < 0.000001 => language.text(Text::LessThan).replace(
-                    "{amount}",
-                    &format!("${} USD", language.decimal("0.000001".into())),
-                ),
-                cost if cost > 0.0 && cost < 0.01 => format!(
-                    "${} USD",
-                    language.decimal(format!("{cost:.6}").trim_end_matches('0').to_owned()),
-                ),
-                cost => format!("${} USD", language.decimal(format!("{cost:.2}"))),
-            };
-        }
-        let amount = fixed(amount, 6).parse::<f64>().unwrap_or(amount);
-        let digits = if self.currency.digits == 0 || amount >= 1.0 {
-            self.currency.digits
-        } else {
-            4
-        };
-        format!(
-            "{}{} {}",
-            self.currency.symbol,
-            language.decimal(fixed(amount, digits)),
-            self.currency.code
-        )
+        self.dashboard_cost(language, usd)
     }
 
     pub(super) fn source_label(self) -> String {
@@ -550,19 +524,19 @@ mod tests {
     }
 
     #[test]
-    fn matches_reference_rounding_without_changing_existing_usd_labels() {
+    fn matches_reference_rounding() {
         for (code, rate, usd, expected) in [
-            ("USD", 1.0, 0.003, "$0.003 USD"),
-            ("EUR", 0.9, 3.0, "€2.70 EUR"),
-            ("EUR", 1.0, 1.125, "€1.13 EUR"),
-            ("EUR", 0.25, 3.0, "€0.7500 EUR"),
-            ("JPY", 155.5, 3.0, "JP¥467 JPY"),
-            ("KRW", 1380.0, 0.0005, "₩1 KRW"),
+            ("USD", 1.0, 0.003, "$0.0030"),
+            ("EUR", 0.9, 3.0, "€2.70"),
+            ("EUR", 1.0, 1.125, "€1.13"),
+            ("EUR", 0.25, 3.0, "€0.7500"),
+            ("JPY", 155.5, 3.0, "JP¥467"),
+            ("KRW", 1380.0, 0.0005, "₩1"),
         ] {
             assert_eq!(view(code, rate).cost(usd, 400, 0), expected);
         }
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 400), "No pricing available");
-        assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000 EUR");
+        assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000");
     }
 
     #[test]
@@ -601,7 +575,7 @@ mod tests {
         // The first save after the file is readable loads it for review.
         assert!(settings.save().is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
-        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70 EUR");
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70");
 
         fs::write(&path, "{\"overrides\":{\"EUR\":0.9}").unwrap();
         let corrupt = fs::read(&path).unwrap();
@@ -642,7 +616,7 @@ mod tests {
         settings.input = "0.9".into();
         settings.save().unwrap();
         let mut settings = Settings::open(&root);
-        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70 EUR");
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70");
         assert!(!settings.automatic());
         settings.input = "NaN".into();
         assert!(settings.save().is_err());
@@ -658,11 +632,8 @@ mod tests {
         assert_eq!(settings.saved.cache.as_ref().unwrap().fetched_at, yesterday);
         settings.finish(Err(()));
         assert!(settings.automatic());
-        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.25 EUR");
-        assert_eq!(
-            Settings::open(&root).display().cost(3.0, 400, 0),
-            "€2.25 EUR"
-        );
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.25");
+        assert_eq!(Settings::open(&root).display().cost(3.0, 400, 0), "€2.25");
         fs::remove_file(settings.path).unwrap();
         fs::remove_dir(root).unwrap();
     }

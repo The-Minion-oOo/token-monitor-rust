@@ -5,6 +5,7 @@ use super::dashboard_display_mode::is_pinned_command;
 use super::tray::Presence;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::rows::{menu, note, switch_row};
+use crate::desktop_look::{Look, bold, icons, paint};
 use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
 use std::io;
@@ -25,12 +26,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use winit::platform::windows::WindowExtWindows;
 
-const CONTROLS_WIDTH: f32 = 142.0;
-const CAPTION_HEIGHT: f32 = 34.0;
-const CAPTION_MARK_WIDTH: f32 = 16.0;
-const CAPTION_CONTROL_WIDTH: f32 = 24.0;
-const HOME_DATES_WIDTH: f32 = 158.0;
-const HOME_HEADER_INLINE_WIDTH: f32 = 313.0;
+/// Four buttons and the gaps between them.
+const CONTROLS_WIDTH: f32 = 4.0 * CONTROL.x + 3.0 * CONTROL_GAP;
+const CAPTION_HEIGHT: f32 = 42.0;
+const CAPTION_MARK_WIDTH: f32 = 18.0;
+const CONTROL: egui::Vec2 = egui::vec2(34.0, 28.0);
+/// Used beside the date tabs when the window is too narrow for the full size.
+const SMALL_CONTROL: egui::Vec2 = egui::vec2(24.0, 24.0);
+const CONTROL_GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct CaptionPixels {
@@ -79,6 +82,8 @@ pub(super) struct Chrome {
     applied_hide_taskbar: bool,
     next_taskbar_check: Option<Instant>,
     caption: CaptionPixels,
+    /// Whether the totals are live, for the dot beside the title mark.
+    pub(super) connected: bool,
 }
 
 impl Chrome {
@@ -338,9 +343,9 @@ impl Chrome {
         self.caption_controls(ui.ctx(), CONTROLS_WIDTH + 15.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
-            mark(ui, width);
+            self.mark(ui, width);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.window_buttons(ui, true);
+                self.window_buttons(ui, true, CONTROL);
             });
         });
     }
@@ -349,9 +354,9 @@ impl Chrome {
         let right = ui.ctx().viewport_rect().right();
         let start = ui
             .horizontal(|ui| {
-                mark(ui, CAPTION_MARK_WIDTH);
+                self.mark(ui, CAPTION_MARK_WIDTH);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.window_buttons(ui, true);
+                    self.window_buttons(ui, true, CONTROL);
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), 24.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -370,18 +375,13 @@ impl Chrome {
         self.caption_controls(ui.ctx(), right - start);
     }
 
-    pub(super) fn home_header(&mut self, ui: &mut Ui, dates: impl FnOnce(&mut Ui)) {
-        self.home_header_with_dates_width(ui, HOME_DATES_WIDTH, dates);
-    }
-
-    pub(super) fn home_header_with_dates_width(
+    pub(super) fn home_header(
         &mut self,
         ui: &mut Ui,
         date_width: f32,
         dates: impl FnOnce(&mut Ui),
     ) {
-        let inline_width = HOME_HEADER_INLINE_WIDTH + date_width - HOME_DATES_WIDTH;
-        self.header_with_date_rail(ui, date_width, inline_width, dates);
+        self.header_with_date_rail(ui, date_width, dates);
     }
 
     pub(super) fn projects_header(
@@ -393,19 +393,20 @@ impl Chrome {
         ui.scope(|ui| {
             let spacing = &mut ui.spacing_mut().item_spacing.x;
             *spacing = spacing.min(6.0);
-            let caption_width = CAPTION_MARK_WIDTH + 4.0 * CAPTION_CONTROL_WIDTH + 5.0 * *spacing;
-            self.header_with_date_rail(ui, date_width, date_width + caption_width, dates);
+            self.header_with_date_rail(ui, date_width, dates);
         });
     }
 
-    fn header_with_date_rail(
-        &mut self,
-        ui: &mut Ui,
-        date_width: f32,
-        inline_width: f32,
-        dates: impl FnOnce(&mut Ui),
-    ) {
-        if ui.available_width() < inline_width {
+    fn header_with_date_rail(&mut self, ui: &mut Ui, date_width: f32, dates: impl FnOnce(&mut Ui)) {
+        let inline_width = |control: egui::Vec2| {
+            let gaps = 2.0 * ui.spacing().item_spacing.x + 3.0 * CONTROL_GAP;
+            CAPTION_MARK_WIDTH + 4.0 * control.x + gaps + date_width
+        };
+        let room = ui.available_width();
+        let Some(size) = [CONTROL, SMALL_CONTROL]
+            .into_iter()
+            .find(|&size| inline_width(size) <= room)
+        else {
             self.header(ui);
             let title_bottom = ui.ctx().viewport_rect().top() + CAPTION_HEIGHT;
             ui.add_space((title_bottom - ui.next_widget_position().y).max(0.0));
@@ -415,7 +416,7 @@ impl Chrome {
                 dates,
             );
             return;
-        }
+        };
         let window_right = ui.ctx().viewport_rect().right();
         let show_buttons = ui.rect_contains_pointer(Rect::from_min_max(
             ui.next_widget_position(),
@@ -423,20 +424,43 @@ impl Chrome {
         ));
         let left = ui
             .horizontal(|ui| {
-                mark(ui, CAPTION_MARK_WIDTH);
+                self.mark(ui, CAPTION_MARK_WIDTH);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(date_width, 28.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         dates,
                     );
-                    self.window_buttons(ui, show_buttons);
+                    self.window_buttons(ui, show_buttons, size);
                     ui.next_widget_position().x
                 })
                 .inner
             })
             .inner;
         self.caption_controls(ui.ctx(), window_right - left);
+    }
+
+    /// The title mark, with a dot that takes the accent color while the totals are live.
+    fn mark(&self, ui: &mut Ui, width: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL.y), Sense::hover());
+        let palette = Palette::workspace(ui);
+        let text = bold(ui, "Σ").size(ui.text_style_height(&egui::TextStyle::Heading) * 0.96);
+        let text = egui::WidgetText::from(text.color(palette.text)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Heading,
+        );
+        let size = text.size();
+        let place = egui::pos2(rect.left(), rect.center().y - size.y / 2.0);
+        ui.painter().galley(place, text, palette.text);
+        let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, rect.center().y + 3.0);
+        let color = if self.connected {
+            palette.accent
+        } else {
+            palette.secondary
+        };
+        ui.painter().circle_filled(dot, 2.0, color);
     }
 
     fn caption_controls(&mut self, ctx: &Context, width: f32) {
@@ -453,17 +477,19 @@ impl Chrome {
         }
     }
 
-    fn window_buttons(&mut self, ui: &mut Ui, visible: bool) {
+    fn window_buttons(&mut self, ui: &mut Ui, visible: bool, size: egui::Vec2) {
+        let item_spacing = ui.spacing().item_spacing;
+        ui.spacing_mut().item_spacing.x = CONTROL_GAP;
         let maximized = ui.input(|input| input.viewport().maximized == Some(true));
         let close = if self.tray.show_icon {
             "Close to tray"
         } else {
             "Close"
         };
-        if control(ui, Control::Close, close, false, visible).clicked() {
+        if control(ui, Control::Close, close, false, visible, size).clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
-        if control(ui, Control::Minimize, "Minimize", false, visible).clicked() {
+        if control(ui, Control::Minimize, "Minimize", false, visible, size).clicked() {
             // The tray window has no taskbar button to minimize to.
             ui.ctx().send_viewport_cmd(if self.tray.tray_only {
                 ViewportCommand::Close
@@ -483,6 +509,7 @@ impl Chrome {
                 },
                 maximized,
                 visible,
+                size,
             )
             .clicked()
         {
@@ -494,11 +521,10 @@ impl Chrome {
         let next = WindowMode::ALL[position.map_or(0, |index| (index + 1) % 3)];
         let [current, following] = [mode, next].map(|mode| Language::English.text(mode.label()));
         let pinned = mode != WindowMode::Normal;
-        let icon = Control::Pin {
-            desktop: mode == WindowMode::Desktop,
-        };
+        let icon = Control::Pin(mode);
         let name = format!("{current}; click for {following}");
-        let pin = control(ui, icon, &name, pinned, visible || pinned);
+        let pin = control(ui, icon, &name, pinned, visible || pinned, size);
+        ui.spacing_mut().item_spacing = item_spacing;
         if pin.clicked() {
             self.set_window_mode(ui.ctx(), next);
         }
@@ -506,17 +532,6 @@ impl Chrome {
             pin.on_hover_text(error);
         }
     }
-}
-
-fn mark(ui: &mut Ui, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
-    ui.painter().text(
-        rect.left_center(),
-        egui::Align2::LEFT_CENTER,
-        "Σ",
-        egui::TextStyle::Heading.resolve(ui.style()),
-        Palette::workspace(ui).text,
-    );
 }
 
 fn attribute(window: HWND, name: i32, value: i32) -> bool {
@@ -528,9 +543,12 @@ enum Control {
     Close,
     Minimize,
     Maximize,
-    Pin { desktop: bool },
-    Settings,
+    Pin(WindowMode),
+    Icon(icons::Icon),
 }
+
+/// The footer's icon buttons.
+const FOOTER_CONTROL: egui::Vec2 = egui::vec2(34.0, 30.0);
 
 pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
     let key = if open {
@@ -539,7 +557,14 @@ pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
         Text::Settings
     };
     let name = desktop_locale::text(ui, key);
-    control(ui, Control::Settings, name, open, true)
+    let icon = Control::Icon(icons::SETTINGS);
+    control(ui, icon, name, open, true, FOOTER_CONTROL)
+}
+
+pub(super) fn refresh_button(ui: &mut Ui, visible: bool) -> egui::Response {
+    let name = desktop_locale::text(ui, Text::Refresh);
+    let icon = Control::Icon(icons::REFRESH);
+    control(ui, icon, name, false, visible, FOOTER_CONTROL)
 }
 
 fn control(
@@ -548,26 +573,37 @@ fn control(
     name: &str,
     selected: bool,
     visible: bool,
+    size: egui::Vec2,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(CAPTION_CONTROL_WIDTH, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
     if !visible && !response.hovered() && !response.has_focus() {
         return response;
     }
-    let palette = Palette::workspace(ui);
+    let look = Look::of(ui);
     let painter = ui.painter();
-    painter.rect_filled(rect, 4, palette.card);
-    if response.hovered() || response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            4,
-            egui::Stroke::new(1.0, palette.accent),
-            egui::StrokeKind::Inside,
-        );
+    let focused = response.has_focus();
+    let (fill, border) = if selected {
+        (look.tint(look.accent, 0.08), look.tint(look.accent, 0.58))
+    } else if response.hovered() || focused {
+        (look.overlay(0.072), look.line(0.32))
+    } else {
+        (look.overlay(0.049), look.line(0.18))
+    };
+    painter.rect(
+        rect,
+        7,
+        fill,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    if focused {
+        let ring = egui::Stroke::new(1.5, look.accent);
+        painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);
     }
     let center = rect.center();
-    let stroke = egui::Stroke::new(1.1, palette.text);
+    let color = if selected { look.accent } else { look.text };
+    let stroke = egui::Stroke::new(1.1, color);
     let line = |a: (f32, f32), b: (f32, f32)| {
         painter.line_segment(
             [center + egui::vec2(a.0, a.1), center + egui::vec2(b.0, b.1)],
@@ -594,28 +630,26 @@ fn control(
             }
             box_at(center);
         }
-        Control::Pin { desktop } => {
-            if desktop {
-                line((-4.0, 6.0), (4.0, 6.0));
-            }
-            painter.circle(
-                center,
-                3.5,
-                if selected {
-                    palette.accent
-                } else {
-                    Color32::TRANSPARENT
-                },
-                stroke,
+        Control::Pin(mode) => {
+            let icon = match mode {
+                WindowMode::Normal => icons::CIRCLE,
+                WindowMode::Floating => icons::ARROW_UP,
+                WindowMode::Desktop => icons::ARROW_DOWN,
+            };
+            paint(
+                painter,
+                icon,
+                rect.shrink2((size - egui::Vec2::splat(12.0)) / 2.0),
+                color,
             );
         }
-        Control::Settings => {
-            painter.circle_stroke(center, 4.0, stroke);
-            painter.circle_stroke(center, 1.4, stroke);
-            for spoke in 0..8 {
-                let direction = egui::Vec2::angled(spoke as f32 * std::f32::consts::FRAC_PI_4);
-                painter.line_segment([center + direction * 4.0, center + direction * 5.6], stroke);
-            }
+        Control::Icon(icon) => {
+            paint(
+                painter,
+                icon,
+                rect.shrink2((size - egui::Vec2::splat(14.0)) / 2.0),
+                color,
+            );
         }
     }
     response.on_hover_text(name)
@@ -905,9 +939,9 @@ mod tests {
     #[test]
     fn caption_metrics_scale_with_application_zoom_and_native_dpi() {
         let base = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25);
-        assert_eq!((base.controls, base.height), (197, 43));
+        assert_eq!((base.controls, base.height), (212, 53));
         let zoomed = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25 * 1.6);
-        assert_eq!((zoomed.controls, zoomed.height), (314, 68));
+        assert_eq!((zoomed.controls, zoomed.height), (338, 84));
         assert!(CaptionPixels::unpack(zoomed.pack()) == zoomed);
         let locked = CaptionPixels {
             locked: true,
@@ -942,7 +976,7 @@ mod tests {
                             .inner_margin(egui::Margin::symmetric(15, 9))
                             .show(ui, |ui| {
                                 let date_width = super::super::custom_date_tabs_width(ui, &order);
-                                chrome.home_header_with_dates_width(ui, date_width, |ui| {
+                                chrome.home_header(ui, date_width, |ui| {
                                     if width < 400.0 {
                                         assert!(ui.next_widget_position().y >= CAPTION_HEIGHT);
                                     }
@@ -999,7 +1033,8 @@ mod tests {
                 .inner_margin(egui::Margin::symmetric(15, 9))
                 .show(ui, |ui| {
                     let right = ui.max_rect().right();
-                    chrome.home_header(ui, |ui| {
+                    let width = super::super::home_dates_width(ui);
+                    chrome.home_header(ui, width, |ui| {
                         let response = ui
                             .scope(|ui| super::super::home_dates(ui, &mut selected))
                             .response;

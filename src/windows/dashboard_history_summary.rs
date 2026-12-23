@@ -2,6 +2,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{icons, rows};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -122,10 +123,7 @@ impl Summary {
                                     language.count(self.unpriced),
                                     language.text(Text::Tokens)
                                 );
-                                let info = ui.small_button("ⓘ");
-                                info.widget_info(|| {
-                                    egui::WidgetInfo::labeled(egui::Role::Button, true, &missing)
-                                });
+                                let info = rows::named_icon_button(ui, icons::INFO, &missing);
                                 if info.clicked() {
                                     info.request_focus();
                                 }

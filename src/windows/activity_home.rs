@@ -1,6 +1,7 @@
 use super::{ChartDay, appearance::Palette, home::ActiveDaysRange};
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::bold;
 use crate::desktop_ui::compact_tokens;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
@@ -152,7 +153,7 @@ impl HomeActivity {
 }
 
 fn section_label(ui: &mut Ui, text: &str, color: Color32) {
-    ui.label(RichText::new(text).size(11.0).color(color));
+    ui.label(bold(ui, text).size(11.0).color(color));
 }
 
 pub(super) fn tile_level(total: u128, peak: u128) -> usize {

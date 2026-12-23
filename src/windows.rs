@@ -65,6 +65,7 @@ mod workspace_views;
 
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{
     compact_tokens, format_tokens, icon_pixels, token_total, token_total_with_caption,
@@ -531,7 +532,6 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
                 "settings-bubble" => Action::SettingsWindow(settings::WindowSection::Bubble),
-                "settings-appearance" => Action::SettingsSection(settings::Section::Appearance),
                 "settings-main" => Action::SettingsSection(settings::Section::Main),
                 "settings-status" => Action::SettingsSection(settings::Section::Status),
                 "settings-import" => Action::SettingsSection(settings::Section::Import),
@@ -1691,16 +1691,7 @@ impl ProjectView {
         let mut selected = Period::from(self.range);
         let remembered = Period::from(self.middle_range);
         let middle = usage_middle(selected, remembered);
-        let language = desktop_locale::language(ui);
-        let width = [
-            (Period::Today, DATE_TAB_WIDTH),
-            (middle, MIDDLE_DATE_TAB_WIDTH),
-            (Period::AllTime, DATE_TAB_WIDTH),
-        ]
-        .into_iter()
-        .map(|(period, minimum)| date_tab_width(ui, period, language, minimum))
-        .sum::<f32>()
-            + 10.0;
+        let width = usage_dates_width(ui, middle);
         let scope = ui.scope_id().with("projects-date-controls");
         chrome.projects_header(ui, width, |ui| {
             ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
@@ -3800,12 +3791,12 @@ impl TrayApp {
             !is_settings && (show_usage_actions || local_sessions || codex_limits || projects);
         egui::Panel::bottom("workspace-navigation")
             .resizable(false)
-            .show_separator_line(!(local_sessions || codex_limits) || is_settings)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.panel)
-                    .inner_margin(egui::Margin::symmetric(0, 6)),
-            )
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                top: 6,
+                bottom: 14,
+                ..Default::default()
+            }))
             .show(ui, |ui| {
                 let share_picker_width = if project_breakdown {
                     project_shares::picker_width(ui)
@@ -3821,8 +3812,6 @@ impl TrayApp {
                 }
                 if local_sessions && !is_settings {
                     self.session_view.tool_filters(ui, palette);
-                } else if !codex_limits || is_settings {
-                    ui.separator();
                 }
                 ui.horizontal(|ui| {
                     let label = match current {
@@ -3839,47 +3828,51 @@ impl TrayApp {
                         _ => Text::Home,
                     };
                     let name = desktop_locale::text(ui, label);
-                    let button = egui::Button::new(name);
-                    let button = if compact || is_settings {
-                        button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
+                    let accessible = if is_settings {
+                        format!("{name} view menu")
+                    } else if compact {
+                        format!("{name} view and refresh menu")
                     } else {
-                        button
+                        name.to_owned()
                     };
-                    let (switcher, _) =
-                        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                            let selected =
-                                self.workspace_views.visible().find_map(|(page, label)| {
-                                    (page != current
-                                        && ui.button(desktop_locale::text(ui, label)).clicked())
-                                    .then_some(page)
-                                });
-                            if let Some(page) = selected {
-                                if page == Page::Dashboard {
-                                    self.dashboard_tab = DashboardTab::Overview;
-                                }
-                                self.set_page(page, ui.ctx());
-                                ui.close();
+                    let icon = workspace_views::icon(current);
+                    let switcher = view_switcher(ui, icon, name);
+                    switcher.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible)
+                    });
+                    egui::Popup::menu(&switcher).show(|ui| {
+                        let selected = self.workspace_views.visible().find_map(|(page, label)| {
+                            (page != current
+                                && ui.button(desktop_locale::text(ui, label)).clicked())
+                            .then_some(page)
+                        });
+                        if let Some(page) = selected {
+                            if page == Page::Dashboard {
+                                self.dashboard_tab = DashboardTab::Overview;
                             }
+                            self.set_page(page, ui.ctx());
+                            ui.close();
+                        }
+                        if ui
+                            .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
+                            .clicked()
+                        {
+                            self.open_dashboard_window(ui.ctx());
+                            ui.close();
+                        }
+                        if show_usage_actions {
+                            ui.separator();
                             if ui
-                                .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
+                                .button(desktop_locale::text(ui, Text::RefreshUsage))
                                 .clicked()
                             {
-                                self.open_dashboard_window(ui.ctx());
+                                self.refresh();
+                                if self.detail_view == Some(DetailView::Activity) {
+                                    self.refresh_detail();
+                                }
                                 ui.close();
                             }
-                            if show_usage_actions {
-                                ui.separator();
-                                if ui
-                                    .button(desktop_locale::text(ui, Text::RefreshUsage))
-                                    .clicked()
-                                {
-                                    self.refresh();
-                                    if self.detail_view == Some(DetailView::Activity) {
-                                        self.refresh_detail();
-                                    }
-                                    ui.close();
-                                }
-                                if matches!(
+                            if matches!(
                                 usage_period,
                                 Period::Today | Period::Month | Period::AllTime
                             ) && ui
@@ -3897,50 +3890,20 @@ impl TrayApp {
                                 self.collector.refresh_prices();
                                 ui.close();
                             }
-                            } else if compact {
-                                ui.separator();
-                                if ui.button(desktop_locale::text(ui, Text::Refresh)).clicked() {
-                                    if codex_limits {
-                                        self.codex_limits.refresh(ui.ctx());
-                                    } else {
-                                        self.refresh_detail();
-                                    }
-                                    ui.close();
-                                }
+                        } else if compact {
+                            ui.separator();
+                            if ui.button(desktop_locale::text(ui, Text::Refresh)).clicked() {
+                                self.refresh_page(current, ui.ctx());
+                                ui.close();
                             }
-                        });
-                    if compact || is_settings {
-                        switcher.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                true,
-                                if is_settings {
-                                    format!("{name} view menu")
-                                } else {
-                                    format!("{name} view and refresh menu")
-                                },
-                            )
-                        });
-                        menu_chevron(ui, switcher.rect.right_center() - egui::vec2(12.0, 0.0));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact || is_settings {
-                            if chrome::settings_button(ui, is_settings).clicked() {
-                                self.set_page(
-                                    if is_settings { current } else { Page::Settings },
-                                    ui.ctx(),
-                                );
-                            }
-                            if project_breakdown && !stacked_project_breakdown {
-                                self.project_view.breakdown.show(ui, share_picker_width);
-                            }
-                            return;
                         }
-                        if ui
-                            .button(desktop_locale::text(ui, Text::Settings))
-                            .clicked()
-                        {
-                            self.set_page(Page::Settings, ui.ctx());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let settings = chrome::settings_button(ui, is_settings);
+                        if settings.clicked() {
+                            let page = if is_settings { current } else { Page::Settings };
+                            self.set_page(page, ui.ctx());
                         }
                         if !matches!(
                             current,
@@ -3948,32 +3911,44 @@ impl TrayApp {
                                 | Page::TopUps
                                 | Page::ProviderStatus
                                 | Page::Plugins
-                        ) && ui.button(desktop_locale::text(ui, Text::Refresh)).clicked()
-                        {
-                            if let Some(limits) = self.limits(current) {
-                                limits.refresh(ui.ctx());
-                            } else if current == Page::Sessions {
-                                self.hub_receiver.refresh_sessions();
-                            } else if current == Page::Projects {
-                                self.refresh_detail();
-                            } else if current == Page::Dashboard {
-                                self.refresh();
-                                if !matches!(
-                                    self.detail_view,
-                                    Some(DetailView::ModelTrends { pricing: true, .. })
-                                ) {
-                                    self.refresh_detail();
-                                }
-                            } else {
-                                self.refresh();
-                                if self.detail_view == Some(DetailView::Activity) {
-                                    self.refresh_detail();
-                                }
+                        ) {
+                            // Shown from the settings button, as on the desktop it follows.
+                            let near = settings.rect.expand2(egui::vec2(40.0, 4.0));
+                            let visible = is_settings
+                                || settings.has_focus()
+                                || ui.rect_contains_pointer(near);
+                            if chrome::refresh_button(ui, visible).clicked() {
+                                self.refresh_page(current, ui.ctx());
                             }
+                        }
+                        if project_breakdown && !stacked_project_breakdown {
+                            self.project_view.breakdown.show(ui, share_picker_width);
                         }
                     });
                 });
             });
+    }
+
+    fn refresh_page(&mut self, page: Page, ctx: &Context) {
+        if let Some(limits) = self.limits(page) {
+            limits.refresh(ctx);
+        } else if page == Page::Sessions && self.hub_receiver.remote_sessions() {
+            self.hub_receiver.refresh_sessions();
+        } else if matches!(page, Page::Sessions | Page::Projects) {
+            self.refresh_detail();
+        } else {
+            self.refresh();
+            let detail = match self.detail_view {
+                Some(DetailView::ModelTrends { pricing, .. }) => {
+                    page == Page::Dashboard && !pricing
+                }
+                Some(DetailView::Activity) => true,
+                _ => page == Page::Dashboard,
+            };
+            if detail {
+                self.refresh_detail();
+            }
+        }
     }
 
     fn workspace_total(&self, ui: &mut Ui) {
@@ -4021,7 +3996,11 @@ impl TrayApp {
             if include_cost_breakdown {
                 show_cost_metric(ui, (&price, unpriced, currency));
             } else {
-                ui.small(RichText::new(price).monospace().color(palette.secondary));
+                ui.label(
+                    RichText::new(price)
+                        .size(cost_size(ui))
+                        .color(palette.secondary),
+                );
             }
         }
     }
@@ -4183,6 +4162,10 @@ impl eframe::App for TrayApp {
         self.appearance.poll(ctx);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
+        self.chrome.connected = self.snapshot.is_some()
+            && !self.snapshot_saved
+            && !self.hub_stale
+            && self.collection_error.is_none();
         if let Some(presentation) = self.chrome.sync(
             ctx,
             frame,
@@ -5120,7 +5103,12 @@ impl eframe::App for TrayApp {
         let previous_mode = self.chrome.window_mode();
         egui::Frame::new()
             .fill(self.chrome.background(palette))
-            .inner_margin(egui::Margin::symmetric(15, 9))
+            .inner_margin(egui::Margin {
+                left: 14,
+                right: 14,
+                top: 12,
+                bottom: 0,
+            })
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 if self.chrome.window_background() != dashboard_backdrop::Background::Solid {
@@ -5133,7 +5121,9 @@ impl eframe::App for TrayApp {
                     self.period = self.home_settings.visible_range(self.period);
                     let mut remembered = None;
                     if order.is_empty() {
-                        self.chrome.home_header(ui, |ui| {
+                        let middle = usage_middle(self.period, self.home_settings.middle_range());
+                        let width = usage_dates_width(ui, middle);
+                        self.chrome.home_header(ui, width, |ui| {
                             remembered = usage_dates(
                                 ui,
                                 &mut self.period,
@@ -5142,7 +5132,7 @@ impl eframe::App for TrayApp {
                         });
                     } else {
                         let width = custom_date_tabs_width(ui, order);
-                        self.chrome.home_header_with_dates_width(ui, width, |ui| {
+                        self.chrome.home_header(ui, width, |ui| {
                             custom_date_tabs(ui, &mut self.period, order);
                         });
                     }
@@ -5159,8 +5149,9 @@ impl eframe::App for TrayApp {
                     self.project_view.date_header(ui, &mut self.chrome);
                     ui.add_space(16.0);
                 } else if self.page == Page::CodexLimits {
+                    let width = home_dates_width(ui);
                     self.chrome
-                        .home_header(ui, |ui| home_dates(ui, &mut self.period));
+                        .home_header(ui, width, |ui| home_dates(ui, &mut self.period));
                     ui.add_space(16.0);
                 } else if self.page == Page::Sessions && !self.hub_receiver.remote_sessions() {
                     self.session_view.date_header(ui, &mut self.chrome);
@@ -5388,16 +5379,17 @@ fn date_tab(period: Period, selected: Period, language: Language) -> egui::Butto
 }
 
 fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
-    let palette = Palette::workspace(ui);
+    let look = Look::of(ui);
     egui::Frame::new()
-        .stroke(egui::Stroke::new(
-            1.0,
-            palette.secondary.gamma_multiply(0.2),
-        ))
-        .corner_radius(7)
-        .inner_margin(2)
+        .fill(look.overlay(0.026))
+        .stroke(egui::Stroke::new(1.0, look.line(0.12)))
+        .corner_radius(10)
+        .inner_margin(3)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            let visuals = ui.visuals_mut();
+            visuals.selection.bg_fill = look.overlay(0.09);
+            visuals.selection.stroke.color = look.text;
             content(ui)
         })
         .inner
@@ -5420,7 +5412,7 @@ fn custom_date_tabs_width(ui: &Ui, order: &[Period]) -> f32 {
         .map(|&period| date_tab_width(ui, period, language, DATE_TAB_WIDTH))
         .sum::<f32>()
         + 2.0 * order.len() as f32
-        + 4.0
+        + 6.0
 }
 
 fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
@@ -5440,6 +5432,26 @@ fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
             }
         });
     });
+}
+
+/// The width of [`usage_dates`] with its gaps and border.
+fn usage_dates_width(ui: &Ui, middle: Period) -> f32 {
+    let language = desktop_locale::language(ui);
+    let tab = |(period, minimum)| date_tab_width(ui, period, language, minimum);
+    let tabs = [
+        (Period::Today, DATE_TAB_WIDTH),
+        (middle, MIDDLE_DATE_TAB_WIDTH),
+        (Period::AllTime, DATE_TAB_WIDTH),
+    ];
+    tabs.map(tab).into_iter().sum::<f32>() + 12.0
+}
+
+/// The width of [`home_dates`] with its gaps, menu button and border.
+fn home_dates_width(ui: &Ui) -> f32 {
+    let language = desktop_locale::language(ui);
+    let tab = |period| date_tab_width(ui, period, language, DATE_TAB_WIDTH);
+    let tabs = [Period::Today, Period::Month, Period::AllTime].map(tab);
+    tabs.into_iter().sum::<f32>() + 34.0
 }
 
 fn usage_middle(selected: Period, remembered: Period) -> Period {
@@ -5601,6 +5613,49 @@ fn home_dates(ui: &mut Ui, selected: &mut Period) {
     });
 }
 
+/// The footer's view button. Its chevron looks like a second button, but both open the menu.
+fn view_switcher(ui: &mut Ui, icon: icons::Icon, name: &str) -> egui::Response {
+    const CHEVRON: f32 = 24.0;
+    let look = Look::of(ui);
+    let text = egui::WidgetText::from(name).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (ui.available_width() * 0.52).clamp(100.0, 150.0) - CHEVRON - 38.0,
+        egui::TextStyle::Body,
+    );
+    let size = egui::vec2(text.size().x + 38.0 + CHEVRON, 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let open = egui::Popup::menu(&response).is_open();
+    let (fill, border, color) = if open || response.hovered() || response.has_focus() {
+        let border = if response.has_focus() { 0.9 } else { 0.24 };
+        (
+            look.tint(look.accent, 0.08),
+            look.tint(look.accent, border),
+            look.text,
+        )
+    } else {
+        (look.overlay(0.049), look.line(0.18), look.muted)
+    };
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new(1.0, border);
+    painter.rect(rect, 7, fill, stroke, egui::StrokeKind::Inside);
+    painter.vline(rect.right() - CHEVRON, rect.shrink(1.0).y_range(), stroke);
+    let square = |x: f32, size: f32| {
+        egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::Vec2::splat(size))
+    };
+    paint(painter, icon, square(rect.left() + 16.5, 15.0), color);
+    let chevron = if open {
+        icons::CHEVRON_UP
+    } else {
+        icons::CHEVRON_DOWN
+    };
+    let middle = rect.right() - CHEVRON / 2.0;
+    paint(painter, chevron, square(middle, 12.0), color);
+    let place = egui::pos2(rect.left() + 30.0, rect.center().y - text.size().y / 2.0);
+    painter.galley(place, text, color);
+    response
+}
+
 fn menu_chevron(ui: &Ui, center: egui::Pos2) {
     ui.painter().add(egui::Shape::line(
         vec![
@@ -5686,15 +5741,18 @@ fn estimated_cost(
     )
 }
 
+/// The cost under a total is a little larger than the text around it.
+fn cost_size(ui: &Ui) -> f32 {
+    egui::TextStyle::Body.resolve(ui.style()).size * 12.0 / 11.0
+}
+
 fn show_cost_metric(ui: &mut Ui, (label, unpriced, currency): (&str, u128, currency::Display)) {
     let language = desktop_locale::language(ui);
+    let muted = Palette::workspace(ui).secondary;
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(label).monospace())
-            .on_hover_text(currency.source_label());
-        ui.small(
-            RichText::new(language.text(Text::EstimatedCost))
-                .color(Palette::workspace(ui).secondary),
-        );
+        let source = currency.source_label();
+        ui.label(RichText::new(label).size(cost_size(ui)).color(muted))
+            .on_hover_text(format!("{} · {source}", language.text(Text::EstimatedCost)));
         if unpriced > 0 {
             ui.small(format!(
                 "{} {}",
@@ -6477,7 +6535,8 @@ mod tests {
                                     ui.set_min_size(ui.available_size());
                                     Palette::workspace(ui).workspace_style(ui, true);
                                     if page == Page::Usage {
-                                        chrome.home_header(ui, |ui| {
+                                        let width = home_dates_width(ui);
+                                        chrome.home_header(ui, width, |ui| {
                                             usage_dates(ui, &mut selected, Period::Month);
                                         });
                                     } else if dashboard::inline_header(ui) {
@@ -6773,9 +6832,9 @@ mod tests {
         };
 
         for (cost, unpriced, expected) in [
-            (1.25, 0, "$1.25 USD"),
-            (1.25, 40, "$1.25 USD"),
-            (0.0, 40, "$0.00 USD"),
+            (1.25, 0, "$1.2500"),
+            (1.25, 40, "$1.2500"),
+            (0.0, 40, "$0.0000"),
             (0.0, 100, "No pricing available"),
         ] {
             let mut row = Project::new(Some("sample".into()), "sample".into());

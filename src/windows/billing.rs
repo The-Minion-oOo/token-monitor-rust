@@ -337,7 +337,7 @@ mod tests {
             std::fs::write(root.path().join(name), value.to_string()).unwrap();
         }
         let mut billing = Billing::open(root.path());
-        assert_eq!(billing.settings_summary(rates), "2 · $25.00 USD / mo");
+        assert_eq!(billing.settings_summary(rates), "2 · $25.00 / mo");
         assert!(!draw(&mut billing));
         let saved = std::fs::read(root.path().join("top-ups.json")).unwrap();
         assert_eq!(saved, top_ups.to_string().as_bytes());
