@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 mod prompt_rows;
 pub(super) use prompt_rows::PromptRows;
-use prompt_rows::Row as DetailRow;
+use prompt_rows::{ReplyPricing, Row as DetailRow};
 
 impl SessionView {
     pub(super) fn in_details(&self) -> bool {
@@ -695,7 +695,8 @@ impl SessionView {
         if let Some(Ok(turns)) = turns
             && !row.is_retained()
         {
-            self.prompts.prepare(turns, scope, self.prompts_by_tokens);
+            self.prompts
+                .prepare(turns, &row.session, scope, self.prompts_by_tokens);
         }
         let order =
             (!row.is_retained() && matches!(turns, Some(Ok(_))) && !self.prompts.groups.is_empty())
@@ -733,7 +734,8 @@ impl SessionView {
             return;
         }
         let (tokens, measured, unavailable) = if let Some(Ok(turns)) = turns {
-            self.prompts.prepare(turns, scope, self.prompts_by_tokens);
+            self.prompts
+                .prepare(turns, &row.session, scope, self.prompts_by_tokens);
             self.prompts.groups.iter().fold(
                 (0, false, false),
                 |(total, measured, unavailable), group| {
@@ -763,7 +765,14 @@ impl SessionView {
                 } else if unavailable {
                     ui.small("Partial usage in this date range.");
                 }
-                show_turns(ui, turns, &row.session, models, currency, &mut self.prompts);
+                show_turns(
+                    ui,
+                    turns,
+                    &row.session,
+                    &models.aliases,
+                    currency,
+                    &mut self.prompts,
+                );
             }
             Some(Err(error)) => {
                 ui.label(*error);
@@ -1420,7 +1429,7 @@ fn show_turns(
     ui: &mut Ui,
     turns: &Turns,
     session: &Session,
-    models: &ModelSettings,
+    aliases: &Aliases,
     currency: currency::Display,
     groups: &mut PromptRows,
 ) {
@@ -1437,12 +1446,7 @@ fn show_turns(
         ui.label("Recorded turns do not add up to the session total.");
     }
     let height = detail_row_height(ui);
-    let fallback = (turns.complete
-        && turns.rows.len() == 1
-        && turns.total == u128::from(session.total())
-        && session.local_cost.unpriced == 0
-        && session.local_cost.usd > 0.0)
-        .then_some(session.local_cost.usd);
+    let partial = matches!(groups.pricing, ReplyPricing::Share { partial: true, .. });
     let peak = groups
         .groups
         .iter()
@@ -1469,22 +1473,19 @@ fn show_turns(
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
-                            let usd = reply_price(turn, models, fallback);
-                            let unpriced = if usd.is_none() && !turn.unavailable {
-                                turn.total()
-                            } else {
-                                0
+                            let price = groups.pricing.price(turn);
+                            let origin = match groups.pricing {
+                                _ if price.1 > 0 => "No price was available for this reply.",
+                                ReplyPricing::Share { partial: true, .. } => {
+                                    "This reply's share of the session's known cost. Some of the session's tokens have no price."
+                                }
+                                ReplyPricing::Share { .. } => {
+                                    "This reply's share of the session's estimated cost"
+                                }
+                                _ => "Reported reply cost",
                             };
-                            let price = detail_price_text(currency, usd, unpriced).map(|text| {
-                                let origin = if unpriced > 0 {
-                                    "A rate was unavailable for this reply."
-                                } else if turn.reported_cost.is_some() {
-                                    "Reported reply cost"
-                                } else {
-                                    "Estimated reply cost"
-                                };
-                                (text, origin)
-                            });
+                            let price = detail_price_text(currency, price, partial)
+                                .map(|text| (text, origin));
                             ui.scope_builder(
                                 egui::UiBuilder::new().scope_id(egui::Id::unique((
                                     "session-reply-counts",
@@ -1492,7 +1493,7 @@ fn show_turns(
                                     &session.id,
                                     index,
                                 ))),
-                                |ui| reply_ui(ui, turn, number, price, palette, &models.aliases),
+                                |ui| reply_ui(ui, turn, number, price, palette, aliases),
                             );
                             return;
                         }
@@ -1624,14 +1625,10 @@ fn show_turns(
                         } else {
                             count
                         };
-                        let (usd, unpriced) = group_price(
-                            group.replies.iter().map(|&index| &turns.rows[index]),
-                            models,
-                            fallback,
-                        );
-                        let mut price = detail_price_text(currency, usd, unpriced);
+                        let mut price = detail_price_text(currency, group.price, partial);
                         if (!turns.complete || group.unavailable || mismatch)
-                            && unpriced == 0
+                            && groups.pricing == ReplyPricing::Reported
+                            && group.price.1 == 0
                             && let Some(value) = &mut price
                         {
                             value.push_str(" from recorded rows");
@@ -1680,44 +1677,21 @@ fn show_turns(
     }
 }
 
-fn reply_price(
-    turn: &crate::transcripts::Turn,
-    models: &ModelSettings,
-    fallback: Option<f64>,
-) -> Option<f64> {
-    if turn.unavailable {
-        return None;
-    }
-    turn.reported_cost
-        .or_else(|| models.reply_cost(turn))
-        .or(fallback)
-        .filter(|usd| usd.is_finite() && *usd >= 0.0)
-}
-
-fn group_price<'a>(
-    turns: impl IntoIterator<Item = &'a crate::transcripts::Turn>,
-    models: &ModelSettings,
-    fallback: Option<f64>,
-) -> (Option<f64>, u128) {
-    turns
-        .into_iter()
-        .filter(|turn| !turn.unavailable)
-        .fold((None, 0), |(sum, missing), turn| {
-            match reply_price(turn, models, fallback) {
-                Some(usd) => (Some(sum.unwrap_or(0.0) + usd), missing),
-                None => (sum, missing + turn.total()),
-            }
-        })
-}
-
 fn detail_price_text(
     currency: currency::Display,
-    usd: Option<f64>,
-    unpriced: u128,
+    (usd, unpriced): (Option<f64>, u128),
+    partial: bool,
 ) -> Option<String> {
     let usd = usd.filter(|usd| usd.is_finite());
     if unpriced == 0 {
-        return usd.map(|usd| currency.cost(usd, 0, 0));
+        return usd.map(|usd| {
+            let amount = currency.cost(usd, 0, 0);
+            if partial {
+                format!("{amount} partial")
+            } else {
+                amount
+            }
+        });
     }
     let missing = format!("{} unpriced tokens", format_tokens(unpriced));
     Some(match usd.filter(|usd| *usd > 0.0) {
@@ -2171,7 +2145,6 @@ mod tests {
 
         let ctx = Context::default();
         let root = tempfile::tempdir().unwrap();
-        let settings = ModelSettings::open(root.path(), root.path());
         let currency = super::currency::Settings::open(root.path()).display();
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let scope = (SessionRange::AllDates, day);
@@ -2240,8 +2213,8 @@ mod tests {
                                 }
                             });
                     } else {
-                        groups.prepare(turns, scope, false);
-                        show_turns(ui, turns, &session, &settings, currency, groups);
+                        groups.prepare(turns, &session, scope, false);
+                        show_turns(ui, turns, &session, &Aliases::default(), currency, groups);
                     }
                 },
             );
@@ -2889,33 +2862,22 @@ mod tests {
     }
 
     #[test]
-    fn prompt_price_uses_known_replies_and_counts_unknown_tokens_separately() {
-        use crate::transcripts::Turn;
-
+    fn reply_prices_say_when_part_of_the_cost_is_unknown() {
         let fixture = tempfile::tempdir().unwrap();
-        let models = ModelSettings::open(fixture.path(), fixture.path());
-        let samples = [
-            (90, Some(0.25), false),
-            (200, Some(90.0), true),
-            (100, None, false),
-            (16, Some(0.0), false),
-        ];
-        let mut turns = std::array::from_fn::<_, 4, _>(|_| Turn::default());
-        for (turn, (input, usd, unavailable)) in turns.iter_mut().zip(samples) {
-            turn.input = input;
-            turn.reported_cost = usd;
-            turn.unavailable = unavailable;
-        }
         let currency = currency::Settings::open(fixture.path()).display();
-        for (rows, expected) in [
-            (&turns[..], Some("$0.2500 + 100 unpriced tokens")),
-            (&turns[1..2], None),
-            (&turns[2..3], Some("— (100 unpriced tokens)")),
-            (&turns[3..], Some("$0.0000")),
+        for (price, partial, expected) in [
+            ((Some(0.25), 0), false, Some("$0.2500")),
+            ((Some(0.25), 0), true, Some("$0.2500 partial")),
+            (
+                (Some(0.25), 100),
+                false,
+                Some("$0.2500 + 100 unpriced tokens"),
+            ),
+            ((None, 100), false, Some("— (100 unpriced tokens)")),
+            ((None, 0), false, None),
         ] {
-            let (usd, unpriced) = group_price(rows, &models, None);
             assert_eq!(
-                detail_price_text(currency, usd, unpriced).as_deref(),
+                detail_price_text(currency, price, partial).as_deref(),
                 expected
             );
         }
@@ -2934,12 +2896,13 @@ mod tests {
         detailed.output = 234_567;
         detailed.cache_read = 555_555;
         detailed.reasoning = 2_931;
-        let priced = detail_price_text(currency, Some(0.0016), 0).unwrap();
+        let priced = detail_price_text(currency, (Some(0.0016), 0), false).unwrap();
         let long =
             "999,999,999.999999 USD for recorded turns and 999,999 unpriced tokens ".repeat(8);
         for turn in [&turn, &detailed] {
-            let unpriced = detail_price_text(currency, None, turn.total()).unwrap();
-            let mixed = detail_price_text(currency, Some(12345.678901), 987_654_321).unwrap();
+            let unpriced = detail_price_text(currency, (None, turn.total()), false).unwrap();
+            let mixed =
+                detail_price_text(currency, (Some(12345.678901), 987_654_321), false).unwrap();
             let expected_total = format_tokens(turn.total());
             let expected_counts = reply_counts(turn, format_tokens);
             for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
@@ -3019,7 +2982,6 @@ mod tests {
         ctx.enable_accesskit();
         detail_tokens::configure(&ctx, true, detail_tokens::Units::Western);
         let root = tempfile::tempdir().unwrap();
-        let settings = ModelSettings::open(root.path(), root.path());
         let currency = currency::Settings::open(root.path()).display();
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let mut first = Turn::default();
@@ -3032,7 +2994,7 @@ mod tests {
         first.reported_cost = Some(12345.6789);
         first.tools = vec!["Read".into(), "Compare inventory".into()];
         let counts = reply_counts(&first, format_tokens);
-        let price = detail_price_text(currency, first.reported_cost, 0).unwrap();
+        let price = detail_price_text(currency, (first.reported_cost, 0), false).unwrap();
         let mut second = Turn::default();
         second.input = 13;
         let turns = Turns {
@@ -3048,7 +3010,7 @@ mod tests {
             complete: true,
         };
         let session = Session {
-            tool: Tool::Claude,
+            tool: Tool::Pi,
             id: "generated-reply-session".into(),
             last_active_ms: None,
             tokens: Tokens {
@@ -3063,7 +3025,7 @@ mod tests {
             metadata: Default::default(),
         };
         let mut groups = PromptRows::default();
-        groups.prepare(&turns, (SessionRange::AllDates, day), false);
+        groups.prepare(&turns, &session, (SessionRange::AllDates, day), false);
         groups.toggle(0, &turns);
         let text_scale = std::cell::Cell::new(1.2);
         let mut frame = |width, events| {
@@ -3080,7 +3042,14 @@ mod tests {
                     for font in ui.style_mut().text_styles.values_mut() {
                         font.size *= text_scale.get();
                     }
-                    show_turns(ui, &turns, &session, &settings, currency, &mut groups);
+                    show_turns(
+                        ui,
+                        &turns,
+                        &session,
+                        &Aliases::default(),
+                        currency,
+                        &mut groups,
+                    );
                 },
             );
             detail_tokens::finish_frame(&ctx);

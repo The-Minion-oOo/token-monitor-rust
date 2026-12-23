@@ -1084,8 +1084,6 @@ pub struct Turn {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
     #[serde(skip)]
-    pub long_cache_write: Option<u64>,
-    #[serde(skip)]
     pub reported_cost: Option<f64>,
     #[serde(skip)]
     pub tools: Vec<String>,
@@ -1131,14 +1129,6 @@ impl Turn {
             } else {
                 0
             })
-    }
-
-    pub fn output_with_reasoning(&self) -> Option<u64> {
-        self.output.checked_add(if self.reasoning_separate {
-            self.reasoning
-        } else {
-            0
-        })
     }
 }
 
@@ -1383,14 +1373,6 @@ impl TurnParser {
         let message = &value["message"];
         let usage = message["usage"].as_object()?;
         let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
-        let cache_write = count("cache_creation_input_tokens");
-        let split = &message["usage"]["cache_creation"];
-        let long_cache_write = split["ephemeral_1h_input_tokens"].as_u64().filter(|&long| {
-            split["ephemeral_5m_input_tokens"]
-                .as_u64()
-                .and_then(|short| short.checked_add(long))
-                == Some(cache_write)
-        });
         let mut tools = Vec::new();
         for part in message["content"].as_array().into_iter().flatten() {
             if part["type"] == "tool_use" {
@@ -1401,8 +1383,7 @@ impl TurnParser {
             input: count("input_tokens"),
             output: count("output_tokens"),
             cache_read: count("cache_read_input_tokens"),
-            cache_write,
-            long_cache_write,
+            cache_write: count("cache_creation_input_tokens"),
             model: model_name(&message["model"]),
             tools,
             ..Turn::default()
@@ -1446,14 +1427,7 @@ impl TurnParser {
                         row.input = row.input.max(turn.input);
                         row.output = row.output.max(turn.output);
                         row.cache_read = row.cache_read.max(turn.cache_read);
-                        if turn.cache_write > row.cache_write {
-                            row.cache_write = turn.cache_write;
-                            row.long_cache_write = turn.long_cache_write;
-                        } else if turn.cache_write == row.cache_write
-                            && row.long_cache_write.is_none()
-                        {
-                            row.long_cache_write = turn.long_cache_write;
-                        }
+                        row.cache_write = row.cache_write.max(turn.cache_write);
                         if row.model.is_none() {
                             row.model = turn.model;
                         }

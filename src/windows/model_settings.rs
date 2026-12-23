@@ -3,7 +3,6 @@ use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows;
 use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
-use crate::transcripts::Turn;
 use crate::usage::{ModelReport, OTHER_MODELS, shared_model_label};
 use eframe::egui::{self, Ui};
 use serde::{
@@ -157,7 +156,6 @@ pub(super) struct Settings {
     rank_by_cost: bool,
     ranking_error: Option<&'static str>,
     saved_models: Option<BTreeSet<String>>,
-    reply_prices: Option<Pricing>,
     model: String,
     editor: Option<Editor>,
     message: Option<&'static str>,
@@ -254,7 +252,6 @@ impl Settings {
                 }
                 write(&self.pricing_path, &pricing)
                     .map_err(|_| "Could not save the Windows rates.")?;
-                self.reply_prices = None;
                 self.saved_models = Some(pricing.models.into_keys().collect());
                 Ok(Change::Price)
             }
@@ -279,7 +276,6 @@ impl Settings {
             rank_by_cost,
             ranking_error,
             saved_models: None,
-            reply_prices: None,
             model: String::new(),
             editor: None,
             message: None,
@@ -329,66 +325,6 @@ impl Settings {
         if let Some(error) = self.ranking_error() {
             rows::note(ui, error);
         }
-    }
-
-    pub(super) fn prepare_reply_prices(&mut self) {
-        self.reply_prices
-            .get_or_insert_with(|| read(&self.pricing_path).unwrap_or_default());
-    }
-
-    pub(super) fn reply_cost(&self, turn: &Turn) -> Option<f64> {
-        if turn.input_debit > 0 {
-            return None;
-        }
-        let prices = self.reply_prices.as_ref()?;
-        let model = turn.model.as_ref()?;
-        let rules = prices
-            .models
-            .get(model)
-            .or_else(|| prices.models.get(prices.key(model)?))?
-            .as_object()?;
-        // Tier and provider-specific rules are applied by the scanner at session level.
-        if rules.keys().any(|key| {
-            !RATES
-                .iter()
-                .any(|(_, per_m, per_token)| key == per_m || key == per_token)
-        }) {
-            return None;
-        }
-        let rate = |index: usize| {
-            let (_, per_m, per_token) = RATES[index];
-            rules
-                .get(per_m)
-                .and_then(Value::as_f64)
-                .map(|n| n / 1_000_000.0)
-                .or_else(|| rules.get(per_token).and_then(Value::as_f64))
-                .filter(|&n| n.is_finite() && n >= 0.0)
-        };
-        let long = if turn.cache_write == 0 {
-            0
-        } else if let Some(long) = turn.long_cache_write {
-            long
-        } else if rate(3).is_some() && rate(3) == rate(4) {
-            0
-        } else {
-            return None;
-        };
-        let counts = [
-            turn.input,
-            turn.output_with_reasoning()?,
-            turn.cache_read,
-            turn.cache_write.checked_sub(long)?,
-            long,
-        ];
-        let mut cost = 0.0;
-        for (index, count) in counts
-            .into_iter()
-            .enumerate()
-            .filter(|(_, count)| *count != 0)
-        {
-            cost += count as f64 * rate(index)?;
-        }
-        cost.is_finite().then_some(cost)
     }
 
     #[cfg(test)]
@@ -464,7 +400,6 @@ impl Settings {
             write_model_rates(row, amounts);
         }
         write(&self.pricing_path, &pricing).map_err(|_| "Could not save custom rates.")?;
-        self.reply_prices = None;
         editor.original_rates = pricing
             .key(&editor.model)
             .and_then(|key| pricing.models.get(key))

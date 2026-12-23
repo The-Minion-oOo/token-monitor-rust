@@ -2105,6 +2105,8 @@ impl SessionView {
                     self.prompts.open_on_load = self.selected.is_some();
                 }
                 self.index = Some(index);
+                // The session's cost may have changed.
+                self.prompts.invalidate();
                 self.match_claude_processes();
                 self.filtered_day = None;
                 self.period = None;
@@ -2985,9 +2987,6 @@ impl TrayApp {
             self.session_view.watch_turns(&self.collector, false);
             self.hub_receiver.sessions_ui(ui);
             return;
-        }
-        if self.session_view.selected.is_some() && self.session_view.turns.is_some() {
-            self.model_settings.prepare_reply_prices();
         }
         if let Some(matches) = self.session_view.results_ui(
             ui,
