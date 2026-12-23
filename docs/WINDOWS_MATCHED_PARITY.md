@@ -1384,6 +1384,8 @@ I compared Rust with Javis v0.109.0 on the same generated usage at 760 × 760, 1
 
 Open **Settings → General → About → Diagnostics**, then choose **Generate report**. The report opens in a preview under the buttons. **Copy report** puts the same text on the clipboard, and **Regenerate** reads everything again. The app does not send or save the report.
 
+![Diagnostics in General settings.](assets/windows-support-diagnostics.png)
+
 I compared the panel with the Javis v0.108.0 source. The link placement, wording, button states, and preview match. Rust has its own report fields:
 
 | Section | What it lists |
