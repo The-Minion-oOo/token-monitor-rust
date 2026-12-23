@@ -19,6 +19,12 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes. A scan that keeps failing is repeated less often each time.
 
+## Notch and iCloud on macOS
+
+The Notch panel follows Codex sessions in the last two day folders and searches the older folders every 30 seconds, so a session resumed from an earlier day appears within that time.
+
+A Mac counts in the iCloud totals while its file is in the shared folder. After the file is deleted, the Mac stops counting once its last update is 10 minutes old.
+
 ## Codex account switching
 
 I replayed Javis’s system-wide switch with generated auth files. It changed the live workspace, preserved the selected saved file on the first switch, switched back, rejected an overlapping request, and restored the live file after a failed settings write. In Rust, the confirmed selection changes the profile used for quota checks and history. The replay verified that both auth files stayed unchanged. System-wide switching is still a reference workflow gap. [Javis replay](../benchmarks/codex_system_switch_reference.cjs) · [Rust replay](../benchmarks/windows_codex_switching.py) · [Windows Codex profiles](WINDOWS_CODEX_PROFILES.md)
