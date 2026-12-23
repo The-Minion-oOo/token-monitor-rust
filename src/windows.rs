@@ -1,6 +1,7 @@
 mod activity;
 mod activity_home;
 mod activity_stage;
+mod advanced_settings;
 mod appearance;
 mod background_image;
 mod billing;
@@ -2147,6 +2148,7 @@ struct TrayApp {
     live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
+    advanced_settings: advanced_settings::Settings,
     release_check: release_check::Settings,
     workspace_views: workspace_views::Settings,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
@@ -2211,6 +2213,8 @@ impl TrayApp {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (sender, actions) = mpsc::channel();
         let state_root = options.config.state_root();
+        let advanced_settings =
+            advanced_settings::Settings::new(options.config.scanner.clone(), state_root.clone());
         let appearance = appearance::Settings::open(&state_root, &ctx);
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
@@ -2294,6 +2298,7 @@ impl TrayApp {
             live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
+            advanced_settings,
             release_check: release_check::Settings::open(&state_root, options.benchmark),
             workspace_views: workspace_views::Settings::open(&state_root),
             billing: Arc::clone(&billing),

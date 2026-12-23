@@ -284,6 +284,11 @@ impl TrayApp {
                 let today = self.discord_today();
                 self.discord.settings(ui, today);
                 ui.separator();
+                if self.advanced_settings.ui(ui) {
+                    self.settings.section = Some(Section::Limits);
+                    self.settings.scroll_to = self.settings.section;
+                }
+                ui.separator();
                 ui.heading(language.text(Text::About));
                 ui.label(concat!("Token Monitor Rust v", env!("CARGO_PKG_VERSION")));
                 self.release_check.ui(ui);

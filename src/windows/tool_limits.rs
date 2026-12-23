@@ -16,12 +16,22 @@ use std::sync::{
     mpsc::{self, Receiver, TryRecvError},
 };
 use std::time::Duration;
+use std::{path::Path, process::Command};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
 use super::{BenchmarkEvent, emit_benchmark};
 use readings::{Amount, Reading, Snapshot};
+
+pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
+    let mut command = Command::new(path);
+    command.arg("--version").env_clear();
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    cli::run_command(command, Duration::from_secs(3), &AtomicBool::new(false)).ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
