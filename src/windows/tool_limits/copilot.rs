@@ -21,6 +21,8 @@ use windows_sys::Win32::System::Threading::{
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
+use crate::windows::proxy;
+
 use super::{
     super::child_job::ChildJob,
     Error, cli,
@@ -68,7 +70,7 @@ async fn read(exe: &Path, token: &str, cancelled: &AtomicBool) -> Result<Snapsho
         .tempdir()
         .map_err(|_| Error::Unavailable)?;
     let home = home.path();
-    let mut version = command(exe, home);
+    let mut version = command(exe, home)?;
     version.args(["--version", "--no-auto-update", "--no-auto-login"]);
     let mut version = Probe::start(version).await?;
     let version_result = bounded(Duration::from_secs(5), cancelled, async {
@@ -98,7 +100,7 @@ async fn read(exe: &Path, token: &str, cancelled: &AtomicBool) -> Result<Snapsho
         return Err(Error::Unavailable);
     }
 
-    let mut server = command(exe, home);
+    let mut server = command(exe, home)?;
     server
         .args([
             "--server",
@@ -123,7 +125,7 @@ async fn read(exe: &Path, token: &str, cancelled: &AtomicBool) -> Result<Snapsho
     result
 }
 
-fn command(exe: &Path, home: &Path) -> Command {
+fn command(exe: &Path, home: &Path) -> Result<Command, Error> {
     let mut command = Command::new(exe);
     command
         .env_clear()
@@ -142,12 +144,16 @@ fn command(exe: &Path, home: &Path) -> Command {
         "TEMP",
         "TMP",
         "COMSPEC",
-    ] {
+    ]
+    .into_iter()
+    .chain(proxy::VARIABLES)
+    {
         if let Some(value) = env::var_os(name) {
             command.env(name, value);
         }
     }
-    command
+    proxy::apply(command.as_std_mut()).map_err(|_| Error::Unavailable)?;
+    Ok(command)
 }
 
 struct Probe {

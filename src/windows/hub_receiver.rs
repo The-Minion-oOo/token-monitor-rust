@@ -77,6 +77,7 @@ pub(super) struct Receiver {
     active: Option<u64>,
     error: Option<&'static str>,
     connection: Option<Connection>,
+    endpoint: Option<Endpoint>,
     state: State,
     reported: (State, Option<u64>),
     remote_removal: Option<String>,
@@ -116,6 +117,7 @@ impl Receiver {
             active: None,
             error: None,
             connection: None,
+            endpoint: None,
             state: State::default(),
             reported: (State::default(), None),
             remote_removal: None,
@@ -627,6 +629,7 @@ impl Receiver {
             }
             if self.state.status.finished() {
                 self.connection = None;
+                self.endpoint = None;
                 if self.state.status == Status::Unauthorized {
                     self.pause_resume();
                 }
@@ -826,8 +829,19 @@ impl Receiver {
         self.secret.zeroize();
     }
 
+    /// Reopens a connection whose route depends on the proxy setting.
+    pub(super) fn reconnect(&mut self, ctx: &Context) {
+        if let Some(endpoint) = self
+            .endpoint
+            .take_if(|endpoint| !crate::outbound::is_private_hub(&endpoint.stream))
+        {
+            self.start(endpoint, self.active, ctx);
+        }
+    }
+
     fn stop(&mut self) {
         self.connection = None;
+        self.endpoint = None;
         self.active = None;
         self.state = State::default();
         self.error = None;
@@ -904,10 +918,11 @@ impl Receiver {
         self.accounts
             .select(profile.and_then(|id| self.profiles.presentation_scope(id)));
         let ctx = ctx.clone();
-        match Connection::start(endpoint, move || {
+        match Connection::start(endpoint.clone(), move || {
             ctx.request_repaint_of(eframe::egui::ViewportId::ROOT)
         }) {
             Ok(mut connection) => {
+                self.endpoint = Some(endpoint);
                 self.state = connection.state();
                 self.connection = Some(connection);
             }
@@ -975,6 +990,28 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Instant;
+
+    #[test]
+    fn a_proxy_change_reopens_only_a_hub_outside_the_local_network() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut receiver = Receiver::open(root.path(), &ctx);
+        for (address, reopened) in [("http://127.0.0.1:9", false), ("https://hub.invalid", true)] {
+            let endpoint = Endpoint::new(address, "test-secret").unwrap();
+            receiver.start(endpoint, None, &ctx);
+            let before = receiver.outbound_connection;
+            receiver.reconnect(&ctx);
+            assert!(receiver.connection.is_some());
+            assert_eq!(
+                receiver.outbound_connection != before,
+                reopened,
+                "{address}"
+            );
+        }
+        receiver.disconnect();
+        receiver.reconnect(&ctx);
+        assert!(receiver.connection.is_none());
+    }
 
     #[test]
     fn only_a_rejected_secret_turns_off_reconnect_on_startup() {

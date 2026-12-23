@@ -56,7 +56,7 @@ async fn copilot_job_owns_immediately_spawned_descendants() {
     };
 
     let home = tempfile::tempdir().unwrap();
-    let mut fixture = command(&env::current_exe().unwrap(), home.path());
+    let mut fixture = command(&env::current_exe().unwrap(), home.path()).unwrap();
     fixture
         .args(["--exact", FIXTURE_TEST, "--nocapture"])
         .env(FIXTURE_ROLE, "launcher")

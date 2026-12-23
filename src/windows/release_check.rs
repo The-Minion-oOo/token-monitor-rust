@@ -1,3 +1,4 @@
+use crate::outbound::Policy;
 use crate::profile_json;
 use eframe::egui::{self, Context, Ui, ViewportId};
 use reqwest::StatusCode;
@@ -119,12 +120,12 @@ impl Feed {
             .enable_all()
             .build()
             .map_err(|_| CheckError::Network)?;
-        let client = reqwest::Client::builder()
+        // Like the desktop reference, this follows only the system proxy.
+        let client = Policy::default()
+            .client()
             .timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(4))
             .https_only(!self.local_fixture)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("TokenMonitorRust/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| CheckError::Network)?;

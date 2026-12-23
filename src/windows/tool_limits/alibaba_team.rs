@@ -10,6 +10,8 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::windows::proxy;
+
 use super::{
     Error, cli,
     readings::{Amount, Snapshot, meter},
@@ -61,6 +63,7 @@ pub(super) fn check(cancel: &AtomicBool) -> Result<Snapshot, Error> {
         if let Some(config_dir) = &config_dir {
             command.env("BAILIAN_CONFIG_DIR", config_dir);
         }
+        proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
         cli::run_command(command, time_left, cancel)
     };
 

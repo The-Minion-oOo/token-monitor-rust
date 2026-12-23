@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use std::net::SocketAddr;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+#[cfg_attr(windows, derive(Clone))]
 pub(crate) struct Endpoint {
     pub(crate) stream: Url,
     pub(crate) authorization: HeaderValue,

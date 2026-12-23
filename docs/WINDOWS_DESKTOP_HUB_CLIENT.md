@@ -2,7 +2,7 @@
 
 Open **Settings → Multi-device Sync → Connect to a Hub**. Enter the Hub address and secret, then choose **Connect**. The panel shows the remote Today total and number of devices. The same Windows app can keep collecting its own usage and sharing it with Android. Use **Disconnect** to end the remote connection and clear the displayed remote usage.
 
-The connection lasts for the current session. Saved Hubs and switching are tracked separately. HTTPS uses the Windows certificate store. For HTTP, use a loopback address, a trusted private LAN address, or a Tailscale IPv4 address. HTTP on a regular LAN sends the secret and data without HTTPS encryption.
+The connection lasts for the current session. Saved Hubs and switching are tracked separately. HTTPS uses the Windows certificate store. For HTTP, use a loopback address, a trusted private LAN address, or a Tailscale IPv4 address. HTTP on a regular LAN sends the secret and data without HTTPS encryption. A public HTTPS Hub follows the network proxy, while a Hub on your own network stays direct. [Proxy routing](WINDOWS_CODEX_PROXY.md)
 
 ## Updates and recovery
 

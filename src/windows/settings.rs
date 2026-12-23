@@ -284,9 +284,11 @@ impl TrayApp {
                 let today = self.discord_today();
                 self.discord.settings(ui, today);
                 ui.separator();
-                if self.advanced_settings.ui(ui) {
-                    self.settings.section = Some(Section::Limits);
-                    self.settings.scroll_to = self.settings.section;
+                let proxy_saved = self
+                    .advanced_settings
+                    .ui(ui, |ui| self.codex_limits.proxy_ui(ui));
+                if proxy_saved {
+                    self.hub_receiver.reconnect(ui.ctx());
                 }
                 ui.separator();
                 ui.heading(language.text(Text::About));
@@ -384,7 +386,6 @@ impl TrayApp {
                 if ui.button("Open Claude Code limits").clicked() {
                     self.set_page(Page::ClaudeLimits, ui.ctx());
                 }
-                self.codex_limits.proxy_ui(ui);
             }
             Section::Sync => {
                 if let Some(settings) = &mut self.android_sync {

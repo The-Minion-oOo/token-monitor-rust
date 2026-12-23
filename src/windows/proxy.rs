@@ -1,13 +1,22 @@
 use super::appearance::muted;
 use super::profile_json;
+use crate::outbound::{Policy, unquote};
 use axum::http::{Uri, uri::Authority};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{PoisonError, RwLock};
 
 const LIMIT: usize = 2000;
+pub(super) const VARIABLES: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+
+type SavedRoute = Result<Option<Route>, &'static str>;
+
+// Requests and provider CLIs read this each time, so a save applies to the next one.
+static ACTIVE: RwLock<SavedRoute> = RwLock::new(Ok(None));
+
 const LOCAL_BYPASS: [&str; 8] = [
     "localhost",
     ".localhost",
@@ -29,12 +38,13 @@ pub(super) struct Saved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Route {
     address: String,
+    bypass: Vec<String>,
     no_proxy: String,
 }
 
 impl Route {
     pub fn apply(&self, command: &mut Command) {
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+        for key in VARIABLES {
             command.env_remove(key);
         }
         command
@@ -42,6 +52,34 @@ impl Route {
             .env("HTTPS_PROXY", &self.address)
             .env("NO_PROXY", &self.no_proxy);
     }
+}
+
+fn active() -> SavedRoute {
+    ACTIVE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+fn policy_for(saved: SavedRoute, env: impl Fn(&str) -> Option<String>) -> Policy {
+    match saved {
+        Ok(Some(route)) => Policy::fixed(&route.address, &route.bypass),
+        Ok(None) => Policy::from_env(env),
+        Err(_) => Policy::blocked(),
+    }
+}
+
+/// The saved proxy, then the environment, then the system proxy.
+pub(crate) fn policy() -> Policy {
+    policy_for(active(), |name| std::env::var(name).ok())
+}
+
+/// Gives a provider CLI the saved proxy. Without one it keeps its environment.
+pub(super) fn apply(command: &mut Command) -> Result<(), &'static str> {
+    if let Some(route) = active()? {
+        route.apply(command);
+    }
+    Ok(())
 }
 
 impl Saved {
@@ -79,8 +117,8 @@ impl Saved {
             "*".to_owned()
         } else {
             let mut entries = Vec::new();
-            for entry in bypass {
-                let (host, port, ip) = authority(&entry).ok_or("Invalid proxy bypass host.")?;
+            for entry in &bypass {
+                let (host, port, ip) = authority(entry).ok_or("Invalid proxy bypass host.")?;
                 push_unique(&mut entries, entry.clone());
                 if !ip {
                     push_unique(&mut entries, format!(".{host}{port}"));
@@ -91,7 +129,11 @@ impl Saved {
             }
             entries.join(",")
         };
-        Ok(Some(Route { address, no_proxy }))
+        Ok(Some(Route {
+            address,
+            bypass,
+            no_proxy,
+        }))
     }
 }
 
@@ -112,7 +154,7 @@ impl Settings {
             Ok(_) => Err(std::io::ErrorKind::InvalidData.into()),
             Err(error) => Err(error),
         }
-        .map_err(|_| "Could not read the saved Codex proxy route.")
+        .map_err(|_| "Could not read the saved proxy.")
         .and_then(|saved| saved.normalized());
         let route = saved
             .as_ref()
@@ -126,54 +168,64 @@ impl Settings {
         }
     }
 
-    pub fn route(&self) -> Result<Option<Route>, &'static str> {
+    pub fn route(&self) -> SavedRoute {
         self.route.clone()
+    }
+
+    pub fn activate(&self) {
+        *ACTIVE.write().unwrap_or_else(PoisonError::into_inner) = self.route();
     }
 
     pub fn save(&mut self, candidate: Saved) -> Result<(), &'static str> {
         let entry = candidate.normalized()?;
         let route = entry.route()?;
         profile_json::write(&self.path, &entry)
-            .map_err(|_| "Could not save the Codex proxy route.")?;
+            .map_err(|_| "Could not save the proxy setting. Try again.")?;
         self.route = Ok(route);
         self.draft = entry;
+        self.activate();
         Ok(())
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
-        ui.separator();
-        ui.label(RichText::new("Proxy for Codex checks").strong());
+    /// Returns true after a save, when open connections need the new route.
+    pub fn ui(&mut self, ui: &mut Ui) -> bool {
+        let mut saved = false;
+        ui.strong("Network proxy");
         let status = match &self.route {
-            Ok(Some(_)) => "Saved proxy",
-            Ok(None) => "Inherited Codex routing",
-            Err(_) => "Checks paused until a valid route is saved",
+            Ok(Some(_)) => "Using this proxy",
+            Ok(None) if policy().follows_system() => "Using system proxy",
+            Ok(None) => "Using HTTP(S)_PROXY",
+            Err(_) => "Invalid. Requests are blocked",
         };
         ui.small(RichText::new(status).color(muted(ui)));
-        let label = ui.label("HTTP or HTTPS proxy address");
+        let label = ui.label("Proxy URL");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.address)
                 .hint_text("http://127.0.0.1:7890")
                 .char_limit(LIMIT + 1),
         )
         .labelled_by(label.id);
-        let label = ui.label("Bypass hosts (optional)");
+        let label = ui.label("Bypass proxy for");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.bypass)
-                .hint_text("example.com, internal.example")
+                .hint_text("example.com, .internal.net, 10.0.0.1:8080")
                 .char_limit(LIMIT + 1),
         )
         .labelled_by(label.id);
         ui.horizontal_wrapped(|ui| {
             let candidate = if ui.button("Save proxy").clicked() {
                 Some(self.draft.clone())
-            } else if ui.button("Use inherited routing").clicked() {
+            } else if ui.button("Clear proxy").clicked() {
                 Some(Saved::default())
             } else {
                 None
             };
             if let Some(candidate) = candidate {
                 self.message = Some(match self.save(candidate) {
-                    Ok(()) => "Saved the Codex route.",
+                    Ok(()) => {
+                        saved = true;
+                        "Saved the proxy setting."
+                    }
                     Err(error) => error,
                 });
             }
@@ -181,21 +233,14 @@ impl Settings {
         if let Some(message) = self.message {
             ui.small(message);
         }
+        ui.small(
+            "Used for AI tool limits, Provider status and Hub sync. While set, it replaces \
+             HTTP(S)_PROXY and NO_PROXY for these requests, so list any hosts to bypass here. \
+             Local addresses and a Hub on your own network stay direct. Leave empty to use the \
+             environment or system proxy.",
+        );
+        saved
     }
-}
-
-fn unquote(value: &str) -> &str {
-    let address = value.trim();
-    address
-        .strip_prefix('"')
-        .and_then(|text| text.strip_suffix('"'))
-        .or_else(|| {
-            address
-                .strip_prefix('\'')
-                .and_then(|text| text.strip_suffix('\''))
-        })
-        .unwrap_or(address)
-        .trim()
 }
 
 fn proxy_address(address: &str) -> Result<String, &'static str> {
@@ -368,6 +413,39 @@ mod tests {
         ] {
             assert!(proxy_address(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_saved_proxy_replaces_the_environment_and_an_invalid_one_blocks() {
+        use crate::outbound::Route as Outbound;
+        let env = |name: &str| {
+            (name == "HTTPS_PROXY").then(|| "http://environment.invalid:8080".to_owned())
+        };
+        let host = |saved, url: &str| match policy_for(saved, env).route(&url.parse().unwrap()) {
+            Outbound::Direct => "direct".to_owned(),
+            Outbound::System => "system".to_owned(),
+            Outbound::Proxy(address) => address.host_str().unwrap().to_owned(),
+            Outbound::Blocked => "blocked".to_owned(),
+        };
+        let saved = Saved {
+            address: "saved.invalid:7890".into(),
+            bypass: ".example.test, provider.test:8443".into(),
+        };
+        let route = saved.route();
+        for (url, expected) in [
+            ("https://provider.test/usage", "saved.invalid"),
+            ("https://provider.test:8443/usage", "direct"),
+            ("https://api.example.test/usage", "direct"),
+            ("https://127.0.0.1/usage", "direct"),
+        ] {
+            assert_eq!(host(route.clone(), url), expected, "{url}");
+        }
+        assert_eq!(
+            host(Ok(None), "https://provider.test"),
+            "environment.invalid"
+        );
+        assert_eq!(host(Err("unreadable"), "https://provider.test"), "blocked");
+        assert_eq!(host(Err("unreadable"), "https://localhost"), "direct");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::data::{PROVIDERS, Provider, Reading};
-use crate::profile_json;
+use crate::{outbound, profile_json};
 use chrono::{DateTime, Utc};
 use eframe::egui::Context;
 use std::collections::BTreeMap;
@@ -48,13 +48,16 @@ impl Worker {
             .name("provider-status".into())
             .spawn(move || {
                 runtime.block_on(async {
-                    let client = matches!(source, Source::Public).then(client).flatten();
                     while desired.changed().await.is_ok() {
                         let request = desired.borrow_and_update().clone();
                         let Some(request) = request else {
                             continue;
                         };
                         let checked = Utc::now();
+                        // Read the route for each check because the proxy can change.
+                        let client = matches!(source, Source::Public)
+                            .then(|| client(&outbound::current()).build().ok())
+                            .flatten();
                         let mut cancellation = desired.clone();
                         let report = tokio::select! {
                             biased;
@@ -81,16 +84,13 @@ impl Worker {
     }
 }
 
-fn client() -> Option<reqwest::Client> {
-    reqwest::Client::builder()
+fn client(policy: &outbound::Policy) -> reqwest::ClientBuilder {
+    policy
+        .client()
         .timeout(TIMEOUT)
         .connect_timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
-        .no_proxy()
         .user_agent(concat!("TokenMonitorRust/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .ok()
 }
 
 async fn read_response(mut response: reqwest::Response) -> Option<Vec<u8>> {
@@ -182,6 +182,42 @@ mod tests {
             }
         });
         url
+    }
+
+    #[tokio::test]
+    async fn status_checks_use_the_proxy_unless_the_host_is_bypassed() {
+        for bypass in ["", "example.test"] {
+            let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let status = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = status.local_addr().unwrap();
+            let address = format!("http://{}", proxy.local_addr().unwrap());
+            let policy = outbound::Policy::from_env(|name| match name {
+                "https_proxy" => Some(address.clone()),
+                "no_proxy" => Some(bypass.to_owned()),
+                _ => None,
+            });
+            let client = client(&policy)
+                .resolve("status.example.test", target)
+                .build()
+                .unwrap();
+            let url = format!("https://status.example.test:{}/summary.json", target.port());
+            let request = tokio::spawn(client.get(url).send());
+            let (proxied, mut socket) = tokio::select! {
+                socket = proxy.accept() => (true, socket.unwrap().0),
+                socket = status.accept() => (false, socket.unwrap().0),
+            };
+            assert_eq!(proxied, bypass.is_empty());
+            let mut received = [0; 1024];
+            let length = socket.read(&mut received).await.unwrap();
+            if proxied {
+                assert!(received[..length].starts_with(b"CONNECT status.example.test:"));
+            } else {
+                // A TLS handshake record, sent straight to the status page.
+                assert_eq!(received[0], 0x16);
+            }
+            drop(socket);
+            assert!(request.await.unwrap().is_err());
+        }
     }
 
     #[tokio::test]

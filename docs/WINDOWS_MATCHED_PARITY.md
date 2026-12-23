@@ -1370,9 +1370,9 @@ I exercised the Rust window with a local release feed at 760 × 760 in Light. I 
 
 ## Windows General advanced settings
 
-Open **Settings → General → Advanced** to see the version reported by the active Tokscale scanner. **Check again** reads the version again. **Tokscale project** opens the upstream project page. **Open profile folder** opens the active app configuration directory in File Explorer. **Open Codex proxy settings** opens the existing controls under AI Tool Limits.
+Open **Settings → General → Advanced** to see the version reported by the active Tokscale scanner. **Check again** reads the version again. **Tokscale project** opens the upstream project page. **Open profile folder** opens the active app configuration directory in File Explorer. **Network proxy** sets the proxy for AI tool limits, Provider status and Hub sync. [Proxy routing](WINDOWS_CODEX_PROXY.md)
 
-I compared Rust with Javis v0.109.0 on the same generated usage at 760 × 760, 100% scaling, and Light. Both reported Tokscale **4.25.0**. Javis **Open Config** opens its user data directory. In Rust, File Explorer opened the generated profile selected on launch. I returned to General after opening AI Tool Limits. When the generated scanner was unavailable, **Check again** showed the version as unavailable.
+I compared Rust with Javis v0.109.0 on the same generated usage at 760 × 760, 100% scaling, and Light. Both reported Tokscale **4.25.0**. Javis **Open Config** opens its user data directory. In Rust, File Explorer opened the generated profile selected on launch. The proxy controls moved here from AI Tool Limits after these captures. When the generated scanner was unavailable, **Check again** showed the version as unavailable.
 
 | Scanner available | Scanner unavailable |
 | --- | --- |
