@@ -41,7 +41,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use project_roots::{ProjectRoots, Projects};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{self, BufReader, Read};
 use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -71,7 +71,14 @@ const MODEL_SPACING: Duration = Duration::from_secs(30);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
-const REPORT_LIMIT: u64 = 40 * 1024 * 1024;
+const REPORT_LIMIT: u64 = if cfg!(test) {
+    1024 * 1024
+} else {
+    40 * 1024 * 1024
+};
+/// Session history covers seven ranges in one report, which is read as it arrives.
+const SESSION_REPORT_LIMIT: u64 = 7 * REPORT_LIMIT;
+const UNREADABLE_OUTPUT: &str = "Could not read the scanner output.";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
@@ -1013,15 +1020,11 @@ fn scan_sessions(
         .map(|(name, _, (first, last))| format!("{name}:{first}:{last}"))
         .chain(["all::".to_owned()])
         .flat_map(|window| ["--window".to_owned(), window]);
-    let bytes = run_report(
-        config,
-        &calendar.zone,
-        SESSION_WORKSPACE_GROUP,
-        windows,
-        &cancelled,
-    )?;
-    let batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
-        .map_err(|_| "The scanner returned unreadable session history.")?;
+    let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, windows);
+    let read = |report: &mut dyn Read| serde_json::from_reader(BufReader::new(report));
+    let batch: WindowBatch<Report> =
+        read_with_sources(config, command, SESSION_REPORT_LIMIT, read, &cancelled)?
+            .map_err(|_| "The scanner returned unreadable session history.")?;
     let mut windows = batch.windows;
     let report = windows
         .remove("all")
@@ -1226,6 +1229,16 @@ fn run_report(
     arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    let command = report_command(config, zone, group, arguments);
+    scan_with_sources(config, command, cancelled)
+}
+
+fn report_command(
+    config: &Config,
+    zone: &str,
+    group: &str,
+    arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> Command {
     let common = [
         "--offline",
         "--bucket-timezone",
@@ -1237,7 +1250,7 @@ fn run_report(
     ];
     let mut command = Command::new(&config.scanner);
     command.args(common).args(arguments);
-    scan_with_sources(config, command, cancelled)
+    command
 }
 
 fn scan_lifetime(
@@ -1434,9 +1447,20 @@ fn scan_model_graph(
 
 fn scan_with_sources(
     config: &Config,
-    mut command: Command,
+    command: Command,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    read_with_sources(config, command, REPORT_LIMIT, read_bytes, cancelled)?
+        .map_err(|_| UNREADABLE_OUTPUT)
+}
+
+fn read_with_sources<T: Send + 'static>(
+    config: &Config,
+    mut command: Command,
+    limit: u64,
+    read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
+    cancelled: impl Fn() -> bool,
+) -> Result<T, &'static str> {
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
@@ -1449,20 +1473,51 @@ fn scan_with_sources(
     } else {
         wsl::Roots::default()
     };
-    let result = run_scanner(config, command, &wsl, &cancelled)?;
-    config.amp_mirror.verify(config)?;
-    if cursor && !config.cursor_ready() {
-        return Err("Cursor export folders changed while the scanner was reading them.");
+    let verify = || {
+        config.amp_mirror.verify(config)?;
+        if cursor && !config.cursor_ready() {
+            return Err("Cursor export folders changed while the scanner was reading them.");
+        }
+        Ok(())
+    };
+    if !wsl.has_copies() {
+        let result = read_scanner(config, command, &wsl, limit, read, &cancelled)?;
+        verify()?;
+        return Ok(result);
     }
-    wsl::add_copies(config, &arguments, &wsl, result, &cancelled)
+    // Reports of copied homes can only be added to a complete report.
+    let report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
+        .map_err(|_| UNREADABLE_OUTPUT)?;
+    verify()?;
+    let report = wsl::add_copies(config, &arguments, &wsl, report, limit, &cancelled)?;
+    Ok(read(&mut report.as_slice()))
+}
+
+fn read_bytes(report: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    report.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn run_scanner(
     config: &Config,
-    mut command: Command,
+    command: Command,
     wsl: &wsl::Roots,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    read_scanner(config, command, wsl, REPORT_LIMIT, read_bytes, cancelled)?
+        .map_err(|_| UNREADABLE_OUTPUT)
+}
+
+/// Runs the scanner while `read` takes its output on another thread.
+fn read_scanner<T: Send + 'static>(
+    config: &Config,
+    mut command: Command,
+    wsl: &wsl::Roots,
+    limit: u64,
+    read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
+    cancelled: impl Fn() -> bool,
+) -> Result<T, &'static str> {
     if cancelled() {
         return Err("The scanner stopped before returning a report.");
     }
@@ -1485,9 +1540,9 @@ fn run_scanner(
     let mut job = ChildJob::attach(child.as_raw_handle());
     let stdout = child.stdout.take().expect("scanner output is piped");
     let read_report = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(REPORT_LIMIT + 1).read_to_end(&mut bytes)?;
-        Ok::<_, std::io::Error>(bytes)
+        let mut report = stdout.take(limit + 1);
+        let value = read(&mut report);
+        (value, report.limit() == 0)
     });
     let start = Instant::now();
     let result = loop {
@@ -1511,16 +1566,13 @@ fn run_scanner(
         // A wrapper's own children can hold the pipe open and block the join.
         drop(job.take());
     }
-    let bytes = read_report.join();
-    result?;
-    let bytes = bytes
-        .ok()
-        .and_then(Result::ok)
-        .ok_or("Could not read the scanner output.")?;
-    if bytes.len() as u64 > REPORT_LIMIT {
-        return Err("The scanner report is too large for this prototype.");
+    let (value, too_large) = read_report.join().map_err(|_| UNREADABLE_OUTPUT)?;
+    if too_large {
+        // The scanner fails too once nothing reads the rest of its report.
+        return Err("The scanner's report is too large to read.");
     }
-    Ok(bytes)
+    result?;
+    Ok(value)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3236,6 +3288,114 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Runs a session scan with a scanner that saves its arguments and prints `report`.
+    fn scan_generated_sessions(
+        root: &std::path::Path,
+        report: &[u8],
+    ) -> Result<SessionIndex, &'static str> {
+        let mut config = Config::fixture(root);
+        config.scanner = root.join("scanner.cmd");
+        std::fs::write(
+            &config.scanner,
+            "@echo %*>\"%~dp0args\"\r\n@type \"%~dp0report\"\r\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("report"), report).unwrap();
+        let calendar = Calendar {
+            day: NaiveDate::from_ymd_opt(2027, 1, 6).unwrap(),
+            zone: "America/Chicago".into(),
+        };
+        scan_sessions(
+            &config,
+            &calendar,
+            &Store::new(root, "generated", &calendar.zone),
+            &mut TitleCache::default(),
+            &agent_sources::AgentRoots::default(),
+            &mut ProjectRoots::new(&config),
+            || false,
+        )
+    }
+
+    #[test]
+    fn a_session_scan_asks_for_every_range_and_reads_a_large_report() {
+        let window = |tokens: u64| {
+            json!({"groupBy": SESSION_WORKSPACE_GROUP, "entries": [{
+                "client": "codex", "sessionId": "one", "model": "example", "input": tokens,
+                "output": 0, "cacheRead": 0, "cacheWrite": 0, "messageCount": 1
+            }]})
+        };
+        let mut batch = json!({"schemaVersion": 1, "windows": {
+            "all": window(64), "today": window(1), "yesterday": window(2), "week": window(4),
+            "last7": window(8), "month": window(16), "last30": window(32),
+        }});
+        let root = tempfile::tempdir().unwrap();
+        let mut report = batch.to_string().into_bytes();
+        // More than one report may hold, as with thousands of sessions in seven ranges.
+        report.resize(REPORT_LIMIT as usize + 4096, b' ');
+        let index = scan_generated_sessions(root.path(), &report).unwrap();
+        let day = NaiveDate::from_ymd_opt(2027, 1, 6).unwrap();
+        for (range, tokens) in [
+            (SessionRange::AllDates, 64),
+            (SessionRange::Today, 1),
+            (SessionRange::Yesterday, 2),
+            (SessionRange::ThisWeek, 4),
+            (SessionRange::Last7Days, 8),
+            (SessionRange::ThisMonth, 16),
+            (SessionRange::Last30Days, 32),
+        ] {
+            assert_eq!(index.period(range, day).total.tokens, tokens);
+        }
+        let arguments = std::fs::read_to_string(root.path().join("args")).unwrap();
+        let windows: Vec<_> = arguments
+            .split_whitespace()
+            .map(|argument| argument.trim_matches('"'))
+            .skip_while(|argument| *argument != "--window")
+            .take_while(|argument| *argument != "--client")
+            .filter(|argument| *argument != "--window")
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                "today:2027-01-06:2027-01-06",
+                "month:2027-01-01:2027-01-06",
+                "yesterday:2027-01-05:2027-01-05",
+                "week:2027-01-03:2027-01-06",
+                "last7:2026-12-31:2027-01-06",
+                "last30:2026-12-08:2027-01-06",
+                "all::",
+            ]
+        );
+
+        batch["windows"].as_object_mut().unwrap().remove("week");
+        let result = scan_generated_sessions(root.path(), batch.to_string().as_bytes());
+        assert_eq!(
+            result.err(),
+            Some("The scanner did not return every session range.")
+        );
+    }
+
+    #[test]
+    fn an_oversized_report_is_named_before_the_scanner_failure_it_causes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("scanner.cmd");
+        std::fs::write(&config.scanner, "@echo 0123456789\r\n@exit /b 1\r\n").unwrap();
+        let read = |limit| {
+            let command = Command::new(&config.scanner);
+            read_scanner(
+                &config,
+                command,
+                &wsl::Roots::default(),
+                limit,
+                read_bytes,
+                || false,
+            )
+            .err()
+        };
+        assert_eq!(read(8), Some("The scanner's report is too large to read."));
+        assert_eq!(read(64), Some("The scanner could not finish this report."));
     }
 
     #[test]

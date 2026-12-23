@@ -163,6 +163,10 @@ pub(super) struct Roots {
 }
 
 impl Roots {
+    pub(super) fn has_copies(&self) -> bool {
+        !self.copies.is_empty()
+    }
+
     pub(super) fn scan_paths(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
         let minimax = self
             .minimax

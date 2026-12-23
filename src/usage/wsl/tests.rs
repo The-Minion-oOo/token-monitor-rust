@@ -1069,13 +1069,7 @@ impl Saved {
     fn snapshot(&self, age: u64, rows: &[Value]) -> crate::usage::Snapshot {
         let day = self.today - chrono::Days::new(age);
         let bytes = report(rows).to_string();
-        crate::usage::read_usage(
-            serde_json::from_str(&bytes).unwrap(),
-            day,
-            "client,session,model",
-            None,
-        )
-        .unwrap()
+        crate::usage::read_usage(serde_json::from_str(&bytes).unwrap(), day, None, None).unwrap()
     }
 
     fn totals(&self) -> Vec<u64> {
