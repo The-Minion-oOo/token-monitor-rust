@@ -28,6 +28,7 @@ mod desktop_locale;
     target_os = "macos",
     all(target_os = "linux", feature = "linux-desktop")
 ))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod desktop_look;
 #[cfg(any(
     windows,
