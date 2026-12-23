@@ -1,4 +1,4 @@
-use super::super::profile_json;
+use super::super::{limit_settings::account_label, profile_json};
 use super::history::Account;
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
@@ -197,19 +197,21 @@ impl Profiles {
 
     pub fn ui(&mut self, ui: &mut Ui, pending: bool, reading: bool) -> Option<Action> {
         let mut action = None;
-        egui::CollapsingHeader::new(format!("Codex accounts · {}", self.label(self.active())))
+        let active = account_label(ui.ctx(), self.label(self.active())).into_owned();
+        egui::CollapsingHeader::new(format!("Codex accounts · {active}"))
             .id_salt("codex-accounts")
             .show(ui, |ui| {
                 ui.add_enabled_ui(!pending, |ui| {
                     let mut selected = None;
                     egui::ComboBox::from_label("Limits profile")
-                        .selected_text(self.label(self.active()))
+                        .selected_text(active)
                         .show_ui(ui, |ui| {
                             for choice in std::iter::once(Choice::Default)
                                 .chain((0..self.saved.profiles.len()).map(Choice::Saved))
                             {
+                                let label = account_label(ui.ctx(), self.label(choice));
                                 if ui
-                                    .selectable_label(choice == self.active(), self.label(choice))
+                                    .selectable_label(choice == self.active(), label)
                                     .clicked()
                                 {
                                     selected = Some(choice);
@@ -220,11 +222,10 @@ impl Profiles {
                         self.select(choice);
                     }
                     if let Some((choice, account)) = &self.preview {
-                        ui.label(format!(
-                            "Use {} for {}?",
-                            account.preview_name.as_deref().unwrap_or(&account.label),
-                            self.label(*choice)
-                        ));
+                        let name = account.preview_name.as_deref().unwrap_or(&account.label);
+                        let name = account_label(ui.ctx(), name);
+                        let profile = account_label(ui.ctx(), self.label(*choice));
+                        ui.label(format!("Use {name} for {profile}?"));
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(!reading, egui::Button::new("Confirm switch"))
@@ -237,10 +238,8 @@ impl Profiles {
                             }
                         });
                     } else if let Some(choice) = self.intent {
-                        ui.label(format!(
-                            "Check and use {} for Codex limits?",
-                            self.label(choice)
-                        ));
+                        let profile = account_label(ui.ctx(), self.label(choice));
+                        ui.label(format!("Check and use {profile} for Codex limits?"));
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(!reading, egui::Button::new("Check profile"))
@@ -337,4 +336,30 @@ pub(super) fn local_home(path: &Path) -> Result<PathBuf, &'static str> {
 fn same_home(left: &Path, right: &Path) -> bool {
     left.to_string_lossy()
         .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::collection_settings::tests::frame;
+    use crate::windows::limit_settings::tests::mask;
+
+    #[test]
+    fn an_email_used_as_a_profile_name_is_masked() {
+        let root = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(root.path().join("p.json"), root.path().into());
+        profiles.saved.profiles.push(Profile {
+            label: "first.last@example.com".into(),
+            home: root.path().into(),
+            binding: None,
+        });
+        profiles.saved.active = Choice::Saved(0);
+        frame(Some("Codex accounts · f***t@example.com"), |ui| {
+            mask(ui.ctx());
+            profiles.ui(ui, false, false);
+        });
+        frame(Some("Codex accounts · first.last@example.com"), |ui| {
+            profiles.ui(ui, false, false);
+        });
+    }
 }

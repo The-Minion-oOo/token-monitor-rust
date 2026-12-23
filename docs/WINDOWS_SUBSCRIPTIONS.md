@@ -1,16 +1,18 @@
 # Subscription plans and renewals on Windows
 
-Open **Home → Subscriptions** or **Settings → Subscriptions**. Add a Codex or Claude Code plan, enter a local account label, and save the price in its billing currency. The account label keeps plans for different accounts separate in this list.
+Open **Settings → Subscriptions** to add, edit, and delete plans in the section itself, or use **Home → Subscriptions** for the full page. Add a Codex or Claude Code plan, enter an account, and save the price in its billing currency. The account name keeps plans for different accounts separate in this list.
 
-Use the first date you were charged as the billing anchor. Plans can recur every 1–24 months or years. A moved date replaces the nearest renewal, including a renewal later than the moved date. Turn on **Use this date for later renewals** to anchor future charges to the moved date. Saved one-off moves keep their original billing anchor for later renewals. On a January 31 plan in a short year, a saved move to February 25 replaces February 28 and the next charge is March 31.
+The section header shows how many plans and top-up accounts are active and what they cost this month. **Total** adds this month’s top-ups to the monthly share of each active plan.
+
+Enter the date you were first charged under **First charge**. It is the billing anchor. Plans can recur every 1–24 months or years. A date under **Next charge** replaces the nearest renewal, including a renewal later than the moved date. Turn on **Use this date for later renewals** to anchor future charges to the moved date. Saved one-off moves keep their original billing anchor for later renewals. On a January 31 plan in a short year, a saved move to February 25 replaces February 28 and the next charge is March 31.
 
 The separate Dashboard’s **Subscriptions** tab shows charges, top-ups, and upcoming coverage ends on the payment calendar. Select a marked date to see its entries. Select the date again to return to the upcoming list.
 
 The spend chart has six-month, twelve-month and All ranges. **Cashflow** shows recorded top-ups and charges already paid. **Amortized** shows the monthly equivalent of plans that covered any part of the month, plus top-ups.
 
-When auto-renew is off, enter the date coverage ends. With the end date blank, coverage ends after the first billing period. An ended plan still appears in the list. The monthly equivalent includes active plans and uses the existing display currency rates. Each row keeps its original billing price and currency.
+When **Auto-renews** is off, enter the date coverage ends under **Valid until**. With the end date blank, coverage ends after the first billing period. An ended plan still appears in the list. The monthly equivalent includes active plans and uses the existing display currency rates. Each row keeps its original billing price and currency.
 
-Use **Edit** to update a plan. **Remove** asks for confirmation with the provider and account label. If the saved file changes while you edit, the app keeps the draft and asks you to reload the saved plans before trying again.
+Use **Edit** to update a plan. In Settings, **Delete** asks for a second click within four seconds and ignores a double-click. An open form keeps what you typed when you hide the window or choose Settings again. The tray icon opens the window at that form instead of Home. Closing the section or going to another page closes the form. On the full page, **Remove** asks for confirmation with the provider and account. If the saved file changes while you edit, the app keeps the draft and asks you to reload the saved plans before trying again.
 
 Use **Top-ups** for individual payments, observed balances and the monthly usage value comparison. [Top-ups and usage value](WINDOWS_TOP_UPS.md)
 

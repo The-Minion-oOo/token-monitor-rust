@@ -70,6 +70,7 @@ catalog! {
     DashboardProviderOrderMove => ["Move {name}", "移動 {name}", "移动 {name}", "{name} 이동", "{name} を移動", "Mover {name}", "Mover {name}"],
     DashboardLimitAutomaticOrder => ["Use automatic order", "使用自動排序", "使用自动排序", "자동 정렬 사용", "自動並べ替えを使う", "Usar ordem automática", "Usar orden automático"],
     DashboardLimitsRemaining => ["Remaining", "剩餘", "剩余", "남은 양", "残り", "Restante", "Restante"],
+    DashboardLimitsUsed => ["Used", "已用", "已用", "사용량", "使用量", "Usado", "Usado"],
     DashboardLimitsEmpty => ["No live limit windows yet", "尚無即時額度", "暂无实时额度", "아직 실시간 한도가 없음", "利用上限のライブデータはありません", "Sem dados de limites em tempo real", "Sin datos de límites en tiempo real"],
     CodexLimits => ["Codex limits", "Codex 用量上限", "Codex 用量上限", "Codex 한도", "Codex の利用上限", "Limites do Codex", "Límites de Codex"],
     ClaudeLimits => ["Claude Code limits", "Claude Code 用量上限", "Claude Code 用量上限", "Claude Code 한도", "Claude Code の利用上限", "Limites do Claude Code", "Límites de Claude Code"],

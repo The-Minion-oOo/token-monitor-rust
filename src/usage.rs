@@ -796,6 +796,7 @@ pub struct Config {
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     pub cadence: Cadence,
+    pub trend_interval: Duration,
     pub preserve_deleted: bool,
 }
 
@@ -930,6 +931,7 @@ impl Config {
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
+            trend_interval: Duration::from_secs(900),
             preserve_deleted: true,
         }
     }
@@ -1621,6 +1623,7 @@ enum Request {
     Refresh {
         today_only: bool,
     },
+    FullScan,
     Detail {
         surface: DetailSurface,
         revision: u64,
@@ -1694,7 +1697,53 @@ pub struct RateReport {
     revision: u64,
 }
 
+/// How a full scan ended, from best to worst.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FullScan {
+    #[default]
+    Done,
+    HistoryFailed,
+    Failed,
+}
+
+/// The reports a full scan still waits for after Today: history, All Time and recent models.
+#[derive(Default)]
+struct FullScanProgress {
+    waiting: [bool; 3],
+    outcome: FullScan,
+}
+
+impl FullScanProgress {
+    const HISTORY: usize = 0;
+    const LIFETIME: usize = 1;
+    const RECENT: usize = 2;
+
+    fn start(&mut self) {
+        *self = Self {
+            waiting: [true; 3],
+            outcome: FullScan::Done,
+        };
+    }
+
+    fn finish(&mut self, part: usize, outcome: FullScan) -> Option<FullScan> {
+        if !std::mem::take(&mut self.waiting[part]) {
+            return None;
+        }
+        self.outcome = self.outcome.max(outcome);
+        (self.waiting == [false; 3]).then_some(self.outcome)
+    }
+
+    fn fail(&mut self) -> Option<FullScan> {
+        std::mem::take(&mut self.waiting)
+            .contains(&true)
+            .then_some(FullScan::Failed)
+    }
+}
+
 pub enum Update {
+    FullScan(FullScan),
+    ArchiveCleared(bool),
     Lifetime(u64, Result<LifetimeReport, &'static str>),
     RecentModels(u64, Result<RecentModelReports, &'static str>),
     PriceRefresh(Result<(), &'static str>),
@@ -1753,20 +1802,29 @@ pub struct Collector {
 
 impl Collector {
     pub fn start(config: Config, live_rate: bool, wake: impl Fn() + Send + 'static) -> Self {
-        Self::start_after(config, live_rate, wake, None)
+        Self::start_after(config, live_rate, wake, None, false)
     }
 
-    pub fn restart(&mut self, config: Config, live_rate: bool, wake: impl Fn() + Send + 'static) {
+    /// `clear_archive` deletes the retained history between the old scans and the new ones.
+    pub fn restart(
+        &mut self,
+        config: Config,
+        live_rate: bool,
+        clear_archive: bool,
+        wake: impl Fn() + Send + 'static,
+    ) {
         self.stop();
-        let previous = self.worker.take();
-        *self = Self::start_after(config, live_rate, wake, previous);
+        let updates = std::mem::replace(&mut self.updates, mpsc::channel().1);
+        let previous = self.worker.take().map(|worker| (worker, updates));
+        *self = Self::start_after(config, live_rate, wake, previous, clear_archive);
     }
 
     fn start_after(
         config: Config,
         live_rate: bool,
         wake: impl Fn() + Send + 'static,
-        previous: Option<JoinHandle<()>>,
+        previous: Option<(JoinHandle<()>, Receiver<Update>)>,
+        clear_archive: bool,
     ) -> Self {
         let (requests, incoming) = mpsc::channel();
         let (publish, updates) = mpsc::channel();
@@ -1797,9 +1855,14 @@ impl Collector {
         let forward = requests.clone();
         let worker = {
             thread::spawn(move || {
-                if let Some(previous) = previous {
+                if let Some((worker, updates)) = previous {
                     // A settings change must finish the old scans before loading the new scope.
-                    let _ = previous.join();
+                    let _ = worker.join();
+                    let clear = clear_archive.then(|| config.state_root());
+                    if let Some(cleared) = finish_clear(&updates, clear) {
+                        let _ = publish.send(Update::ArchiveCleared(cleared));
+                        wake();
+                    }
                     if stop_worker.load(Ordering::Relaxed) {
                         return;
                     }
@@ -1954,6 +2017,8 @@ impl Collector {
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
                 let mut next_history = Some(next_today);
+                let mut history_scanned: Option<Instant> = None;
+                let mut full_scan = FullScanProgress::default();
                 let mut history_waiting: Option<Instant> = None;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
@@ -1999,6 +2064,9 @@ impl Collector {
                                 Ok(Request::PricingChanged) => {
                                     next_lifetime = Some(now);
                                     next_recent = Some(now);
+                                }
+                                Ok(Request::FullScan) => {
+                                    send(Update::FullScan(FullScan::Failed));
                                 }
                                 Ok(Request::HomeSessions) => next_home = Some(now),
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
@@ -2179,7 +2247,11 @@ impl Collector {
                                 if smart {
                                     // Smart has no timer for these scans, so new activity
                                     // schedules the check against the full reports.
-                                    next_history.get_or_insert(after_today);
+                                    next_history.get_or_insert(
+                                        history_scanned.map_or(after_today, |last| {
+                                            after_today.max(last + config.trend_interval)
+                                        }),
+                                    );
                                     next_lifetime.get_or_insert(after_today);
                                     next_recent.get_or_insert(after_today);
                                     if source_changed {
@@ -2191,6 +2263,9 @@ impl Collector {
                             }
                             Err(message) => {
                                 send(Update::Error(message));
+                                if let Some(outcome) = full_scan.fail() {
+                                    send(Update::FullScan(outcome));
+                                }
                                 next_today = Instant::now() + RETRY;
                                 force_today = true;
                             }
@@ -2458,6 +2533,19 @@ impl Collector {
                                     ModelWatch::Lifetime
                                 } as u8;
                             }
+                            let part = if recent {
+                                FullScanProgress::RECENT
+                            } else {
+                                FullScanProgress::LIFETIME
+                            };
+                            let outcome = if succeeded {
+                                FullScan::Done
+                            } else {
+                                FullScan::Failed
+                            };
+                            if let Some(outcome) = full_scan.finish(part, outcome) {
+                                send(Update::FullScan(outcome));
+                            }
                             models_waiting = None;
                             models_scanned = Some(Instant::now());
                             let delay = if succeeded && settled {
@@ -2498,6 +2586,8 @@ impl Collector {
                             next_history = Some(Instant::now() + HISTORY_QUIET);
                         } else {
                             history_waiting = None;
+                            history_scanned = Some(Instant::now());
+                            let mut complete = false;
                             match history {
                                 Ok((days, extra)) => {
                                     home.history(&days, calendar.day);
@@ -2563,8 +2653,9 @@ impl Collector {
                                             "Some history days could not be saved.",
                                         ));
                                     }
+                                    complete = saved;
                                     let delay = if saved {
-                                        (!smart).then_some(interval)
+                                        (!smart).then_some(config.trend_interval.max(interval))
                                     } else {
                                         Some(HISTORY_RETRY)
                                     };
@@ -2574,6 +2665,16 @@ impl Collector {
                                     send(Update::HistoryError(message));
                                     next_history = Some(Instant::now() + HISTORY_RETRY);
                                 }
+                            }
+                            let outcome = if complete {
+                                FullScan::Done
+                            } else {
+                                FullScan::HistoryFailed
+                            };
+                            if let Some(outcome) =
+                                full_scan.finish(FullScanProgress::HISTORY, outcome)
+                            {
+                                send(Update::FullScan(outcome));
                             }
                         }
                         continue;
@@ -2625,7 +2726,12 @@ impl Collector {
                             next_lifetime = Some(Instant::now());
                             next_recent = next_lifetime;
                         }
-                        Ok(Request::Refresh { today_only }) => {
+                        Ok(request @ (Request::Refresh { .. } | Request::FullScan)) => {
+                            let today_only =
+                                matches!(request, Request::Refresh { today_only: true });
+                            if matches!(request, Request::FullScan) {
+                                full_scan.start();
+                            }
                             refresh_worker.store(false, Ordering::Relaxed);
                             if config.scan_wsl && !today_only {
                                 config.wsl_sources.invalidate();
@@ -2721,6 +2827,12 @@ impl Collector {
 
     pub fn refresh(&self) {
         self.request_refresh(false);
+    }
+
+    /// Refreshes every report and answers with `Update::FullScan` once they are all in.
+    pub fn full_scan(&self) {
+        self.refresh_pending.store(true, Ordering::Relaxed);
+        let _ = self.requests.send(Request::FullScan);
     }
 
     pub(crate) fn watch_home_sessions(&self, rows: u8) {
@@ -2915,6 +3027,18 @@ fn update_watches(
     unchanged
 }
 
+/// Clears the archive when asked. Otherwise returns the result of an earlier clear that the
+/// window has not read, so another restart does not lose it.
+fn finish_clear(updates: &Receiver<Update>, archive: Option<PathBuf>) -> Option<bool> {
+    if let Some(root) = archive {
+        return Some(history::clear(&root).is_ok());
+    }
+    updates.try_iter().find_map(|update| match update {
+        Update::ArchiveCleared(cleared) => Some(cleared),
+        _ => None,
+    })
+}
+
 impl Drop for Collector {
     fn drop(&mut self) {
         self.stop();
@@ -2927,6 +3051,20 @@ impl Drop for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_restart_passes_on_an_unread_clear_result() {
+        let (publish, updates) = mpsc::channel();
+        assert_eq!(finish_clear(&updates, None), None);
+        for cleared in [true, false] {
+            publish.send(Update::Reset).unwrap();
+            publish.send(Update::ArchiveCleared(cleared)).unwrap();
+            assert_eq!(finish_clear(&updates, None), Some(cleared));
+            assert_eq!(finish_clear(&updates, None), None);
+        }
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(finish_clear(&updates, Some(root.path().into())), Some(true));
+    }
 
     #[test]
     fn cancelling_a_wrapped_scanner_does_not_wait_for_its_child() {
@@ -3580,6 +3718,31 @@ mod tests {
         assert_eq!(claude.tokens.total(), 10);
         assert_eq!(claude.unpriced_tokens, 10);
         assert_eq!(claude.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn a_full_scan_answers_once_with_its_worst_result() {
+        let mut scan = FullScanProgress::default();
+        assert_eq!(scan.finish(FullScanProgress::HISTORY, FullScan::Done), None);
+        assert_eq!(scan.fail(), None);
+        scan.start();
+        assert_eq!(
+            scan.finish(FullScanProgress::HISTORY, FullScan::HistoryFailed),
+            None
+        );
+        assert_eq!(scan.finish(FullScanProgress::RECENT, FullScan::Done), None);
+        // A repeated report does not stand in for one that is still missing.
+        assert_eq!(scan.finish(FullScanProgress::RECENT, FullScan::Done), None);
+        assert_eq!(
+            scan.finish(FullScanProgress::LIFETIME, FullScan::Done),
+            Some(FullScan::HistoryFailed)
+        );
+        scan.start();
+        assert_eq!(scan.fail(), Some(FullScan::Failed));
+        assert_eq!(
+            scan.finish(FullScanProgress::LIFETIME, FullScan::Done),
+            None
+        );
     }
 
     #[test]

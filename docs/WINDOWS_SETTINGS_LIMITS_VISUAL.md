@@ -34,7 +34,7 @@ Choose **All Time** or **Last 12 Months** under **Settings → Main → Active d
 
 Choose **Cost** or **Tokens** under **Settings → Main → Heatmap color**. The separate Dashboard follows that choice until you change the Dashboard's own activity metric. [Heatmap color comparison](WINDOWS_MATCHED_PARITY.md#windows-home-heatmap-color)
 
-Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
+Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left unless **Bars show** is set to **Used**. Each reset countdown has the exact local time on hover.
 
 ![Earlier Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
 

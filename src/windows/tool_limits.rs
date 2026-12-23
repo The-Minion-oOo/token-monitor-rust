@@ -21,7 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
-use super::{BenchmarkEvent, appearance::Palette, emit_benchmark, usage_bar};
+use super::{BenchmarkEvent, appearance::Palette, emit_benchmark, limit_settings, usage_bar};
 use readings::{Amount, Reading, Snapshot};
 
 pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
@@ -1073,7 +1073,7 @@ fn display(
                 cards.push(label.unwrap_or(&row.label).to_owned());
             }
             if let Some(label) = label {
-                ui.heading(label);
+                ui.heading(limit_settings::account_label(ui.ctx(), label));
             }
             hub.provider_label_ui(ui, account);
         }
@@ -1085,9 +1085,11 @@ fn display(
         }
         match &row.amount {
             Amount::Used(used) => {
+                let (percent, word) =
+                    limit_settings::shown(*used, limit_settings::show_used(ui.ctx()));
                 // The text sits above the bar because a brand color can hide it.
-                ui.label(format!("{used:.1}% used"));
-                usage_bar(ui, *used, 100.0, color);
+                ui.label(format!("{percent:.1}% {word}"));
+                usage_bar(ui, percent, 100.0, color);
             }
             Amount::Unlimited => {
                 ui.label("Unlimited");

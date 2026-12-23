@@ -1,5 +1,6 @@
 use super::{
-    BenchmarkEvent, billing_calendar, currency, emit_benchmark, profile_json, subscriptions,
+    BenchmarkEvent, billing_calendar, collection_settings::note, currency, emit_benchmark,
+    limit_settings::account_label, profile_json, subscriptions,
 };
 use crate::usage::Tool;
 use chrono::{Datelike, Local, NaiveDate};
@@ -48,11 +49,11 @@ impl Record {
                 .is_some_and(|digits| digits != 0 || self.hundredths.is_multiple_of(100))
     }
 
-    fn label(&self) -> String {
+    fn label(&self, ctx: &egui::Context) -> String {
         format!(
             "{} · {} · {}",
             self.tool.name(),
-            self.account,
+            account_label(ctx, &self.account),
             self.kind.label()
         )
     }
@@ -144,6 +145,8 @@ pub(super) struct Summary {
     total: u64,
     month: u64,
     balance: Option<(NaiveDate, u64)>,
+    #[serde(skip)]
+    last: Option<NaiveDate>,
 }
 
 #[derive(Serialize)]
@@ -161,6 +164,13 @@ pub(super) struct LedgerRow {
     account: String,
     currency: String,
     summary: Summary,
+}
+
+impl LedgerRow {
+    fn title(&self, ctx: &egui::Context) -> String {
+        let account = account_label(ctx, &self.account);
+        format!("{} · {account}", self.tool.name())
+    }
 }
 
 pub(super) struct Ledger {
@@ -263,6 +273,7 @@ impl Ledger {
             match record.kind {
                 Kind::TopUp => {
                     summary.total += record.hundredths;
+                    summary.last = summary.last.max(Some(record.day));
                     if in_month(record.day, today) {
                         summary.month += record.hundredths;
                     }
@@ -282,6 +293,35 @@ impl Ledger {
                 summary,
             })
             .collect()
+    }
+
+    /// Accounts with top-ups up to today.
+    pub(super) fn top_up_accounts(&self) -> Vec<LedgerRow> {
+        let mut rows = self.summaries(self.today());
+        rows.retain(|row| row.summary.last.is_some());
+        rows
+    }
+
+    /// One row per account in Settings. Returns true when its records should open.
+    pub(super) fn settings_rows(&self, ui: &mut Ui, rows: &[LedgerRow]) -> bool {
+        if !self.readable {
+            note(ui, "Could not read the saved top-ups and balances.");
+        }
+        let mut open = false;
+        for (index, row) in rows.iter().enumerate() {
+            ui.push_id(("top-up", index), |ui| {
+                ui.label(row.title(ui.ctx()));
+                let month = currency::recorded_price(&row.currency, row.summary.month);
+                let last = row
+                    .summary
+                    .last
+                    .map_or_else(String::new, |day| format!(" · last {day}"));
+                note(ui, format!("{month} this month{last}"));
+                open |= ui.button("Edit top-ups").clicked();
+            });
+            ui.separator();
+        }
+        open
     }
 
     pub(super) fn monthly_expenses(
@@ -474,7 +514,7 @@ impl Ledger {
                     ui.separator();
                     ui.heading("Recorded amounts by account");
                     for row in &summary {
-                        ui.label(format!("{} · {}", row.tool.name(), row.account));
+                        ui.label(row.title(ui.ctx()));
                         ui.small(format!(
                             "All top-ups {} · This month {}",
                             currency::recorded_price(&row.currency, row.summary.total),
@@ -494,7 +534,7 @@ impl Ledger {
                             ui.separator();
                             ui.label(format!(
                                 "{} · {}",
-                                record.label(),
+                                record.label(ui.ctx()),
                                 currency::recorded_price(&record.currency, record.hundredths)
                             ));
                             ui.small(record.day.to_string());
@@ -579,7 +619,11 @@ impl Ledger {
         } else if let Some(index) = self.remove {
             let modal = egui::Modal::new(egui::Id::unique("top-up-remove")).show(ui.ctx(), |ui| {
                 let entry = &self.records[index];
-                ui.label(format!("Remove {} dated {}?", entry.label(), entry.day));
+                ui.label(format!(
+                    "Remove {} dated {}?",
+                    entry.label(ui.ctx()),
+                    entry.day
+                ));
                 ui.horizontal(|ui| {
                     (
                         ui.button("Remove entry").clicked(),

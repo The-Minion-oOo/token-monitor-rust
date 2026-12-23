@@ -1,6 +1,9 @@
-use super::{appearance::muted, profile_json};
-use crate::collection::Cadence;
-use crate::usage::{Config, Tool};
+use super::{
+    appearance::muted,
+    profile_json::{self, Stored},
+};
+use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
+use crate::usage::{Config, FullScan, Tool};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -75,6 +78,7 @@ fn configure_scanner_root(
 struct Profile {
     extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     cadence: Cadence,
+    trend_minutes: u64,
     preserve_deleted: bool,
     catpaw: bool,
     scan_wsl: bool,
@@ -85,6 +89,7 @@ impl Default for Profile {
         Self {
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Live,
+            trend_minutes: DEFAULT_TREND_MINUTES,
             preserve_deleted: true,
             catpaw: false,
             scan_wsl: false,
@@ -92,145 +97,315 @@ impl Default for Profile {
     }
 }
 
+fn load(path: &Path, base: &Config) -> io::Result<Profile> {
+    let mut saved: Profile = profile_json::read(path)?;
+    if !TREND_MINUTES.contains(&saved.trend_minutes) {
+        saved.trend_minutes = DEFAULT_TREND_MINUTES;
+    }
+    let defaults = base.default_roots();
+    saved.extra_roots.retain(|&tool, folders| {
+        let mut distinct = Vec::new();
+        for folder in folders.iter().filter_map(|path| clean_path(path).ok()) {
+            if !is_covered(&defaults, tool, &folder, &distinct) {
+                remove_children(&mut distinct, &folder);
+                distinct.push(folder);
+            }
+            if distinct.len() >= MAX_FOLDERS_PER_TOOL {
+                break;
+            }
+        }
+        distinct.sort_by_key(|path| path_key(path));
+        *folders = distinct;
+        !folders.is_empty()
+    });
+    Ok(saved)
+}
+
 pub(super) struct Settings {
-    path: PathBuf,
     base: Config,
-    saved: Profile,
-    draft: Profile,
+    saved: Stored<Profile>,
     tool: Tool,
     input: String,
-    message: Option<&'static str>,
+    scan: Scan,
+    clear: Clear,
+    /// Sessions kept only by the archive, once a session list has counted them.
+    retained: Option<usize>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Scan {
+    #[default]
+    Idle,
+    Running,
+    Finished(FullScan),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Clear {
+    #[default]
+    Idle,
+    Confirming,
+    Running,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Change {
+    None,
+    Restart,
+    FullScan,
+    ClearArchive,
 }
 
 impl Settings {
     pub(super) fn open(base: Config) -> Self {
         let path = base.state_root().join("collection.json");
-        let (mut saved, message) = match profile_json::read::<Profile>(&path) {
-            Ok(profile) => (profile, None),
-            Err(_) => (
-                Profile::default(),
-                Some("Could not read saved collection settings."),
-            ),
-        };
-        let defaults = base.default_roots();
-        saved.extra_roots.retain(|&tool, folders| {
-            let mut distinct = Vec::new();
-            for folder in folders.iter().filter_map(|path| clean_path(path).ok()) {
-                if !is_covered(&defaults, tool, &folder, &distinct) {
-                    remove_children(&mut distinct, &folder);
-                    distinct.push(folder);
-                }
-                if distinct.len() >= MAX_FOLDERS_PER_TOOL {
-                    break;
-                }
-            }
-            distinct.sort_by_key(|path| path_key(path));
-            *folders = distinct;
-            !folders.is_empty()
-        });
         Self {
-            path,
+            saved: Stored::open(path, |path| load(path, &base)),
             base,
-            draft: saved.clone(),
-            saved,
             tool: Tool::Codex,
             input: String::new(),
-            message,
+            scan: Scan::default(),
+            clear: Clear::default(),
+            retained: None,
         }
     }
 
     pub(super) fn config(&self) -> Config {
         Config {
-            extra_roots: self.saved.extra_roots.clone(),
-            cadence: self.saved.cadence,
-            preserve_deleted: self.saved.preserve_deleted,
-            catpaw: self.saved.catpaw,
-            scan_wsl: self.saved.scan_wsl,
+            extra_roots: self.saved.value.extra_roots.clone(),
+            cadence: self.saved.value.cadence,
+            trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
+            preserve_deleted: self.saved.value.preserve_deleted,
+            catpaw: self.saved.value.catpaw,
+            scan_wsl: self.saved.value.scan_wsl,
             wsl_sources: Default::default(),
             ..self.base.clone()
         }
     }
 
     pub(super) fn interval(&self) -> Duration {
-        self.saved.cadence.interval()
+        self.saved.value.cadence.interval()
     }
 
-    fn add_folder(&mut self) -> Result<(), &'static str> {
+    /// An old scan ends without an answer when the collector restarts. A clear still answers.
+    pub(super) fn restarted(&mut self, clearing: bool) {
+        self.scan = Scan::Idle;
+        self.retained = None;
+        if clearing {
+            self.clear = Clear::Running;
+        }
+    }
+
+    pub(super) fn scan_finished(&mut self, outcome: FullScan) {
+        self.scan = Scan::Finished(outcome);
+    }
+
+    pub(super) fn archive_cleared(&mut self, cleared: bool) {
+        self.clear = if cleared { Clear::Idle } else { Clear::Failed };
+        self.retained = cleared.then_some(0);
+    }
+
+    pub(super) fn count_retained(&mut self, count: usize) {
+        self.retained = Some(count);
+    }
+
+    fn add_folder(&mut self) -> Result<bool, &'static str> {
         let path = clean_path(Path::new(self.input.trim()))?;
         if !path.is_dir() {
             return Err("Choose an existing folder.");
         }
-        let folders = self.draft.extra_roots.entry(self.tool).or_default();
-        if is_covered(&self.base.default_roots(), self.tool, &path, folders) {
+        let mut folders = self
+            .saved
+            .value
+            .extra_roots
+            .get(&self.tool)
+            .cloned()
+            .unwrap_or_default();
+        if is_covered(&self.base.default_roots(), self.tool, &path, &folders) {
             return Err("This folder is already covered by another source.");
         }
-        let mut next = folders.clone();
-        remove_children(&mut next, &path);
-        if next.len() >= MAX_FOLDERS_PER_TOOL {
+        remove_children(&mut folders, &path);
+        if folders.len() >= MAX_FOLDERS_PER_TOOL {
             return Err("A tool can have up to 16 extra folders.");
         }
-        next.push(path);
-        next.sort_by_key(|path| path_key(path));
-        *folders = next;
-        self.input.clear();
-        Ok(())
+        folders.push(path.clone());
+        folders.sort_by_key(|path| path_key(path));
+        let tool = self.tool;
+        let changed = self.save(|profile| {
+            profile.extra_roots.insert(tool, folders);
+        });
+        // The first edit after a failed read can load the saved folders instead.
+        let folders = self.saved.value.extra_roots.get(&tool);
+        if folders.is_some_and(|folders| folders.contains(&path)) {
+            self.input.clear();
+        }
+        Ok(changed)
     }
 
-    fn save(&mut self) -> Result<(), &'static str> {
-        profile_json::write(&self.path, &self.draft)
-            .map_err(|_| "Could not save collection settings.")?;
-        self.saved = self.draft.clone();
-        Ok(())
+    /// Saves one edit right away and returns whether the settings changed.
+    fn save(&mut self, edit: impl FnOnce(&mut Profile)) -> bool {
+        let mut next = self.saved.value.clone();
+        edit(&mut next);
+        self.saved.save(next, |path| load(path, &self.base))
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
-        ui.heading("Collection");
+    pub(super) fn ui(&mut self, ui: &mut Ui) -> Change {
+        let mut change = Change::None;
+        let mut next = self.saved.value.clone();
+        ui.heading("Usage collection");
         ui.horizontal_wrapped(|ui| {
-            ui.label("Collection frequency");
+            let label = ui.label("Collection frequency");
             egui::ComboBox::from_id_salt("collection_cadence")
-                .selected_text(self.draft.cadence.label())
+                .selected_text(next.cadence.label())
                 .show_ui(ui, |ui| {
                     for cadence in Cadence::CHOICES {
-                        ui.selectable_value(&mut self.draft.cadence, cadence, cadence.label());
+                        ui.selectable_value(&mut next.cadence, cadence, cadence.label())
+                            .on_hover_text(cadence.description());
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
         });
-        ui.checkbox(
-            &mut self.draft.preserve_deleted,
-            "Preserve deleted session usage",
+        note(ui, next.cadence.description());
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Trend scan interval");
+            egui::ComboBox::from_id_salt("collection_trend_interval")
+                .selected_text(format!("{}m", next.trend_minutes))
+                .show_ui(ui, |ui| {
+                    for minutes in TREND_MINUTES {
+                        ui.selectable_value(
+                            &mut next.trend_minutes,
+                            minutes,
+                            format!("{minutes}m"),
+                        );
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Full scan");
+            let running = self.scan == Scan::Running;
+            let label = if running { "Scanning…" } else { "Start scan" };
+            if ui.add_enabled(!running, egui::Button::new(label)).clicked() {
+                self.scan = Scan::Running;
+                change = Change::FullScan;
+            }
+        });
+        note(
+            ui,
+            "Rescan all usage on this device after importing or correcting older records.",
         );
-        ui.label(RichText::new("The active archive keeps up to 400 days.").color(muted(ui)));
-        ui.checkbox(&mut self.draft.catpaw, "Collect CatPaw usage");
-        ui.checkbox(
-            &mut self.draft.scan_wsl,
-            "Collect usage from running WSL distributions",
+        if let Scan::Finished(outcome) = self.scan {
+            note(
+                ui,
+                match outcome {
+                    FullScan::Done => "Scan complete.",
+                    FullScan::HistoryFailed => {
+                        "Usage updated. Trends could not be refreshed. Try again."
+                    }
+                    FullScan::Failed => {
+                        "Scan could not complete. Check that the app collects usage on this device, then try again."
+                    }
+                },
+            );
+        }
+        ui.separator();
+        ui.heading("WSL");
+        ui.checkbox(&mut next.scan_wsl, "Scan tools inside WSL");
+        note(
+            ui,
+            "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
         );
+        ui.separator();
+        ui.heading("Data retention");
+        ui.checkbox(&mut next.preserve_deleted, "Preserve deleted session usage");
+        note(
+            ui,
+            "Keep session totals and observed daily activity after source tools delete or clear sessions. The archive keeps up to 400 days.",
+        );
+        if self.archive_ui(ui) {
+            change = Change::ClearArchive;
+        }
+        ui.separator();
+        ui.heading("Extra sources");
+        ui.checkbox(&mut next.catpaw, "Collect CatPaw usage");
+        if self.save(|profile| *profile = next) {
+            change = Change::Restart;
+        }
+        if self.folders_ui(ui) {
+            change = Change::Restart;
+        }
+        if let Some(message) = self.saved.message {
+            note(ui, message);
+        }
+        change
+    }
+
+    /// Returns true once clearing the archive is confirmed.
+    fn archive_ui(&mut self, ui: &mut Ui) -> bool {
+        if !self.saved.value.preserve_deleted {
+            note(ui, "Preservation paused; retained data is kept");
+        } else if let Some(count) = self.retained {
+            if count == 0 {
+                note(ui, "No archived sessions currently retained");
+            } else {
+                note(ui, format!("Archived sessions currently retained: {count}"));
+            }
+        }
+        if self.clear == Clear::Confirming {
+            ui.label(
+                "Clear the retained session usage of every set of folders and time zone? This cannot be undone.",
+            );
+            return ui
+                .horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.clear = Clear::Idle;
+                    }
+                    ui.button("Clear").clicked()
+                })
+                .inner;
+        }
+        if ui
+            .add_enabled(
+                self.clear != Clear::Running,
+                egui::Button::new("Clear retained data"),
+            )
+            .clicked()
+        {
+            self.clear = Clear::Confirming;
+        }
+        if self.clear == Clear::Failed {
+            note(
+                ui,
+                "Could not clear all retained session data. Some of it may already be deleted.",
+            );
+        }
+        false
+    }
+
+    fn folders_ui(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
         ui.label("Cursor account exports")
             .on_hover_text(self.base.cursor_cache.display().to_string());
         if let Some(message) = self.base.cursor_error {
-            ui.label(RichText::new(message).color(muted(ui)));
+            note(ui, message);
         }
         if !self.base.antigravity_cache_ready {
-            ui.label(
-                RichText::new("The Antigravity cache folder could not be registered.")
-                    .color(muted(ui)),
-            );
+            note(ui, "The Antigravity cache folder could not be registered.");
         }
-        ui.add_space(12.0);
-        ui.heading("Extra source folders");
-        ui.label(
-            RichText::new("Default Codex and Claude Code folders are always included.")
-                .color(muted(ui)),
+        note(
+            ui,
+            "Default Codex and Claude Code folders are always included.",
         );
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("collection_tool")
-                .selected_text(self.tool.name())
-                .show_ui(ui, |ui| {
-                    for tool in [Tool::Codex, Tool::Claude] {
-                        ui.selectable_value(&mut self.tool, tool, tool.name());
-                    }
-                });
-        });
+        egui::ComboBox::from_id_salt("collection_tool")
+            .selected_text(self.tool.name())
+            .show_ui(ui, |ui| {
+                for tool in [Tool::Codex, Tool::Claude] {
+                    ui.selectable_value(&mut self.tool, tool, tool.name());
+                }
+            });
         let folder_label = ui.label("Extra source folder");
         ui.horizontal(|ui| {
             ui.add(
@@ -247,55 +422,41 @@ impl Settings {
                 )
                 .clicked()
             {
-                self.message = self.add_folder().err();
+                match self.add_folder() {
+                    Ok(saved) => changed = saved,
+                    Err(message) => self.saved.message = Some(message),
+                }
             }
         });
-        for tool in [Tool::Codex, Tool::Claude] {
-            let Some(folders) = self.draft.extra_roots.get_mut(&tool) else {
-                continue;
-            };
+        let mut remove = None;
+        for (&tool, folders) in &self.saved.value.extra_roots {
             ui.label(tool.name());
-            let mut remove = None;
             for (index, path) in folders.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if ui.small_button("Remove").clicked() {
-                        remove = Some(index);
+                        remove = Some((tool, index));
                     }
                     let label = path.display().to_string();
                     ui.add(egui::Label::new(&label).truncate())
                         .on_hover_text(label);
                 });
             }
-            if let Some(index) = remove {
-                folders.remove(index);
-                self.message = None;
-            }
         }
-        self.draft
-            .extra_roots
-            .retain(|_, folders| !folders.is_empty());
-        ui.add_space(10.0);
-        let mut changed = false;
-        if ui
-            .add_enabled(
-                self.draft != self.saved,
-                egui::Button::new("Save collection"),
-            )
-            .clicked()
-        {
-            self.message = Some(match self.save() {
-                Ok(()) => {
-                    changed = true;
-                    "Collection settings saved."
+        if let Some((tool, index)) = remove {
+            changed |= self.save(|profile| {
+                if let Some(folders) = profile.extra_roots.get_mut(&tool) {
+                    folders.remove(index);
                 }
-                Err(error) => error,
+                profile.extra_roots.retain(|_, folders| !folders.is_empty());
             });
-        }
-        if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(muted(ui)));
         }
         changed
     }
+}
+
+pub(super) fn note(ui: &mut Ui, text: impl Into<String>) {
+    let color = muted(ui);
+    ui.label(RichText::new(text).small().color(color));
 }
 
 fn clean_path(path: &Path) -> Result<PathBuf, &'static str> {
@@ -369,7 +530,7 @@ fn remove_children(folders: &mut Vec<PathBuf>, parent: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -410,5 +571,193 @@ mod tests {
         let mut folders = vec![extra, other.clone()];
         remove_children(&mut folders, Path::new(r"c:\backup\sessions"));
         assert_eq!(folders, [other]);
+    }
+
+    /// Draws one frame, or clicks the topmost control with that name and draws the next one.
+    pub(in crate::windows) fn frame<T>(
+        click: Option<&str>,
+        mut add: impl FnMut(&mut Ui) -> T,
+    ) -> T {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut draw = |events| {
+            let mut result = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| result = Some(add(ui)),
+            );
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            (result.unwrap(), tree)
+        };
+        let (result, tree) = draw(Vec::new());
+        let Some(name) = click else {
+            return result;
+        };
+        let (target, node) = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(name))
+            .min_by(|(_, a), (_, b)| {
+                let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
+                top(a).total_cmp(&top(b))
+            })
+            .unwrap_or_else(|| panic!("no control named {name}"));
+        assert!(!node.is_disabled(), "{name} is disabled");
+        let click = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *target,
+            data: None,
+        };
+        draw(vec![egui::Event::AccessKitActionRequest(click)]).0
+    }
+
+    fn draw(settings: &mut Settings, click: Option<&str>) -> Change {
+        frame(click, |ui| settings.ui(ui))
+    }
+
+    #[test]
+    fn defaults_match_the_desktop_app_and_drawing_saves_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(Config::fixture(folder.path()));
+        let config = settings.config();
+        assert!(config.cadence == Cadence::Live);
+        assert_eq!(config.trend_interval, Duration::from_secs(900));
+        assert!(config.preserve_deleted && !config.scan_wsl && !config.catpaw);
+        assert_eq!(draw(&mut settings, None), Change::None);
+        assert!(!settings.saved.path.exists());
+    }
+
+    #[test]
+    fn one_edit_keeps_every_other_saved_value_after_reopening() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        let path = base.state_root().join("collection.json");
+        std::fs::create_dir_all(base.state_root()).unwrap();
+        // Written before the trend interval existed.
+        std::fs::write(&path, r#"{"cadence":"every15_minutes","catpaw":true}"#).unwrap();
+        let read = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+        let mut settings = Settings::open(base.clone());
+        assert_eq!(
+            draw(&mut settings, Some("Scan tools inside WSL")),
+            Change::Restart
+        );
+        let first = read();
+        assert_eq!(
+            first,
+            serde_json::json!({
+                "extra_roots": {}, "cadence": "every15_minutes", "trend_minutes": 15,
+                "preserve_deleted": true, "catpaw": true, "scan_wsl": true,
+            })
+        );
+        assert_eq!(
+            draw(&mut settings, Some("Preserve deleted session usage")),
+            Change::Restart
+        );
+        let mut second = read();
+        assert_eq!(second["preserve_deleted"], false);
+        second["preserve_deleted"] = true.into();
+        assert_eq!(second, first);
+
+        let reopened = Settings::open(base).config();
+        assert!(reopened.scan_wsl && reopened.catpaw && !reopened.preserve_deleted);
+        assert!(reopened.cadence == Cadence::Every15Minutes);
+    }
+
+    #[test]
+    fn an_unknown_trend_interval_uses_the_default() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        std::fs::create_dir_all(base.state_root()).unwrap();
+        let path = base.state_root().join("collection.json");
+        for (saved, minutes) in [(7, 15), (60, 60)] {
+            std::fs::write(&path, format!(r#"{{"trend_minutes":{saved}}}"#)).unwrap();
+            let config = Settings::open(base.clone()).config();
+            assert_eq!(config.trend_interval, Duration::from_secs(minutes * 60));
+        }
+    }
+
+    #[test]
+    fn the_first_edit_after_a_failed_read_loads_the_saved_settings() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let extra = folder.path().join("extra");
+        std::fs::create_dir_all(&extra).unwrap();
+        let base = Config::fixture(folder.path());
+        std::fs::create_dir_all(base.state_root()).unwrap();
+        let path = base.state_root().join("collection.json");
+        std::fs::write(&path, r#"{"catpaw":true,"trend_minutes":7}"#).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let locked = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut settings = Settings::open(base);
+        assert!(!settings.config().catpaw);
+        let click = Some("Scan tools inside WSL");
+        assert_eq!(draw(&mut settings, click), Change::None);
+        drop(locked);
+        settings.input = extra.display().to_string();
+        assert_eq!(draw(&mut settings, Some("Add folder")), Change::Restart);
+        let config = settings.config();
+        assert!(config.catpaw && !config.scan_wsl && config.extra_roots.is_empty());
+        assert_eq!(config.trend_interval, Duration::from_secs(900));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        // The folder is still typed in, so it can be added now.
+        assert_eq!(draw(&mut settings, Some("Add folder")), Change::Restart);
+        assert_eq!(settings.config().extra_roots.len(), 1);
+        assert!(settings.input.is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_previous_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        std::fs::create_dir_all(base.state_root().join("collection.json")).unwrap();
+        let mut settings = Settings::open(base);
+        assert_eq!(
+            draw(&mut settings, Some("Scan tools inside WSL")),
+            Change::None
+        );
+        assert!(!settings.config().scan_wsl);
+        assert!(settings.saved.message.is_some());
+    }
+
+    #[test]
+    fn full_scan_and_clearing_wait_for_an_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(Config::fixture(folder.path()));
+        assert_eq!(draw(&mut settings, Some("Start scan")), Change::FullScan);
+        assert!(settings.scan == Scan::Running);
+        settings.scan_finished(FullScan::HistoryFailed);
+        assert!(settings.scan == Scan::Finished(FullScan::HistoryFailed));
+
+        assert_eq!(
+            draw(&mut settings, Some("Clear retained data")),
+            Change::None
+        );
+        assert_eq!(draw(&mut settings, Some("Cancel")), Change::None);
+        draw(&mut settings, Some("Clear retained data"));
+        assert_eq!(draw(&mut settings, Some("Clear")), Change::ClearArchive);
+        settings.count_retained(0);
+        settings.restarted(true);
+        assert!(settings.clear == Clear::Running && settings.scan == Scan::Idle);
+        assert!(settings.retained.is_none());
+        // Another setting can change before the answer arrives.
+        settings.restarted(false);
+        assert!(settings.clear == Clear::Running);
+        settings.archive_cleared(true);
+        assert!(settings.clear == Clear::Idle && settings.retained == Some(0));
+        assert!(!settings.saved.path.exists());
     }
 }

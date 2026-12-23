@@ -6,10 +6,10 @@ use super::{
     Period,
     activity_stage::Metric,
     appearance::{Palette, muted},
-    atomic_file, ordered_rows, profile_json,
+    atomic_file, limit_settings, ordered_rows, profile_json,
 };
 use crate::{
-    desktop_locale,
+    desktop_locale::{self, Text},
     tray_quota::{Observation, Window, duration_label},
     usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS},
 };
@@ -41,7 +41,7 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisp
                 ui.add_space(LIMITS_RIGHT_PADDING);
                 jump_mark(ui, palette.secondary);
                 let status = if populated {
-                    "Remaining"
+                    desktop_locale::Language::English.text(limits_heading(ui))
                 } else {
                     "No live limit windows yet"
                 };
@@ -77,6 +77,15 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisp
     )
 }
 
+/// Readings are bare percentages, so the heading says which way they count.
+pub(super) fn limits_heading(ui: &Ui) -> Text {
+    if limit_settings::show_used(ui.ctx()) {
+        Text::DashboardLimitsUsed
+    } else {
+        Text::DashboardLimitsRemaining
+    }
+}
+
 pub(super) fn limit_rows(ui: &Ui, quota: Option<Observation>) -> [Option<LimitRow>; 2] {
     let Some(quota) = quota else {
         return [None, None];
@@ -87,7 +96,8 @@ pub(super) fn limit_rows(ui: &Ui, quota: Option<Observation>) -> [Option<LimitRo
         ui.ctx()
             .request_repaint_after(wait.min(Duration::from_secs(30)));
     }
-    [windows.next(), windows.next()].map(|window| window.map(|w| LimitRow::new(w, now)))
+    let show_used = limit_settings::show_used(ui.ctx());
+    [windows.next(), windows.next()].map(|window| window.map(|w| LimitRow::new(w, show_used, now)))
 }
 
 pub(super) fn draw_limit_rows(
@@ -206,6 +216,7 @@ pub(super) struct LimitRow {
     reading: String,
     pub(super) window_minutes: u32,
     pub(super) remaining_percent: f64,
+    shown_percent: f64,
     pub(super) pace: Option<f32>,
 }
 
@@ -222,11 +233,12 @@ pub(super) struct LimitMarker {
 }
 
 impl LimitRow {
-    fn new(window: Window, now: DateTime<Utc>) -> Self {
+    fn new(window: Window, show_used: bool, now: DateTime<Utc>) -> Self {
         Self::from_window(
             window.window_minutes,
             window.used_percent,
             window.reset_at(),
+            show_used,
             now,
         )
     }
@@ -235,9 +247,10 @@ impl LimitRow {
         minutes: u32,
         used: f64,
         reset: Option<DateTime<Utc>>,
+        show_used: bool,
         now: DateTime<Utc>,
     ) -> Self {
-        let percent = 100.0 - used;
+        let (shown_percent, _) = limit_settings::shown(used, show_used);
         let until = reset.map(|reset| reset - now);
         let duration = i64::from(minutes) * 60_000;
         let pace = until
@@ -245,7 +258,8 @@ impl LimitRow {
             .and_then(|left| {
                 (duration > 0 && (0..=duration).contains(&left))
                     .then(|| left as f32 / duration as f32)
-            });
+            })
+            .map(|left| if show_used { 1.0 - left } else { left });
         Self {
             name: match minutes {
                 300 => "Session".into(),
@@ -253,9 +267,10 @@ impl LimitRow {
                 minutes => duration_label(minutes),
             },
             reset: until.map_or_else(String::new, limit_countdown),
-            reading: format!("{}%", percent.round() as u8),
+            reading: format!("{}%", shown_percent.round() as u8),
             window_minutes: minutes,
-            remaining_percent: percent,
+            remaining_percent: 100.0 - used,
+            shown_percent,
             pace,
         }
     }
@@ -348,11 +363,11 @@ impl LimitRow {
             let opacity = if paint.untouched { 0.72 } else { 1.0 };
             ui.painter()
                 .rect_filled(track, 2.0, palette.text.gamma_multiply(0.13 * opacity));
-            if self.remaining_percent > 0.0 {
+            if self.shown_percent > 0.0 {
                 let fill = egui::Rect::from_min_size(
                     track.min,
                     egui::vec2(
-                        track.width() * (self.remaining_percent as f32 / 100.0),
+                        track.width() * (self.shown_percent as f32 / 100.0),
                         track.height(),
                     ),
                 );
@@ -1033,7 +1048,13 @@ mod tests {
             "resets_at": now.timestamp() + 8_099,
         }))
         .unwrap();
-        let row = LimitRow::new(window, now);
+        let used = LimitRow::new(window, true, now);
+        assert_eq!(
+            (used.reading.as_str(), used.remaining_percent),
+            ("36%", 64.5)
+        );
+        let row = LimitRow::new(window, false, now);
+        assert_eq!(used.pace.unwrap(), 1.0 - row.pace.unwrap());
         assert_eq!(row.name, "Session");
         assert_eq!(row.reading, "65%");
         assert_eq!(row.reset, "2h 15m");
@@ -1051,9 +1072,10 @@ mod tests {
                     10080,
                     0.0,
                     Some(now + TimeDelta::days(5)),
+                    false,
                     now,
                 )),
-                Some(LimitRow::from_window(300, 20.0, None, now)),
+                Some(LimitRow::from_window(300, 20.0, None, false, now)),
             ];
             let font = egui::FontId::monospace(17.0);
             let mut output = egui::Context::default().run_ui(

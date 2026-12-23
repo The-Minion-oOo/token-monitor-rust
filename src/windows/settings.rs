@@ -1,13 +1,16 @@
 use super::appearance::Palette;
 use super::dashboard_backdrop::Background;
 use super::settings_rows::card;
-use super::{BenchmarkEvent, Page, TrayApp, UsageView, emit_benchmark, model_settings};
+use super::{
+    BenchmarkEvent, Page, TrayApp, UsageView, collection_settings::Change, emit_benchmark,
+    model_settings,
+};
 use crate::desktop_locale::{self, Text};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Section {
+pub(super) enum Section {
     General,
     Main,
     Window,
@@ -69,8 +72,8 @@ impl Navigation {
         self.scroll_to = self.section;
     }
 
-    pub(super) fn open_appearance(&mut self) {
-        self.section = Some(Section::Appearance);
+    pub(super) fn open(&mut self, section: Section) {
+        self.section = Some(section);
         self.scroll_to = self.section;
     }
 
@@ -78,6 +81,13 @@ impl Navigation {
         self.window = window;
         self.section = Some(Section::Window);
         self.scroll_to = self.section;
+    }
+
+    /// An open subscription form stays while its section does, even when the window is hidden.
+    pub(super) fn keeps_subscription_form(&self, from: Page, to: Page) -> bool {
+        from == Page::Settings
+            && to == Page::Settings
+            && self.section == Some(Section::Subscriptions)
     }
 
     fn shows_shortcut(&self) -> bool {
@@ -109,6 +119,12 @@ impl TrayApp {
         let scroll_to = self.settings.scroll_to.take();
         let count = format!("{} views shown", self.workspace_views.visible().count());
         let theme = self.appearance.summary(language);
+        let limits = self.limit_settings.summary();
+        let billing = self
+            .billing
+            .lock()
+            .expect("Billing")
+            .settings_summary(self.currency.billing_rates());
         let sections = [
             (
                 Section::General,
@@ -131,11 +147,11 @@ impl TrayApp {
                 language.text(Text::Collection),
                 "Sources, models and export",
             ),
-            (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
+            (Section::Limits, "AI Tool Limits", limits.as_str()),
             (
                 Section::Subscriptions,
                 language.text(Text::Subscriptions),
-                "Plans and renewal dates",
+                billing.as_str(),
             ),
             (
                 Section::Sync,
@@ -241,6 +257,12 @@ impl TrayApp {
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {
                 self.plugins.leave_settings();
+            }
+            if previous == Some(Section::Subscriptions) {
+                self.billing
+                    .lock()
+                    .expect("Billing")
+                    .close_dialogs(ui.ctx(), egui::ViewportId::ROOT);
             }
             ui.ctx().request_repaint();
         }
@@ -386,10 +408,21 @@ impl TrayApp {
                 }
             }
             Section::Limits => {
-                if ui.button("Open Codex limits").clicked() {
+                if self.limit_settings.ui(ui) {
+                    self.sync_limit_settings(ui.ctx());
+                }
+                ui.separator();
+                let saved = self.limit_settings.saved();
+                if ui
+                    .add_enabled(saved.codex, egui::Button::new("Open Codex limits"))
+                    .clicked()
+                {
                     self.set_page(Page::CodexLimits, ui.ctx());
                 }
-                if ui.button("Open Claude Code limits").clicked() {
+                if ui
+                    .add_enabled(saved.claude, egui::Button::new("Open Claude Code limits"))
+                    .clicked()
+                {
                     self.set_page(Page::ClaudeLimits, ui.ctx());
                 }
             }
@@ -422,6 +455,12 @@ impl TrayApp {
                 }
             }
             Section::Subscriptions => {
+                let rates = self.currency.billing_rates();
+                let open_top_ups = self.billing.lock().expect("Billing").settings_ui(ui, rates);
+                if open_top_ups {
+                    self.set_page(Page::TopUps, ui.ctx());
+                }
+                ui.separator();
                 if ui.button("Open subscriptions").clicked() {
                     self.set_page(Page::Subscriptions, ui.ctx());
                 }
@@ -433,9 +472,8 @@ impl TrayApp {
     }
 
     fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        if self.collection_settings.ui(ui) {
-            self.restart_collection(ui.ctx());
-        }
+        let change = self.collection_settings.ui(ui);
+        self.change_collection(change, ui.ctx());
         ui.separator();
         self.export.ui(
             ui,
@@ -451,14 +489,25 @@ impl TrayApp {
         );
     }
 
-    pub(super) fn restart_collection(&mut self, ctx: &egui::Context) {
+    pub(super) fn change_collection(&mut self, change: Change, ctx: &egui::Context) {
+        match change {
+            Change::None => {}
+            Change::Restart => self.restart_collection(ctx, false),
+            Change::FullScan => self.collector.full_scan(),
+            Change::ClearArchive => self.restart_collection(ctx, true),
+        }
+    }
+
+    pub(super) fn restart_collection(&mut self, ctx: &egui::Context, clear_archive: bool) {
         let wake = ctx.clone();
         self.refreshing_prices = false;
         self.price_message = None;
         self.reset_collection();
+        self.collection_settings.restarted(clear_archive);
         self.collector.restart(
             self.collection_settings.config(),
             self.live_rate_enabled,
+            clear_archive,
             move || wake.request_repaint_of(egui::ViewportId::ROOT),
         );
         self.dashboard_window
@@ -733,6 +782,18 @@ fn section_header(
 mod tests {
     use super::*;
     use egui::accesskit::{Action, ActionRequest, TreeId};
+
+    #[test]
+    fn a_subscription_form_stays_until_its_section_closes() {
+        let mut navigation = Navigation::default();
+        assert!(!navigation.keeps_subscription_form(Page::Settings, Page::Settings));
+        navigation.open(Section::Subscriptions);
+        assert!(navigation.keeps_subscription_form(Page::Settings, Page::Settings));
+        assert!(!navigation.keeps_subscription_form(Page::Settings, Page::Usage));
+        assert!(!navigation.keeps_subscription_form(Page::Subscriptions, Page::Settings));
+        navigation.open_general();
+        assert!(!navigation.keeps_subscription_form(Page::Settings, Page::Settings));
+    }
 
     #[test]
     fn window_routes_only_show_the_shortcut_on_main() {

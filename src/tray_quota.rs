@@ -84,10 +84,13 @@ impl Window {
         DateTime::from_timestamp(self.resets_at, 0)
     }
 
-    pub fn remaining_label(self) -> String {
+    pub fn label(self, show_used: bool) -> String {
         let duration = duration_label(self.window_minutes);
-        let remaining = 100.0 - self.used_percent;
-        format!("{duration} {remaining:.0}% left")
+        if show_used {
+            format!("{duration} {:.0}% used", self.used_percent)
+        } else {
+            format!("{duration} {:.0}% left", 100.0 - self.used_percent)
+        }
     }
 }
 
@@ -313,7 +316,7 @@ mod tests {
         event["payload"]["rate_limits"]["primary"]["used_percent"] = json!(101.5);
         let reading = parse(event).unwrap();
         assert_eq!(
-            reading.current(now).0.next().unwrap().remaining_label(),
+            reading.current(now).0.next().unwrap().label(false),
             "5h 0% left"
         );
     }

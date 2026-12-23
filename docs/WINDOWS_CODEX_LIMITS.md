@@ -1,8 +1,8 @@
 # Codex limits on Windows
 
-Open **Home → Codex limits** or **Settings → AI Tool Limits → Open Codex limits**. The meters show the percentage left and the time until reset. Hover over the countdown for the local reset timestamp. Separate model quotas have their own row. **Refresh** in the footer asks Codex for a new reading.
+Open **Home → Codex limits** or **Settings → AI Tool Limits → Open Codex limits**. The meters show the percentage left, or the percentage used with **Bars show → Used**, and the time until reset. Hover over the countdown for the local reset timestamp. Separate model quotas have their own row. While the page is open, the app reads the limits again at the interval under **Settings → AI Tool Limits → Refresh**. **Refresh** in the footer asks Codex for a new reading right away.
 
-A percentage stops showing at the window’s reset or five minutes after the check, whichever comes first. A failed refresh clears the previous numbers. If Codex omits a reset time, the row shows the remaining percentage for up to five minutes. A fresh reading with no windows has its own message.
+A percentage stops showing at the window’s reset. Without a newer reading, it also stops one minute after the next timed read was due, and never sooner than five minutes. A timed read keeps the last numbers on screen until it finishes, and a failed read clears them. If Codex omits a reset time, the row follows the same time limit. A fresh reading with no windows has its own message.
 
 The page uses the installed Codex executable and its account limits request. Native `codex.exe` on PATH and the standard Windows npm install are supported. The existing Codex sign-in supplies the account. Quota readings stay in the desktop view. [Javis Codex provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/codex.md#collection-sources)
 

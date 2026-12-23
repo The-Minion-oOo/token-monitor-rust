@@ -151,7 +151,7 @@ pub(super) fn record(
         .filter(|window| window.reset.is_none_or(|reset| reset > now))
         .cloned()
         .collect();
-    let append = super::fresh(reading.checked, now)
+    let append = super::fresh(reading.checked, now, super::MAX_AGE)
         && !windows.is_empty()
         && account_samples[..present]
             .last()

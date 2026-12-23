@@ -1,7 +1,9 @@
 use super::{
     BenchmarkEvent,
     billing_calendar::{Calendar, Origin},
-    billing_history, currency, dashboard_window, emit_benchmark,
+    billing_history,
+    collection_settings::note,
+    currency, dashboard_window, emit_benchmark,
     subscriptions::Subscriptions,
     top_ups::{Expense, Ledger},
 };
@@ -195,6 +197,53 @@ impl Billing {
         }
     }
 
+    /// Plans plus this month's top-ups, in the display currency.
+    fn monthly_total(&self, rates: currency::BillingRates) -> Option<String> {
+        let today = self.top_ups.today();
+        let expenses = self
+            .top_ups
+            .monthly_expenses(today, &self.plans, rates, [None; 2]);
+        let total = Summary::from_expenses(&expenses).month?;
+        Some(rates.display().cost(total, 0, 0))
+    }
+
+    pub(super) fn settings_summary(&self, rates: currency::BillingRates) -> String {
+        let top_ups = self.top_ups.top_up_accounts().len();
+        if self.plans.is_empty() && top_ups == 0 {
+            return "None yet".into();
+        }
+        let count = self.plans.active_count() + top_ups;
+        match self.monthly_total(rates) {
+            Some(total) => format!("{count} · {total} / mo"),
+            None => count.to_string(),
+        }
+    }
+
+    /// The Subscriptions section in Settings. Returns true when the top-ups should open.
+    pub(super) fn settings_ui(&mut self, ui: &mut Ui, rates: currency::BillingRates) -> bool {
+        note(ui, "Record what you actually pay for each AI account.");
+        let top_ups = self.top_ups.top_up_accounts();
+        let empty = self.plans.is_empty() && top_ups.is_empty();
+        if empty {
+            note(ui, "No subscriptions yet");
+        }
+        self.plans.settings_rows(ui);
+        let open = self.top_ups.settings_rows(ui, &top_ups);
+        self.plans.settings_add(ui);
+        if !empty {
+            ui.strong(self.monthly_total(rates).map_or_else(
+                || "Total unavailable".into(),
+                |total| format!("Total {total} / month"),
+            ));
+        }
+        open
+    }
+
+    /// Whether the main window has a plan form open.
+    pub(super) fn plan_form_open(&self) -> bool {
+        self.plans.form_open(ViewportId::ROOT)
+    }
+
     pub(super) fn close_dialogs(&mut self, ctx: &Context, viewport: ViewportId) {
         let plan_closed = self.plans.close_dialogs(viewport);
         let record_closed = self.top_ups.close_dialogs(viewport);
@@ -255,5 +304,42 @@ mod tests {
         assert_eq!(incomplete.annualized, None);
         assert_eq!(incomplete.usage_value, Some(10.0));
         assert_eq!(incomplete.value_multiple, Some(0.5));
+    }
+
+    #[test]
+    fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let rates = currency::Settings::open(root.path()).billing_rates();
+        let draw = |billing: &mut Billing| {
+            super::super::collection_settings::tests::frame(None, |ui| {
+                billing.settings_ui(ui, rates)
+            })
+        };
+        let mut billing = Billing::open(root.path());
+        assert_eq!(billing.settings_summary(rates), "None yet");
+        assert!(!draw(&mut billing));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+
+        let today = Local::now().date_naive();
+        let plan = |account: &str, renews: bool| {
+            serde_json::json!({
+                "tool": "codex", "account": account, "name": "", "currency": "USD",
+                "hundredths": 24000, "interval": "year", "count": 1,
+                "first_charge": "2020-01-15", "auto_renew": renews, "custom_date": null
+            })
+        };
+        let plans = serde_json::json!([plan("Active", true), plan("Ended", false)]);
+        let top_ups = serde_json::json!([{
+            "tool": "claude", "account": "Personal", "currency": "USD",
+            "day": today, "kind": "topUp", "hundredths": 500
+        }]);
+        for (name, value) in [("subscriptions.json", &plans), ("top-ups.json", &top_ups)] {
+            std::fs::write(root.path().join(name), value.to_string()).unwrap();
+        }
+        let mut billing = Billing::open(root.path());
+        assert_eq!(billing.settings_summary(rates), "2 · $25.00 USD / mo");
+        assert!(!draw(&mut billing));
+        let saved = std::fs::read(root.path().join("top-ups.json")).unwrap();
+        assert_eq!(saved, top_ups.to_string().as_bytes());
     }
 }

@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// Choices for the minutes between scans of the daily history behind the trend views.
+pub const TREND_MINUTES: [u64; 5] = [5, 10, 15, 30, 60];
+pub const DEFAULT_TREND_MINUTES: u64 = 15;
+
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cadence {
@@ -28,6 +32,14 @@ impl Cadence {
             Self::Every5Minutes => "Every 5 minutes",
             Self::Every15Minutes => "Every 15 minutes",
             Self::Every30Minutes => "Every 30 minutes",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Live => "Collect when watched usage files change.",
+            Self::Smart => "Collect after agent activity, with checks every 10 minutes.",
+            _ => "Collect at this interval instead of watching files.",
         }
     }
 

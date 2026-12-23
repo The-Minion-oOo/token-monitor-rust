@@ -386,13 +386,12 @@ impl Settings {
         let mut saved_message = "Currency saved.";
         if self.unreadable {
             // The file may hold manual rates that never reached this window.
-            match self.load() {
-                Ok(()) => {
+            let path = self.path.clone();
+            match profile_json::recover(&path, |_| self.load()) {
+                Ok(Some(())) => {
                     return Err("Loaded the saved currency settings. Check them and save again.");
                 }
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                    profile_json::set_aside(&self.path)
-                        .map_err(|_| "Could not save currency settings.")?;
+                Ok(None) => {
                     self.unreadable = false;
                     saved_message =
                         "Currency saved. The unreadable settings file was kept beside the new one.";

@@ -1,6 +1,6 @@
 # Manual usage exports on Windows
 
-Open **Settings → Collection → Sources and export** and go to **Data export**. It defaults to the Home range. Choose a range and click **Export CSV** or **Export JSON**, then save the file where you want it.
+Open **Settings → Collection → Sources and export** and go to **Data export**. It defaults to the Home range. Choose a range, click **Manual export…**, and pick a folder. The app writes one CSV and one JSON file there, such as `token-monitor-today.csv` and `token-monitor-today.json`, and replaces earlier files with the same names. The button shows **Exported ✓** or **Export failed** for a moment.
 
 ![Current Data export controls showing 290 generated tokens.](assets/windows-settings-export.jpg)
 
@@ -10,7 +10,7 @@ Both formats contain the same usage rows. The total and tool rows summarize the 
 
 CSV uses UTF-8 with a byte-order mark and opens in Excel. JSON includes a schema version and the selected range. All Time covers the available logs, so its date bounds are empty.
 
-To keep both formats updated automatically, use **Scheduled export** on the same tab. [Windows scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md)
+To keep both formats updated automatically, turn on **Auto-export to a folder** in the same place. [Windows scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md)
 
 ## Compare with Javis
 
@@ -22,7 +22,7 @@ I saved real exports from both Windows apps using the same generated Codex and C
 | This Month | 660 | $0.00476 |
 | All Time | 660 | $0.00476 |
 
-Rust’s CSV and JSON agreed across all seven Home ranges. The native **Save As** dialogs also produced matching This Month files with EUR selected on Home. After deleting yesterday’s log, the month export kept all 660 tokens and omitted the unavailable cost. A failed save left an existing locked file intact, and retrying after unlocking it wrote the export. [Export replay output](../benchmarks/windows_exports_results.json)
+Rust’s CSV and JSON agreed across all seven Home ranges. I checked the native **Save As** dialogs of that build with EUR selected on Home, and they produced matching This Month files. The folder picker has since replaced them. After deleting yesterday’s log, the month export kept all 660 tokens and omitted the unavailable cost. A failed save left an existing locked file intact, and retrying after unlocking it wrote the export. [Export replay output](../benchmarks/windows_exports_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {

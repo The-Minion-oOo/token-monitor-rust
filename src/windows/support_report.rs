@@ -725,6 +725,7 @@ mod tests {
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Smart,
+            trend_interval: std::time::Duration::from_secs(900),
             preserve_deleted: true,
         }
     }
@@ -963,6 +964,7 @@ systemFreeMemoryMb: 16000.0
             codex_limits::Source::Codex,
             root.join("private-codex-home"),
             root.join("private-history.json"),
+            Default::default(),
         );
 
         let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();

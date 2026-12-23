@@ -1,26 +1,22 @@
 mod schedule;
 
 use super::{
-    ChartDay, Period, RangeUsage, UsageView, appearance::muted, atomic_file, format_tokens,
+    ChartDay, Period, RangeUsage, UsageView, atomic_file, collection_settings::note, format_tokens,
 };
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
-use eframe::egui::{self, Context, RichText, Ui};
-use schedule::Schedule;
+use eframe::egui::{self, Context, Ui};
+use schedule::{Schedule, choose_folder};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Controls::Dialogs::{
-    CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
-    OFN_PATHMUSTEXIST, OPENFILENAMEW,
-};
-use windows_sys::w;
+
+const RESULT_TIME: Duration = Duration::from_millis(1600);
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,13 +26,6 @@ pub(super) enum Format {
 }
 
 impl Format {
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Csv => "csv",
-            Self::Json => "json",
-        }
-    }
-
     fn encode(self, export: &UsageExport) -> io::Result<Vec<u8>> {
         match self {
             Self::Csv => Ok(export.csv().into_bytes()),
@@ -265,26 +254,22 @@ fn csv_text(output: &mut String, text: &str) {
 }
 
 pub(super) struct Settings {
-    folder: PathBuf,
     period: Option<Period>,
     pending: Option<Pending>,
-    message: Option<String>,
+    message: Option<&'static str>,
+    /// Whether the last manual export worked, shown on its button for a moment.
+    result: Option<(bool, Instant)>,
     schedule: Schedule,
 }
 
 struct Pending {
-    result: Receiver<io::Result<Written>>,
+    result: Receiver<io::Result<bool>>,
     scheduled: bool,
 }
 
 enum Destination {
-    Manual(Format, PathBuf),
-    Scheduled(PathBuf),
-}
-
-enum Written {
-    Manual(PathBuf),
-    Scheduled(bool),
+    File(Format, PathBuf),
+    Folder(PathBuf),
 }
 
 pub(super) enum Completed {
@@ -313,101 +298,99 @@ impl Freshness {
 }
 
 impl Destination {
-    fn write(self, data: &UsageExport) -> io::Result<Written> {
+    /// Returns whether any file changed.
+    fn write(self, data: &UsageExport) -> io::Result<bool> {
         match self {
-            Self::Manual(format, path) => {
+            Self::File(format, path) => {
                 atomic_file::write(&path, &format.encode(data)?)?;
-                Ok(Written::Manual(path))
+                Ok(true)
             }
-            Self::Scheduled(folder) => {
+            Self::Folder(folder) => {
                 let csv = Format::Csv.encode(data)?;
                 let json = Format::Json.encode(data)?;
                 let basename = format!("token-monitor-{}", data.period);
-                let changed = atomic_file::write_pair_if_changed([
+                atomic_file::write_pair_if_changed([
                     (&folder.join(format!("{basename}.csv")), &csv),
                     (&folder.join(format!("{basename}.json")), &json),
-                ])?;
-                Ok(Written::Scheduled(changed))
+                ])
             }
         }
     }
 }
 
 impl Settings {
-    pub(super) fn new(folder: PathBuf, state_root: &Path) -> Self {
+    pub(super) fn new(state_root: &Path) -> Self {
         Self {
-            folder,
             period: None,
             pending: None,
             message: None,
+            result: None,
             schedule: Schedule::open(state_root),
         }
     }
 
     pub(super) fn poll(&mut self) -> Option<Completed> {
         let pending = self.pending.as_ref()?;
-        let outcome = match pending.result.try_recv() {
-            Ok(Ok(Written::Manual(path))) => {
-                if let Some(parent) = path.parent() {
-                    self.folder = parent.to_owned();
-                }
-                self.message = Some(format!(
-                    "Saved {}.",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
-                Completed::Manual(true)
-            }
-            Ok(Ok(Written::Scheduled(true))) => {
-                self.schedule.complete("Updated scheduled files.");
-                Completed::Scheduled("updated")
-            }
-            Ok(Ok(Written::Scheduled(false))) => {
-                self.schedule.complete("Scheduled files are up to date.");
-                Completed::Scheduled("unchanged")
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) if pending.scheduled => {
-                self.schedule
-                    .complete("Could not update the scheduled files. Will retry.");
-                Completed::Scheduled("failed")
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                self.message =
-                    Some("Could not save the export. Check the destination and try again.".into());
-                Completed::Manual(false)
-            }
+        let written = match pending.result.try_recv() {
             Err(TryRecvError::Empty) => return None,
+            result => result.ok().and_then(Result::ok),
+        };
+        let outcome = if pending.scheduled {
+            let (message, outcome) = match written {
+                Some(true) => ("Updated scheduled files.", "updated"),
+                Some(false) => ("Scheduled files are up to date.", "unchanged"),
+                None => (
+                    "Could not update the scheduled files. Will retry.",
+                    "failed",
+                ),
+            };
+            self.schedule.complete(message);
+            Completed::Scheduled(outcome)
+        } else {
+            self.result = Some((written.is_some(), Instant::now() + RESULT_TIME));
+            Completed::Manual(written.is_some())
         };
         self.pending = None;
         Some(outcome)
     }
 
-    fn write(&mut self, data: UsageExport, destination: Destination, ctx: &Context) {
-        let scheduled = matches!(&destination, Destination::Scheduled(_));
+    fn write(
+        &mut self,
+        data: UsageExport,
+        destination: Destination,
+        scheduled: bool,
+        ctx: &Context,
+    ) {
         let (send, receive) = channel();
         let wake = ctx.clone();
-        match thread::Builder::new()
+        let started = thread::Builder::new()
             .name("usage-export".into())
             .spawn(move || {
                 let _ = send.send(destination.write(&data));
                 wake.request_repaint_of(eframe::egui::ViewportId::ROOT);
-            }) {
-            Ok(_) => {
-                self.pending = Some(Pending {
-                    result: receive,
-                    scheduled,
-                });
-                if scheduled {
-                    self.schedule.status("Saving scheduled export…");
-                } else {
-                    self.message = Some("Saving usage…".into());
-                }
-            }
-            Err(_) if scheduled => {
-                self.schedule
-                    .complete("Could not start the scheduled export. Will retry.");
-                ctx.request_repaint();
-            }
-            Err(_) => self.message = Some("Could not start the export.".into()),
+            })
+            .is_ok();
+        self.launched(started.then_some(receive), scheduled, ctx);
+    }
+
+    /// Follows a started export, or waits for the next scheduled time if none could start.
+    fn launched(
+        &mut self,
+        result: Option<Receiver<io::Result<bool>>>,
+        scheduled: bool,
+        ctx: &Context,
+    ) {
+        if scheduled {
+            self.schedule.started();
+        }
+        if let Some(result) = result {
+            self.pending = Some(Pending { result, scheduled });
+        } else if scheduled {
+            self.schedule
+                .complete("Could not start the scheduled export. Will retry.");
+            ctx.request_repaint();
+        } else {
+            self.result = Some((false, Instant::now() + RESULT_TIME));
         }
     }
 
@@ -416,7 +399,7 @@ impl Settings {
         if self.pending.is_none()
             && let Some(export) = UsageExport::new(req.period, data.today, &days, range)
         {
-            self.write(export, Destination::Manual(req.format, req.path), ctx);
+            self.write(export, Destination::File(req.format, req.path), false, ctx);
         }
     }
 
@@ -446,7 +429,7 @@ impl Settings {
         if current {
             let (days, range) = data.selected_range(period);
             if let Some(export) = UsageExport::new(period, data.today, &days, range) {
-                self.write(export, Destination::Scheduled(folder.to_owned()), ctx);
+                self.write(export, Destination::Folder(folder.to_owned()), true, ctx);
                 return;
             }
         }
@@ -456,24 +439,25 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, home: Period, data: UsageView<'_>) {
         ui.heading("Data export");
+        self.schedule.ui(ui, owner);
         let mut selected = self.period.unwrap_or(home);
-        let previous = selected;
-        ui.horizontal(|ui| {
-            ui.label("Usage range");
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Manual export range");
             egui::ComboBox::from_id_salt("export-range")
                 .selected_text(selected.label())
                 .show_ui(ui, |ui| {
                     for period in Period::HOME {
-                        ui.selectable_value(&mut selected, period, period.label());
+                        if ui
+                            .selectable_value(&mut selected, period, period.label())
+                            .clicked()
+                        {
+                            self.period = Some(period);
+                        }
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
         });
-        if selected != previous {
-            self.period = Some(selected);
-            if self.pending.is_none() {
-                self.message = None;
-            }
-        }
         let (days, range) = data.selected_range(selected);
         if let Some(totals) = range.totals {
             let tokens = totals.into_iter().sum::<u128>();
@@ -486,111 +470,48 @@ impl Settings {
             } else {
                 "Costs unavailable"
             };
-            ui.label(
-                RichText::new(format!("{} tokens · {price}", format_tokens(tokens)))
-                    .color(muted(ui)),
-            );
+            note(ui, format!("{} tokens · {price}", format_tokens(tokens)));
         } else {
-            ui.label(RichText::new("Usage is unavailable for this range.").color(muted(ui)));
+            note(ui, "Usage is unavailable for this range.");
         }
         let available = range.totals.is_some() && self.pending.is_none();
-        let format = ui
-            .horizontal(|ui| {
-                let csv = ui
-                    .add_enabled(available, egui::Button::new("Export CSV"))
-                    .clicked();
-                let json = ui
-                    .add_enabled(available, egui::Button::new("Export JSON"))
-                    .clicked();
-                if csv {
-                    Some(Format::Csv)
-                } else if json {
-                    Some(Format::Json)
+        let remaining = self
+            .result
+            .map(|(saved, until)| (saved, until.saturating_duration_since(Instant::now())))
+            .filter(|(_, left)| !left.is_zero());
+        let label = match remaining {
+            Some((saved, left)) => {
+                ui.ctx().request_repaint_after(left);
+                if saved {
+                    "Exported ✓"
                 } else {
-                    None
+                    "Export failed"
                 }
+            }
+            None => "Manual export…",
+        };
+        let clicked = ui
+            .horizontal_wrapped(|ui| {
+                note(ui, "CSV / JSON");
+                ui.add_enabled(available, egui::Button::new(label))
+                    .clicked()
             })
             .inner;
-        if let Some(format) = format
-            && let Some(export) = UsageExport::new(selected, data.today, &days, range)
-        {
-            match save_path(owner, &self.folder, format, export.period, data.today) {
-                Ok(Some(path)) => self.write(export, Destination::Manual(format, path), ui.ctx()),
-                Ok(None) => (),
-                Err(message) => self.message = Some(message.into()),
+        if clicked && let Some(export) = UsageExport::new(selected, data.today, &days, range) {
+            match choose_folder(owner) {
+                Ok(folder) => {
+                    self.message = None;
+                    if let Some(folder) = folder {
+                        self.write(export, Destination::Folder(folder), false, ui.ctx());
+                    }
+                }
+                Err(message) => self.message = Some(message),
             }
         }
-        if let Some(message) = &self.message {
-            ui.label(RichText::new(message).color(muted(ui)));
+        if let Some(message) = self.message {
+            note(ui, message);
         }
-        ui.add_space(8.0);
-        self.schedule.ui(
-            ui,
-            owner,
-            self.pending
-                .as_ref()
-                .is_some_and(|pending| pending.scheduled),
-        );
     }
-}
-
-fn save_path(
-    owner: HWND,
-    folder: &Path,
-    format: Format,
-    period: &str,
-    through: NaiveDate,
-) -> Result<Option<PathBuf>, &'static str> {
-    let (filter, extension) = match format {
-        Format::Csv => (w!("CSV file (*.csv)\0*.csv\0"), w!("csv")),
-        Format::Json => (w!("JSON file (*.json)\0*.json\0"), w!("json")),
-    };
-    let name = folder.join(format!(
-        "token-monitor-{period}-{through}.{}",
-        format.suffix()
-    ));
-    let mut spelling = vec![0_u16; 32_768];
-    let utf16: Vec<_> = name.as_os_str().encode_wide().collect();
-    if utf16.len() >= spelling.len() {
-        return Err("The export location is too long.");
-    }
-    spelling[..utf16.len()].copy_from_slice(&utf16);
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFilter: filter,
-        nFilterIndex: 1,
-        lpstrFile: spelling.as_mut_ptr(),
-        nMaxFile: spelling.len() as u32,
-        lpstrTitle: w!("Save usage export"),
-        Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
-        lpstrDefExt: extension,
-        ..Default::default()
-    };
-    // The Windows dialog runs on the frame's thread and only borrows the
-    // local buffer and static UTF-16 strings until the dialog closes.
-    if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
-        if unsafe { CommDlgExtendedError() } == 0 {
-            return Ok(None);
-        }
-        return Err("Could not open the save dialog.");
-    }
-    let length = spelling
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(spelling.len());
-    let path = PathBuf::from(OsString::from_wide(&spelling[..length]));
-    if !path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(format.suffix()))
-    {
-        return Err(match format {
-            Format::Csv => "Choose a file name ending in .csv.",
-            Format::Json => "Choose a file name ending in .json.",
-        });
-    }
-    Ok(Some(path))
 }
 
 #[cfg(test)]

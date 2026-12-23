@@ -1440,3 +1440,92 @@ Follow system uses Light or Dark with its own saved changes. If Windows reports 
 Rust keeps its **Tool rows** controls in this section. Interface and display fonts, the live token rate, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
 
 Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks and matched captures remain open. The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
+
+## Windows Collection settings
+
+Open **Settings → Collection → Sources and export**. I matched the controls with the Javis v0.108.0 source:
+
+![Collection and AI Tool Limits settings.](assets/windows-collection-settings.png)
+
+| Javis control | Rust |
+| --- | --- |
+| Collection frequency | Same choices, default, and wording |
+| Trend scan interval | Same choices, 15 minutes by default |
+| Full scan | **Start scan**, a disabled **Scanning…** state, and the same result messages |
+| Scan tools inside WSL | Same switch and note, off by default |
+| Preserve deleted session usage | Same switch and paused state, on by default |
+| Clear retained data | Asks inside the section instead of a separate dialog |
+| Auto-export to a folder | Same status label, folder button, and six frequencies. The details stay hidden while it is off |
+| Manual export… | Writes both files to the chosen folder and shows the result on the button |
+
+Every control now saves when it changes. Tests reopen the settings and check that an edit to one control leaves the other saved values alone, including files written before the trend interval existed.
+
+Rust keeps its extra source folders, the CatPaw switch, and a range for each export. These parts of the Javis section are still different:
+
+- Javis can track, show, pin, reorder, and search each tool. Rust collects every supported tool.
+- **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
+- Javis lists the tools it found in WSL. Rust shows only the switch.
+- Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
+- The Rust text in this section is in English for every language setting.
+
+I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:
+
+```powershell
+python benchmarks/windows_collection_controls.py --exe target/debug/token-monitor-rust.exe --scanner path/to/tokscale.exe
+```
+
+For a capture with a generated profile, start the app with `--benchmark` and send `settings-collection` on standard input.
+
+## Windows AI Tool Limits settings
+
+Open **Settings → AI Tool Limits**. I matched the controls with the Javis v0.108.0 source:
+
+| Javis control | Rust |
+| --- | --- |
+| Provider switches | Codex and Claude Code, grouped as **Enabled** and **Disabled** with counts. Both start on |
+| Refresh | Adaptive, 1, 2, 5, 15, or 30 minutes, with 5 minutes by default |
+| Adaptive | Same pace: every 5 minutes, and as often as every minute when a quota is running out |
+| Show Source | Adds **RPC** or **Local** after the update time. Off by default |
+| Mask account emails | Shows `f***t@example.com` when a Codex profile is checked, and for emails in Hub account labels, Codex profile names, plan names, and subscription or top-up accounts. Text fields still show the full email. Off by default |
+| Bars show | **Remaining** by default, or **Used** |
+
+A disabled tool is not read, and its page says **Disabled**. Turning off Codex also stops the quota reading for Home, Dashboard, Tray, and Edge Dock. **Used** changes the bars and percentages in those places, on both limits pages, and under more tool limits. Low-limit colors and quota alerts still follow what remains.
+
+Tests check the defaults, reopen the settings after each edit, and confirm that only that value changed.
+
+These parts are still different:
+
+- Rust reads on the interval only while a limits page is open. Javis reads in the background. Home, Tray, and Edge Dock use the quota from local Codex logs in Rust.
+- The other tools in Rust are checked by hand and have no switch here.
+- Javis can search providers and drag them into order. Rust orders its views in **Main** and the Dashboard providers in the Dashboard settings.
+- Account panels for each provider need live sign-ins, so I left them out of this comparison.
+- The Rust text in this section is in English for every language setting.
+
+**Open Codex limits** and **Open Claude Code limits** go to each page. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
+
+## Windows Subscriptions settings
+
+Open **Settings → Subscriptions**. I matched the section with the Javis v0.108.0 source:
+
+| Javis control | Rust |
+| --- | --- |
+| Section summary | **None yet**, or the active count and monthly total |
+| Rows | Tool and account, then the plan, price, and renewal or end date |
+| Top-up rows | This month’s total and the last date. **Edit top-ups** opens the ledger |
+| Edit | Opens the form under its row and turns into **Cancel** |
+| Delete | Needs a second click within four seconds. A double-click does not delete |
+| Add subscription | Opens the form under the button with the same fields, notes, and messages |
+| No records | **No subscriptions yet**, with the total hidden |
+| Total | Active plans per month plus this month’s top-ups |
+
+An edit or delete changes only its own plan, and drawing the section saves nothing. If another window has an edit open, the buttons stay disabled here. Leaving the section closes an open form without saving it.
+
+These parts are still different:
+
+- Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
+- Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
+- Javis can keep the list on a Hub and compare it with other devices. Rust keeps it in the local profile.
+- Dates use YYYY-MM-DD in Rust, and amounts include the currency code.
+- The Rust text in this section is in English for every language setting.
+
+**Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
