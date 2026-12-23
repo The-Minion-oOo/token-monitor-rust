@@ -1,4 +1,5 @@
 use crate::history::RetainedSessions;
+use crate::session_activity::Setup;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
@@ -49,6 +50,10 @@ impl SessionRange {
 pub struct IndexedSession {
     pub session: Session,
     pub title: String,
+    /// The title came from the source rather than from the tool and project.
+    pub titled: bool,
+    pub setup: Setup,
+    pub review: bool,
     pub activity: String,
     pub transcript: Option<Transcript>,
     day: Option<NaiveDate>,
@@ -77,14 +82,19 @@ impl IndexedSession {
         for label in session.projects.iter().chain(session.models.keys()) {
             let _ = writeln!(metadata, "{label}");
         }
-        let title = source
-            .title
-            .or_else(|| session.metadata.title.take())
-            .unwrap_or_else(|| default_title(&session));
+        let title = source.title.or_else(|| session.metadata.title.take());
+        let titled = title.is_some();
+        let title = title.unwrap_or_else(|| default_title(&session));
         let _ = writeln!(metadata, "{title}");
+        if source.review {
+            let _ = writeln!(metadata, "{}", GroupKind::Reviews.name());
+        }
         Self {
             session,
             title,
+            titled,
+            setup: source.setup,
+            review: source.review,
             activity,
             transcript: source.transcript,
             day,
@@ -164,8 +174,38 @@ pub(crate) fn default_title(session: &Session) -> String {
     format!("{provider} · {id}")
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupKind {
+    Subagents,
+    Reviews,
+    GrokBot,
+}
+
+impl GroupKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Subagents => "Subagents",
+            Self::Reviews => "Codex Auto Review",
+            Self::GrokBot => "Grok Bot",
+        }
+    }
+}
+
+/// Several sessions that share one row of the list.
+pub struct SessionGroup {
+    pub kind: GroupKind,
+    /// The newest first, after the session that started the subagents.
+    pub members: Vec<usize>,
+    pub day: Option<NaiveDate>,
+    pub tokens: u64,
+    /// What the members used together.
+    pub usage: Session,
+}
+
 pub struct SessionIndex {
     pub rows: Vec<IndexedSession>,
+    /// The row that started each row, for subagents.
+    parents: Vec<Option<usize>>,
     pub more_titles: bool,
     pub retained_limited: bool,
 }
@@ -199,6 +239,23 @@ impl SessionTotals {
 pub struct SessionPeriod {
     pub total: SessionTotals,
     pub tools: ByTool<Option<SessionTotals>>,
+    /// Groups by the member that stands for them in the list.
+    pub groups: BTreeMap<usize, SessionGroup>,
+    heads: BTreeMap<usize, usize>,
+}
+
+impl SessionPeriod {
+    /// The rows of the list for these sessions, with grouped sessions as one row.
+    pub fn list_rows(&self, sessions: Vec<usize>) -> Vec<usize> {
+        if self.groups.is_empty() {
+            return sessions;
+        }
+        let rows: BTreeSet<_> = sessions
+            .into_iter()
+            .map(|row| self.heads.get(&row).copied().unwrap_or(row))
+            .collect();
+        rows.into_iter().collect()
+    }
 }
 
 impl SessionIndex {
@@ -206,6 +263,7 @@ impl SessionIndex {
         let mut index = Self {
             more_titles: false,
             retained_limited: false,
+            parents: Vec::new(),
             rows: sessions
                 .into_iter()
                 .map(|session| {
@@ -247,6 +305,111 @@ impl SessionIndex {
         for (parent, haystack) in found {
             self.rows[parent].haystack.push_str(&haystack);
         }
+        self.parents = parents;
+    }
+
+    fn groups(&self, range: SessionRange, today: NaiveDate) -> BTreeMap<usize, SessionGroup> {
+        let (mut reviews, mut bots) = (Vec::new(), Vec::new());
+        let shown: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(position, row)| {
+                if row.is_retained() || row.coverage(range, today).is_none() {
+                    return false;
+                }
+                if row.review {
+                    reviews.push(position);
+                } else if row.session.provider_name() == GroupKind::GrokBot.name() {
+                    bots.push(position);
+                } else {
+                    return true;
+                }
+                false
+            })
+            .collect();
+        let mut children = BTreeMap::<usize, Vec<usize>>::new();
+        for position in (0..self.parents.len()).filter(|&position| shown[position]) {
+            let mut seen = BTreeSet::from([position]);
+            let mut root = position;
+            while let Some(parent) = self.parents[root].filter(|&parent| shown[parent]) {
+                if !seen.insert(parent) {
+                    root = position;
+                    break;
+                }
+                root = parent;
+            }
+            if root != position {
+                children.entry(root).or_default().push(position);
+            }
+        }
+        let newest_first = |members: &mut Vec<usize>| {
+            members.sort_by_key(|&row| std::cmp::Reverse(self.rows[row].session.seen_ms()));
+        };
+        let mut groups = BTreeMap::new();
+        for (root, mut members) in children {
+            newest_first(&mut members);
+            members.insert(0, root);
+            groups.insert(
+                root,
+                self.group(GroupKind::Subagents, members, range, today),
+            );
+        }
+        for (kind, mut members) in [(GroupKind::Reviews, reviews), (GroupKind::GrokBot, bots)] {
+            newest_first(&mut members);
+            if let Some(&newest) = members.first() {
+                groups.insert(newest, self.group(kind, members, range, today));
+            }
+        }
+        groups
+    }
+
+    fn group(
+        &self,
+        kind: GroupKind,
+        members: Vec<usize>,
+        range: SessionRange,
+        today: NaiveDate,
+    ) -> SessionGroup {
+        let head = &self.rows[members[0]].session;
+        let mut group = SessionGroup {
+            kind,
+            day: None,
+            tokens: 0,
+            usage: Session {
+                tool: head.tool,
+                id: head.id.clone(),
+                last_active_ms: None,
+                tokens: Default::default(),
+                models: BTreeMap::new(),
+                projects: Default::default(),
+                local_cost: Default::default(),
+                native_total: None,
+                recorded_calls: None,
+                metadata: Default::default(),
+            },
+            members: Vec::new(),
+        };
+        for row in members.iter().map(|&row| &self.rows[row]) {
+            let (day, tokens) = row.coverage(range, today).unwrap_or_default();
+            let (session, _) = row.usage(range, today);
+            let usage = &mut group.usage;
+            group.day = group.day.max(day);
+            group.tokens = group.tokens.saturating_add(tokens);
+            usage.last_active_ms = usage.last_active_ms.max(session.seen_ms());
+            // The scanner's own totals already fit, so a sum that doesn't is left as it is.
+            let _ = usage.tokens.add(session.tokens);
+            for (model, tokens) in &session.models {
+                let _ = usage.models.entry(model.clone()).or_default().add(*tokens);
+            }
+            usage.local_cost.add(&session.local_cost);
+            if let Some(calls) = session.recorded_calls {
+                *usage.recorded_calls.get_or_insert(0) += calls;
+            }
+            usage.metadata.timed.add(session.metadata.timed);
+        }
+        group.members = members;
+        group
     }
 
     /// Adds what each session used in the ranges ending on `day`.
@@ -315,6 +478,9 @@ impl SessionIndex {
                     metadata: Default::default(),
                 },
                 title,
+                titled: true,
+                setup: Setup::default(),
+                review: false,
                 activity: day.to_string(),
                 transcript: None,
                 day: Some(day),
@@ -377,7 +543,14 @@ impl SessionIndex {
         let mut report = SessionPeriod {
             total: SessionTotals::default(),
             tools: empty_tool_counts(),
+            groups: self.groups(range, today),
+            heads: BTreeMap::new(),
         };
+        for (&head, group) in &report.groups {
+            report
+                .heads
+                .extend(group.members.iter().map(|&member| (member, head)));
+        }
         for (row, tokens) in self
             .rows
             .iter()
@@ -396,7 +569,7 @@ impl SessionIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::SessionMetadata;
+    use crate::usage::{SessionMetadata, Tokens};
 
     #[test]
     fn combines_search_terms_with_tool_and_local_activity_filters() {
@@ -451,7 +624,7 @@ mod tests {
                 (Tool::Codex, "shared-id".into()),
                 SessionSource {
                     title: Some("Renew the café labels".into()),
-                    transcript: None,
+                    ..Default::default()
                 },
             )]
             .into(),
@@ -511,11 +684,12 @@ mod tests {
                 title: title.map(str::to_owned),
                 started_ms: Some(started),
                 parent: parent.map(str::to_owned),
+                ..Default::default()
             },
         };
         let source = SessionSource {
             title: Some("Native title".into()),
-            transcript: None,
+            ..Default::default()
         };
         let index = SessionIndex::new(
             vec![
@@ -537,5 +711,85 @@ mod tests {
         assert_eq!(find("fixtures"), [0, 1, 2]);
         assert_eq!(find("first loop"), [4, 5]);
         assert_eq!(find("orphan"), [3]);
+    }
+
+    #[test]
+    fn subagents_reviews_and_bots_share_one_row_each_within_the_range() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let at = |day: NaiveDate, hour| {
+            Local
+                .from_local_datetime(&day.and_hms_opt(hour, 0, 0).unwrap())
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        };
+        let yesterday = today.pred_opt().unwrap();
+        let make = |tool, id: &str, parent: Option<&str>, stamp, input| Session {
+            tool,
+            id: id.into(),
+            last_active_ms: Some(stamp),
+            tokens: Tokens {
+                input,
+                ..Default::default()
+            },
+            models: [(
+                format!("model-{input}"),
+                Tokens {
+                    input,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: Some(1),
+            metadata: SessionMetadata {
+                parent: parent.map(str::to_owned),
+                ..Default::default()
+            },
+        };
+        let review = |id: &str| {
+            let source = SessionSource {
+                review: true,
+                ..Default::default()
+            };
+            ((Tool::Codex, id.to_owned()), source)
+        };
+        let index = SessionIndex::new(
+            vec![
+                make(Tool::Codex, "root", None, at(today, 8), 10),
+                make(Tool::Codex, "child", Some("root"), at(today, 9), 20),
+                make(Tool::Codex, "grandchild", Some("child"), at(today, 10), 40),
+                make(Tool::Codex, "orphan", Some("missing"), at(today, 7), 80),
+                make(Tool::Codex, "loop-a", Some("loop-b"), at(today, 7), 1),
+                make(Tool::Codex, "loop-b", Some("loop-a"), at(today, 7), 2),
+                make(Tool::Codex, "review-1", Some("root"), at(yesterday, 9), 3),
+                make(Tool::Codex, "review-2", Some("root"), at(today, 6), 5),
+                make(Tool::Claude, "child", Some("root"), at(today, 6), 7),
+            ],
+            [review("review-1"), review("review-2")].into(),
+        );
+        let period = index.period(SessionRange::AllDates, today);
+        assert_eq!(period.groups.keys().copied().collect::<Vec<_>>(), [0, 7]);
+        let family = &period.groups[&0];
+        assert_eq!(family.kind, GroupKind::Subagents);
+        assert_eq!(family.members, [0, 2, 1]);
+        assert_eq!((family.tokens, family.usage.total()), (70, 70));
+        assert_eq!(family.usage.models.len(), 3);
+        assert_eq!(family.usage.recorded_calls, Some(3));
+        assert_eq!(family.usage.last_active_ms, Some(at(today, 10)));
+        let reviews = &period.groups[&7];
+        assert_eq!(reviews.kind, GroupKind::Reviews);
+        assert_eq!(reviews.members, [7, 6]);
+        // A search that finds only a member shows the row that holds it.
+        assert_eq!(period.list_rows(vec![2, 3, 6]), [0, 3, 7]);
+
+        // Members outside the range are neither counted nor listed.
+        let day = index.period(SessionRange::Yesterday, today);
+        assert_eq!(day.groups.keys().copied().collect::<Vec<_>>(), [6]);
+        assert_eq!(day.groups[&6].tokens, 3);
+        let grouped: u64 = period.groups.values().map(|group| group.tokens).sum();
+        assert_eq!(period.total.tokens, u128::from(grouped + 80 + 1 + 2 + 7));
     }
 }

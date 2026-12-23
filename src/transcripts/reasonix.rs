@@ -286,7 +286,17 @@ pub(crate) fn append_sessions(
                 .get(&id)
                 .is_none_or(|(existing, _)| last_active_ms > existing.last_active_ms)
             {
-                latest.insert(id, (session, super::SessionSource { title, transcript }));
+                latest.insert(
+                    id,
+                    (
+                        session,
+                        super::SessionSource {
+                            title,
+                            transcript,
+                            ..Default::default()
+                        },
+                    ),
+                );
             }
         }
     }

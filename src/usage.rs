@@ -129,6 +129,8 @@ pub struct SessionMetadata {
     pub started_ms: Option<i64>,
     /// The session that started this one, such as for a subagent.
     pub parent: Option<String>,
+    /// The part of the usage that recorded how long it took.
+    pub timed: Counters,
 }
 
 impl Session {
@@ -174,6 +176,11 @@ pub struct SessionCost {
 }
 
 impl SessionCost {
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.usd += other.usd;
+        self.unpriced += other.unpriced;
+    }
+
     fn record(&mut self, tool: Tool, cost: Option<f64>, tokens: u64) {
         // Grouped rows omit pricing provenance for zeroes.
         let priced = cost.is_some_and(|value| {
@@ -257,6 +264,7 @@ impl SessionTime {
             // Zero means the source recorded no time.
             started_ms: self.first_active_ms.filter(|&ms| ms > 0),
             parent: text(self.parent_session_id).filter(|id| *id != self.session_id),
+            timed: Counters::default(),
         }
     }
 }
@@ -320,8 +328,9 @@ fn read_usage(
     let mut total = 0_u64;
     for row in report.entries {
         let tokens = row.tokens()?;
+        let performance = row.timed(tokens);
         if let Some(counters) = counters.as_deref_mut()
-            && let Some(performance) = row.timed(tokens)
+            && let Some(performance) = performance
         {
             counters
                 .entry((row.client, row.client.model_label(&row.model).to_owned()))
@@ -353,6 +362,7 @@ fn read_usage(
                 }
             });
             session.tokens.add(tokens)?;
+            session.metadata.timed.add(performance.unwrap_or_default());
             if let Some(projects) = projects {
                 if let Some(project) =
                     projects.of(row.workspace_key.as_deref(), row.client, Some(&session.id))
@@ -3990,9 +4000,16 @@ mod tests {
     fn keeps_what_the_scanner_says_about_each_session() {
         let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
         let row = |id: &str| json!({"client":"codex","sessionId":id,"model":"a","input":1,"output":0,"cacheRead":0,"cacheWrite":0});
+        let timed = |ms: u64| {
+            let mut row = row("child");
+            row["output"] = json!(30);
+            row["performance"] =
+                json!({"timedTokens":70,"timedOutputTokens":30,"totalDurationMs":ms});
+            row
+        };
         let data = json!({
             "groupBy": SESSION_GROUP,
-            "entries": [row("child"), row("own-parent")],
+            "entries": [timed(500), timed(1500), row("own-parent")],
             "sessions": [
                 {"client":"codex","sessionId":"child","firstActiveMs":40,"lastActiveMs":42,
                  "title":"  Explore parser ","parentSessionId":"root"},
@@ -4009,6 +4026,8 @@ mod tests {
         assert_eq!(child.metadata.started_ms, Some(40));
         assert_eq!(child.metadata.title.as_deref(), Some("Explore parser"));
         assert_eq!(child.metadata.parent.as_deref(), Some("root"));
+        assert_eq!(child.metadata.timed.timed_output_tokens, 60);
+        assert_eq!(child.metadata.timed.total_duration_ms, 2000);
         assert_eq!(HomeSession::new(child).title, child.metadata.title);
         let own_parent = session("own-parent");
         assert_eq!(own_parent.seen_ms(), Some(7));

@@ -6,6 +6,7 @@ mod pi;
 mod reasonix;
 mod sqlite;
 
+use crate::session_activity::{Reading, Setup, claude_setup, effort};
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
 use chrono::{DateTime, Utc};
@@ -29,7 +30,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const REPARSE_POINT: u32 = 0x400;
 const FILE_LIMIT: u64 = 128 * 1024 * 1024;
-const LINE_LIMIT: u64 = 4 * 1024 * 1024;
+const LINE_LIMIT: u64 = 16 * 1024 * 1024;
 const TURN_LIMIT: usize = 10_000;
 
 pub(crate) fn ordinary(meta: &Metadata) -> bool {
@@ -115,14 +116,16 @@ impl Transcript {
         Ok(file)
     }
 
-    pub(crate) fn home_activity(
+    /// What the end of the file says, reusing the previous reading until the file changes.
+    pub(crate) fn live(
         &self,
         now: DateTime<Utc>,
-    ) -> io::Result<crate::session_activity::State> {
+        previous: Option<&Reading>,
+    ) -> io::Result<Reading> {
         if self.tool == Tool::Codex && self.root.ends_with("archived_sessions") {
-            return Ok(crate::session_activity::State::Idle);
+            return Err(io::ErrorKind::Unsupported.into());
         }
-        crate::session_activity::transcript_state(self.open()?, self.tool, now)
+        crate::session_activity::read_live(self.open()?, self.tool, now, previous)
     }
 }
 
@@ -142,6 +145,9 @@ fn open_local(path: &Path) -> io::Result<File> {
 pub struct SessionSource {
     pub title: Option<String>,
     pub transcript: Option<Transcript>,
+    pub setup: Setup,
+    /// Codex started this session itself to review another one.
+    pub review: bool,
 }
 
 pub type Sources = BTreeMap<(Tool, String), SessionSource>;
@@ -157,6 +163,14 @@ struct ClaudeTitle {
     done: bool,
     custom: Option<String>,
     generated: Option<String>,
+    setup: Setup,
+}
+
+impl ClaudeTitle {
+    fn fill(&self, source: &mut SessionSource) {
+        source.title = self.custom.clone().or_else(|| self.generated.clone());
+        source.setup = self.setup.clone();
+    }
 }
 
 #[derive(Default)]
@@ -275,11 +289,11 @@ impl ClaudeActivityCatalog {
                 && transcript.refresh_stamp()
                 && transcript.checked_path().is_ok()
             {
-                let (title, pending) =
-                    self.titles
-                        .claude_title(transcript, &mut search_deadline, &stopped);
-                if title.is_some() || !pending {
-                    source.title = title;
+                let found = self
+                    .titles
+                    .claude_title(transcript, &mut search_deadline, &stopped);
+                if found.done || found.custom.is_some() || found.generated.is_some() {
+                    found.fill(source);
                 }
             } else {
                 self.sources.remove(key);
@@ -308,16 +322,12 @@ impl ClaudeActivityCatalog {
                         backing: Backing::LiveClaudeJsonl,
                     };
                     if transcript.refresh_stamp() && transcript.checked_path().is_ok() {
-                        let (title, _) =
-                            self.titles
-                                .claude_title(&transcript, &mut search_deadline, &stopped);
-                        self.sources.insert(
-                            key.clone(),
-                            SessionSource {
-                                title,
-                                transcript: Some(transcript),
-                            },
-                        );
+                        let mut source = SessionSource::default();
+                        self.titles
+                            .claude_title(&transcript, &mut search_deadline, &stopped)
+                            .fill(&mut source);
+                        source.transcript = Some(transcript);
+                        self.sources.insert(key.clone(), source);
                     }
                     continue;
                 }
@@ -493,10 +503,10 @@ impl TitleCache {
                 continue;
             }
             if key.0 == Tool::Claude {
-                let (title, pending) =
-                    self.claude_title(transcript, &mut title_deadline, cancelled);
-                source.title = title;
-                catalog.more_titles |= pending;
+                let transcript = transcript.clone();
+                let found = self.claude_title(&transcript, &mut title_deadline, cancelled);
+                found.fill(&mut source);
+                catalog.more_titles |= !found.done;
             }
             sources.insert(key, source);
         }
@@ -589,10 +599,10 @@ impl TitleCache {
                                 backing: Backing::Jsonl,
                             };
                             if tool == Tool::Claude && purpose != Walk::Locate {
-                                let (title, pending) =
+                                let found =
                                     self.claude_title(&transcript, &mut title_deadline, cancelled);
-                                source.title = title;
-                                catalog.more_titles |= pending;
+                                found.fill(source);
+                                catalog.more_titles |= !found.done;
                             }
                             source.transcript = Some(transcript);
                             remaining -= 1;
@@ -677,7 +687,7 @@ impl TitleCache {
         source: &Transcript,
         deadline: &mut Option<Instant>,
         cancelled: impl Fn() -> bool,
-    ) -> (Option<String>, bool) {
+    ) -> &ClaudeTitle {
         let (stamp, state) = self
             .claude
             .entry(source.path.clone())
@@ -687,22 +697,22 @@ impl TitleCache {
             *state = ClaudeTitle::default();
         }
         if state.done {
-            return (
-                state.custom.clone().or_else(|| state.generated.clone()),
-                false,
-            );
+            return state;
         }
         let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
         if Instant::now() < deadline {
             if let Ok(file) = source.open() {
+                let mut last_reply = Vec::new();
                 let result = for_lines(file, state.next, &cancelled, |line| {
                     if Instant::now() >= deadline {
                         return false;
                     }
                     // Skip ordinary message records without parsing their content.
-                    if line
-                        .split(|&byte| byte == b'"')
-                        .any(|part| matches!(part, b"custom-title" | b"ai-title"))
+                    let kind = claude_line(line);
+                    if kind == ClaudeLine::Reply {
+                        last_reply.clear();
+                        last_reply.extend_from_slice(line);
+                    } else if kind == ClaudeLine::Title
                         && let Ok(value) = serde_json::from_slice::<Value>(line)
                     {
                         let slot = match value["type"].as_str() {
@@ -721,16 +731,59 @@ impl TitleCache {
                 if let Ok(scan) = result {
                     state.next = scan.next;
                     state.done = scan.done;
+                    if let Ok(reply) = serde_json::from_slice(&last_reply) {
+                        state.setup = claude_setup(&reply);
+                    }
                 }
             } else {
                 state.done = true;
             }
         }
-        (
-            state.custom.clone().or_else(|| state.generated.clone()),
-            !state.done,
-        )
+        state
     }
+}
+
+#[derive(Eq, PartialEq)]
+enum ClaudeLine {
+    Title,
+    /// A reply of the session itself, not of a subagent or an error notice.
+    Reply,
+    Other,
+}
+
+/// Tells lines apart by their quoted words, since parsing every message is slow.
+fn claude_line(line: &[u8]) -> ClaudeLine {
+    let mut role = None;
+    let mut own = true;
+    let mut words = line.split(|&byte| byte == b'"');
+    while let Some(word) = words.next() {
+        match word {
+            b"custom-title" | b"ai-title" => return ClaudeLine::Title,
+            b"user" | b"assistant" => role = role.or(Some(word)),
+            b"isSidechain" | b"isApiErrorMessage" => {
+                own &= !words
+                    .next()
+                    .is_some_and(|value| value.starts_with(b":true"));
+            }
+            b"<synthetic>" => own = false,
+            _ => {}
+        }
+    }
+    if own && role == Some(b"assistant") {
+        ClaudeLine::Reply
+    } else {
+        ClaudeLine::Other
+    }
+}
+
+/// What Codex's own database says about a thread.
+#[derive(Default)]
+struct CodexThread {
+    live: bool,
+    seen: bool,
+    title: Option<String>,
+    setup: Setup,
+    review: bool,
 }
 
 impl CodexTitles {
@@ -741,10 +794,14 @@ impl CodexTitles {
         retained: &mut Sources,
         cancelled: impl Fn() -> bool,
     ) -> bool {
-        let mut ids: BTreeMap<_, (bool, Option<String>)> = sources
+        let live = || CodexThread {
+            live: true,
+            ..Default::default()
+        };
+        let mut ids: BTreeMap<_, _> = sources
             .keys()
             .filter(|(tool, _)| *tool == Tool::Codex)
-            .map(|(tool, id)| (transcript_id(*tool, id).to_owned(), (true, None)))
+            .map(|(tool, id)| (transcript_id(*tool, id).to_owned(), live()))
             .collect();
         if !retained.is_empty() {
             let live_claims: BTreeSet<_> =
@@ -762,7 +819,7 @@ impl CodexTitles {
                 if !live_claims.contains(&key)
                     && let Some(id) = candidate
                 {
-                    ids.insert(id.to_owned(), (false, None));
+                    ids.insert(id.to_owned(), CodexThread::default());
                 }
             }
         }
@@ -805,14 +862,14 @@ impl CodexTitles {
                 ..Self::default()
             };
         }
-        for (id, (_, title)) in &mut ids {
-            *title = self.names.get(id).cloned();
+        for (id, thread) in &mut ids {
+            thread.title = self.names.get(id).cloned();
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         let stopped = || cancelled() || Instant::now() >= deadline;
         let mut paths = Vec::new();
         for dir in [home.to_path_buf(), home.join("sqlite")] {
-            if stopped() || ids.values().all(|(_, title)| title.is_some()) {
+            if stopped() {
                 break;
             }
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
@@ -845,31 +902,55 @@ impl CodexTitles {
                 }
                 let pending: Vec<_> = ids
                     .iter()
-                    .filter(|(_, (active, title))| *active == live && title.is_none())
+                    .filter(|(_, thread)| {
+                        thread.live == live && (thread.title.is_none() || !thread.seen)
+                    })
                     .map(|(id, _)| id.clone())
                     .collect();
                 if pending.is_empty() {
                     break;
                 }
-                sqlite::titles(path, &pending, stopped, |id, title| {
-                    if let Some((_, slot)) = ids.get_mut(id) {
-                        *slot = clean_title(title);
+                sqlite::threads(path, &pending, stopped, |id, row| {
+                    let Some(thread) = ids.get_mut(id) else {
+                        return;
+                    };
+                    if thread.title.is_none() {
+                        thread.title = [row.name, row.title]
+                            .into_iter()
+                            .flatten()
+                            .find_map(clean_title);
+                    }
+                    if !std::mem::replace(&mut thread.seen, true) {
+                        thread.review = match row.thread_source {
+                            Some("user") => false,
+                            Some("guardian_review") => true,
+                            _ => row.source.is_some_and(|source| {
+                                serde_json::from_str::<Value>(source)
+                                    .is_ok_and(|source| source["subagent"]["other"] == "guardian")
+                            }),
+                        };
+                        thread.setup = Setup {
+                            model: row.model.filter(|name| !name.is_empty()).map(str::to_owned),
+                            effort: row.effort.and_then(effort),
+                        };
                     }
                 });
             }
         }
         for ((tool, id), source) in sources {
-            if *tool == Tool::Codex {
-                source.title = ids
-                    .get(transcript_id(*tool, id))
-                    .and_then(|(_, title)| title.clone());
+            if *tool == Tool::Codex
+                && let Some(thread) = ids.get(transcript_id(*tool, id))
+            {
+                source.title.clone_from(&thread.title);
+                source.setup = thread.setup.clone();
+                source.review = thread.review;
             }
         }
         for ((tool, id), source) in retained {
             source.title = ids
                 .get(transcript_id(*tool, id))
-                .filter(|(live, _)| !live)
-                .and_then(|(_, title)| title.clone());
+                .filter(|thread| !thread.live)
+                .and_then(|thread| thread.title.clone());
         }
         !self.done
     }
@@ -1003,6 +1084,7 @@ struct LineScan {
     next: u64,
     done: bool,
     complete: bool,
+    oversized: bool,
 }
 
 // Keep one bounded buffer even if a tool writes a large image record.
@@ -1025,6 +1107,7 @@ fn for_reader(
     let mut reader = BufReader::new(input);
     let mut line = Vec::new();
     let mut complete = true;
+    let mut oversized = false;
     loop {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -1039,6 +1122,7 @@ fn for_reader(
                 next,
                 done: true,
                 complete,
+                oversized,
             });
         }
         if !line.ends_with(b"\n") {
@@ -1048,9 +1132,11 @@ fn for_reader(
                     next,
                     done: accepted,
                     complete: complete && accepted,
+                    oversized,
                 });
             }
             complete = false;
+            oversized = true;
             next += (line.len() + reader.skip_until(b'\n')?) as u64;
             continue;
         }
@@ -1059,6 +1145,7 @@ fn for_reader(
                 next,
                 done: false,
                 complete: false,
+                oversized,
             });
         }
         next += line.len() as u64;
@@ -1480,9 +1567,10 @@ pub fn read_turns(
         }
         Backing::Jsonl | Backing::LiveClaudeJsonl => (),
     }
-    let file = source
-        .open()
-        .map_err(|_| "Session transcript is unavailable.")?;
+    let file = source.open().map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => "Transcript not found on this machine.",
+        _ => "Could not read the transcript. Please try again.",
+    })?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
@@ -1509,7 +1597,12 @@ pub fn read_turns(
         parser.push(source.tool, &value, &mut rows);
         true
     })
-    .map_err(|_| "Could not read the session transcript.")?;
+    .map_err(|_| "Could not read the transcript. Please try again.")?;
+    if scan.oversized {
+        return Err(
+            "A transcript entry exceeds the 16 MiB limit. Session details cannot be loaded.",
+        );
+    }
     let mut turns = finish_turns(
         rows,
         parser.prompts,
@@ -1882,6 +1975,97 @@ mod tests {
     }
 
     #[test]
+    fn codex_threads_give_the_model_effort_and_reviews_from_new_and_old_databases() {
+        let home = tempfile::tempdir().unwrap();
+        let guardian = r#"{"subagent":{"other":"guardian"}}"#;
+        sqlite::write_fixture(
+            &home.path().join("state_7.sqlite"),
+            &[
+                "CREATE TABLE threads (id TEXT, name TEXT, title TEXT, thread_source TEXT, \
+                 source TEXT, model TEXT, reasoning_effort TEXT)",
+                "INSERT INTO threads VALUES ('plain', NULL, 'Sort the shelves', 'user', 'cli', \
+                 'gpt-5.5', 'high')",
+                "INSERT INTO threads VALUES ('review', NULL, 'Review', 'guardian_review', '', \
+                 'gpt-5.5-mini', NULL)",
+                &format!(
+                    "INSERT INTO threads VALUES ('asked', '', 'Asked', 'user', '{guardian}', '', '')"
+                ),
+            ],
+        );
+        sqlite::write_fixture(
+            &home.path().join("state_4.sqlite"),
+            &[
+                "CREATE TABLE threads (id TEXT, title TEXT, source TEXT)",
+                &format!("INSERT INTO threads VALUES ('old', 'Old review', '{guardian}')"),
+                "INSERT INTO threads VALUES ('plain', 'Older title', 'cli')",
+            ],
+        );
+        let mut sources: Sources = ["plain", "review", "asked", "old"]
+            .map(|id| ((Tool::Codex, id.to_owned()), SessionSource::default()))
+            .into();
+        CodexTitles::default().scan(home.path(), &mut sources, &mut Sources::new(), || false);
+        let source = |id: &str| &sources[&(Tool::Codex, id.to_owned())];
+        assert_eq!(source("plain").title.as_deref(), Some("Sort the shelves"));
+        assert_eq!(source("plain").setup.model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(source("plain").setup.effort.as_deref(), Some("high"));
+        let reviews = ["plain", "review", "asked", "old"].map(|id| source(id).review);
+        assert_eq!(reviews, [false, true, false, true]);
+        assert_eq!(source("old").title.as_deref(), Some("Old review"));
+        assert_eq!(source("old").setup, Setup::default());
+    }
+
+    #[test]
+    fn the_title_pass_keeps_the_settings_of_the_last_own_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.claude_home.join("projects").join("generated");
+        fs::create_dir_all(&folder).unwrap();
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let reply = |model: &str, sidechain: bool| {
+            json!({"type":"assistant","isSidechain":sidechain,"effort":"medium",
+                   "message":{"role":"assistant","model":model}})
+        };
+        let rows = [
+            json!({"type":"ai-title","aiTitle":"Generated name"}),
+            reply("claude-haiku-4-5", false),
+            reply("claude-opus-4-7", false),
+            reply("claude-sonnet-5", true),
+            reply("<synthetic>", false),
+            json!({"type":"user","message":{"role":"user","content":"Say \"assistant\""}}),
+        ];
+        let text = rows.map(|row| row.to_string()).join("\n") + "\n";
+        fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+        let key = (Tool::Claude, id.to_owned());
+        let catalog = TitleCache::default().scan_home(&config, [key.clone()].into_iter(), || false);
+        let source = &catalog.sources[&key];
+        assert_eq!(source.title.as_deref(), Some("Generated name"));
+        assert_eq!(source.setup.model.as_deref(), Some("claude-opus-4-7"));
+        assert_eq!(source.setup.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn an_entry_over_the_limit_is_named_as_the_reason() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let path = root.join("generated.jsonl");
+        let line = json!({"type":"user","message":{"content":"x".repeat(LINE_LIMIT as usize)}});
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let mut source = Transcript {
+            tool: Tool::Claude,
+            path,
+            root,
+            modified: None,
+            len: 0,
+            backing: Backing::Jsonl,
+        };
+        assert!(source.refresh_stamp());
+        assert_eq!(
+            read_turns(&source, || false).err(),
+            Some("A transcript entry exceeds the 16 MiB limit. Session details cannot be loaded.")
+        );
+    }
+
+    #[test]
     fn prompt_start_stays_on_the_first_operation_when_a_reply_arrives() {
         let first = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         let reply = DateTime::from_timestamp(1_700_000_010, 0).unwrap();
@@ -1960,7 +2144,7 @@ mod tests {
         };
         assert_eq!(
             read_turns(&source, || false).err(),
-            Some("Session transcript is unavailable.")
+            Some("Transcript not found on this machine.")
         );
     }
 }

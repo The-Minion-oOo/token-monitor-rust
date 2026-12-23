@@ -301,34 +301,73 @@ fn native_sessions(value: &Value, found: &mut impl FnMut(&str)) {
     }
 }
 
-pub(super) fn titles(
+#[cfg(test)]
+pub(super) fn write_fixture(path: &Path, statements: &[&str]) {
+    const CREATE: c_int = 0x02 | 0x04;
+    let filename = CString::new(path.to_str().unwrap()).unwrap();
+    let mut db = ptr::null_mut();
+    let opened = unsafe { sqlite3_open_v2(filename.as_ptr(), &mut db, CREATE, ptr::null()) };
+    let db = Database(NonNull::new(db).unwrap());
+    assert_eq!(opened, 0);
+    for sql in statements {
+        let statement = db.prepare(&CString::new(*sql).unwrap()).unwrap();
+        assert_eq!(
+            unsafe { sqlite3_step(statement.raw.as_ptr()) },
+            DONE,
+            "{sql}"
+        );
+    }
+}
+
+/// One row of Codex's `threads` table. Older versions lack some of the columns.
+pub(super) struct ThreadRow<'a> {
+    pub(super) name: Option<&'a str>,
+    pub(super) title: Option<&'a str>,
+    pub(super) thread_source: Option<&'a str>,
+    pub(super) source: Option<&'a str>,
+    pub(super) model: Option<&'a str>,
+    pub(super) effort: Option<&'a str>,
+}
+
+pub(super) fn threads(
     path: &Path,
     ids: &[String],
     cancelled: impl Fn() -> bool,
-    mut observe: impl FnMut(&str, &str),
+    mut observe: impl FnMut(&str, ThreadRow<'_>),
 ) {
     let Some(db) = Database::open(path) else {
         return;
     };
-    let statement = [
-        c"SELECT name, title FROM threads WHERE id = ?1",
-        c"SELECT name, NULL FROM threads WHERE id = ?1",
-        c"SELECT NULL, title FROM threads WHERE id = ?1",
+    let query = |columns: &str| {
+        let sql = CString::new(format!("SELECT {columns} FROM threads WHERE id = ?1")).ok()?;
+        db.prepare(&sql)
+    };
+    let columns = [
+        "name",
+        "title",
+        "thread_source",
+        "source",
+        "model",
+        "reasoning_effort",
     ]
-    .into_iter()
-    .find_map(|sql| db.prepare(sql));
-    let Some(mut statement) = statement else {
+    .map(|column| query(column).map_or("NULL", |_| column));
+    let Some(mut statement) = query(&columns.join(", ")) else {
         return;
     };
     for id in ids.iter().take_while(|_| !cancelled()) {
         statement.scan(id, |row| {
-            if let Some(title) = [row.text(0), row.text(1)]
-                .into_iter()
-                .flatten()
-                .find(|title| !title.trim().is_empty())
-            {
-                observe(id, title);
-            }
+            let text = |column| row.text(column).map(str::trim);
+            observe(
+                id,
+                ThreadRow {
+                    name: text(0),
+                    title: text(1),
+                    thread_source: text(2),
+                    source: text(3),
+                    model: text(4),
+                    effort: text(5),
+                },
+            );
             false
         });
     }

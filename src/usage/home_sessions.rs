@@ -3,13 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
-use crate::session_activity::State;
+use crate::session_activity::{Context, Live, Reading, Setup, State};
 use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
 use chrono::{DateTime, NaiveDate, Utc};
 
 pub(crate) const HOME_DEFAULT_ROWS: u8 = 5;
 pub(crate) const HOME_MAX_ROWS: u8 = 50;
 const ACTIVITY_MS: i64 = 10 * 60 * 1000;
+const MINUTE_MS: i64 = 60_000;
+/// Claude's prompt cache can outlast the activity by up to an hour.
+const READING_MS: i64 = 60 * MINUTE_MS;
 const LOOKUP_RETRY: Duration = Duration::from_secs(15);
 const LOOKUP_BUDGET: Duration = Duration::from_millis(120);
 const ACTIVITY_BUDGET: Duration = Duration::from_millis(100);
@@ -19,8 +22,12 @@ const MAX_LOOKUP_RETRIES: u8 = 2;
 
 type Key = (Tool, String);
 
+fn active_within(window_ms: i64, last_active_ms: Option<i64>, now_ms: i64) -> bool {
+    last_active_ms.is_some_and(|stamp| (0..=window_ms).contains(&now_ms.saturating_sub(stamp)))
+}
+
 fn recently_active(last_active_ms: Option<i64>, now_ms: i64) -> bool {
-    last_active_ms.is_some_and(|stamp| (0..=ACTIVITY_MS).contains(&now_ms.saturating_sub(stamp)))
+    active_within(ACTIVITY_MS, last_active_ms, now_ms)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,7 +72,8 @@ pub(crate) struct HomeSession {
     pub model: Option<String>,
     pub model_count: usize,
     pub title: Option<String>,
-    state: State,
+    pub(crate) setup: Setup,
+    live: Live,
     lease: Option<claude_activity::Lease>,
 }
 
@@ -82,13 +90,27 @@ impl HomeSession {
             model,
             model_count,
             title: session.metadata.title.clone(),
-            state: State::Idle,
+            setup: Setup::default(),
+            live: Live::default(),
             lease: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(session: &Session, setup: Setup, live: Live) -> Self {
+        Self {
+            setup,
+            live,
+            ..Self::new(session)
         }
     }
 
     fn recently_active(&self, now: DateTime<Utc>) -> bool {
         recently_active(self.last_active_ms, now.timestamp_millis())
+    }
+
+    fn readable(&self, now: DateTime<Utc>) -> bool {
+        active_within(READING_MS, self.last_active_ms, now.timestamp_millis())
     }
 
     pub(crate) fn state(&self, now: DateTime<Utc>) -> State {
@@ -99,10 +121,61 @@ impl HomeSession {
             return lease.state;
         }
         if self.recently_active(now) {
-            self.state
+            self.live.state
         } else {
             State::Idle
         }
+    }
+
+    /// The last turn ended while the session is still recent.
+    pub(crate) fn finished(&self, now: DateTime<Utc>) -> bool {
+        let now_ms = now.timestamp_millis();
+        self.live.finished
+            && self.recently_active(now)
+            && self
+                .lease
+                .is_none_or(|lease| lease.expires_after(now_ms).is_none())
+    }
+
+    /// The context window's use, until the session goes quiet.
+    pub(crate) fn context(&self, now: DateTime<Utc>) -> Option<Context> {
+        self.live
+            .context
+            .filter(|_| self.state(now) != State::Idle || self.finished(now))
+    }
+
+    /// The last known context size, also once the session is quiet.
+    pub(crate) fn last_context(&self) -> Option<Context> {
+        self.live.context
+    }
+
+    /// Whole minutes until Claude's prompt cache runs out.
+    pub(crate) fn cache_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
+        let left = self.live.cache_ends_ms? - now.timestamp_millis();
+        (1..=READING_MS)
+            .contains(&left)
+            .then(|| (left + MINUTE_MS - 1) / MINUTE_MS)
+    }
+
+    /// When the state, the context or the cache minutes next change by themselves.
+    pub(crate) fn changes_after(&self, now: DateTime<Utc>) -> Option<Duration> {
+        let now_ms = now.timestamp_millis();
+        let quiet = self
+            .finished(now)
+            .then(|| {
+                self.last_active_ms
+                    .map(|stamp| stamp + ACTIVITY_MS + 1 - now_ms)
+            })
+            .flatten();
+        let minute = self.cache_minutes(now).and_then(|minutes| {
+            Some(self.live.cache_ends_ms? - now_ms - (minutes - 1) * MINUTE_MS)
+        });
+        quiet
+            .into_iter()
+            .chain(minute)
+            .map(|wait| Duration::from_millis(wait.max(1) as u64))
+            .chain(self.expires_after(now))
+            .min()
     }
 
     pub(crate) fn expires_after(&self, now: DateTime<Utc>) -> Option<Duration> {
@@ -134,6 +207,7 @@ pub(super) struct HomeSessions {
     titles: TitleCache,
     claude_titles: ClaudeActivityCatalog,
     sources: Sources,
+    readings: BTreeMap<Key, Reading>,
     lookup_keys: BTreeSet<Key>,
     next_lookup: Option<Instant>,
     retry_at: Option<Instant>,
@@ -167,7 +241,8 @@ impl HomeSessions {
             .skip(usize::from(HOME_MAX_ROWS))
             .filter(|session| {
                 session.tool == Tool::Claude
-                    || (session.tool.is_core() && recently_active(session.last_active_ms, now_ms))
+                    || (session.tool.is_core()
+                        && active_within(READING_MS, session.last_active_ms, now_ms))
             })
             .map(HomeSession::new)
             .collect();
@@ -218,8 +293,7 @@ impl HomeSessions {
             .enumerate()
             .filter(|(index, row)| {
                 row.key.0.is_core()
-                    && (*index < limit
-                        || (today_keys.contains(&row.key) && row.recently_active(now)))
+                    && (*index < limit || (today_keys.contains(&row.key) && row.readable(now)))
             })
             .map(|(_, row)| row.key.clone())
             .collect();
@@ -252,6 +326,7 @@ impl HomeSessions {
                         if source.transcript.is_none() {
                             source.transcript = old.transcript;
                         }
+                        source.setup = std::mem::take(&mut source.setup).or(&old.setup);
                     }
                 }
             }
@@ -265,16 +340,26 @@ impl HomeSessions {
             self.next_lookup = Some(self.retry_at.unwrap_or(finished + LOOKUP_RETRY));
         }
         let activity_deadline = Instant::now() + ACTIVITY_BUDGET;
+        let mut previous = std::mem::take(&mut self.readings);
         for row in &mut rows {
             if let Some(source) = self.sources.get(&row.key) {
                 row.title = source.title.clone().or(row.title.take());
-                if !cancelled()
-                    && Instant::now() < activity_deadline
-                    && today_keys.contains(&row.key)
-                    && row.recently_active(now)
+                row.setup.clone_from(&source.setup);
+                if today_keys.contains(&row.key)
+                    && row.readable(now)
                     && let Some(transcript) = &source.transcript
                 {
-                    row.state = transcript.home_activity(now).unwrap_or(State::Idle);
+                    let known = previous.remove(&row.key);
+                    let reading = if cancelled() || Instant::now() >= activity_deadline {
+                        known
+                    } else {
+                        transcript.live(now, known.as_ref()).ok()
+                    };
+                    if let Some(reading) = reading {
+                        row.setup = reading.live.setup.clone().or(&source.setup);
+                        row.live = reading.live.clone();
+                        self.readings.insert(row.key.clone(), reading);
+                    }
                 }
             }
         }
@@ -309,7 +394,10 @@ impl HomeSessions {
         let mut index = 0;
         rows.retain(|row| {
             index += 1;
-            index <= limit || row.state(now) != State::Idle
+            index <= limit
+                || row.state(now) != State::Idle
+                || row.finished(now)
+                || row.cache_minutes(now).is_some()
         });
         let preview = SessionPreviews {
             recorded: rows,
@@ -330,7 +418,7 @@ impl HomeSessions {
             .skip(limit)
             .chain(&self.extra_live_today)
             .filter(|row| {
-                (row.key.0.is_core() && recently_active(row.last_active_ms, now_ms))
+                (row.key.0.is_core() && active_within(READING_MS, row.last_active_ms, now_ms))
                     || (row.key.0 == Tool::Claude
                         && claude.get(&row.key.1).is_some_and(|process| {
                             matches!(process.state(now_ms), Some(State::Running | State::Waiting))
@@ -435,7 +523,11 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
-            state: State::Waiting,
+            setup: Setup::default(),
+            live: Live {
+                state: State::Waiting,
+                ..Live::default()
+            },
             lease: None,
         };
         assert_eq!(row.state(now), State::Waiting);
@@ -459,7 +551,11 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
-            state: State::Running,
+            setup: Setup::default(),
+            live: Live {
+                state: State::Running,
+                ..Live::default()
+            },
             lease: Some(claude_activity::Lease::new(
                 State::Idle,
                 now.timestamp_millis(),
@@ -475,6 +571,60 @@ mod tests {
         ));
         assert_eq!(row.state(now), State::Waiting);
         assert_eq!(row.state(elapsed), State::Running);
+    }
+
+    #[test]
+    fn a_finished_session_keeps_its_context_and_counts_its_cache_down() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let now_ms = now.timestamp_millis();
+        let context = Context {
+            tokens: 150_000,
+            window: 200_000,
+        };
+        let mut row = HomeSession {
+            key: (Tool::Claude, "generated".into()),
+            last_active_ms: Some(now_ms - ACTIVITY_MS + 90_000),
+            tokens: 10,
+            model: None,
+            model_count: 0,
+            title: None,
+            setup: Setup::default(),
+            live: Live {
+                finished: true,
+                context: Some(context),
+                cache_ends_ms: Some(now_ms + 30 * MINUTE_MS + 20_000),
+                ..Live::default()
+            },
+            lease: None,
+        };
+        assert!(row.finished(now));
+        assert_eq!(row.context(now), Some(context));
+        assert_eq!(row.cache_minutes(now), Some(31));
+        assert_eq!(row.changes_after(now), Some(Duration::from_secs(20)));
+
+        // The next change is when the session goes quiet, a moment past its last activity.
+        let later = now + chrono::TimeDelta::seconds(50);
+        assert_eq!(row.cache_minutes(later), Some(30));
+        assert_eq!(
+            row.changes_after(later),
+            Some(Duration::from_millis(30_000))
+        );
+        let quiet = now + chrono::TimeDelta::seconds(91);
+        assert!(!row.finished(quiet));
+        assert_eq!(row.context(quiet), None);
+        assert_eq!(row.last_context(), Some(context));
+        assert_eq!(row.cache_minutes(quiet), Some(29));
+
+        let done = now + chrono::TimeDelta::minutes(31);
+        assert_eq!(row.cache_minutes(done), None);
+        assert_eq!(
+            row.changes_after(done),
+            None,
+            "a quiet row must not wake the app"
+        );
+
+        row.lease = Some(claude_activity::Lease::new(State::Running, now_ms));
+        assert!(!row.finished(now), "a running process is not finished");
     }
 
     #[test]
@@ -586,7 +736,7 @@ mod tests {
             let (_, candidates) = history.measured_candidates(&none, now_ms, limit);
             assert!(candidates.contains(&(Tool::Codex, "active-beyond-cap".into())));
         }
-        let (_, expired) = history.measured_candidates(&none, now_ms + ACTIVITY_MS + 1, 5);
+        let (_, expired) = history.measured_candidates(&none, now_ms + READING_MS + 1, 5);
         assert!(!expired.contains(&(Tool::Codex, "active-beyond-cap".into())));
 
         history.today(&day(2027, 1, 1, Vec::new()));
