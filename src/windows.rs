@@ -5290,6 +5290,12 @@ mod tests {
         std::fs::create_dir(&state).unwrap();
         let limits = r#"{"codex":false,"claude":false}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
+        let paid = serde_json::json!({"version": 2, "updatedAt": "", "subscriptions": [
+            subscriptions::tests::shared("a", "codex", serde_json::json!([
+                subscriptions::tests::period("per_1", "2020-01-01", 2000)
+            ]))
+        ]});
+        std::fs::write(state.join("billing.json"), paid.to_string()).unwrap();
         let ctx = Context::default();
         let options = Options {
             config: Config::fixture(root.path()),

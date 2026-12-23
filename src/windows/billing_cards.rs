@@ -121,7 +121,9 @@ pub(super) fn payment_name(ui: &Ui, index: usize, data: Data<'_>) -> (String, Op
         return (service, None);
     }
     let name = match account_name(ui, record, data) {
-        name if name.is_empty() => record.note.trim().to_owned(),
+        name if name.is_empty() => {
+            limit_settings::account_label(ui.ctx(), record.note.trim()).into_owned()
+        }
         name => name,
     };
     if name.is_empty() || name == service {
@@ -185,7 +187,7 @@ pub(super) fn reading(
     let look = Look::of(ui);
     let (note, urgent) = note;
     let color = if urgent {
-        Palette::workspace(ui).warning
+        Palette::workspace(ui).caution()
     } else {
         look.muted
     };
@@ -284,14 +286,18 @@ pub(super) fn kpis(ui: &mut Ui, data: Data<'_>) -> Option<Press> {
     };
     let monthly = Figure {
         unit: format!("/ {}", language.phrase("mo")),
-        ..figure(
-            "MONTHLY SPEND",
-            money(overview.monthly),
-            language.fill(
-                "≈ {total} / yr",
-                &[("total", &money(overview.monthly * 12.0))],
-            ),
-        )
+        ..figure("MONTHLY SPEND", money(overview.monthly), {
+            let year = money(overview.monthly * 12.0);
+            let year = language.fill("≈ {total} / yr", &[("total", &year)]);
+            if overview.estimated {
+                format!(
+                    "{year} · {}",
+                    language.phrase(super::billing_summary::ESTIMATED)
+                )
+            } else {
+                year
+            }
+        })
     };
     let mut figures = vec![figure(
         "Paid this year",
@@ -734,7 +740,7 @@ fn row_text(ui: &Ui, data: Data<'_>, group: &Group, index: usize, status: Status
         Status::TopUp => {
             let month = price(code, record.topped_up_in_month(today));
             parts.push(language.fill("{total} this month", &[("total", &month)]));
-            if let Some(reading) = record.balance(data.key.frame.rates) {
+            if let Some(reading) = record.balance(today, data.key.frame.rates) {
                 let left = price(code, reading.balance);
                 parts.push(language.fill("Balance {balance}", &[("balance", &left)]));
                 parts.extend(on("Runs out {date}", reading.runs_out));
@@ -758,7 +764,7 @@ fn row_text(ui: &Ui, data: Data<'_>, group: &Group, index: usize, status: Status
     }
     let (price, unit) = if status == Status::TopUp {
         (
-            price(code, record.topped_up()),
+            price(code, record.topped_up(today)),
             language.phrase("topped up").into(),
         )
     } else {
@@ -786,6 +792,10 @@ fn record_row(
     let palette = Palette::workspace(ui);
     let look = Look::of(ui);
     let record = &data.records[index];
+    let row = drawer::click_row(ui, &record.id, row_height(data, index), "");
+    if !drawer::row_shown(ui, &row) {
+        return row.clicked();
+    }
     let text = row_text(ui, data, group, index, status);
     let urgent = text.days.is_some_and(|days| days <= SOON);
     let lost = services::needs_account(record, data.accounts);
@@ -799,7 +809,7 @@ fn record_row(
         text.unit,
         lost.unwrap_or_default()
     );
-    let row = drawer::click_row(ui, &record.id, row_height(data, index), label.trim_end());
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.trim_end()));
     let title = ui.scope(|ui| {
         if status == Status::Ended && !group.ended {
             ui.multiply_opacity(0.5);
@@ -826,7 +836,11 @@ fn record_row(
         let price = pos2(unit - 3.0, middle.y);
         let start = ending(ui, price, &text.price, font(ui, 12.0), look.text);
         rect.max.x = start - 10.0;
-        let detail = if urgent { palette.warning } else { look.muted };
+        let detail = if urgent {
+            palette.caution()
+        } else {
+            look.muted
+        };
         caption(ui, rect, &text.title, &text.tags, (&text.detail, detail));
         if let Some(lost) = lost {
             let at = rect.left_bottom() + vec2(0.0, 1.0);
@@ -838,7 +852,7 @@ fn record_row(
                 Align2::LEFT_CENTER,
                 lost,
                 small,
-                palette.warning,
+                palette.caution(),
                 width,
             );
         }
@@ -871,7 +885,7 @@ fn ring(
             (fraction, days.to_string(), days <= SOON, title)
         }
         Status::TopUp => match record
-            .balance(data.key.frame.rates)
+            .balance(today, data.key.frame.rates)
             .and_then(|now| now.share)
         {
             Some(share) => {
@@ -909,9 +923,9 @@ fn ring(
     } else {
         painter.circle_stroke(center, RADIUS, track);
     }
-    let warning = Palette::workspace(ui).warning;
+    let caution = Palette::workspace(ui).caution();
     let (color, text) = if urgent {
-        (warning, warning)
+        (caution, caution)
     } else {
         (color, look.text)
     };

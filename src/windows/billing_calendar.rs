@@ -3,7 +3,9 @@ use super::billing_cards::{self as cards, money};
 use super::billing_services as services;
 use super::billing_summary::{Data, Key};
 use super::subscriptions::{Event, EventKind, Record, events};
-use super::{BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark};
+use super::{
+    BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark, limit_settings,
+};
 use crate::desktop_locale::{self, phrase};
 use crate::desktop_look::{Look, bold, font, icons, rows};
 use chrono::{Datelike, Days, Months, NaiveDate};
@@ -380,6 +382,10 @@ fn month_buttons(ui: &mut Ui, shown: NaiveDate) -> Option<NaiveDate> {
 }
 
 fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data<'_>) -> bool {
+    let row = drawer::click_row(ui, id, ROW, "");
+    if !drawer::row_shown(ui, &row) {
+        return row.clicked();
+    }
     let language = desktop_locale::language(ui);
     let state = match entry.kind {
         EventKind::TopUp => "Top-ups",
@@ -406,8 +412,8 @@ fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data
     let record = &data.records[entry.record];
     let (title, service) = cards::payment_name(ui, entry.record, data);
     let detail = service.map_or(detail.clone(), |service| format!("{service} · {detail}"));
-    let plan = entry.plan(data.records);
-    let tags = (!plan.is_empty() && *plan != title).then(|| plan.to_owned());
+    let plan = limit_settings::account_label(ui.ctx(), entry.plan(data.records));
+    let tags = (!plan.is_empty() && *plan != title).then(|| plan.into_owned());
     let name = [
         &title,
         tags.as_deref().unwrap_or_default(),
@@ -417,7 +423,7 @@ fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data
     ];
     let name = name.into_iter().filter(|part| !part.is_empty());
     let name = name.collect::<Vec<_>>().join(" ");
-    let row = drawer::click_row(ui, id, ROW, &name);
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     let mut rect = row.rect.shrink2(drawer::INSET);
     let color = services::color(record, Palette::workspace(ui));
     let tile =

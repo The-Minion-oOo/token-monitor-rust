@@ -4,7 +4,7 @@ use super::billing_cards::money;
 use super::billing_services as services;
 use super::billing_summary::{Data, Key};
 use super::subscriptions::{EventKind, events};
-use super::{BenchmarkEvent, dashboard_drawer as drawer, emit_benchmark};
+use super::{BenchmarkEvent, dashboard_drawer as drawer, emit_benchmark, limit_settings};
 use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::{Look, bold, font, rows};
 use chrono::{Datelike, Months, NaiveDate};
@@ -455,7 +455,8 @@ fn draw_bars(
                 }
             }
             for plan in &month.changes {
-                let change = fill(ui, "Plan change: {plan}", &[("plan", plan)]);
+                let plan = limit_settings::account_label(ui.ctx(), plan);
+                let change = fill(ui, "Plan change: {plan}", &[("plan", &plan)]);
                 ui.label(RichText::new(change).size(10.5).color(look.muted));
             }
         });

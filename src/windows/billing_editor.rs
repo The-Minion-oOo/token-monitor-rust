@@ -717,7 +717,8 @@ impl Editor {
                     .periods
                     .first()
                     .map(|plan| plan.start_date)
-                    .or_else(|| record.top_ups.last().map(|entry| entry.date));
+                    .or_else(|| record.top_ups.last().map(|entry| entry.date))
+                    .filter(|day| *day <= data.key.today);
                 let since = first.map(|day| {
                     language.fill("Since {date}", &[("date", &language.numeric_date(day))])
                 });
@@ -762,9 +763,10 @@ impl Editor {
             format!("{} · {left}", language.numeric_date(day))
         };
         if record.kind == Kind::TopUp {
-            let count = record.top_ups.len();
+            let made = record.top_ups.iter();
+            let count = made.filter(|entry| entry.date <= today).count();
             let entries = language.fill("{count} entries", &[("count", &count)]);
-            let last = record.top_ups.first().map(|entry| {
+            let last = record.last_top_up(today).map(|entry| {
                 let code = &record.terms.currency;
                 let paid = currency::spoken_price(language, code, entry.amount_minor);
                 format!("{} · {paid}", language.numeric_date(entry.date))
@@ -1273,6 +1275,7 @@ impl Editor {
         self.record.balances.push(Balance {
             date: self.entry.day(today)?,
             amount_minor: money(&self.entry.balance, &self.record.terms.currency)?,
+            extra: Default::default(),
         });
         self.entry.balance.clear();
         Ok(())

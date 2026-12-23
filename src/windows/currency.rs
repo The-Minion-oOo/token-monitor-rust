@@ -275,11 +275,22 @@ fn fixed(value: f64, digits: u32) -> String {
 pub(super) struct BillingRates {
     display: Display,
     rates: [f64; CURRENCIES.len()],
+    initial: [bool; CURRENCIES.len()],
 }
 
 impl BillingRates {
     pub(super) fn display(self) -> Display {
         self.display
+    }
+
+    /// Whether showing an amount in this currency takes a rate that comes with the app.
+    pub(super) fn estimated(self, code: &str) -> bool {
+        code != self.display.currency.code
+            && (self.display.source == Source::Initial
+                || CURRENCIES
+                    .iter()
+                    .zip(self.initial)
+                    .any(|(currency, initial)| initial && currency.code == code))
     }
 
     pub(super) fn recorded_usd(self, hundredths: u64, code: &str) -> Option<f64> {
@@ -350,6 +361,8 @@ impl Settings {
         BillingRates {
             display: self.display(),
             rates: CURRENCIES.map(|currency| self.display_for(currency.code).rate),
+            initial: CURRENCIES
+                .map(|currency| self.display_for(currency.code).source == Source::Initial),
         }
     }
 

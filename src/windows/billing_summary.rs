@@ -3,7 +3,7 @@
 
 use super::billing_services::{self as services, Account, SERVICES};
 use super::currency::BillingRates;
-use super::subscriptions::{Event, EventKind, Record, Status, events};
+use super::subscriptions::{Event, EventKind, Kind, Record, Status, events};
 use crate::usage::{ModelReport, ModelUsage, YearUsage, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::Serialize;
@@ -188,6 +188,21 @@ pub(super) struct Overview {
     pub year_worth: Option<Worth>,
     /// The next payment of each plan, or the day it ends.
     pub upcoming: Vec<Event>,
+    /// Some amounts are converted at a rate that comes with the app.
+    pub estimated: bool,
+}
+
+pub(super) const ESTIMATED: &str = "estimated exchange rates";
+
+/// Whether adding these records up takes a rate that comes with the app.
+pub(super) fn estimated(records: &[Record], rates: BillingRates) -> bool {
+    records.iter().any(|record| {
+        let plans = record.periods.iter().map(|plan| &plan.terms);
+        std::iter::once(&record.terms)
+            .filter(|_| record.kind == Kind::TopUp)
+            .chain(plans)
+            .any(|terms| rates.estimated(&terms.currency))
+    })
 }
 
 impl Overview {
@@ -278,6 +293,7 @@ impl Overview {
             month_worth,
             year_worth,
             upcoming: upcoming(records, today),
+            estimated: estimated(records, rates),
             groups,
             group_of,
         }

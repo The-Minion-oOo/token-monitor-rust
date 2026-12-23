@@ -40,6 +40,8 @@ impl TopUp {
 pub(super) struct Balance {
     pub date: NaiveDate,
     pub amount_minor: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// The latest balance set against what was paid in before it.
@@ -58,8 +60,12 @@ fn total<'a>(entries: impl Iterator<Item = &'a TopUp>) -> u64 {
 }
 
 impl Record {
-    pub(super) fn topped_up(&self) -> u64 {
-        total(self.top_ups.iter())
+    pub(super) fn topped_up(&self, today: NaiveDate) -> u64 {
+        total(self.top_ups.iter().filter(|entry| entry.date <= today))
+    }
+
+    pub(super) fn last_top_up(&self, today: NaiveDate) -> Option<&TopUp> {
+        self.top_ups.iter().find(|entry| entry.date <= today)
     }
 
     pub(super) fn topped_up_in_month(&self, today: NaiveDate) -> u64 {
@@ -69,9 +75,10 @@ impl Record {
         }))
     }
 
-    pub(super) fn balance(&self, rates: BillingRates) -> Option<Reading> {
+    pub(super) fn balance(&self, today: NaiveDate, rates: BillingRates) -> Option<Reading> {
         // The last of several entries on one day is the newest.
-        let latest = self.balances.iter().max_by_key(|entry| entry.date)?;
+        let made = self.balances.iter().filter(|entry| entry.date <= today);
+        let latest = made.max_by_key(|entry| entry.date)?;
         let mut reading = Reading {
             balance: latest.amount_minor,
             day: latest.date,
@@ -159,6 +166,7 @@ pub(super) fn import(path: &Path) -> io::Result<Vec<Record>> {
             SavedKind::Balance => ledger.balances.push(Balance {
                 date: saved.day,
                 amount_minor: saved.hundredths,
+                extra: Map::new(),
             }),
         }
     }

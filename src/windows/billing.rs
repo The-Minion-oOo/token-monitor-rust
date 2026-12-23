@@ -633,7 +633,7 @@ impl Billing {
             let terms = record
                 .current(today)
                 .map_or(&record.terms, |plan| &plan.terms);
-            let balance = record.balance(data.key.frame.rates);
+            let balance = record.balance(today, data.key.frame.rates);
             RecordReport {
                 id: record.id.clone(),
                 service: record.service_key(),
@@ -642,7 +642,7 @@ impl Billing {
                 price: currency::recorded_price(&terms.currency, terms.amount_minor),
                 next_renewal: record.next_renewal(today),
                 ends: record.ends(),
-                topped_up: record.topped_up(),
+                topped_up: record.topped_up(today),
                 topped_up_this_month: record.topped_up_in_month(today),
                 balance: balance.map(|reading| reading.balance),
             }
@@ -865,6 +865,9 @@ impl Billing {
             let total = self.monthly(rates, desktop_locale::language(ui)).1;
             let total = fill(ui, "Total {total} / month", &[("total", &total)]);
             ui.label(bold(ui, total));
+            if summary::estimated(self.records(), rates) {
+                note(ui, summary::ESTIMATED);
+            }
         }
         if let Some(index) = start {
             let editor = Editor::edit(&self.records()[index], Step::Form, today);
@@ -917,7 +920,7 @@ fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String)
         let code = &record.terms.currency;
         let month = currency::recorded_price(code, record.topped_up_in_month(today));
         let month = language.fill("{total} this month", &[("total", &month)]);
-        let last = record.top_ups.first();
+        let last = record.last_top_up(today);
         let last = last.map(|entry| on("last {date}", entry.date));
         let parts: Vec<_> = std::iter::once(month).chain(last).collect();
         return (title, parts.join(" · "));

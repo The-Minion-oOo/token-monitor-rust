@@ -279,6 +279,12 @@ pub(super) fn click_row(
     row.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Whether a [`click_row`] is worth wording and drawing. Out of view only a screen reader reaches
+/// it, and a long list of them would cost every frame too much.
+pub(super) fn row_shown(ui: &Ui, row: &egui::Response) -> bool {
+    ui.is_rect_visible(row.rect) || ui.ctx().has_accesskit_node(row.id)
+}
+
 /// Text on one line that is cut off at `width`. Returns where it was drawn.
 pub(super) fn text(
     ui: &Ui,

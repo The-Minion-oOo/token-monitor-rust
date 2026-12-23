@@ -66,7 +66,7 @@ fn older_files_stay_as_they_are_until_and_after_the_new_one_is_saved() {
     let again = Billing::open(root.path());
     assert_eq!(again.document, billing.document);
     assert_eq!(again.records()[0].note, "Seat");
-    assert_eq!(again.records()[1].topped_up(), 500);
+    assert_eq!(again.records()[1].topped_up(day("2026-02-10")), 500);
 }
 
 #[test]
@@ -466,6 +466,17 @@ fn the_page_is_worked_out_once_and_then_rests() {
         let same = billing.overview.as_ref().unwrap().1.groups.as_ptr();
         assert_eq!(groups, same);
     }
+    for editor in [
+        Editor::add(Record::default(), today),
+        Editor::edit(&billing.records()[0], Step::Summary, today),
+        Editor::edit(&billing.records()[0], Step::Form, today),
+    ] {
+        let step = editor.step();
+        billing.editor = Some(editor);
+        billing.owner = Some(ViewportId::ROOT);
+        let delay = (0..60).map(|_| paint(&mut billing, egui::vec2(1200.0, 900.0)));
+        assert_eq!(delay.last(), Some(std::time::Duration::MAX), "{step:?}");
+    }
 }
 
 #[test]
@@ -800,4 +811,102 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
     });
     assert_eq!(title, "Codex · f***t@example.com");
     assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 4/30/26");
+}
+
+#[test]
+fn entries_dated_ahead_do_not_count_yet() {
+    let today = day("2026-02-10");
+    let mut value = top_ups(
+        "a",
+        "deepseek",
+        json!([{"id": "t2", "date": "2026-02-20", "amountMinor": 900},
+               {"id": "t1", "date": "2026-02-01", "amountMinor": 500}]),
+    );
+    value["balances"] = json!([
+        {"date": "2026-02-05", "amountMinor": 300, "source": "account"},
+        {"date": "2026-02-25", "amountMinor": 100}
+    ]);
+    let ledger = record(value.clone());
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(ledger.topped_up(today), 500);
+    assert_eq!(ledger.last_top_up(today).unwrap().id, "t1");
+    let reading = ledger.balance(today, rates(root.path())).unwrap();
+    assert_eq!((reading.balance, reading.day), (300, day("2026-02-05")));
+    let (_, details) = draw(None, |ui| settings_text(ui, &ledger, today));
+    assert_eq!(details, "$5.00 USD this month · last 2/1/26");
+    // What another version wrote beside a balance stays.
+    let saved = serde_json::to_value(&ledger).unwrap();
+    assert_eq!(saved["balances"][0], value["balances"][0]);
+}
+
+#[test]
+fn totals_say_when_a_rate_comes_with_the_app() {
+    let root = tempfile::tempdir().unwrap();
+    let mut euro = plan("a", "codex", "2020-01-01", 2000);
+    euro["periods"][0]["currency"] = json!("EUR");
+    let dollar = plan("b", "claude", "2020-01-01", 2000);
+    let (both, dollar) = ([record(euro), record(dollar.clone())], [record(dollar)]);
+    let estimated = |records: &[Record]| summary::estimated(records, rates(root.path()));
+    assert!(estimated(&both) && !estimated(&dollar));
+    // A rate of one's own is no estimate, and showing dollars in another currency needs one too.
+    let path = root.path().join("display-currency.json");
+    fs::write(&path, r#"{"currency":"USD","overrides":{"EUR":0.9}}"#).unwrap();
+    assert!(!estimated(&both));
+    fs::write(&path, r#"{"currency":"JPY","overrides":{"EUR":0.9}}"#).unwrap();
+    assert!(estimated(&dollar));
+}
+
+#[test]
+fn emails_are_masked_wherever_the_page_shows_them() {
+    let root = tempfile::tempdir().unwrap();
+    let email = "first.last@example.com";
+    let mut records = Vec::new();
+    for id in ["a", "b"] {
+        let mut periods = json!([
+            period("per_1", "2020-01-01", 2000),
+            period(
+                "per_2",
+                &(Local::now().date_naive() - chrono::Days::new(40)).to_string(),
+                2000
+            )
+        ]);
+        for plan in periods.as_array_mut().unwrap() {
+            plan["planName"] = json!(format!("Team {email}"));
+        }
+        let mut value = shared(id, "codex", periods);
+        value["bindingMode"] = json!("account");
+        value["binding"]["accountKey"] = json!(id);
+        value["note"] = json!(email);
+        records.push(value);
+    }
+    save_shared(root.path(), json!(records));
+    let mut billing = Billing::open(root.path());
+    let frame = idle_frame(root.path());
+    let mut view = DashboardView::default();
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    limit_settings::tests::mask(&ctx);
+    for step in [None, Some(Step::Summary)] {
+        if let Some(step) = step {
+            let editor = Editor::edit(&billing.records()[0], step, billing.today());
+            billing.start(&ctx, editor);
+        }
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 1600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                billing.dashboard(ui, frame, &mut view, false);
+            });
+            output.textures_delta.clear();
+            let shown = format!("{:?}", output.shapes);
+            let named = format!("{:?}", output.platform_output.accesskit_update);
+            assert!(shown.contains("f***t@example.com") && named.contains("f***t@example.com"));
+            assert!(!shown.contains(email) && !named.contains(email));
+        }
+    }
 }
