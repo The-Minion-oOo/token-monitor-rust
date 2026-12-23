@@ -3454,12 +3454,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
-        let limits = self.home_settings.show_limits();
         let limit_display = self.home_settings.limit_display();
-        let has_summary = self
-            .home_settings
-            .sections()
-            .any(|section| section == home::Section::Summary);
         let active_days_range = self.home_settings.active_days_range();
         let lifetime = dashboard::verified_lifetime_overview(
             data,
@@ -3499,21 +3494,15 @@ impl TrayApp {
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Without the summary, the limits stay on top.
-                let top = (!has_summary).then_some(home::Section::Summary);
-                let sections = top.into_iter().chain(self.home_settings.sections());
                 let mut previous = None;
-                for section in sections {
-                    if section == home::Section::Summary && !limits {
-                        continue;
-                    }
+                for section in self.home_settings.sections() {
                     let joined = [home::Section::Activity, home::Section::Trends];
                     if previous.is_some_and(|previous| [previous, section] != joined) {
                         home::rule(ui);
                     }
                     previous = Some(section);
                     match section {
-                        home::Section::Summary => {
+                        home::Section::Limits => {
                             if home::limits(ui, self.quota, limit_display) {
                                 destination = Some(Page::CodexLimits);
                             }

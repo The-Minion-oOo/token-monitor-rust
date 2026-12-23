@@ -18,6 +18,7 @@ use crate::{
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -488,7 +489,9 @@ pub(super) fn faded(ui: &Ui, x: egui::Rangef, y: f32, strength: f32) {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Section {
-    Summary,
+    /// Saved under the name it had while the totals were part of it.
+    #[serde(rename = "summary")]
+    Limits,
     Models,
     Sessions,
     Trends,
@@ -502,7 +505,7 @@ impl Section {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Summary => "Usage summary",
+            Self::Limits => "Limits",
             Self::Models => "Model breakdown",
             Self::Sessions => "Sessions",
             Self::Trends => "Usage trends",
@@ -544,8 +547,6 @@ struct Layout {
     show_live_rate: bool,
     #[serde(default)]
     rate_unit: RateUnit,
-    #[serde(default = "limits_default")]
-    show_limits: bool,
     #[serde(default)]
     limit_display: LimitDisplay,
     #[serde(default)]
@@ -564,10 +565,6 @@ fn default_middle_range() -> Period {
     Period::Month
 }
 
-fn limits_default() -> bool {
-    true
-}
-
 fn default_row_count() -> u8 {
     HOME_DEFAULT_ROWS
 }
@@ -579,33 +576,52 @@ fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::E
     }))
 }
 
-/// Older layouts have no place for the sessions, which were always shown before the first
-/// visible activity section.
-fn place_sessions(layout: &mut serde_json::Value) {
-    let sessions = serde_json::json!(Section::Sessions);
-    let activity = [Section::Trends, Section::Activity].map(|section| serde_json::json!(section));
-    let Some(order) = layout["order"]
-        .as_array()
-        .filter(|o| !o.contains(&sessions))
-    else {
+/// Puts the sessions among the sections an older version knows. Before they had a place of
+/// their own, they were always shown before the first visible activity section.
+fn place_sessions(layout: &mut Value) {
+    let activity = [Section::Trends, Section::Activity].map(|section| json!(section));
+    let Some(order) = layout["order"].as_array() else {
         return;
     };
     let hidden = layout["hidden"].as_array();
     let shown = |index: usize| hidden.is_none_or(|h| h.get(index) != Some(&true.into()));
-    let place = (0..order.len()).find(|&index| activity.contains(&order[index]) && shown(index));
+    let place = layout["sessionsPosition"].as_u64().map_or_else(
+        || (0..order.len()).find(|&index| activity.contains(&order[index]) && shown(index)),
+        |place| usize::try_from(place).ok(),
+    );
     let place = place.unwrap_or(order.len());
-    for (list, value) in [("order", sessions), ("hidden", false.into())] {
-        if let Some(list) = layout.get_mut(list).and_then(|list| list.as_array_mut()) {
+    let hidden = json!(layout["sessionsHidden"] == true);
+    for (list, value) in [("order", json!(Section::Sessions)), ("hidden", hidden)] {
+        if let Some(list) = layout.get_mut(list).and_then(Value::as_array_mut) {
             list.insert(place.min(list.len()), value);
         }
     }
+}
+
+/// Takes the sessions out again, because an older version can't read a fifth section.
+fn split_sessions(layout: &mut Value) {
+    let sessions = json!(Section::Sessions);
+    let order = layout["order"].as_array().into_iter().flatten();
+    let Some(place) = order.into_iter().position(|section| *section == sessions) else {
+        return;
+    };
+    for list in ["order", "hidden"] {
+        let taken = layout[list]
+            .as_array_mut()
+            .map(|list| list.remove(place))
+            .unwrap_or_default();
+        if list == "hidden" {
+            layout["sessionsHidden"] = taken;
+        }
+    }
+    layout["sessionsPosition"] = place.into();
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
             order: [
-                Section::Summary,
+                Section::Limits,
                 Section::Models,
                 Section::Sessions,
                 Section::Activity,
@@ -617,7 +633,6 @@ impl Default for Layout {
             date_tabs: Vec::new(),
             show_live_rate: false,
             rate_unit: RateUnit::default(),
-            show_limits: true,
             limit_display: LimitDisplay::default(),
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
@@ -630,7 +645,8 @@ impl Default for Layout {
 
 impl Layout {
     fn read(path: &Path) -> io::Result<Self> {
-        let mut saved = profile_json::read_limited(path, FILE_LIMIT)?;
+        let mut saved: Value = profile_json::read_limited(path, FILE_LIMIT)?;
+        let limits = saved["showLimits"] != false;
         place_sessions(&mut saved);
         let mut layout: Self = serde_json::from_value(saved)?;
         if !Self::default()
@@ -644,11 +660,35 @@ impl Layout {
         if !Period::MIDDLE.contains(&layout.middle_range) {
             layout.middle_range = default_middle_range();
         }
+        // Hiding the totals once left the limits on their own, above every section.
+        let place = layout.limits();
+        if limits && layout.hidden[place] {
+            layout.order[..=place].rotate_right(1);
+            layout.hidden[..=place].rotate_right(1);
+        }
+        let place = layout.limits();
+        layout.hidden[place] = !limits;
         Ok(layout)
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
-        atomic_file::write(path, &serde_json::to_vec(self)?)
+        atomic_file::write(path, &serde_json::to_vec(&self.to_file()?)?)
+    }
+
+    /// Older versions keep the totals in the same section, so only `showLimits` hides it.
+    fn to_file(&self) -> serde_json::Result<Value> {
+        let mut layout = self.clone();
+        let place = layout.limits();
+        let hidden = std::mem::take(&mut layout.hidden[place]);
+        let mut layout = serde_json::to_value(layout)?;
+        layout["showLimits"] = json!(!hidden);
+        split_sessions(&mut layout);
+        Ok(layout)
+    }
+
+    fn limits(&self) -> usize {
+        let place = self.order.iter().position(|&row| row == Section::Limits);
+        place.expect("every section has a place")
     }
 
     fn visible(&self) -> impl Iterator<Item = Section> + use<> {
@@ -819,7 +859,7 @@ impl Settings {
     }
 
     pub(super) fn show_limits(&self) -> bool {
-        self.saved.show_limits
+        self.sections().any(|section| section == Section::Limits)
     }
 
     pub(super) fn limit_display(&self) -> LimitDisplay {
@@ -905,15 +945,12 @@ impl Settings {
                 }
             },
         );
-        switch_row(ui, "Show Codex limits", &mut self.draft.show_limits);
-        ui.add_enabled_ui(self.draft.show_limits, |ui| {
-            let modes = [
-                (LimitDisplay::Default, "Default"),
-                (LimitDisplay::Text, "Text"),
-                (LimitDisplay::Bars, "Progress bars"),
-            ];
-            choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
-        });
+        let modes = [
+            (LimitDisplay::Default, "Default"),
+            (LimitDisplay::Text, "Text"),
+            (LimitDisplay::Bars, "Progress bars"),
+        ];
+        choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
         choices(
             ui,
             "Trend tooltip tokens",
@@ -1007,10 +1044,11 @@ mod tests {
     fn home_row_counts_clamp_without_resetting_the_layout() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("home-layout.json");
-        let mut value = serde_json::to_value(Layout {
+        let mut value = (Layout {
             show_live_rate: true,
             ..Layout::default()
         })
+        .to_file()
         .unwrap();
         value["modelRows"] = serde_json::json!(75);
         value["sessionRows"] = serde_json::json!(-1);
@@ -1026,9 +1064,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut settings = Settings::open(root.path());
         assert_eq!(settings.rate_unit(), RateUnit::TokensPerSecond);
-        settings.draft.show_limits = false;
+        settings.draft.hidden[0] = true;
         settings.switch_rate_unit();
-        assert!(!settings.draft.show_limits && settings.saved.show_limits);
+        assert!(settings.draft.hidden[0] && !settings.saved.hidden[0]);
         let mut settings = Settings::open(root.path());
         assert_eq!(settings.rate_unit(), RateUnit::TokensPerMinute);
         let path = root.path().join("home-layout.json");
@@ -1151,11 +1189,12 @@ mod tests {
                 &[Today, Last30, AllTime][..],
             ),
         ] {
-            let mut layout = serde_json::to_value(Layout {
+            let mut layout = (Layout {
                 show_live_rate: true,
                 middle_range: Last30,
                 ..Layout::default()
             })
+            .to_file()
             .unwrap();
             layout["dateTabs"] = tabs;
             fs::write(&path, serde_json::to_vec(&layout).unwrap()).unwrap();
@@ -1312,22 +1351,27 @@ mod tests {
             (
                 r#"["summary","models","trends","activity"]"#,
                 "[false,false,true,false]",
-                vec![Summary, Models, Sessions, Activity],
+                vec![Limits, Models, Sessions, Activity],
             ),
             (
                 r#"["activity","summary","trends","models"]"#,
                 "[false,true,false,false]",
-                vec![Sessions, Activity, Trends, Models],
+                vec![Limits, Sessions, Activity, Trends, Models],
             ),
             (
                 r#"["trends","activity","models","summary"]"#,
                 "[true,true,false,true]",
-                vec![Models, Sessions],
+                vec![Limits, Models, Sessions],
             ),
             (
-                r#"["sessions","activity","trends","models","summary"]"#,
-                "[true,true,false,true,true]",
+                r#"["trends","activity","models","summary"],"sessionsPosition":0,"sessionsHidden":true,"showLimits":false"#,
+                "[false,true,true,false]",
                 vec![Trends],
+            ),
+            (
+                r#"["trends","activity","models","summary"],"sessionsPosition":9"#,
+                "[false,true,true,false]",
+                vec![Trends, Limits, Sessions],
             ),
         ] {
             let layout = format!(r#"{{"order":{order},"hidden":{hidden},"defaultRange":"today"}}"#);
@@ -1337,6 +1381,11 @@ mod tests {
             assert_eq!(settings.sections().collect::<Vec<_>>(), expected, "{order}");
             settings.saved.save(&path).unwrap();
             assert_eq!(Settings::open(root.path()).saved, settings.saved);
+            // An older version reads exactly four sections.
+            let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for list in ["order", "hidden"] {
+                assert_eq!(saved[list].as_array().unwrap().len(), 4, "{order}");
+            }
         }
         fs::write(&path, r#"{"order":3,"hidden":[],"defaultRange":"today"}"#).unwrap();
         assert!(Settings::open(root.path()).unreadable);
@@ -1359,7 +1408,7 @@ mod tests {
         assert_eq!(
             Settings::open(&root).sections().collect::<Vec<_>>(),
             [
-                Section::Summary,
+                Section::Limits,
                 Section::Models,
                 Section::Sessions,
                 Section::Activity,
@@ -1434,11 +1483,11 @@ mod tests {
         assert_eq!(reopened.session_row_count(), 32);
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
-            [Section::Activity, Section::Models, Section::Summary]
+            [Section::Activity, Section::Models, Section::Limits]
         );
         Layout::default().save(&path).unwrap();
         assert_eq!(Settings::open(&root).saved, Layout::default());
-        let mut layout = serde_json::to_value(Layout::default()).unwrap();
+        let mut layout = Layout::default().to_file().unwrap();
         layout["limitDisplay"] = serde_json::json!("future-mode");
         fs::write(&path, serde_json::to_vec(&layout).unwrap()).unwrap();
         let future = Settings::open(&root);

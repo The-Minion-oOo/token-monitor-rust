@@ -629,10 +629,7 @@ impl Settings {
             usage(ui);
         });
         card(ui, "Tool rows", |ui| {
-            note(
-                ui,
-                "Choose which tools appear in Home and Dashboard summaries.",
-            );
+            note(ui, "Choose which tools appear in Dashboard summaries.");
             self.draft.tool_rows.ui(ui);
         });
         self.vendor_ui(ui, language);
