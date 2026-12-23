@@ -75,7 +75,8 @@ pub(crate) fn compact_tokens(tokens: impl Into<u128>) -> String {
     let tokens = tokens.into();
     for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
         if tokens as f64 >= size {
-            return format!("{:.1}{unit}", tokens as f64 / size);
+            let amount = format!("{:.1}", tokens as f64 / size);
+            return format!("{}{unit}", amount.trim_end_matches(".0"));
         }
     }
     tokens.to_string()
@@ -103,4 +104,22 @@ pub(crate) fn icon_pixels() -> Vec<u8> {
         }
     }
     rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_tokens_leave_out_an_empty_decimal() {
+        for (tokens, text) in [
+            (999_u128, "999"),
+            (1_000, "1K"),
+            (34_040, "34K"),
+            (1_250_000, "1.2M"),
+            (20_000_000_000, "20B"),
+        ] {
+            assert_eq!(compact_tokens(tokens), text);
+        }
+    }
 }
