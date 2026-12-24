@@ -1760,11 +1760,11 @@ Home has every section that Javis v0.109.0 has: **Limits**, **Tools**, **Models*
 - Tools, Models, Sessions and Devices each have their own row count, from 1 to 50. The heading and rows open the matching view.
 - **Subscriptions** shows the next charges and plan ends, and takes no space until there is a record.
 - **Main → Sessions view** and **Main → Home** have the compact or detailed session display, the session titles switch, and used or remaining context. [Home settings](WINDOWS_HOME.md)
+- Headings, rows and the space between sections have the same height as in Javis, so every section after Limits ends at the same place.
 - With no session running, I counted no frames in 100 seconds, with every section shown and with every section hidden.
 
 These parts are still different:
 
-- Rust rows are about a pixel closer together, so the sections end higher.
 - Rust writes **Claude Code** where Javis writes **Claude**, and shows the number of unpriced tokens beside the cost.
 - Turning session titles off in Rust also stops sending them to a Hub. Javis has a separate choice for that. Titles that a Hub already has stay there until they are removed on the Hub.
 

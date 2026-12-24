@@ -110,10 +110,11 @@ pub(super) fn empty(ui: &mut Ui) -> bool {
 
 /// The hairline between two sections.
 pub(super) fn rule(ui: &mut Ui) {
-    let size = egui::vec2(ui.available_width(), 14.5);
+    // 12 points on both sides.
+    let size = egui::vec2(ui.available_width(), 25.0 - 2.0 * usage_lines::LINE_GAP);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let line = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
-    ui.painter().hline(rect.x_range(), rect.top() + 8.0, line);
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
 }
 
 /// A hairline inside a section, which fades out at both ends.

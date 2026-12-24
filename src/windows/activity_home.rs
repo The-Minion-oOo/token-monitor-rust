@@ -2,7 +2,7 @@ use super::{
     ChartDay,
     appearance::Palette,
     detail_tokens::compact,
-    home::{ActiveDaysRange, jump_mark},
+    home::{ActiveDaysRange, jump_mark, usage_lines::heading_line},
 };
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Text, fill, phrase};
@@ -78,7 +78,7 @@ impl HomeActivity {
             .days
             .partition_point(|day| day.date < home_activity_start(today));
         let days = &self.days[days..];
-        ui.horizontal(|ui| {
+        heading_line(ui, |ui| {
             section_label(ui, "Activity", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 jump_mark(ui, icons::TRENDS, palette.secondary);
@@ -96,7 +96,8 @@ impl HomeActivity {
                 open = ui
                     .add(
                         egui::Button::new(RichText::new(label).size(10.0).color(palette.secondary))
-                            .frame(false),
+                            .frame(false)
+                            .small(),
                     )
                     .on_hover_text(phrase(ui, "Open activity calendar"))
                     .clicked();
@@ -110,6 +111,7 @@ impl HomeActivity {
         } else if self.peak == 0 && self.loading {
             ui.small(phrase(ui, "Checking activity…"));
         }
+        ui.add_space(1.0);
         if let Some(date) = draw_grid(ui, days, metric, palette) {
             *selected = (date != today).then_some(date);
             open = true;
@@ -138,7 +140,7 @@ impl HomeActivity {
 
     pub(super) fn trend(&self, ui: &mut Ui, exact: bool) -> bool {
         let palette = Palette::workspace(ui);
-        ui.horizontal(|ui| {
+        heading_line(ui, |ui| {
             section_label(ui, "Trend", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let peak = compact(ui.ctx()).count(self.peak);
@@ -146,6 +148,8 @@ impl HomeActivity {
                 ui.label(RichText::new(peak).small().color(palette.secondary));
             });
         });
+        // Closer than below the name of a section.
+        ui.add_space(-3.0);
         let points = trend_points(&self.days);
         if points.is_empty() {
             let status = if self.loading {
@@ -214,7 +218,7 @@ fn draw_grid(
     let language = desktop_locale::language(ui);
     let lead = first.date.weekday().num_days_from_sunday() as usize;
     let width = (days.len() + lead).div_ceil(7) as f32 * PITCH - (PITCH - TILE);
-    let height = GRID_HEIGHT + 20.0;
+    let height = GRID_HEIGHT + 16.0;
     let view = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
     let visible = ui.is_rect_visible(view);
     let mut selected = None;
@@ -268,7 +272,7 @@ fn draw_grid(
                 }
                 if day.date.day() == 1 && left >= ui.clip_rect().left() {
                     paint.text(
-                        egui::pos2(left, rect.top() + GRID_HEIGHT + 16.0),
+                        egui::pos2(left, rect.top() + GRID_HEIGHT + 15.0),
                         egui::Align2::LEFT_BOTTOM,
                         language.short_month(day.date),
                         desktop_look::font(ui, 9.0),
@@ -425,8 +429,10 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
             ),
         )
     });
-    let (labels, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 11.0), egui::Sense::hover());
+    ui.add_space(-1.0);
+    let small = desktop_look::font(ui, 9.0);
+    let size = egui::vec2(ui.available_width(), small.size);
+    let (labels, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let opened = response.clicked();
     if !ui.is_rect_visible(outer.union(labels)) {
         return opened;
@@ -479,19 +485,19 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     }
     // One or two days have no day in the middle, and one day has no ends.
     let places = [
-        (0, labels.left(), egui::Align2::LEFT_TOP),
-        (last / 2, labels.center().x, egui::Align2::CENTER_TOP),
-        (last, labels.right(), egui::Align2::RIGHT_TOP),
+        (0, labels.left(), egui::Align2::LEFT_CENTER),
+        (last / 2, labels.center().x, egui::Align2::CENTER_CENTER),
+        (last, labels.right(), egui::Align2::RIGHT_CENTER),
     ];
     for (place, (index, x, align)) in places.into_iter().enumerate() {
         if (last == 0 && place != 1) || (last == 1 && place == 1) {
             continue;
         }
         ui.painter().text(
-            egui::pos2(x, labels.top()),
+            egui::pos2(x, labels.center().y - 1.0),
             align,
             language.short_date(days[index].0),
-            desktop_look::font(ui, 9.0),
+            small.clone(),
             palette.secondary,
         );
     }

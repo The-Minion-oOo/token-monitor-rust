@@ -5,6 +5,7 @@ use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint};
 use crate::windows::appearance::Palette;
+use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
 use crate::windows::limit_readings::{Status, Window};
 use crate::windows::limit_settings;
@@ -48,8 +49,8 @@ pub(in crate::windows) fn home(ui: &mut Ui, accounts: &[Account], options: Optio
     let panel = Panel::new(ui, accounts, options);
     let small = font(ui, 10.0);
     let section = ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y -= 2.0;
-        ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.5;
+        heading_line(ui, |ui| {
             ui.label(bold(ui, text(ui, Text::Limits).to_uppercase()).color(look.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 jump_mark(ui, icons::LIMITS, look.muted);
@@ -69,7 +70,6 @@ pub(in crate::windows) fn home(ui: &mut Ui, accounts: &[Account], options: Optio
         } else {
             panel.draw(ui);
         }
-        ui.add_space(2.5);
     });
     let rect = section.response.rect;
     section_open(ui, rect, "home-limits-panel", phrase(ui, "Open Limits"))

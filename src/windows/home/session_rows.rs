@@ -12,7 +12,7 @@ use crate::windows::{
     surface::{client_animations_enabled, in_front},
 };
 use chrono::{DateTime, Utc};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
@@ -165,13 +165,20 @@ pub(in crate::windows) fn show(
         }
     }
     if !active.is_empty() && !recent.is_empty() {
-        let size = egui::vec2(ui.available_width(), 11.0);
+        let small = egui::TextStyle::Body.resolve(ui.style()).size * 9.0 / 11.0;
+        let label = usage_lines::line_height(small);
+        let size = egui::vec2(ui.available_width(), label + 17.0 - usage_lines::LINE_GAP);
         let (gap, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        fading_line(ui, gap.x_range(), gap.center().y);
-        ui.small(
-            RichText::new(phrase(ui, "Recent"))
-                .monospace()
-                .color(palette.secondary),
+        fading_line(ui, gap.x_range(), gap.top() + 4.0);
+        let line = egui::Rect::from_min_size(gap.min + egui::vec2(0.0, 13.0), size);
+        text_column(
+            ui,
+            line.with_max_y(line.top() + label),
+            line.left()..line.right(),
+            phrase(ui, "Recent"),
+            &egui::FontId::monospace(small),
+            palette.secondary,
+            egui::Align::Min,
         );
     }
     for (row, _) in recent {
@@ -184,6 +191,15 @@ pub(in crate::windows) fn show(
     open
 }
 
+/// Room for a session and its details.
+fn two_lines(ui: &mut Ui, font: f32, small: f32) -> (egui::Rect, [egui::Rect; 2]) {
+    let [top, lower] = [font, small].map(usage_lines::line_height);
+    let size = egui::vec2(ui.available_width(), top + 2.0 + lower);
+    let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let top = bounds.with_max_y(bounds.top() + top);
+    (bounds, [top, bounds.with_min_y(bounds.bottom() - lower)])
+}
+
 fn unmeasured_row(
     ui: &mut Ui,
     id: &str,
@@ -193,18 +209,29 @@ fn unmeasured_row(
 ) -> Option<Open> {
     let name = claude_process_title(language(ui), id, process.source.title.as_deref());
     let status = phrase(ui, activity_name(state));
-    let heading = ui.horizontal(|ui| {
-        let (mark, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
-        tool_mark(ui, mark.center(), Tool::Claude, palette.text);
-        ui.add(egui::Label::new(RichText::new(&name).monospace()).truncate());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small("—");
-        });
-    });
-    ui.small(RichText::new(status).monospace().color(palette.secondary));
+    let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
+    let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
+    let (bounds, [top, lower]) = two_lines(ui, font.size, small.size);
+    let mark = egui::pos2(bounds.left() + 5.0, top.center().y);
+    tool_mark(ui, mark, Tool::Claude, palette.text);
+    let (left, right) = (bounds.left() + 17.0, bounds.right());
+    let end = right - font.size * 2.0;
+    let color = palette.text;
+    text_column(ui, top, left..end, &name, &font, color, egui::Align::Min);
+    text_column(ui, top, end..right, "—", &small, color, egui::Align::Max);
+    let color = palette.secondary;
+    text_column(
+        ui,
+        lower,
+        left..right,
+        status,
+        &small,
+        color,
+        egui::Align::Min,
+    );
     section_open(
         ui,
-        heading.response.rect,
+        bounds,
         ("home-session", Tool::Claude.index(), id),
         &format!("{name} · {status} · {}", phrase(ui, "Tokens unavailable")),
     )
@@ -301,15 +328,13 @@ fn session_row(
     };
     let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
     let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
-    let height = (font.size + 5.0).max(16.0);
-    let (bounds, _) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            if active { height * 2.0 - 2.5 } else { height },
-        ),
-        egui::Sense::hover(),
-    );
-    let top = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), height));
+    let (bounds, [top, lower]) = if active {
+        two_lines(ui, font.size, small.size)
+    } else {
+        let size = egui::vec2(ui.available_width(), usage_lines::line_height(font.size));
+        let (line, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        (line, [line, line])
+    };
     let marker_y = top.center().y;
     tool_mark(
         ui,
@@ -364,7 +389,6 @@ fn session_row(
             (false, true) => model,
             (true, _) => age,
         };
-        let lower = top.translate(egui::vec2(0.0, height - 1.5));
         let status_top = egui::pos2(right, lower.center().y - small.size * 0.6);
         let status = paint_status(ui, status_top, &small, RowLive::of(row, now), palette);
         text_column(

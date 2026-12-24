@@ -3570,15 +3570,17 @@ impl TrayApp {
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y -= 1.5;
+                ui.spacing_mut().item_spacing.y = home::usage_lines::LINE_GAP;
                 let mut previous = None;
                 for section in self.home_settings.sections() {
                     if section == home::Section::Subscriptions && billing.is_none() {
                         continue;
                     }
                     let joined = [home::Section::Activity, home::Section::Trends];
-                    if previous.is_some_and(|previous| [previous, section] != joined) {
-                        home::rule(ui);
+                    match previous {
+                        Some(previous) if [previous, section] == joined => ui.add_space(6.0),
+                        Some(_) => home::rule(ui),
+                        None => {}
                     }
                     previous = Some(section);
                     match section {

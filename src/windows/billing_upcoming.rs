@@ -55,9 +55,10 @@ pub(super) fn show(ui: &mut Ui, data: Data<'_>) -> bool {
             return;
         }
         runway(ui, upcoming, data);
-        ui.spacing_mut().item_spacing.y = 6.0;
         for entry in upcoming.iter().take(ROWS) {
-            let size = vec2(ui.available_width(), 36.0);
+            // Two lines of text with 5 points around them.
+            let lines = font(ui, 12.0).size + font(ui, 9.0).size;
+            let size = vec2(ui.available_width(), 12.0 + lines * 7.0 / 6.0);
             let (rect, row) = ui.allocate_exact_size(size, Sense::hover());
             let name = paint_payment(ui, rect, entry, true, [11.0, 9.0, 12.0], data);
             row.widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
