@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{BOOL, PCWSTR};
 use windows_sys::w;
@@ -75,6 +76,7 @@ pub(super) struct Display {
     pub work: Rect,
     pub bounds: Rect,
     pub monitor: HMONITOR,
+    pub dpi: u32,
 }
 
 impl Display {
@@ -112,6 +114,9 @@ pub(super) fn displays() -> Vec<Display> {
         if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0 {
             let work = info.monitorInfo.rcWork;
             if work.right > work.left && work.bottom > work.top {
+                let (mut dpi, mut same) = (0, 0);
+                let read =
+                    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same) };
                 let name = display_id::wide_name(&info.szDevice);
                 list.push(Display {
                     ids: BTreeSet::new(),
@@ -120,6 +125,7 @@ pub(super) fn displays() -> Vec<Display> {
                     work: Rect::from_native(work),
                     bounds: Rect::from_native(info.monitorInfo.rcMonitor),
                     monitor,
+                    dpi: if read >= 0 && dpi > 0 { dpi } else { 96 },
                 });
             }
         }
@@ -608,6 +614,34 @@ pub(super) mod tests {
             .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) })
     }
 
+    /// A second screen at 200 %, and a first one at 100 %.
+    pub(in crate::windows) fn two_displays() -> Vec<Display> {
+        [("DISPLAY1", 0, 96), ("DISPLAY2", 1920, 192)]
+            .map(|(name, x, dpi)| {
+                let area = Rect {
+                    x,
+                    y: 0,
+                    width: 1920,
+                    height: 1040,
+                };
+                Display {
+                    name: name.into(),
+                    ids: BTreeSet::new(),
+                    primary: x == 0,
+                    work: area,
+                    bounds: area,
+                    monitor: null_mut(),
+                    dpi,
+                }
+            })
+            .into()
+    }
+
+    /// A window below this parent never comes on the screen, even when it is shown.
+    pub(in crate::windows) fn keep_off_screen(window: HWND) {
+        assert!(!unsafe { SetParent(window, HWND_MESSAGE) }.is_null());
+    }
+
     #[test]
     fn an_empty_text_draws_nothing() {
         let font = Font::new(12, 400);
@@ -632,6 +666,7 @@ pub(super) mod tests {
             work: Rect::default(),
             bounds: Rect::default(),
             monitor: null_mut(),
+            dpi: 96,
         };
         assert_eq!(
             select_display(std::slice::from_ref(&primary), Some("target-b"))
@@ -646,6 +681,7 @@ pub(super) mod tests {
             work: Rect::default(),
             bounds: Rect::default(),
             monitor: null_mut(),
+            dpi: 96,
         };
         let displays = [primary, moved];
         for target in ["target-b", "target-c"] {

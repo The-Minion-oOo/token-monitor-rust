@@ -22,7 +22,6 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
 };
@@ -143,8 +142,8 @@ impl State {
             self.sync_visibility(window, recheck_display);
             return;
         };
-        let dpi = unsafe { GetDpiForWindow(window) };
-        self.dpi = if dpi > 0 { dpi } else { 96 };
+        // The window can still be on another display, so its own DPI doesn't count.
+        self.dpi = display.dpi;
         let card = self.hover.view.card();
         let rows = card.and_then(|card| self.cell(card)).map(|cell| &cell.rows);
         let most = rows.map_or(0, |rows| {
@@ -821,6 +820,20 @@ mod tests {
         assert_eq!(color(Some(25.1)), None);
         assert_eq!(color(Some(25.0)), Some(palette.warning));
         assert_eq!(color(Some(10.0)), Some(palette.error));
+    }
+
+    #[test]
+    fn the_dock_takes_the_scale_of_the_display_it_moves_to() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let dock = Window::new(false, |_| {}).unwrap();
+        keep_off_screen(dock.popup.window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        for (display, dpi) in [("DISPLAY2", 192), ("DISPLAY1", 96)] {
+            state.layout.display = Some(display.into());
+            state.reflow(dock.popup.window, false);
+            assert_eq!(state.dpi, dpi);
+        }
     }
 
     /// Draws the rail with the card of `active` open, and the history of its first row.

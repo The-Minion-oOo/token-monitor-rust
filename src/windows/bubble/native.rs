@@ -13,7 +13,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DeleteObject, HDC, SetBkMode, SetWindowRgn, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_LBUTTON, VK_RBUTTON,
@@ -160,7 +160,8 @@ impl State {
             unsafe { ShowWindow(window, SW_HIDE) };
             return;
         };
-        self.dpi = dpi(window);
+        // The window can still be on another display, so its own DPI doesn't count.
+        self.dpi = display.dpi;
         let content = self.layout.content();
         let width = match (content, &self.data) {
             (Content::Drawn, Some(data)) => {
@@ -354,7 +355,7 @@ impl State {
             .or(self.target);
         if let Some(target) = target {
             let work = self.displays[target].work;
-            self.dpi = dpi(window);
+            self.dpi = self.displays[target].dpi;
             let (width, height) =
                 dimensions(work, self.dpi, self.layout.content(), self.width_at_dpi());
             let bounds = Rect {
@@ -417,13 +418,6 @@ impl State {
                 dpi: self.dpi,
             });
         }
-    }
-}
-
-fn dpi(window: HWND) -> u32 {
-    match unsafe { GetDpiForWindow(window) } {
-        0 => 96,
-        value => value,
     }
 }
 
@@ -598,6 +592,35 @@ mod tests {
             assert!(bounds.width > px(78, dpi));
             assert!(bounds.width - px(20, dpi) - px(6, dpi) >= text_width);
             assert_eq!(bounds.x + bounds.width, work.x + work.width);
+        }
+    }
+
+    #[test]
+    fn the_bubble_takes_the_scale_of_the_display_it_moves_to() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let mut bubble = Window::new(false, |_| {}).unwrap();
+        keep_off_screen(bubble.popup.window);
+        bubble.popup.state.borrow_mut().displays = two_displays();
+        for (index, dpi) in [(1, 192), (0, 96)] {
+            let work = two_displays()[index].work;
+            let at = Rect {
+                x: work.x + 40,
+                y: 40,
+                width: 48,
+                height: 48,
+            };
+            let name = format!("DISPLAY{}", index + 1);
+            let layout = Layout {
+                position: Some(Position::from_bounds(name, work, at)),
+                ..Layout::default()
+            };
+            bubble.restore(&layout);
+            let state = bubble.popup.state.borrow();
+            let width = dimensions(work, dpi, layout.content(), None).0;
+            assert_eq!(
+                (state.dpi, state.bounds.map(|at| at.width)),
+                (dpi, Some(width))
+            );
         }
     }
 
