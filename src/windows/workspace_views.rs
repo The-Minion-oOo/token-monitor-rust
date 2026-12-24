@@ -183,13 +183,19 @@ pub(super) struct Settings {
     saved: Layout,
     selected: Page,
     error: Option<&'static str>,
+    unreadable: bool,
+}
+
+fn load(path: &Path) -> io::Result<Layout> {
+    profile_json::read_limited(path, 4096).map(Layout::normalize)
 }
 
 impl Settings {
     /// `new_profile` says that no version has used the profile yet.
     pub(super) fn open(root: &Path, new_profile: bool) -> Self {
         let path = root.join("workspace-views.json");
-        let (saved, error) = match profile_json::read_limited::<Layout>(&path, 4096) {
+        let mut unreadable = false;
+        let (saved, error) = match load(&path) {
             Ok(layout) => (layout, None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if new_profile {
@@ -202,10 +208,11 @@ impl Settings {
                     (Layout::earlier(), None)
                 }
             }
-            Err(_) => (
-                Layout::earlier(),
-                Some("Could not read the saved view preferences."),
-            ),
+            Err(_) => {
+                unreadable = true;
+                let error = Some("Could not read the saved view preferences.");
+                (Layout::earlier(), error)
+            }
         };
         let saved = saved.normalize();
         let selected = saved.shown().next().unwrap_or(Page::Usage);
@@ -214,6 +221,7 @@ impl Settings {
             saved,
             selected,
             error,
+            unreadable,
         }
     }
 
@@ -236,11 +244,13 @@ impl Settings {
         let mut layout = self.saved.clone();
         layout.apply(edit);
         if layout != self.saved {
-            if profile_json::write(&self.path, &layout).is_ok() {
-                self.saved = layout;
-                self.error = None;
-            } else {
-                self.error = Some("Could not save the view preferences.");
+            match profile_json::save(&self.path, &layout, &mut self.unreadable, load) {
+                Ok(saved) => {
+                    let (loaded, message) = saved.outcome();
+                    self.saved = loaded.unwrap_or(layout);
+                    self.error = message;
+                }
+                Err(_) => self.error = Some("Could not save the view preferences."),
             }
         }
     }
@@ -532,6 +542,26 @@ mod tests {
         let text = serde_json::to_string(&none).unwrap();
         assert!(text.contains(r#""limits""#) && !text.contains("codexLimits"));
         assert_eq!(read(&text).hidden, [Page::Limits]);
+    }
+
+    #[test]
+    fn a_change_keeps_a_file_that_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace-views.json");
+        std::fs::write(&path, b"{} damaged").unwrap();
+        let mut settings = Settings::open(dir.path(), false);
+        assert!(settings.error.is_some());
+        settings.save(Edit::Show(Page::Tools, false));
+        let kept = dir.path().join("workspace-views.unreadable-1.json");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{} damaged");
+        assert_eq!(load(&path).unwrap(), settings.saved);
+        assert!(!settings.saved.shown().any(|view| view == Page::Tools));
+
+        // A file that opens again wins over the change.
+        settings.unreadable = true;
+        settings.save(Edit::Show(Page::Models, false));
+        assert_eq!(load(&path).unwrap(), settings.saved);
+        assert!(settings.saved.shown().any(|view| view == Page::Models));
     }
 
     #[test]

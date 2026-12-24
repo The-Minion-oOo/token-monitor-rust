@@ -565,6 +565,20 @@ impl Settings {
         self.save_live_rate(self.saved.show_live_rate, self.saved.rate_unit.other());
     }
 
+    /// Returns whether the default range changed.
+    fn save_draft(&mut self) -> io::Result<bool> {
+        let write = || self.draft.save(&self.path);
+        let saved = profile_json::save_with(&self.path, &mut self.unreadable, Layout::read, write)?;
+        let (loaded, message) = saved.outcome();
+        if let Some(loaded) = loaded {
+            self.draft = loaded;
+        }
+        let range_changed = self.saved.default_range != self.draft.default_range;
+        self.saved.clone_from(&self.draft);
+        self.message = message.or(Some("Home layout saved."));
+        Ok(range_changed)
+    }
+
     fn save_live_rate(&mut self, show_live_rate: bool, rate_unit: RateUnit) {
         let layout = Layout {
             show_live_rate,
@@ -695,13 +709,9 @@ impl Settings {
                 egui::Button::new(phrase(ui, "Save layout")),
             );
             if save.clicked() {
-                match self.draft.save(&self.path) {
-                    Ok(()) => {
-                        new_range = (self.saved.default_range != self.draft.default_range)
-                            .then_some(self.draft.default_range);
-                        self.saved.clone_from(&self.draft);
-                        self.unreadable = false;
-                        self.message = Some("Home layout saved.");
+                match self.save_draft() {
+                    Ok(range_changed) => {
+                        new_range = range_changed.then_some(self.saved.default_range);
                         if !save.clicked_by(egui::PointerButton::Primary) {
                             range.request_focus();
                         }
@@ -1122,6 +1132,12 @@ mod tests {
         assert!(malformed.unreadable);
         assert!(malformed.remember_middle_range(Period::Last30).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{} malformed");
+        malformed.draft.model_rows = 9;
+        assert!(!malformed.save_draft().unwrap());
+        let kept = path.with_extension("unreadable-1.json");
+        assert_eq!(fs::read(&kept).unwrap(), b"{} malformed");
+        assert_eq!(Settings::open(&root).saved, malformed.draft);
+        fs::remove_file(kept).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
     }
