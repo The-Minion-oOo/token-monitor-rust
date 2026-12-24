@@ -275,14 +275,30 @@ pub(super) fn record(
     let mut accounts = read_accounts(path)?;
     let (changed, visible) = add(&mut accounts, account, checked, windows, now);
     if changed {
-        let mut data = serde_json::to_vec(&accounts)?;
-        while data.len() as u64 > FILE_LIMIT && accounts.len() > 1 {
-            drop_oldest(&mut accounts);
-            data = serde_json::to_vec(&accounts)?;
-        }
-        atomic_file::write(path, &data)?;
+        write(path, accounts)?;
     }
     Ok(visible)
+}
+
+/// Drops the readings that are too old. A file that can't be read stays as it is.
+pub(super) fn prune(path: &Path, now: DateTime<Utc>) -> io::Result<()> {
+    let mut accounts = read_accounts(path)?;
+    if !expire(&mut accounts, now) {
+        return Ok(());
+    }
+    if accounts.is_empty() {
+        return std::fs::remove_file(path);
+    }
+    write(path, accounts)
+}
+
+fn write(path: &Path, mut accounts: Accounts) -> io::Result<()> {
+    let mut data = serde_json::to_vec(&accounts)?;
+    while data.len() as u64 > FILE_LIMIT && accounts.len() > 1 {
+        drop_oldest(&mut accounts);
+        data = serde_json::to_vec(&accounts)?;
+    }
+    atomic_file::write(path, &data)
 }
 
 #[cfg(test)]

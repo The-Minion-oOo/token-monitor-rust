@@ -136,10 +136,16 @@ impl Limits {
             settings.activate();
             settings
         });
+        let history = Arc::new(Mutex::new(history));
+        let saved = Arc::clone(&history);
+        // What this leaves behind goes at the next start.
+        let _ = thread::Builder::new()
+            .name("quota-history".into())
+            .spawn(move || history::prune(&saved.lock().ok()?, Utc::now()).ok());
         Self {
             source,
             home,
-            history: Arc::new(Mutex::new(history)),
+            history,
             state: State::Idle,
             latest: Latest::default(),
             settings,
@@ -1008,6 +1014,36 @@ mod tests {
                 [&codex, &claude].map(|limits| limits.polling.is_some()),
                 polled
             );
+        }
+    }
+
+    #[test]
+    fn a_start_drops_old_history_and_leaves_what_it_cant_read() {
+        let root = tempfile::tempdir().unwrap();
+        let history = root.path().join("history.json");
+        let start = |text: &str| {
+            std::fs::write(&history, text).unwrap();
+            let (home, path) = (root.path().into(), history.clone());
+            let limits = Limits::new(Source::Claude, home, path, Default::default());
+            // The clean-up holds the other reference until it is done.
+            let start = std::time::Instant::now();
+            while Arc::strong_count(&limits.history) > 1 {
+                assert!(start.elapsed().as_secs() < 10);
+                thread::yield_now();
+            }
+            std::fs::read_to_string(&history).ok()
+        };
+        let account = |name: &str, days| {
+            let checked = Utc::now() - TimeDelta::days(days);
+            let checked = checked.to_rfc3339();
+            format!(r#""{name}":[{{"checked":"{checked}","windows":[]}}]"#)
+        };
+        let (old, new) = (account("old", 181), account("new", 1));
+        let kept = start(&format!("{{{old},{new}}}")).unwrap();
+        assert!(kept.contains("new") && !kept.contains("old"));
+        assert_eq!(start(&format!("{{{old}}}")), None);
+        for text in ["{\"old", r#"{"version":2,"accounts":{}}"#] {
+            assert_eq!(start(text).as_deref(), Some(text));
         }
     }
 
