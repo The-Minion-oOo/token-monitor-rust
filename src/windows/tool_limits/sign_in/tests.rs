@@ -259,6 +259,45 @@ fn opencode_2_keeps_its_go_key_in_its_database() {
 }
 
 #[test]
+fn a_grok_account_stays_the_same_when_its_token_is_renewed() {
+    let mut computer = Computer::new();
+    let token = |issuer: &str, subject: &str, renewed: u8| {
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let header = part(json!({"alg": "RS256"}));
+        let claims = part(json!({"iss": issuer, "sub": subject, "iat": renewed}));
+        format!("{header}.{claims}.fixture")
+    };
+    let entry = |token: &str| json!({"https://auth.x.ai::1": {"key": "older"}, "cursor::session": {"key": token}});
+    let account = |computer: &Computer, token: &str| {
+        computer.write(".grok/auth.json", entry(token));
+        grok_account_with(&|name| computer.variables.get(name).cloned())
+    };
+    let cursor = "https://authentication.cursor.sh";
+    let first = account(&computer, &token(cursor, "one", 1)).unwrap();
+    // The key of Javis's app for the same account.
+    let parts = ["oidc", cursor, "one"];
+    assert_eq!(
+        first,
+        AccountIdentity::from_verified_parts(AccountProvider::Grok, &parts)
+    );
+    assert_eq!(
+        account(&computer, &token(cursor, "one", 2)),
+        Ok(first.clone())
+    );
+    for other in [
+        token(cursor, "two", 1),
+        token("https://example.com", "one", 1),
+        "opaque".into(),
+    ] {
+        assert_ne!(account(&computer, &other).unwrap(), first);
+    }
+    assert_eq!(account(&computer, ""), Err(Error::NoSignIn));
+    let missing = computer.home.path().join("other").display().to_string();
+    computer.variables.insert("GROK_HOME", missing);
+    assert_eq!(account(&computer, "opaque"), Err(Error::NoSignIn));
+}
+
+#[test]
 fn cline_and_factory_read_their_own_files() {
     let computer = Computer::new();
     let file = ".cline/data/settings/providers.json";

@@ -325,6 +325,37 @@ fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
 }
 
 #[test]
+fn grok_reports_the_allowance_of_the_account_that_stays_signed_in() {
+    let report = |status, period, used| json!({"status": status, "period": period, "usedPercent": used, "resetsAt": "2027-01-04T00:00:00Z", "plan": "SuperGrok"});
+    let read = || parse(Source::Grok, &report("ok", "weekly", 25.5));
+    let person = |id| AccountIdentity::from_verified_parts(AccountProvider::Grok, &[id]);
+    let snapshot = check_grok(|| Ok(person("one")), read).unwrap();
+    assert_eq!(
+        (used(&snapshot), snapshot.plan.as_deref()),
+        (vec![25.5], Some("SuperGrok"))
+    );
+    let quota = snapshot.quota("grok-cli", TimeDelta::minutes(10));
+    assert_eq!(quota.accounts[0].key, Some(person("one")));
+    assert_eq!(quota.windows[0].length, Some(TimeDelta::days(7)));
+
+    let asked = std::cell::Cell::new(false);
+    let switched = || Ok(person(if asked.replace(true) { "two" } else { "one" }));
+    assert_eq!(check_grok(switched, read), Err(Error::Unavailable));
+    let unasked = || panic!("a report without a sign-in");
+    assert_eq!(
+        check_grok(|| Err(Error::NoSignIn), unasked),
+        Err(Error::NoSignIn)
+    );
+    for (report, error) in [
+        (report("signed_out", "weekly", 1.0), Error::Unavailable),
+        (report("ok", "hourly", 1.0), Error::Invalid),
+        (report("ok", "monthly", 101.0), Error::Invalid),
+    ] {
+        assert_eq!(parse(Source::Grok, &report), Err(error));
+    }
+}
+
+#[test]
 fn a_console_sign_in_names_its_organization_to_opencode() {
     let usage = serde_json::to_vec(&fixture()["opencode"]).unwrap();
     for organization in ["", "org_1"] {

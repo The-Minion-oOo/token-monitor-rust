@@ -106,7 +106,7 @@ pub(super) fn parse(
     received: DateTime<Utc>,
 ) -> Result<Snapshot, Error> {
     let body: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-    let (mut observed, mut spending_enabled) = (received, None);
+    let (mut observed, mut spending_enabled, mut plan) = (received, None, None);
     let mut notices = Vec::new();
     let rows = match source {
         Source::OpenCode => opencode(&body)?,
@@ -134,6 +134,12 @@ pub(super) fn parse(
             cloud::alibaba(&body, source == Source::AlibabaCoding)?
         }
         Source::Antigravity => antigravity(&body)?,
+        Source::Grok => {
+            let named = body["plan"].as_str().map(str::trim);
+            let named = named.filter(|plan| (1..=64).contains(&plan.chars().count()));
+            plan = named.map(Into::into);
+            vec![grok(&body)?]
+        }
         Source::Muse => {
             let (rows, as_of) = muse(&body)?;
             observed = as_of.map_or(received, |at| at.min(received));
@@ -155,7 +161,7 @@ pub(super) fn parse(
         rows,
         observed,
         spending_enabled,
-        plan: None,
+        plan,
         notices,
     })
 }
@@ -200,6 +206,21 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
         plan: None,
         notices: vec!["Imported from the pasted TypeSafe billing report."],
     })
+}
+
+fn grok(body: &Value) -> Result<Reading, Error> {
+    if body["status"] != "ok" {
+        return Err(Error::Unavailable);
+    }
+    let label = match body["period"].as_str() {
+        Some("weekly") => "Weekly",
+        Some("monthly") => "Monthly",
+        _ => return Err(Error::Invalid),
+    };
+    let used = body["usedPercent"].as_f64();
+    let used = used.filter(|used| (0.0..=100.0).contains(used));
+    let used = used.ok_or(Error::Invalid)?;
+    Ok(meter(label, Amount::Used(used), iso(&body["resetsAt"])?))
 }
 
 /// Providers can report a little over 100% once a window is spent.

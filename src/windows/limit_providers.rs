@@ -69,7 +69,7 @@ pub(super) const CATALOG: [Entry; 35] = [
         ..entry("factory", "Factory Droid", &["factory"])
     },
     entry("kimi", "Kimi", &["kimi"]),
-    entry("grok", "Grok", &["grok"]),
+    cli("grok", "Grok", &["grok-cli", "grok"]),
     entry("copilot", "GitHub Copilot", &["copilot"]),
     entry("zed", "Zed", &["zed"]),
     entry("commandcode", "Command Code", &["commandcode"]),

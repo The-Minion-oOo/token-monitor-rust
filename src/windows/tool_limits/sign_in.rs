@@ -6,6 +6,8 @@ use super::{Credential, Error, MAX_KEY_LENGTH, Source, Team, valid_id, web};
 use crate::desktop_import::read_local_file;
 use crate::transcripts::opencode_credentials;
 use crate::usage::local_directory;
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -49,12 +51,58 @@ pub(super) fn read(source: Source) -> Result<Credential, Error> {
 
 type Environment<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
-fn read_with(source: Source, environment: &Environment) -> Result<Credential, Error> {
-    let set = |name: &str| {
-        let value = Zeroizing::new(environment(name)?);
-        let value = clean(&value);
-        (!value.is_empty()).then(|| value.to_owned())
+fn setting(environment: &Environment, name: &str) -> Option<String> {
+    let value = Zeroizing::new(environment(name)?);
+    let value = clean(&value);
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// The account that `grok usage` reports on.
+pub(super) fn grok_account() -> Result<AccountIdentity, Error> {
+    grok_account_with(&|name| std::env::var(name).ok())
+}
+
+fn grok_account_with(environment: &Environment) -> Result<AccountIdentity, Error> {
+    let home = match setting(environment, "GROK_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => {
+            let user = setting(environment, "USERPROFILE").ok_or(Error::NoSignIn)?;
+            PathBuf::from(user).join(".grok")
+        }
     };
+    let saved = document(&file(&home.join("auth.json"))?)?;
+    let token = text(&saved.0["cursor::session"]["key"]);
+    if token.is_empty() {
+        return Err(Error::NoSignIn);
+    }
+    // The token changes when Grok renews it. Who it was issued to doesn't.
+    let claims = claims(token);
+    let claim = |name: &str| claims.as_ref()?.0[name].as_str().map(str::to_owned);
+    let known = ["https://auth.x.ai", "https://authentication.cursor.sh"];
+    let issuer = claim("iss").filter(|issuer| known.contains(&issuer.as_str()));
+    let subject = claim("sub").filter(|subject| !subject.is_empty() && subject.trim() == subject);
+    let account =
+        |parts: &[&str]| AccountIdentity::from_verified_parts(AccountProvider::Grok, parts);
+    Ok(match issuer.zip(subject) {
+        Some((issuer, subject)) => account(&["oidc", &issuer, &subject]),
+        None => account(&[token]),
+    })
+}
+
+/// What a signed token says about itself.
+fn claims(token: &str) -> Option<Document> {
+    let mut parts = token.split('.');
+    let mut part = || {
+        let bytes = URL_SAFE_NO_PAD.decode(parts.next()?).ok()?;
+        document(&Zeroizing::new(bytes)).ok()
+    };
+    let (header, claims) = (part()?, part()?);
+    let signed = !matches!(text(&header.0["alg"]), "" | "none");
+    (signed && parts.next().is_some() && parts.next().is_none()).then_some(claims)
+}
+
+fn read_with(source: Source, environment: &Environment) -> Result<Credential, Error> {
+    let set = |name: &str| setting(environment, name);
     if !matches_region(source, &set) {
         return Err(Error::NoSignIn);
     }

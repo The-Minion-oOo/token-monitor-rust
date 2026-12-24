@@ -62,6 +62,7 @@ enum Source {
     ZaiChina,
     ZaiTeam,
     Antigravity,
+    Grok,
     Muse,
     ThirdParty(third_party::Mode),
     Web(web::Provider),
@@ -114,6 +115,7 @@ pub(super) fn reads_a_cli(id: &str) -> bool {
 pub(super) fn installed(id: &str) -> bool {
     match id {
         "antigravity" => cli::executable("agy").is_some(),
+        "grok" => cli::executable("grok").is_some(),
         "muse" => cli::executable("muse").is_some(),
         _ => false,
     }
@@ -253,6 +255,7 @@ const PROVIDERS: &[Provider] = &[
         "Grok Build credits",
         Source::Web(web::Provider::Grok),
     ),
+    Provider::new("grok-cli", "Grok CLI", Source::Grok),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
@@ -564,6 +567,7 @@ impl Source {
     fn local_command(self) -> Option<&'static str> {
         match self {
             Self::Antigravity => Some("agy usage --json"),
+            Self::Grok => Some("grok usage --json"),
             Self::Muse => Some("muse usage --json"),
             Self::Ark => Some("arkcli usage plan --format json"),
             Self::AlibabaToken(_) => Some("bl usage token-plan --output json"),
@@ -925,6 +929,10 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
     if source == Source::AlibabaTeam {
         return alibaba_team::check(cancel);
     }
+    if source == Source::Grok {
+        let read = || readings::parse(source, &cli::check(source, cancel)?, Utc::now());
+        return check_grok(sign_in::grok_account, read);
+    }
     check_api_with(source, key, team, cancel, |host, route, headers| {
         if route == FACTORY_IDENTITY {
             return http::request_bounded(
@@ -946,6 +954,21 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
             http::RESPONSE_LIMIT,
         )
     })
+}
+
+/// Grok can sign in to another account while its command runs. The report doesn't say whose
+/// it is, so it counts only when the account stayed the same.
+fn check_grok(
+    account: impl Fn() -> Result<AccountIdentity, Error>,
+    read: impl FnOnce() -> Result<Snapshot, Error>,
+) -> Result<Snapshot, Error> {
+    let before = account()?;
+    let mut snapshot = read()?;
+    if account()? != before {
+        return Err(Error::Unavailable);
+    }
+    snapshot.rows = readings::identify(snapshot.rows, Some(before));
+    Ok(snapshot)
 }
 
 #[derive(serde::Deserialize)]

@@ -100,6 +100,8 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
             let update = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
             ("agy", "AGY_", (1, 5, 22), update)
         }
+        // Without its other variables it uses the account in the sign-in file of that folder.
+        Source::Grok => ("grok", "GROK_HOME", (2, 0, 0), ("NO_COLOR", "1")),
         Source::Muse => ("muse", "MUSE_", (1, 4, 13), ("MUSE_NO_AUTO_UPDATE", "1")),
         _ => return Err(Error::Unavailable),
     };
@@ -114,11 +116,20 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
             cancel,
         )
     };
-    let version_text = run(&["--version"][..], 3)?;
+    let mut version_text = run(&["--version"][..], 3)?;
+    if source == Source::Grok {
+        version_text = without_build(&version_text);
+    }
     if !version(&version_text, name).is_some_and(|version| version >= minimum) {
         return Err(Error::OldCli);
     }
     run(&["usage", "--json"][..], 20)
+}
+
+/// Grok writes its build after the number, as in `grok 2.1.0 (1a2b3c)`.
+fn without_build(version: &[u8]) -> Vec<u8> {
+    let words = version.split(u8::is_ascii_whitespace);
+    words.take(2).collect::<Vec<_>>().join(&b' ')
 }
 
 fn bailian_usage_args(source: Source) -> Option<&'static [&'static str]> {
@@ -215,8 +226,12 @@ fn ark_candidates(dir: PathBuf) -> [PathBuf; 4] {
 pub(super) fn executable(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let filename = format!("{name}.exe");
+    let home = env::var_os("USERPROFILE").map(PathBuf::from);
     env::split_paths(&path)
-        .chain(env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".local/bin")))
+        .chain(
+            home.iter()
+                .flat_map(|home| [".local/bin", ".grok/bin"].map(|dir| home.join(dir))),
+        )
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(&filename))
         .find(|path| path.is_file())
@@ -504,5 +519,8 @@ mod tests {
         }
         assert_eq!(version(b"1.5.22\n", "agy"), Some((1, 5, 22)));
         assert_eq!(version(b"muse v1.4.13\n", "muse"), Some((1, 4, 13)));
+        let grok = without_build(b"grok 2.1.0 (1a2b3c)\r\n");
+        assert_eq!(version(&grok, "grok"), Some((2, 1, 0)));
+        assert_eq!(version(&without_build(b"grok 2.1.0-rc 1"), "grok"), None);
     }
 }
