@@ -5603,7 +5603,8 @@ mod tests {
             assert!(rests(&mut app, true, &rarely).is_some(), "the last rate");
 
             // The ring of a running session turns ten times a second in front, and rests behind
-            // another window, where only its age follows the clock.
+            // another window or without animations in Windows, where only its age follows the
+            // clock.
             let mut running = session();
             let active = Utc::now() - chrono::TimeDelta::seconds(35);
             running.last_active_ms = Some(active.timestamp_millis());
@@ -5617,7 +5618,12 @@ mod tests {
             };
             publish.send(Update::HomeSessions(today, sessions)).unwrap();
             let wait = rests(&mut app, true, &|| Duration::from_millis(80));
-            assert!(wait.is_some_and(|wait| wait.as_millis() <= 100), "{wait:?}");
+            let most = if surface::client_animations_enabled() {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(60)
+            };
+            assert!(wait.is_some_and(|wait| wait <= most), "{wait:?}");
             let wait = rests(&mut app, false, &rarely);
             assert!(wait.is_some_and(|wait| wait.as_secs() < 60), "{wait:?}");
             let sessions = crate::usage::SessionPreviews {
