@@ -739,6 +739,48 @@ fn a_file_that_changes_during_its_copy_is_copied_again() {
 }
 
 #[test]
+fn a_copy_whose_original_goes_away_is_not_left_behind() {
+    let fixture = Fixture::new();
+    let path = ".cline/data/sessions/one.json";
+    fixture.write(".zcode/cli/db/db.sqlite", &database(b"rows"));
+    let staging = fixture.config.cache.join(STAGING);
+    let copies = || -> Vec<_> {
+        let folders = staging.read_dir().into_iter().flatten().flatten();
+        folders
+            .map(|folder| folder.path().join(path))
+            .filter(|copy| copy.exists())
+            .collect()
+    };
+    // Something else can also have the copy open, such as a virus scanner.
+    for held in [false, true] {
+        let mut home = Home::new(fixture.home());
+        let source = fixture.write(path, b"{}");
+        let open = std::cell::RefCell::new(None);
+        let delete = || {
+            if let [copy] = &copies()[..]
+                && source.exists()
+            {
+                fs::remove_file(&source).unwrap();
+                let file = fs::OpenOptions::new().read(true).share_mode(3).open(copy);
+                open.replace(held.then(|| file.unwrap()));
+            }
+        };
+        assert!(fixture.copy(&mut home, &LIMITS, &delete));
+        assert!(!source.exists());
+        let current = home.current.as_ref().unwrap();
+        assert!(!current.path().join(path).exists());
+        drop(open);
+
+        // The same folder can copy the file later.
+        fixture.write(path, b"{\"new\":1}");
+        assert!(fixture.copy(&mut home, &LIMITS, &|| ()));
+        assert!(home.unread.is_empty());
+        let copy = home.current.as_ref().unwrap().path().join(path);
+        assert_eq!(fs::read(copy).unwrap(), b"{\"new\":1}");
+    }
+}
+
+#[test]
 fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
     let fixture = Fixture::new();
     let database = database(b"rows");

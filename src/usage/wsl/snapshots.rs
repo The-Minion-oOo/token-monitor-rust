@@ -753,15 +753,9 @@ impl Slot {
 
     /// Returns false when an old file couldn't be removed.
     fn remove(&mut self, key: &str) -> bool {
-        self.files.remove(key).is_none_or(|file| {
-            let path = self.folder.join(file.target);
-            let suffixes: &[&str] = if is_database(&path) {
-                &["", "-wal", "-shm", "-journal"]
-            } else {
-                &[""]
-            };
-            suffixes.iter().all(|suffix| gone(&sidecar(&path, suffix)))
-        })
+        self.files
+            .remove(key)
+            .is_none_or(|file| remove_copy(&self.folder.join(file.target)))
     }
 
     fn fill(
@@ -809,6 +803,8 @@ impl Slot {
                 Some(stamp) if old.as_ref().is_none_or(|old| old.1 != stamp) => {
                     match copy_wanted(wanted, stamp, &target, guard) {
                         Ok(stamp) => Some(stamp),
+                        // The scanner would count a file that isn't in `files`.
+                        Err(_) if !remove_copy(&target) => return Ok(false),
                         Err(Problem::Halted(halted)) => return Err(halted),
                         // The last good copy stays in use, for example on a full disk.
                         Err(_) => {
@@ -819,6 +815,9 @@ impl Slot {
                 }
                 _ => link(),
             };
+            if ready && copied.is_none() && !remove_copy(&target) {
+                return Ok(false);
+            }
             // The rest of this pass compares with what was copied, not with a file that
             // has grown since.
             wanted.stamp.clone_from(&copied);
@@ -869,6 +868,16 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(suffix);
     path.into()
+}
+
+/// Returns false when something still has the copy open.
+fn remove_copy(path: &Path) -> bool {
+    let suffixes: &[&str] = if is_database(path) {
+        &["", "-wal", "-shm", "-journal"]
+    } else {
+        &[""]
+    };
+    suffixes.iter().all(|suffix| gone(&sidecar(path, suffix)))
 }
 
 fn gone(path: &Path) -> bool {
