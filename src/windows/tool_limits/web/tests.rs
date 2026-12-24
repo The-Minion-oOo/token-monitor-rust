@@ -1,6 +1,6 @@
 use super::*;
 use crate::windows::currency::written;
-use crate::windows::tool_limits::readings::{Amount, Reading, parse};
+use crate::windows::tool_limits::readings::{self, Amount, Reading, parse};
 
 fn fixtures() -> Value {
     serde_json::from_str(include_str!(
@@ -488,6 +488,50 @@ fn grok_build_rejects_an_api_key_and_an_unusable_account_scope() {
 }
 
 #[test]
+fn grok_build_reads_fractions_text_and_the_older_names() {
+    let [start, end] = ["2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z"];
+    for (body, label, used) in [
+        (
+            json!({"config":{"monthlyLimit":{"val":2000},"used":{"val":500.5}}}),
+            "Monthly",
+            25.025,
+        ),
+        (
+            json!({"config":{"monthlyLimit":"2000","used":-1}}),
+            "Monthly",
+            0.0,
+        ),
+        (
+            json!({"config":{"monthlyLimit":200,"usage":{"includedUsed":50.0},
+                "billingCycle":{"billingPeriodStart":start,"billingPeriodEnd":end}}}),
+            "Weekly",
+            25.0,
+        ),
+        (
+            json!({"credit_usage_percent":"42.5","current_period":{"start":start,"end":end}}),
+            "Weekly",
+            42.5,
+        ),
+        (
+            json!({"config":{"creditUsagePercent":"?","monthlyLimit":10,"totalUsed":5}}),
+            "Monthly",
+            50.0,
+        ),
+    ] {
+        let rows = parsers::grok_credits(&body, "fixture-user").unwrap();
+        assert_eq!(rows[0].label, label, "{body}");
+        expected_meters(&rows, &[used]);
+    }
+    let prepaid = json!({"config":{"prepaidBalance":{"val":1250.5}}});
+    let rows = parsers::grok_credits(&prepaid, "fixture-user").unwrap();
+    assert_eq!(rows, [readings::usd("Prepaid credits", 12.505)]);
+    assert_eq!(
+        parsers::grok_credits(&json!({}), "fixture-user"),
+        Err(Error::Unavailable)
+    );
+}
+
+#[test]
 fn devin_checks_only_the_selected_organization_and_preserves_allowances() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/devin_quota_fixtures.json"
@@ -923,12 +967,14 @@ fn dashboard_checks_do_not_forward_missing_or_unrelated_sessions() {
             .unwrap()
             .is_empty()
     );
-    let no_used = parsers::command_code(
-        &json!({"credits":{"monthlyCredits":3,"windowLimits":{"weekly":{"cap":100}}}}),
-    )
-    .unwrap();
-    assert_eq!(no_used.len(), 1);
-    assert!(matches!(no_used[0].amount, Amount::Balance { .. }));
+    let windows = json!({"fiveHour":{"used":-1,"cap":"3"},"weekly":{"cap":100}});
+    let no_used =
+        parsers::command_code(&json!({"credits":{"monthlyCredits":3,"windowLimits":windows}}))
+            .unwrap();
+    assert_eq!(no_used.len(), 3);
+    assert_eq!(no_used[0].amount, Amount::Used(0.0));
+    assert_eq!(no_used[1].amount, Amount::Used(0.0));
+    assert!(matches!(no_used[2].amount, Amount::Balance { .. }));
     assert_eq!(
         parsers::mistral_vibe(&json!([{"error":{"json":{"data":{"httpStatus":401}}}}])),
         Err(Error::Unauthorized)
@@ -1781,7 +1827,7 @@ fn notion_drops_invalid_personal_resets_and_rejects_conflicting_legacy_windows()
 }
 
 #[test]
-fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
+fn bailian_personal_reads_every_window_it_can() {
     use super::super::{BailianSite, Source};
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/bailian_personal_site_fixtures.json"
@@ -1799,19 +1845,29 @@ fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
             assert_eq!(result.rows[1].resets_at, None);
         }
     }
-    for value in [
-        json!({"per1MonthPercentage":1.01}),
-        json!({"per1MonthPercentage":"0.5"}),
-        json!({"per1MonthPercentage":0.5,"per1WeekResetTime":-1}),
+    for (value, used) in [
+        (json!({"per1MonthPercentage":1.01}), Some(100.0)),
+        (json!({"per1MonthPercentage":-0.1}), Some(0.0)),
+        (
+            json!({"per1MonthPercentage":"0.5","per1WeekPercentage":"?"}),
+            Some(50.0),
+        ),
+        (
+            json!({"per1MonthPercentage":0.5,"per1MonthResetTime":-1}),
+            Some(50.0),
+        ),
+        (json!({"per1MonthPercentage":"?"}), None),
     ] {
-        assert_eq!(
-            parse(
-                Source::AlibabaToken(BailianSite::China),
-                &serde_json::to_vec(&value).unwrap(),
-                observed
-            ),
-            Err(Error::Invalid)
-        );
+        let value = serde_json::to_vec(&value).unwrap();
+        let result = parse(Source::AlibabaToken(BailianSite::China), &value, observed);
+        match used {
+            Some(used) => {
+                let rows = result.unwrap().rows;
+                expected_meters(&rows, &[used]);
+                assert_eq!(rows[0].resets_at, None);
+            }
+            None => assert_eq!(result, Err(Error::Unavailable)),
+        }
     }
     let reset_only = json!({"hasQuotaData":false,"per1MonthResetTime":1799020800000_i64});
     assert_eq!(

@@ -2,7 +2,8 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::{
-    Amount, Reading, epoch_ms, identify, iso, meter, money, number, percentage, shown, usd,
+    Amount, Reading, epoch_ms, epoch_seconds_or_millis, identify, iso, meter, money, number,
+    percentage, shown, usd,
 };
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::tool_limits::Error;
@@ -29,37 +30,33 @@ pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error>
             ("per1Month", "Monthly"),
         ]
     } {
-        let (fraction, reset) = if coding {
-            (&body[key]["percentage"], &body[key]["resetTime"])
-        } else {
-            (
-                &body[format!("{key}Percentage")],
-                &body[format!("{key}ResetTime")],
-            )
-        };
-        let at = if (coding && fraction.is_null()) || (!coding && reset.as_i64() == Some(0)) {
-            None
-        } else {
-            epoch_ms(reset)?
-        };
+        if !coding {
+            // As in Javis, a value that can't be read only leaves out its own window or reset.
+            if let Some(used) = number(&body[format!("{key}Percentage")]) {
+                let reset = &body[format!("{key}ResetTime")];
+                let at = number(reset).and_then(epoch_seconds_or_millis);
+                let at = at.or_else(|| iso(reset).ok().flatten());
+                rows.push(meter(label, Amount::Used(used.clamp(0.0, 1.0) * 100.0), at));
+            }
+            continue;
+        }
+        let fraction = &body[key]["percentage"];
         if !fraction.is_null() {
-            let used = fraction
-                .as_f64()
-                .filter(|&n| n >= 0.0 && (coding || n <= 1.0))
-                .ok_or(Error::Invalid)?
-                * 100.0;
+            let at = epoch_ms(&body[key]["resetTime"])?;
+            let used = nonnegative(fraction).ok_or(Error::Invalid)? * 100.0;
             let mut row = meter(label, Amount::Used(used.min(100.0)), at);
-            if coding
-                && let (Some(used), Some(total)) = (
-                    nonnegative(&body[key]["usedQuota"]),
-                    nonnegative(&body[key]["totalQuota"]),
-                )
-            {
+            if let (Some(used), Some(total)) = (
+                nonnegative(&body[key]["usedQuota"]),
+                nonnegative(&body[key]["totalQuota"]),
+            ) {
                 let (used, total) = (shown(used), shown(total));
                 row.detail = Some(format!("{used} of {total} quota units used"));
             }
             rows.push(row);
         }
+    }
+    if rows.is_empty() && !coding {
+        return Err(Error::Unavailable);
     }
     Ok(rows)
 }

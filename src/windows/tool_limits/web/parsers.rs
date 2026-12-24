@@ -200,7 +200,9 @@ pub(super) fn devin(body: &Value, organization: Option<&str>) -> Result<Vec<Read
 }
 
 pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, Error> {
-    let config = &body["config"];
+    let config = Some(&body["config"]).filter(|config| config.is_object());
+    let nested = config.is_some();
+    let config = config.unwrap_or(body);
     if !config.is_object() {
         return Err(Error::Unavailable);
     }
@@ -211,51 +213,60 @@ pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, 
     }) {
         return Err(Error::Invalid);
     }
-    let cents = |value: &Value| {
-        let fields = value.as_object()?;
-        if fields.is_empty() {
-            Some(0)
-        } else {
-            fields.get("val")?.as_u64()
-        }
+    // An amount stands alone or in `val`, which is left out when it is zero.
+    let amount = |value: &Value| match value.as_object() {
+        Some(fields) if fields.is_empty() => Some(0.0),
+        Some(fields) => number(fields.get("val")?),
+        None => number(value),
     };
-    let mut rows = Vec::new();
-    let (used, start, end, kind) = if !config["creditUsagePercent"].is_null() {
-        let used = config["creditUsagePercent"]
-            .as_f64()
-            .ok_or(Error::Invalid)?
-            .clamp(0.0, 100.0);
-        let period = &config["currentPeriod"];
+    let percent = field(config, &["creditUsagePercent", "credit_usage_percent"]);
+    let (used, start, end, kind) = if let Some(used) = amount(percent) {
+        let period = field(config, &["currentPeriod", "current_period"]);
         (
             Some(used),
-            time(&period["start"]),
-            time(&period["end"]),
-            period["type"].as_str(),
+            field(period, &["start", "billingPeriodStart"]),
+            field(period, &["end", "billingPeriodEnd"]),
+            field(period, &["type", "period_type", "periodType"]).as_str(),
         )
     } else {
-        let used = cents(&config["used"]);
-        let cap = cents(&config["monthlyLimit"]).filter(|value| *value > 0);
+        let [usage, cycle] = [&config["usage"], &config["billingCycle"]];
+        let used = [
+            &config["used"],
+            &config["totalUsed"],
+            &usage["totalUsed"],
+            &usage["includedUsed"],
+        ];
+        let used = used.into_iter().find(|used| !used.is_null());
+        let cap = amount(&config["monthlyLimit"]).filter(|cap| *cap > 0.0);
+        let date = |name| Some(&config[name]).filter(|date| !date.is_null());
         (
-            used.zip(cap)
-                .map(|(used, cap)| (used.min(cap) as f64 / cap as f64) * 100.0),
-            time(&config["billingPeriodStart"]),
-            time(&config["billingPeriodEnd"]),
-            Some("USAGE_PERIOD_TYPE_MONTHLY"),
+            used.and_then(amount)
+                .zip(cap)
+                .map(|(used, cap)| used / cap * 100.0),
+            date("billingPeriodStart").unwrap_or(&cycle["billingPeriodStart"]),
+            date("billingPeriodEnd").unwrap_or(&cycle["billingPeriodEnd"]),
+            None,
         )
     };
+    let mut rows = Vec::new();
     if let Some(used) = used {
+        let (start, end) = (time(start), time(end));
         let minutes = start.zip(end).and_then(|(start, end)| {
             let minutes = (end - start).num_minutes();
             (minutes > 0).then_some(minutes)
         });
-        let label = match kind {
-            Some("USAGE_PERIOD_TYPE_WEEKLY") => "Weekly",
-            Some("USAGE_PERIOD_TYPE_MONTHLY") => "Monthly",
+        let kind = kind.unwrap_or_default().to_ascii_uppercase();
+        let days = minutes.map(|minutes| (minutes as f64 / 1_440.0).round() as i64);
+        let label = match days {
+            _ if kind.contains("WEEK") => "Weekly",
+            _ if kind.contains("MONTH") => "Monthly",
+            Some(4..=12) => "Weekly",
+            None | Some(20..=45) => "Monthly",
             _ => "Billing period",
         };
         let mut row = meter(
             label,
-            Amount::Used(used),
+            Amount::Used(used.clamp(0.0, 100.0)),
             end.filter(|end| start.is_none_or(|start| *end > start)),
         );
         row.minutes = minutes.map(|value| value as f64);
@@ -264,15 +275,11 @@ pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, 
         }
         rows.push(row);
     }
-    if let Some(prepaid) = cents(&config["prepaidBalance"]) {
-        rows.push(meter(
-            "Prepaid credits",
-            Amount::Balance {
-                currency: "USD".into(),
-                total: format!("{}.{:02}", prepaid / 100, prepaid % 100),
-            },
-            None,
-        ));
+    if let Some(prepaid) = amount(&config["prepaidBalance"]).filter(|cents| *cents >= 0.0) {
+        rows.push(usd("Prepaid credits", prepaid / 100.0));
+    }
+    if rows.is_empty() && !nested {
+        return Err(Error::Unavailable);
     }
     Ok(rows)
 }
@@ -375,9 +382,9 @@ pub(super) fn command_code(body: &Value) -> Result<Vec<Reading>, Error> {
         (&["weekly"][..], "Weekly", 10_080.0),
     ] {
         let raw = field(windows, keys);
-        if let (Some(used), Some(cap)) =
-            (number(&raw["used"]), number(field(raw, &["cap", "limit"])))
-        {
+        if let Some(cap) = number(field(raw, &["cap", "limit"])) {
+            // Nothing used yet can be left out.
+            let used = number(&raw["used"]).unwrap_or(0.0).max(0.0);
             let reset = field(raw, &["resetAt", "reset_at"]);
             let reset = number(reset)
                 .and_then(epoch_seconds_or_millis)
