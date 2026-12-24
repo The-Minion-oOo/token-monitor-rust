@@ -810,15 +810,16 @@ mod tests {
     #[test]
     fn active_links_move_only_while_the_window_has_focus() {
         let report = report();
-        let split = report.sessions.iter().find(|row| row.session.id == "split");
-        let split = &split.unwrap().session;
+        let main = report.sessions.iter().find(|row| row.session.id == "main");
+        let main = &main.unwrap().session;
         let mut page = Page::new(Some(report.projects.totals));
         page.report = Some(Arc::clone(&report));
+        // Unlike a running session, a waiting one has no spinner that asks for frames.
         let live = Live {
-            state: State::Running,
+            state: State::Waiting,
             ..Default::default()
         };
-        let mut live = HomeSession::fixture(split, Default::default(), live);
+        let mut live = HomeSession::fixture(main, Default::default(), live);
         live.last_active_ms = Some(NOW_MS);
         page.live = Arc::new([live]);
         for focused in [true, false] {
