@@ -120,10 +120,16 @@ struct RateCache {
 }
 
 impl RateCache {
+    /// Whether every currency has a rate. Rates saved by an older version can lack a new one.
+    fn complete(&self) -> bool {
+        codes().all(|code| self.rates.contains_key(code))
+    }
+
     fn fresh(&self, now: DateTime<Utc>) -> bool {
         let age = now - self.fetched_at;
-        self.date == now.date_naive()
-            || (age >= chrono::TimeDelta::zero() && age < chrono::TimeDelta::days(1))
+        self.complete()
+            && (self.date == now.date_naive()
+                || (age >= chrono::TimeDelta::zero() && age < chrono::TimeDelta::days(1)))
     }
 }
 
@@ -379,7 +385,8 @@ impl Settings {
         saved.overrides.retain(|code, rate| {
             Currency::find(code).code == code && code != "USD" && valid_rate(*rate)
         });
-        // Rates saved before a currency was added stay in use. The new one starts at its own.
+        // Rates saved before a currency was added stay in use. The new one starts at its own rate
+        // until the next refresh, which doesn't wait for the saved rates to age.
         saved.cache = saved
             .cache
             .filter(|cache| cache.rates.values().copied().all(valid_rate));
@@ -503,7 +510,7 @@ impl Settings {
                     .saved
                     .cache
                     .as_ref()
-                    .is_some_and(|saved| cache.date < saved.date) =>
+                    .is_some_and(|saved| saved.complete() && cache.date < saved.date) =>
             {
                 "The feed returned older rates. Using the last downloaded rate."
             }
@@ -745,11 +752,25 @@ mod tests {
         assert!(settings.automatic());
         assert_eq!(settings.display().cost(3.0, 400, 0), "€2.25");
         assert_eq!(Settings::open(&root).display().cost(3.0, 400, 0), "€2.25");
-        settings.saved.cache.as_mut().unwrap().rates.remove("TRY");
+        // Today's rates from a version without the lira are refreshed at once.
+        let now = Utc::now();
+        let cache = settings.saved.cache.as_mut().unwrap();
+        let complete = cache.rates.clone();
+        (cache.date, cache.fetched_at) = (now.date_naive(), now);
+        assert!(cache.fresh(now));
+        cache.rates.remove("TRY");
+        assert!(!cache.fresh(now));
         profile_json::write(&settings.path, &settings.saved).unwrap();
-        let older = Settings::open(&root);
+        let mut older = Settings::open(&root);
         assert_eq!(older.display().cost(3.0, 400, 0), "€2.25");
         assert_eq!(older.display_for("TRY").rate, 51.03);
+        // The complete rates win even when the feed dates them a day earlier.
+        older.finish(Ok(RateCache {
+            date: yesterday.date_naive(),
+            fetched_at: now,
+            rates: complete,
+        }));
+        assert!(older.display_for("TRY").source == Source::Saved(yesterday.date_naive()));
         fs::remove_file(settings.path).unwrap();
         fs::remove_dir(root).unwrap();
     }
