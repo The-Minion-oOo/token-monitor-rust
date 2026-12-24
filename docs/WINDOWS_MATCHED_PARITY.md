@@ -21,10 +21,10 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
 | Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. The search, sort, tool filter, and rows now follow Javis. [Current captures](#windows-sessions-details) |
 | Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
-| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. Collection has the Javis tool list, and AI Tool Limits still lists only Codex and Claude Code. [Current captures](#windows-settings-look) |
+| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. Collection has the Javis tool list, and AI Tool Limits has the provider list. [Current captures](#windows-settings-look) |
 | Dashboard Subscriptions | [Window capture](assets/windows-matched/dashboard-subscriptions-javis.jpg) | [Window capture](assets/windows-matched/dashboard-subscriptions-rust.jpg) | Both show the same spend, history, calendar, renewals, and services. [Differences](#windows-dashboard-subscriptions) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
-| Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
+| Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. One **Limits** view now shows every provider, as in Javis. [Current captures](#windows-limits-view) |
 | Dashboard session drawer, Day | [Window capture](assets/windows-matched/dashboard-drawer-javis.jpg) | [Window capture](assets/windows-matched/dashboard-drawer-rust.jpg) | Both show the same tokens, cost, context, and token shares. [Differences](#windows-dashboard-drawer) |
 | Dashboard Overview with Live Flow, Day | [Window capture](assets/windows-matched/dashboard-live-flow-javis.jpg) | [Window capture](assets/windows-matched/dashboard-live-flow-rust.jpg) | Both show the same totals, workspaces, sessions, and history figures. [Differences](#windows-dashboard-overview) |
 | Dashboard Overview with 3D activity, Day | [Window capture](assets/windows-matched/dashboard-activity-3d-javis.jpg) | [Window capture](assets/windows-matched/dashboard-activity-3d-rust.jpg) | Both show the same year from the same camera. [Differences](#windows-dashboard-overview) |
@@ -1612,6 +1612,23 @@ These parts are still different:
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
 
 For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
+
+## Windows Limits view
+
+**Limits** shows every provider that is turned on, with its accounts, plan, windows, and reset times. A click on a provider in **AI Tool Limits** opens its key and account settings. [Codex limits](WINDOWS_CODEX_LIMITS.md) · [Tool quotas](WINDOWS_TOOL_QUOTAS.md) · [Quota history](WINDOWS_QUOTA_HISTORY.md)
+
+I used the same generated usage and limits in both apps, in Dark at 460 × 1000 and 100% scaling. Javis ran v0.109.0. Both show the same percentages for Claude and Codex, and two providers without a key.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Limits with two providers read](assets/windows-matched/main-limits-javis.jpg) | ![Rust Limits with two providers read](assets/windows-matched/main-limits-rust.jpg) |
+
+These parts are still different:
+
+- Most providers have a dot instead of their logo.
+- Rust leaves out the Claude plan here, because the readings from the Claude Code status line don't name it.
+
+Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
 
 ## Windows Dashboard Subscriptions
 
