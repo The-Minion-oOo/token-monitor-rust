@@ -353,6 +353,7 @@ impl Tool {
             Self::Codex
                 | Self::OpenCode
                 | Self::Hermes
+                | Self::Copilot
                 | Self::Antigravity
                 | Self::Gemini
                 | Self::Droid
