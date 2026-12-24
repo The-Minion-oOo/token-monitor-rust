@@ -160,6 +160,7 @@ enum Action {
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
+    Dock(edge_dock::Event),
     TrayWindow(Option<chrome::WindowMode>),
     Sessions,
     Tools,
@@ -4439,6 +4440,11 @@ impl eframe::App for TrayApp {
                         }
                     }
                     self.tray.sync_dock(&self.edge_dock);
+                }
+                Action::Dock(event) => {
+                    if self.edge_dock.handle(event) {
+                        self.tray.sync_dock(&self.edge_dock);
+                    }
                 }
                 Action::TrayWindow(mode) => {
                     let previous = self.tray.presence();
