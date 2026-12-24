@@ -11,6 +11,8 @@ Windows usage now includes GitHub Copilot, Cline, Kilo, Zed, Kiro and Antigravit
 | Kiro | CLI sessions and IDE global storage |
 | Antigravity | Cached IDE usage and the CLI and extension conversation databases |
 
+Tokscale 4.27.1 reads GitHub Copilot from `COPILOT_HOME` too, and Antigravity Insiders, ACP and conversations that only have a transcript. It reports Copilot's reasoning apart from the output when a session proves that the output contained it. The app adds the two again. Copilot's OTel files don't prove it, so there the reasoning can count twice, as in Tokscale's own total.
+
 Kiro IDE global storage refreshes with the collection interval. Kiro’s session and SQLite paths are watched separately. Antigravity reads an existing IDE cache alongside local conversation databases. The archive keys those totals to the selected source. Provider acceptance still includes checking collection from the running Antigravity IDE language server. [Coverage matrix](PROVIDER_COVERAGE.md) · [Antigravity source notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/antigravity.md)
 
 ## Windows replay
