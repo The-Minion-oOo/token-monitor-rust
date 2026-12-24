@@ -1764,8 +1764,8 @@ fn scan_activity(
     let warning = scan_history(config, calendar, first, &cancelled)
         .and_then(|days| {
             // Empty days need no new file. Saved session totals survive log removal.
-            let mut saved = true;
             claim_sessions(config, store);
+            let mut saved = store.drop_moved(&days).is_ok();
             for day in days {
                 if cancelled() {
                     break;
@@ -2812,7 +2812,7 @@ impl Collector {
                                 Ok(days) => {
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
-                                    let mut saved = true;
+                                    let mut saved = store.drop_moved(&days).is_ok();
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
