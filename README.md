@@ -40,7 +40,7 @@
   <tr>
     <td valign="top" width="33%"><b>Glance, don’t dig</b><br>Keep usage in the Windows tray, on the edge of the screen or in a floating bubble.</td>
     <td valign="top" width="33%"><b>Keep your history</b><br>Daily totals are saved on your computer for up to 400 days, so your trends can outlast a tool’s old logs.</td>
-    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals and model names, not prompts or code. Session titles are shared only if you turn that on. Limit checks send a saved key or sign-in to its own provider.</td>
+    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals and model names, not prompts or code. Session titles are shared only if you turn that on, and on Windows you can hide them in the app too. Limit checks send a saved key or sign-in to its own provider.</td>
   </tr>
 </table>
 
@@ -49,9 +49,9 @@
   <img src="docs/assets/readme/desktop-light.webp" alt="Three Windows app screens with made-up data: Home with today’s total, limits and activity, Sessions with tokens per session, and Trends with the last 7 days of usage." width="100%">
 </picture>
 
-<p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show the newest build, so Preview 5 looks different.</sub></p>
+<p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show a build from after Preview 5, and some spacing has changed since.</sub></p>
 
-**Works with 44 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds read Codex and Claude Code for now. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
+**Works with 44 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds read Codex and Claude Code for now. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
 
 ## Small and quick
 
