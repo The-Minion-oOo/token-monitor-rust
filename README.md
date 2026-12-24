@@ -34,19 +34,19 @@
 <table>
   <tr>
     <td valign="top" width="33%"><b>Know today’s total</b><br>Tokens and estimated cost for today, this month and all time, by tool and by model.</td>
-    <td valign="top" width="33%"><b>See limits before you hit them</b><br>Check how much of your Codex and Claude Code allowance is left and when it resets.</td>
+    <td valign="top" width="33%"><b>See limits before you hit them</b><br>See what’s left and when it resets. Codex uses its own sign-in and Claude Code its status line. You can add other providers in Settings.</td>
     <td valign="top" width="33%"><b>Find what used the most</b><br>Search your sessions, then open one to see the tokens behind each reply.</td>
   </tr>
   <tr>
     <td valign="top" width="33%"><b>Glance, don’t dig</b><br>Keep usage in the Windows tray, on the edge of the screen or in a floating bubble.</td>
-    <td valign="top" width="33%"><b>Keep your history</b><br>Daily usage is saved, so your trends stay after a tool deletes its old logs.</td>
-    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it never sends your prompts or code.</td>
+    <td valign="top" width="33%"><b>Keep your history</b><br>Daily totals are saved on your computer for up to 400 days, so your trends can outlast a tool’s old logs.</td>
+    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals and model names, not prompts or code. Limit checks send a saved key or sign-in to its own provider.</td>
   </tr>
 </table>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/desktop-dark.webp">
-  <img src="docs/assets/readme/desktop-light.webp" alt="Three Windows app screens with made-up data: Home with today’s total, limits and activity, Sessions with tokens per session, and Trends with daily usage by model." width="100%">
+  <img src="docs/assets/readme/desktop-light.webp" alt="Three Windows app screens with made-up data: Home with today’s total, limits and activity, Sessions with tokens per session, and Trends with the last 7 days of usage." width="100%">
 </picture>
 
 <p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show the newest build, so Preview 5 looks different.</sub></p>
@@ -66,9 +66,9 @@ I ran Desktop Preview 5 and the original Token Monitor v0.108.0 on the same Wind
 
 These are small samples: three launches of each kind and one live replay per app. The open window was Home in Rust and the Dashboard in the original. On macOS and Linux, Rust also opened sooner and used less memory, but it checks for new usage once a minute, so live updates take longer than the original’s. [All results and how I measured them](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
 
-I also compared the Dashboard’s Live Flow view in the newest build with v0.109.0.
+I also compared the Dashboard’s Live Flow view with v0.109.0. I used a development build from after Preview 5, and the app has changed since, so the next preview may differ.
 
-| Windows, Live Flow open | Token Monitor v0.109.0 | Newest Rust build |
+| Windows, Live Flow open | Token Monitor v0.109.0 | Rust development build |
 | --- | ---: | ---: |
 | CPU, share of one core | 36.5% | **3.5%** |
 | Memory | 365–389 MiB | **106–114 MiB** |
