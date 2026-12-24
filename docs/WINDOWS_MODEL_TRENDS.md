@@ -8,7 +8,7 @@ Choose **Dashboard** at the end of the view menu. In the window that opens, go t
 
 The screenshot uses the 30-day fixture from the [Windows visual pass](WINDOWS_VISUAL_PASS.md). The weekly and rollover checks below use the original model-trend replay.
 
-**This Week** runs from Sunday through today on the local calendar. **Last 7 Days** always includes today and the six preceding dates. Both ranges are available on Home and in the Home default range settings. The Dashboard window's Trends has 7 days but no week range.
+**This Week** runs through today on the local calendar and starts on the same day in every view. It starts on Monday while this computer hosts a Hub or is connected to one, so all devices cover the same days. Otherwise it follows the first display language in Windows, for example Sunday for English (United States) and Monday for English (United Kingdom). **Last 7 Days** always includes today and the six preceding dates. Both ranges are available on Home and in the Home default range settings. The Dashboard window's Trends has 7 days but no week range.
 
 ## Compare with Javis
 

@@ -455,7 +455,6 @@ impl LocalUsage {
                 month: recent.month.clone(),
                 overview: Default::default(),
                 ranges: Vec::new(),
-                dashboard_week: None,
                 graph_matched: recent.graph_matched,
             }),
         }

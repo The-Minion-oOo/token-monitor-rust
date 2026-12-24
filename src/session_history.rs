@@ -1,8 +1,9 @@
+use crate::calendar::week_start;
 use crate::history::RetainedSessions;
 use crate::session_activity::Setup;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Days, Local, NaiveDate, TimeZone};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -36,10 +37,7 @@ impl SessionRange {
             Self::Yesterday => today
                 .pred_opt()
                 .map_or((NaiveDate::MAX, NaiveDate::MIN), |day| (day, day)),
-            Self::ThisWeek => (
-                ago(u64::from(today.weekday().num_days_from_sunday())),
-                today,
-            ),
+            Self::ThisWeek => (week_start(today), today),
             Self::Last7Days => (ago(6), today),
             Self::ThisMonth => (month_start(today), today),
             Self::Last30Days => (ago(29), today),

@@ -318,6 +318,26 @@ impl Language {
     }
 }
 
+/// The weekday that This Week starts on. Synced devices all use Monday so their totals cover the
+/// same days. Otherwise the first Windows display language with a known week decides.
+#[cfg(windows)]
+pub(crate) fn week_start(synced: bool) -> chrono::Weekday {
+    let languages = if synced {
+        Vec::new()
+    } else {
+        system::preferred_languages()
+    };
+    first_weekday(&languages)
+}
+
+#[cfg(windows)]
+fn first_weekday(languages: &[String]) -> chrono::Weekday {
+    let mut days = languages
+        .iter()
+        .filter_map(|tag| system::first_weekday(tag));
+    days.next().unwrap_or(chrono::Weekday::Mon)
+}
+
 pub(crate) fn group_digits(value: &str, separator: char) -> String {
     let digits = value.trim_start_matches('-');
     let mut result = String::with_capacity(value.len() + value.len() / 3);
@@ -611,6 +631,26 @@ mod tests {
                 .is_err()
         });
         assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_week_starts_on_monday_when_synced_and_by_the_first_display_language_otherwise() {
+        use chrono::Weekday::{Mon, Sat, Sun};
+
+        assert_eq!(week_start(true), Mon);
+        for (tags, first) in [
+            (&["en-US", "de-DE"][..], Sun),
+            (&["en-GB", "en-US"], Mon),
+            (&["de-DE"], Mon),
+            (&["pt-BR"], Sun),
+            (&["ar-EG"], Sat),
+            (&["not a tag", "ja-JP"], Sun),
+            (&[], Mon),
+        ] {
+            let tags: Vec<_> = tags.iter().map(|&tag| tag.to_owned()).collect();
+            assert_eq!(first_weekday(&tags), first, "{tags:?}");
+        }
     }
 
     #[test]

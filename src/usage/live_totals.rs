@@ -261,10 +261,6 @@ impl RecentModelReports {
                 .is_some()
         });
         self.ranges = ranges;
-        self.dashboard_week = self
-            .dashboard_week
-            .take()
-            .and_then(|week| shift(&week, &self.today, &today));
         // Message counts and active time wait for the next full scan.
         let used_today = today.tools.values().any(|usage| usage.tokens.total() > 0);
         if !self.overview.is_empty() && (used_today || self.overview.contains_key(&live.day)) {
@@ -390,7 +386,6 @@ mod tests {
                 (SessionRange::Yesterday, older),
                 (SessionRange::Last7Days, month.clone()),
             ],
-            dashboard_week: Some(month.clone()),
             graph_matched: true,
             today,
             month,
@@ -429,12 +424,8 @@ mod tests {
                 .tool_totals()[0],
             7
         );
-        for wide in [
-            reports.range(SessionRange::Last7Days).unwrap(),
-            reports.dashboard_week.as_ref().unwrap(),
-        ] {
-            assert_eq!(wide.tool_totals()[Tool::Codex.index()], 1_110);
-        }
+        let wide = reports.range(SessionRange::Last7Days).unwrap();
+        assert_eq!(wide.tool_totals()[Tool::Codex.index()], 1_110);
         let overview = &reports.overview[&day()];
         assert_eq!(overview.tokens[Tool::Codex.index()], 160);
         assert_eq!(overview.parts, [160, 0, 0, 0]);

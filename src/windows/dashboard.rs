@@ -18,7 +18,6 @@ use crate::hub::history::dashboard::DerivedRange;
 use crate::live_rate::RateUnit;
 use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
-use crate::session_history::SessionRange;
 use crate::usage::{
     ByTool, HomeSession, ModelTrends, OverviewCounts, RecentModelReports, Tokens, Tool,
     dashboard_token_parts,
@@ -347,7 +346,7 @@ impl TrayApp {
             range.pricing = usage.gated_pricing(
                 usage
                     .recent
-                    .and_then(|recent| dashboard_history_report(recent, derived)),
+                    .and_then(|recent| recent.range(derived.local())),
                 days.iter().cloned(),
                 range.totals,
                 self.usage_freshness(),
@@ -418,18 +417,6 @@ impl TrayApp {
             _ => range_token_parts(usage, days, freshness, &self.retained_history_days),
         };
         token_anatomy(total, known)
-    }
-}
-
-fn dashboard_history_report(
-    recent: &RecentModelReports,
-    derived: DerivedRange,
-) -> Option<&crate::usage::ModelReport> {
-    match derived {
-        DerivedRange::Yesterday => recent.range(SessionRange::Yesterday),
-        DerivedRange::Week => recent.dashboard_week.as_ref(),
-        DerivedRange::Last7 => recent.range(SessionRange::Last7Days),
-        DerivedRange::Last30 => recent.range(SessionRange::Last30Days),
     }
 }
 
@@ -1522,6 +1509,7 @@ fn flow_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_history::SessionRange;
 
     #[test]
     fn scoped_dashboard_ranges_select_their_own_pricing_reports() {
@@ -1532,17 +1520,16 @@ mod tests {
             models: Default::default(),
             timing: None,
         };
-        let mut recent = RecentModelReports {
+        let recent = RecentModelReports {
             today: report(0),
             month: report(0),
             overview: Default::default(),
             ranges: vec![
                 (SessionRange::Yesterday, report(1)),
-                (SessionRange::ThisWeek, report(5)),
+                (SessionRange::ThisWeek, report(2)),
                 (SessionRange::Last7Days, report(3)),
                 (SessionRange::Last30Days, report(4)),
             ],
-            dashboard_week: Some(report(2)),
             graph_matched: true,
         };
 
@@ -1552,14 +1539,30 @@ mod tests {
             (DerivedRange::Last7, 3),
             (DerivedRange::Last30, 4),
         ] {
-            assert_eq!(
-                dashboard_history_report(&recent, range).unwrap().day,
-                report(offset).day
-            );
+            let selected = recent.range(range.local()).unwrap();
+            assert_eq!(selected.day, report(offset).day);
         }
+    }
 
-        recent.dashboard_week = None;
-        assert!(dashboard_history_report(&recent, DerivedRange::Week).is_none());
+    #[test]
+    fn this_week_covers_the_same_days_on_every_device() {
+        use chrono::{Datelike, Weekday};
+
+        for first in [Weekday::Mon, Weekday::Sat, Weekday::Sun] {
+            crate::calendar::set_week_start(first);
+            for day in chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+                .unwrap()
+                .iter_days()
+                .take(14)
+            {
+                let local = Period::Week.dates(day).unwrap();
+                assert_eq!(DerivedRange::Week.bounds(day), Some(local));
+                assert_eq!(crate::projects::ProjectRange::Week.bounds(day), Some(local));
+                assert_eq!((local.0.weekday(), local.1), (first, day));
+                assert!((day - local.0).num_days() < 7);
+            }
+        }
+        crate::calendar::set_week_start(Weekday::Mon);
     }
 
     #[test]
@@ -1610,7 +1613,6 @@ mod tests {
             ),
         ]);
         let recent = RecentModelReports {
-            dashboard_week: None,
             graph_matched: true,
             today: blank_report(),
             month: blank_report(),
@@ -1686,7 +1688,6 @@ mod tests {
             timing: None,
         };
         let mut recent = RecentModelReports {
-            dashboard_week: None,
             graph_matched: true,
             ranges: Vec::new(),
             today: model_report(),
@@ -1862,7 +1863,6 @@ mod tests {
             );
         }
         let recent = RecentModelReports {
-            dashboard_week: None,
             graph_matched: true,
             ranges: Vec::new(),
             today: ModelReport {
@@ -1891,6 +1891,7 @@ mod tests {
             recent: true,
             lifetime: false,
         };
+        crate::calendar::set_week_start(chrono::Weekday::Sun);
         for (period, tokens, messages, active_ms) in [
             (Period::Yesterday, 210, 1, 0),
             (Period::Week, 490, 3, 480_004),
@@ -1908,6 +1909,7 @@ mod tests {
                 }
             );
         }
+        crate::calendar::set_week_start(chrono::Weekday::Mon);
         let (days, _) = usage.selected_range(Period::Last30);
         for readiness in [
             super::super::export::Freshness {

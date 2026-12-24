@@ -2224,6 +2224,8 @@ struct TrayApp {
     hub: Option<Hub>,
     android_sync: Option<android_sync::AndroidSync>,
     hub_receiver: hub_receiver::Receiver,
+    /// Whether usage is shared with other devices, which decides when This Week starts.
+    synced: bool,
     home_settings: home::Settings,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
@@ -2405,6 +2407,9 @@ impl TrayApp {
             let (settings, hub) = android_sync::AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
+        let hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
+        let synced = sync_settings::synced(android_sync.as_ref(), hub.as_ref(), &hub_receiver);
+        crate::calendar::set_week_start(desktop_locale::week_start(synced));
         let live_rate_enabled = home_settings.show_live_rate();
         let collector = Collector::start(
             collection_settings.collector_config(),
@@ -2452,7 +2457,8 @@ impl TrayApp {
             collector,
             hub,
             android_sync,
-            hub_receiver: hub_receiver::Receiver::open(&state_root, &ctx),
+            hub_receiver,
+            synced,
             home_settings,
             appearance,
             model_settings,
@@ -3793,6 +3799,7 @@ impl eframe::App for TrayApp {
 
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.appearance.poll(ctx);
+        self.follow_week_start(ctx);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         self.chrome.connected = self.snapshot.is_some()
@@ -5706,6 +5713,7 @@ mod tests {
 
     #[test]
     fn this_week_rolls_over_on_sunday_without_resetting_last_seven_days() {
+        crate::calendar::set_week_start(chrono::Weekday::Sun);
         let saturday: NaiveDate = "2023-12-30".parse().unwrap();
         let sunday = saturday.succ_opt().unwrap();
         let monday = sunday.succ_opt().unwrap();
@@ -5738,6 +5746,7 @@ mod tests {
         assert_eq!(last7.len(), 7);
         assert_eq!(last7[5].tokens, Some(crate::usage::core_counts(140, 0)));
         assert_eq!(last7[6].tokens, Some(crate::usage::core_counts(0, 210)));
+        crate::calendar::set_week_start(chrono::Weekday::Mon);
     }
 
     #[test]
@@ -5790,7 +5799,6 @@ mod tests {
             ..empty()
         };
         let recent = RecentModelReports {
-            dashboard_week: None,
             graph_matched: true,
             today: empty(),
             month: empty(),

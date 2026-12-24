@@ -1,15 +1,18 @@
 //! Settings → Multi-device Sync.
 
+use super::android_sync::AndroidSync;
 use super::hub_receiver::{Devices, online};
 use super::model_settings::Change;
 use super::{TrayApp, hub_receiver};
-use crate::desktop_locale::{Language, phrase};
+use crate::calendar;
+use crate::desktop_locale::{Language, phrase, week_start};
 use crate::desktop_look::{
     icons,
     rows::{heading, node, note, rule, value, wide_frame, wide_menu},
 };
 use crate::hub::Hub;
 use eframe::egui::{Button, Context, Ui};
+use std::mem;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Method {
@@ -104,13 +107,34 @@ fn summary(
     }
 }
 
+fn method(sync: Option<&AndroidSync>, receiver: &hub_receiver::Receiver) -> Method {
+    let hosting = sync.is_some_and(AndroidSync::enabled);
+    Method::of(hosting, receiver.is_client())
+}
+
+/// Whether this device shares usage with others in either direction.
+pub(super) fn synced(
+    sync: Option<&AndroidSync>,
+    hub: Option<&Hub>,
+    receiver: &hub_receiver::Receiver,
+) -> bool {
+    hub.is_some() || method(sync, receiver) != Method::Local
+}
+
 impl TrayApp {
     fn sync_method(&self) -> Method {
-        let hosting = self
-            .android_sync
-            .as_ref()
-            .is_some_and(|sync| sync.enabled());
-        Method::of(hosting, self.hub_receiver.is_client())
+        method(self.android_sync.as_ref(), &self.hub_receiver)
+    }
+
+    /// Collects This Week again when a new sync method starts it on another day.
+    pub(super) fn follow_week_start(&mut self, ctx: &Context) {
+        let sync = self.android_sync.as_ref();
+        let synced = synced(sync, self.hub.as_ref(), &self.hub_receiver);
+        if mem::replace(&mut self.synced, synced) != synced
+            && calendar::set_week_start(week_start(synced))
+        {
+            self.restart_collection(ctx, false);
+        }
     }
 
     pub(super) fn sync_summary(&self, language: Language) -> String {
