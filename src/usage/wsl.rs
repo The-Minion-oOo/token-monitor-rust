@@ -237,7 +237,7 @@ impl Sources {
                 guard.tick()?;
                 let mut found = Roots::default();
                 let mut sessions = Vec::new();
-                for path in homes(mount.path.clone()) {
+                for path in homes(&mount.path, &previous) {
                     guard.check()?;
                     let old = previous.iter().position(|home| home.path == path);
                     let mut home = match old {
@@ -667,27 +667,34 @@ fn child_directories<I: Iterator<Item = io::Result<DirEntry>>>(
         .filter(|path| safe_dir(path))
 }
 
-fn homes(mount: PathBuf) -> impl Iterator<Item = PathBuf> {
+/// The Linux homes of one distribution. If they can't be listed, the ones read before stay.
+fn homes(mount: &Path, previous: &[Home]) -> Vec<PathBuf> {
     let root = mount.join("home");
-    let users = safe_dir(&root)
-        .then(|| child_directories(root.read_dir().into_iter().flatten(), usize::MAX))
-        .into_iter()
-        .flatten()
-        .take(MAX_HOMES);
-    users.chain(
-        [mount.join("root")]
-            .into_iter()
-            .filter(|path| safe_dir(path)),
-    )
+    let listed = safe_dir(&root).then(|| root.read_dir());
+    let mut homes: Vec<_> = match listed {
+        Some(Ok(entries)) => child_directories(entries, usize::MAX)
+            .take(MAX_HOMES)
+            .collect(),
+        Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => previous
+            .iter()
+            .filter(|home| home.path.parent() == Some(&root))
+            .map(|home| home.path.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    homes.extend(Some(mount.join("root")).filter(|path| safe_dir(path)));
+    homes
 }
 
 /// Finds the folders below `home` that match `pattern`, where `*` is any folder name.
 /// Redirected folders are rejected before anything in them is read, including a Linux
-/// home which symlinks its configuration onto the Windows filesystem.
+/// home which symlinks its configuration onto the Windows filesystem. `unread` gets the
+/// folders that are there and can't be read now.
 fn safe_folders(
     home: &Path,
     pattern: &str,
     entries: &mut usize,
+    unread: &mut Vec<PathBuf>,
     tick: &dyn Fn() -> Result<(), Halted>,
 ) -> Result<Vec<PathBuf>, Halted> {
     let mut found = vec![PathBuf::new()];
@@ -698,20 +705,34 @@ fn safe_folders(
                 next.push(folder.join(part));
                 continue;
             }
-            for entry in fs::read_dir(home.join(&folder)).into_iter().flatten() {
+            let listed = match fs::read_dir(home.join(&folder)) {
+                Ok(listed) => listed,
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        unread.push(folder);
+                    }
+                    continue;
+                }
+            };
+            for entry in listed {
                 tick()?;
                 if *entries == 0 {
                     break;
                 }
                 *entries -= 1;
-                next.extend(entry.ok().map(|entry| folder.join(entry.file_name())));
+                match entry {
+                    Ok(entry) => next.push(folder.join(entry.file_name())),
+                    Err(_) => unread.push(folder.clone()),
+                }
             }
         }
         found = Vec::new();
         for folder in next {
             tick()?;
-            if safe_dir(&home.join(&folder)) {
-                found.push(folder);
+            match fs::symlink_metadata(home.join(&folder)) {
+                Ok(meta) if meta.is_dir() && ordinary(&meta) => found.push(folder),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => unread.push(folder),
+                _ => (),
             }
         }
     }
@@ -719,7 +740,7 @@ fn safe_folders(
 }
 
 fn safe_folder(home: &Path, path: &str) -> Option<PathBuf> {
-    let folders = safe_folders(home, path, &mut 0, &|| Ok(())).ok()?;
+    let folders = safe_folders(home, path, &mut 0, &mut Vec::new(), &|| Ok(())).ok()?;
     folders.first().map(|folder| home.join(folder))
 }
 

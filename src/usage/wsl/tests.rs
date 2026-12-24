@@ -677,6 +677,53 @@ fn usage_without_a_copy_is_named() {
 }
 
 #[test]
+fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
+    let fixture = Fixture::new();
+    let database = database(b"rows");
+    let kept = [
+        (".hermes/profiles/work/state.db", ".hermes/profiles"),
+        (
+            ".openclaw/agents/one/sessions/a.jsonl",
+            ".openclaw/agents/one",
+        ),
+        (
+            ".config/tokscale/amp-cache/threads/one.json",
+            ".config/tokscale/amp-cache/threads",
+        ),
+        (".local/share/kilo/kilo.db", ".."),
+    ];
+    let target = |path: &str| {
+        let amp = "AppData/Roaming/tokscale/amp-cache";
+        path.replace(".config/tokscale/amp-cache", amp)
+    };
+    for (path, _) in kept {
+        fixture.write(path, &database);
+    }
+    fixture.write(".zcode/cli/db/db.sqlite", &database);
+    fixture.read();
+    for (path, folder) in kept {
+        // A folder that something opened for itself can't be listed.
+        let folder = fixture.home().join(folder);
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(0x0200_0000)
+            .open(&folder)
+            .unwrap();
+        assert!(fs::read_dir(&folder).is_err());
+        fixture.write(".zcode/cli/db/db.sqlite", &database);
+        let roots = fixture.refresh();
+        assert_eq!(copied(&roots, &target(path)).unwrap(), database, "{path}");
+        assert_eq!(fixture.config.wsl_sources.notice(), None);
+        drop(locked);
+    }
+    // A folder that is gone takes its files with it.
+    fs::remove_dir_all(fixture.home().join(".openclaw")).unwrap();
+    let roots = fixture.refresh();
+    assert!(copied(&roots, kept[1].0).is_none() && copied(&roots, kept[0].0).is_some());
+}
+
+#[test]
 fn a_database_near_the_path_limit_still_opens() {
     let fixture = Fixture::new();
     let path = ".local/share/kilo/kilo.db";
