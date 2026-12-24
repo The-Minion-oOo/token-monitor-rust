@@ -264,6 +264,7 @@ impl Sources {
                         found.copies.push(reports::Copy {
                             snapshot: snapshot.clone(),
                             reports: home.reports.clone(),
+                            checks: home.checks.clone(),
                         });
                     }
                 }
@@ -327,6 +328,7 @@ impl Sources {
         state.read_at = None;
         for home in &state.homes {
             home.reports.retry();
+            home.checks.retry();
         }
     }
 

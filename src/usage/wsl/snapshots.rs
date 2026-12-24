@@ -440,6 +440,7 @@ pub(super) struct Home {
     pub path: PathBuf,
     pub current: Option<Arc<Snapshot>>,
     pub reports: Arc<Reports>,
+    pub checks: Arc<Reports>,
     /// Usage with too much data to copy.
     pub left_out: Vec<&'static str>,
     /// Tools with files that couldn't be copied.
@@ -455,6 +456,7 @@ impl Home {
             path,
             current: None,
             reports: Arc::default(),
+            checks: Arc::default(),
             left_out: Vec::new(),
             unread: BTreeSet::new(),
             previous: None,

@@ -26,6 +26,8 @@ const MAX_REPORTS: usize = 32;
 pub(super) struct Copy {
     pub snapshot: Arc<Snapshot>,
     pub reports: Arc<Reports>,
+    /// The detection's own reports, so its failures don't count as missing usage.
+    pub checks: Arc<Reports>,
 }
 
 #[derive(Default)]

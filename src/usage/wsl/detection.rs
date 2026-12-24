@@ -210,7 +210,11 @@ fn tools_with_data(
         }
         report = run_scanner(&config, command, roots, cancelled)?;
     }
-    let report = super::add_copies(&config, &arguments, roots, report, REPORT_LIMIT, cancelled)?;
+    let mut roots = roots.clone();
+    for copy in &mut roots.copies {
+        copy.reports = copy.checks.clone();
+    }
+    let report = super::add_copies(&config, &arguments, &roots, report, REPORT_LIMIT, cancelled)?;
     let report: crate::usage::Report = serde_json::from_slice(&report)
         .map_err(|_| "The scanner returned unreadable WSL usage.")?;
     let mut tools = BTreeSet::new();

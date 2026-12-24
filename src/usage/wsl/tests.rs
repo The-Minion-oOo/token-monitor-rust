@@ -1505,6 +1505,25 @@ fn detection_lists_distributions_and_the_tools_in_running_ones() {
     );
 }
 
+#[test]
+fn a_failed_detection_leaves_the_collector_alone() {
+    let mut fixture = Fixture::new();
+    fixture.write(".local/share/kilo/kilo.db", &database(b"rows"));
+    let copied = report(&[row("kilo", "linux", 40)]);
+    fixture.scanner(&report(&[row("codex", "host", 100)]), &copied);
+    fixture.read();
+    fixture.copied_report("failed");
+    let names = vec!["Sample".to_owned()];
+    detection::describe(&fixture.config, names, &|| false).unwrap();
+    assert_eq!(fixture.config.wsl_sources.notice(), None);
+    // The collector doesn't have to wait either.
+    fixture.copied_report(&copied.to_string());
+    let calendar = Calendar::read().unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+    assert_eq!(today.snapshot.total, 140);
+}
+
 fn tree(folder: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_owned()];
