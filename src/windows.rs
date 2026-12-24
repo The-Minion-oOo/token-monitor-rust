@@ -5032,10 +5032,13 @@ mod tests {
 
     #[test]
     fn no_settled_view_keeps_drawing() {
+        use std::time::Duration;
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join("usage");
         std::fs::create_dir(&state).unwrap();
-        let limits = r#"{"codex":false,"claude":false}"#;
+        // What follows the clock here changes at most once in some minutes: a reset in three
+        // days and a session from five hours ago.
+        let limits = r#"{"codex":false,"claude":true}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
         let paid = serde_json::json!({"version": 2, "updatedAt": "", "subscriptions": [
             subscriptions::tests::shared("a", "codex", serde_json::json!([
@@ -5056,6 +5059,28 @@ mod tests {
             scanner_override: None,
         };
         assert_eq!(options.config.state_root(), state);
+        let now = Utc::now();
+        let reset = now + chrono::TimeDelta::minutes(3 * 24 * 60 + 25);
+        let quota = serde_json::json!({
+            "checked": now,
+            "seven_day": {"used_percentage": 40.0, "resets_at": reset.timestamp()},
+        });
+        let claude = &options.config.claude_home;
+        std::fs::create_dir_all(claude).unwrap();
+        let file = claude.join("token-monitor-rust-limits.json");
+        std::fs::write(file, quota.to_string()).unwrap();
+        let session = || -> crate::usage::Session {
+            serde_json::from_value(serde_json::json!({
+                "tool": Tool::Codex,
+                "id": "idle",
+                "last_active_ms": (now - chrono::TimeDelta::hours(5)).timestamp_millis(),
+                "tokens": {
+                    "input": 9_000, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0
+                },
+                "models": {},
+            }))
+            .unwrap()
+        };
         let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
         // Only these readings arrive, whatever the scanner finds.
         let (publish, updates) = mpsc::channel();
@@ -5078,31 +5103,62 @@ mod tests {
                 retained_days: Vec::new(),
             })
             .unwrap();
-        let scan = |total: u64| Update::Data {
-            snapshot: Snapshot {
+        let scan = |total: u64| {
+            let tokens = crate::usage::Tokens {
+                input: total,
+                ..Default::default()
+            };
+            let used = crate::usage::ModelUsage {
+                tokens,
+                cost_usd: 1.5,
+                unpriced_tokens: 0,
+            };
+            let models = || ModelReport {
+                day: today,
+                tools: [(Tool::Codex, used)].into(),
+                models: [(Tool::Codex, [("gpt-5.4".into(), used)].into())].into(),
+                timing: None,
+            };
+            let snapshot = Snapshot {
                 day: today,
                 total,
-                tools: BTreeMap::from([(
-                    Tool::Codex,
-                    crate::usage::Tokens {
-                        input: total,
-                        ..Default::default()
-                    },
-                )]),
-                sessions: Vec::new(),
-            },
-            refresh: 0,
-            models: None,
-            archived: None,
-            rate: None,
+                tools: BTreeMap::from([(Tool::Codex, tokens)]),
+                sessions: vec![session()],
+            };
+            let recent = RecentModelReports {
+                today: models(),
+                month: models(),
+                overview: Default::default(),
+                ranges: Vec::new(),
+                dashboard_week: Some(models()),
+                graph_matched: true,
+            };
+            let updates = [
+                Update::Data {
+                    snapshot,
+                    refresh: 0,
+                    models: Some((0, Box::new(models()))),
+                    archived: None,
+                    rate: None,
+                },
+                Update::RecentModels(0, Ok(recent)),
+            ];
+            for update in updates {
+                publish.send(update).unwrap();
+            }
         };
-        publish.send(scan(9_000)).unwrap();
+        scan(9_000);
+        let sessions = crate::usage::SessionPreviews {
+            recorded: vec![HomeSession::new(&session())],
+            ..Default::default()
+        };
+        publish.send(Update::HomeSessions(today, sessions)).unwrap();
 
         let mut time = 0.0;
         let mut frame = eframe::Frame::_new_kittest();
-        // Whether the frame asks for the next one at once.
-        let mut draws_on = |app: &mut TrayApp, focused| {
-            time += 1.0 / 60.0;
+        // When the frame asks for the next one.
+        let mut draw = |app: &mut TrayApp, focused, waited: f64| {
+            time += waited.max(1.0 / 60.0);
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5119,13 +5175,20 @@ mod tests {
             });
             output.textures_delta.clear();
             let root = &output.viewport_output[&egui::ViewportId::ROOT];
-            root.repaint_delay.is_zero()
+            root.repaint_delay
         };
         // Animations end within two seconds, and a reply in the background may draw a frame.
+        // A frame that asks for another one soon gets it then, as in the app.
         let mut settles = |app: &mut TrayApp, focused| {
-            let mut quiet = 0;
+            let (mut quiet, mut waited) = (0, Duration::ZERO);
             (0..240).any(|_| {
-                quiet = if draws_on(app, focused) { 0 } else { quiet + 1 };
+                let wait = draw(app, focused, waited.as_secs_f64());
+                (quiet, waited) = if wait < Duration::from_secs(30) {
+                    std::thread::sleep(wait);
+                    (0, wait)
+                } else {
+                    (quiet + 1, Duration::ZERO)
+                };
                 quiet == 60
             })
         };
@@ -5137,7 +5200,7 @@ mod tests {
                 assert_eq!(app.page, page);
             }
             for (source, focused) in [(1, true), (2, false)] {
-                publish.send(scan(9_000 + 100 * source)).unwrap();
+                scan(9_000 + 100 * source);
                 assert!(settles(&mut app, focused), "{page:?} after new usage");
             }
         }
@@ -5154,10 +5217,19 @@ mod tests {
             assert!(settles(&mut app, true), "{pane:?}");
             assert!(app.dashboard_window.has_frame(), "{pane:?}");
             for (source, focused) in [(3, true), (4, false)] {
-                publish.send(scan(9_000 + 100 * source)).unwrap();
+                scan(9_000 + 100 * source);
                 assert!(settles(&mut app, focused), "{pane:?} after new usage");
             }
         }
+        assert_eq!(app.home_sessions.len(), 1);
+        assert!(app.surface_readings.0.iter().any(|quota| quota.until > now));
+
+        app.dashboard_window.close(&ctx, true);
+        app.set_visible(&ctx, false);
+        // The benchmark waits for a window that this test doesn't have.
+        app.report_hidden = false;
+        scan(9_500);
+        assert!(settles(&mut app, false), "the hidden window");
     }
 
     #[test]
