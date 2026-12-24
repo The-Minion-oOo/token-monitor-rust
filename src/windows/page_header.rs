@@ -354,6 +354,10 @@ impl TrayApp {
                 ),
             });
         }
+        if view == Page::Devices {
+            let note = self.devices.note(headline);
+            notes.extend(note.map(|note| desktop_locale::language(ui).text(note).to_owned()));
+        }
         if notes.is_empty() {
             return;
         }

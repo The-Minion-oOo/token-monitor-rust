@@ -1719,7 +1719,7 @@ These views are in the main window. I compared each with Javis v0.109.0 at 480 �
 | Devices, row open | ![Javis Devices with one device open](assets/windows-matched/main-devices-javis.jpg) | ![Rust Devices with one device open](assets/windows-matched/main-devices-rust.jpg) |
 | Status | ![Javis provider status](assets/windows-matched/main-status-javis.jpg) | ![Rust provider status](assets/windows-matched/main-status-rust.jpg) |
 
-The device name and the provider statuses in these captures are generated. For the Devices capture I used a build with a fixed name instead of this computer’s own. Each project was used with both Claude Code and Codex, and both apps show it as one line.
+The device name and the provider statuses in these captures are generated. Each project was used with both Claude Code and Codex, and both apps show it as one line.
 
 **Trends** replaces the Trends tab inside the Dashboard view. The chart by tool or model, K-line, filters and **Exact daily counts** are in the separate Dashboard window.
 
@@ -1728,6 +1728,7 @@ These parts are still different:
 - Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
 - A device uses its computer name. Javis can use a saved device ID. Only Windows has its own mark in Rust, and other systems show a monitor.
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late.
+- A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
 - Status shows a dot instead of the provider's logo. The age reads **just now** or minutes and hours, where Javis counts seconds.
 - **Degraded** is orange in Rust and yellow in Javis, where it is hard to read in Light.

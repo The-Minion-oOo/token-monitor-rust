@@ -211,6 +211,13 @@ impl View {
         })
     }
 
+    /// What to say about a total that leaves out a device without a reading.
+    pub(super) fn note(&self, total: Headline) -> Option<Text> {
+        let mut peers = self.rows.iter().filter(|device| !device.local());
+        let partial = total.tokens.is_some() && peers.any(|peer| peer.usage.tokens.is_none());
+        partial.then_some(Text::DashboardPartialDevices)
+    }
+
     fn show(&mut self, ui: &mut Ui, aliases: &super::Aliases, currency: super::currency::Display) {
         let language = desktop_locale::language(ui);
         let peak = self.rows.iter().map(Device::tokens).max().unwrap_or(0);
@@ -490,7 +497,7 @@ mod tests {
 
     #[test]
     fn devices_rank_by_usage_and_add_to_the_total() {
-        let view = view();
+        let mut view = view();
         let names: Vec<_> = view
             .rows
             .iter()
@@ -514,6 +521,13 @@ mod tests {
             cost: Err("Reading"),
         };
         assert_eq!(view.headline(unread), unread);
+
+        // The laptop has no reading for today.
+        assert!(view.rows[2].usage.tokens.is_none());
+        assert!(view.note(total).is_some());
+        assert!(view.note(unread).is_none());
+        view.rows[2].usage = DeviceUsage::from_local(Some(0), None, None, None);
+        assert!(view.note(view.headline(local)).is_none());
     }
 
     #[test]
