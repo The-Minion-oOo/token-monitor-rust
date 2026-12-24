@@ -83,12 +83,19 @@ struct Device {
     synced: Option<DateTime<Utc>>,
     stale: bool,
     usage: DeviceUsage,
+    /// Its Hub hasn't said yet what it used, for example while it reconnects.
+    waiting: bool,
     tools: Vec<DeviceTool>,
 }
 
 impl Device {
     fn local(&self) -> bool {
         self.id.is_empty()
+    }
+
+    /// Whether Home lists it. A device that used nothing takes no room there.
+    fn on_home(&self) -> bool {
+        self.waiting || self.tokens() > 0
     }
 
     fn icon(&self) -> icons::Icon {
@@ -188,6 +195,7 @@ impl TrayApp {
                 None,
                 usage.totals,
             ),
+            waiting: false,
             tools: used(Tool::ALL.into_iter().zip(counts), usage.pricing),
         }
     }
@@ -234,6 +242,7 @@ fn peer(
         system: device.system.clone(),
         synced: device.received_at,
         stale: device.stale,
+        waiting: !feed.ready || (period.derived().is_some() && history.is_none()),
         usage,
         tools,
     }
@@ -316,8 +325,8 @@ impl View {
         let panel = ui.vertical(|ui| {
             let title = desktop_locale::text(ui, Text::DashboardDevices);
             heading(ui, title, None, icons::DEVICES);
-            let used = || self.rows.iter().filter(|device| device.tokens() > 0);
-            let count = used().count();
+            let listed = || self.rows.iter().filter(|device| device.on_home());
+            let count = listed().count();
             if count == 0 {
                 // This computer has no reading yet, or nothing was used.
                 let read = self.rows.iter().any(|device| device.usage.tokens.is_some());
@@ -329,15 +338,16 @@ impl View {
                     },
                 );
             }
-            let total = used().map(|device| u128::from(device.tokens())).sum();
-            for device in used().take(limit) {
+            let total = listed().map(|device| u128::from(device.tokens())).sum();
+            let partial = listed().any(|device| device.waiting);
+            for device in listed().take(limit) {
                 let tokens = device.tokens().into();
                 let line = Line {
                     name: &device.name,
                     badge: device.local().then_some("you"),
-                    tokens,
+                    tokens: (!device.waiting).then_some(tokens),
                     // One device always has all of it.
-                    share: (count > 1).then(|| percent(tokens, total)),
+                    share: (count > 1).then(|| (!partial).then(|| percent(tokens, total))),
                     quiet: device.stale,
                 };
                 let icon = device.icon();
@@ -615,6 +625,7 @@ mod tests {
                 synced: summary.received_at,
                 stale: summary.stale,
                 usage,
+                waiting: false,
                 tools: summary.tools("today").to_vec(),
             }
         };
@@ -626,6 +637,7 @@ mod tests {
             synced: Some(now),
             stale: false,
             usage: DeviceUsage::from_local(Some(290), Some((0.25, 290, 0)), None, None),
+            waiting: false,
             tools: used([(Tool::Claude, 290)].into_iter(), None),
         };
         let mut view = View::default();
@@ -653,6 +665,21 @@ mod tests {
         assert_eq!(shown(&feed), (Some(900), 1));
         feed.ready = false;
         assert_eq!(shown(&feed), (None, 0));
+
+        // Home keeps its row, also until the Hub sent the days of a longer range.
+        let row = |feed: &DeviceFeed, history: Option<&DeviceHistories>, period| {
+            let device = peer(feed, &feed.devices[0], history, period, now);
+            (device.on_home(), device.usage.tokens)
+        };
+        let history = DeviceHistories::read(&json!({"devices": []})).unwrap();
+        for period in [Period::Today, Period::Week, Period::Month] {
+            assert_eq!(row(&feed, None, period), (true, None), "{period:?}");
+        }
+        feed.ready = true;
+        assert_eq!(row(&feed, None, Period::Week), (true, None));
+        // A connected Hub without a reading for the range leaves nothing to wait for.
+        assert_eq!(row(&feed, Some(&history), Period::Week), (false, None));
+        assert_eq!(row(&feed, None, Period::Month), (false, None));
     }
 
     #[test]
@@ -797,6 +824,30 @@ mod tests {
         view.set(rows);
         let order: Vec<_> = view.rows.iter().map(|row| row.name.clone()).collect();
         assert_eq!(order, ["This one", "Studio", "Travel laptop"]);
+        // While the Hub reconnects, its devices stay with a dash, and no share is known.
+        let mut waiting = self::view();
+        for peer in waiting.rows.iter_mut().filter(|row| !row.local()) {
+            peer.usage = DeviceUsage::default();
+            peer.waiting = true;
+        }
+        let rows = std::mem::take(&mut waiting.rows);
+        waiting.set(rows);
+        let mut shown = texts(&waiting, 4);
+        shown.sort();
+        let wanted = [
+            "290",
+            "DEVICES",
+            "Studio",
+            "This one",
+            "Travel laptop",
+            "YOU",
+            "—",
+            "—",
+            "—",
+            "—",
+            "—",
+        ];
+        assert_eq!(shown, wanted);
         // A share says nothing about one device.
         view.rows.retain(Device::local);
         let alone = texts(&view, 4);

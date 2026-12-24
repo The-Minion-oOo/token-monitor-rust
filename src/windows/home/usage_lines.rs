@@ -58,12 +58,17 @@ pub(in crate::windows) fn percent(part: u128, total: u128) -> u8 {
     }
 }
 
+/// A share is unknown while a part of the total is.
+pub(in crate::windows) type Share = Option<u8>;
+
 pub(in crate::windows) struct Line<'a> {
     pub(in crate::windows) name: &'a str,
     /// A short tag after the name.
     pub(in crate::windows) badge: Option<&'a str>,
-    pub(in crate::windows) tokens: u128,
-    pub(in crate::windows) share: Option<u8>,
+    /// `None` while they aren't known, which shows a dash.
+    pub(in crate::windows) tokens: Option<u128>,
+    /// In percent. Without one the counts are at the end of the line.
+    pub(in crate::windows) share: Option<Share>,
     pub(in crate::windows) quiet: bool,
 }
 
@@ -90,7 +95,7 @@ impl Line<'_> {
         let end = match self.share {
             Some(share) => {
                 let left = right - font.size * 3.1;
-                let share = format!("{share}%");
+                let share = share.map_or_else(|| "—".to_owned(), |share| format!("{share}%"));
                 let quiet = palette.secondary;
                 text_column(
                     ui,
@@ -127,7 +132,10 @@ impl Line<'_> {
             let at = egui::pos2(room + 5.0, rect.center().y);
             project_rows::paint_badge(ui, at, badge, Look::of(ui));
         }
-        let tokens = detail_tokens::compact(ui.ctx()).count(self.tokens);
+        let tokens = self.tokens.map_or_else(
+            || "—".to_owned(),
+            |tokens| detail_tokens::compact(ui.ctx()).count(tokens),
+        );
         let count = end + 7.0 - font.size * 5.7;
         text_column(
             ui,
@@ -163,8 +171,8 @@ mod tests {
                         let line = Line {
                             name: "Codex",
                             badge: Some("you"),
-                            tokens: 1,
-                            share: Some(50),
+                            tokens: Some(1),
+                            share: Some(Some(50)),
                             quiet: false,
                         };
                         line.show(ui, |_, _, _| ());
