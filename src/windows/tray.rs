@@ -697,12 +697,8 @@ impl Surface {
         usage: impl FnOnce() -> UsageView<'a>,
     ) -> bool {
         let now = Instant::now();
-        if let Some(retry) = self.tooltip_retry {
-            if now >= retry {
-                self.update_tooltip(ctx);
-            } else {
-                ctx.request_repaint_after(retry - now);
-            }
+        if self.tooltip_retry.is_some_and(|retry| now >= retry) {
+            self.update_tooltip();
         }
         if !self.dirty
             && self.last_currency == Some(currency)
@@ -740,10 +736,10 @@ impl Surface {
             windows.into_iter().flatten(),
             limit_settings::show_used(ctx),
         );
-        self.set_readouts(rows, ctx)
+        self.set_readouts(rows)
     }
 
-    fn set_readouts(&mut self, rows: Vec<String>, ctx: &Context) -> bool {
+    fn set_readouts(&mut self, rows: Vec<String>) -> bool {
         if self.rows == rows {
             return false;
         }
@@ -767,20 +763,17 @@ impl Surface {
             }
         }
         self.rows = rows;
-        self.update_tooltip(ctx);
+        self.update_tooltip();
         true
     }
 
-    fn update_tooltip(&mut self, ctx: &Context) {
+    /// Fails while Windows shows no taskbar, for example when Explorer restarts. The next
+    /// frame that is drawn anyway tries again.
+    fn update_tooltip(&mut self) {
         let tooltip = tooltip(&self.rows);
         let shown = |icon: &TrayIcon| icon.set_tooltip(Some(tooltip)).is_ok();
-        self.tooltip_retry = if self.icon.as_ref().is_none_or(shown) {
-            None
-        } else {
-            let delay = Duration::from_secs(5);
-            ctx.request_repaint_after(delay);
-            Some(Instant::now() + delay)
-        };
+        let failed = !self.icon.as_ref().is_none_or(shown);
+        self.tooltip_retry = failed.then(|| Instant::now() + Duration::from_secs(5));
     }
 }
 

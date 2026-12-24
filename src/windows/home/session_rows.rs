@@ -426,14 +426,24 @@ fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     }
 }
 
-/// Time until `ago` can show the next minute.
+/// Time until `ago` shows something else.
 fn next_age(stamp: i64, now_ms: i64) -> Option<Duration> {
     let delta = now_ms.saturating_sub(stamp);
-    let wait = if delta < 60_000 {
-        60_000_i64.saturating_sub(delta)
+    let minutes = delta.saturating_add(30_000) / 60_000;
+    let hours = (minutes + 30) / 60;
+    let next = if delta < 60_000 {
+        60_000
     } else {
-        60_000 - delta.saturating_add(30_000) % 60_000
+        let minutes = if minutes < 60 {
+            minutes + 1
+        } else if hours < 24 {
+            hours * 60 + 30
+        } else {
+            ((hours + 12) / 24 * 24 + 12) * 60 - 30
+        };
+        minutes.saturating_mul(60_000) - 30_000
     };
+    let wait = next.saturating_sub(delta);
     u64::try_from(wait).ok().map(Duration::from_millis)
 }
 
@@ -487,7 +497,10 @@ mod tests {
     fn session_ages_redraw_exactly_when_the_label_changes() {
         let now = Utc::now();
         let now_ms = now.timestamp_millis();
-        for age in [0, 1, 59_999, 60_000, 89_999, 90_000, 149_999, 150_000] {
+        const MINUTE: i64 = 60_000;
+        let hours = [59, 60, 89, 90, 200, 1409, 1410, 2129, 2130, 9000].map(|age| age * MINUTE);
+        let minutes = [0, 1, 59_999, 60_000, 89_999, 90_000, 149_999, 150_000];
+        for age in minutes.into_iter().chain(hours) {
             let stamp = now_ms - age;
             let wait = next_age(stamp, now_ms).unwrap().as_millis() as i64;
             let label = |after| ago(Some(stamp), now + chrono::TimeDelta::milliseconds(after));
