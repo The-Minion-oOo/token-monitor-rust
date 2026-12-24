@@ -270,7 +270,10 @@ fn combined<'a>(sessions: impl Iterator<Item = &'a Session> + Clone) -> Session 
         projects: Default::default(),
         local_cost: Default::default(),
         native_total: None,
-        recorded_calls: None,
+        // A sum without a session's calls would look like all of them.
+        recorded_calls: sessions.clone().try_fold(0_u64, |sum, session| {
+            sum.checked_add(session.recorded_calls?)
+        }),
         metadata: Default::default(),
     };
     for session in sessions {
@@ -281,9 +284,6 @@ fn combined<'a>(sessions: impl Iterator<Item = &'a Session> + Clone) -> Session 
             let _ = total.models.entry(model.clone()).or_default().add(*tokens);
         }
         total.local_cost.add(&session.local_cost);
-        if let Some(calls) = session.recorded_calls {
-            *total.recorded_calls.get_or_insert(0) += calls;
-        }
         total.metadata.timed.add(session.metadata.timed);
     }
     total
@@ -835,6 +835,11 @@ mod tests {
         assert_eq!((family.tokens, family.usage.total()), (70, 70));
         assert_eq!(family.usage.models.len(), 3);
         assert_eq!(family.usage.recorded_calls, Some(3));
+        let mut uncounted = make(Tool::Codex, "uncounted", None, at(today, 8), 10);
+        uncounted.recorded_calls = None;
+        let counted = make(Tool::Codex, "counted", None, at(today, 8), 10);
+        let both = combined([&counted, &uncounted].into_iter());
+        assert_eq!((both.recorded_calls, both.total()), (None, 20));
         assert_eq!(family.usage.last_active_ms, Some(at(today, 10)));
         let reviews = &period.groups[&7];
         assert_eq!(reviews.kind, GroupKind::Reviews);
