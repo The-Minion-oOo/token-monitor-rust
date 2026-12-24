@@ -151,6 +151,18 @@ pub(super) fn payment_name(ui: &Ui, index: usize, data: Data<'_>) -> (String, Op
 
 /// A name with its tags over one line of detail, as wide as `area`.
 pub(super) fn caption(ui: &Ui, area: Rect, title: &str, tags: &[String], detail: (&str, Color32)) {
+    caption_in(ui, area, title, tags, detail, [12.0, 10.5]);
+}
+
+/// The same with the name and the detail in these sizes.
+pub(super) fn caption_in(
+    ui: &Ui,
+    area: Rect,
+    title: &str,
+    tags: &[String],
+    detail: (&str, Color32),
+    sizes: [f32; 2],
+) {
     let look = Look::of(ui);
     let (small, painter) = (font(ui, 9.0), ui.painter());
     let tags: Vec<_> = tags
@@ -167,7 +179,7 @@ pub(super) fn caption(ui: &Ui, area: Rect, title: &str, tags: &[String], detail:
     };
     let (left, at) = (area.left(), Align2::LEFT_CENTER);
     let name = pos2(left, line);
-    let name = drawer::text(ui, name, at, title, font(ui, 12.0), look.text, width);
+    let name = drawer::text(ui, name, at, title, font(ui, sizes[0]), look.text, width);
     let mut start = name.right() + 6.0;
     for tag in tags {
         let rect = at.anchor_size(pos2(start, line + 0.5), tag.size() + vec2(10.0, 3.0));
@@ -183,7 +195,7 @@ pub(super) fn caption(ui: &Ui, area: Rect, title: &str, tags: &[String], detail:
     let (detail, color) = detail;
     let below = pos2(left, middle + 8.5);
     let width = area.width();
-    drawer::text(ui, below, at, detail, font(ui, 10.5), color, width);
+    drawer::text(ui, below, at, detail, font(ui, sizes[1]), color, width);
 }
 
 /// Text at the end of a row. Returns where it starts.

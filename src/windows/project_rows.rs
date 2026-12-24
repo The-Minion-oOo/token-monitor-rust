@@ -4,6 +4,7 @@ use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::hash::Hash;
 use std::ops::Range;
+use std::sync::Arc;
 
 const BAR_HEIGHT: f32 = 6.0;
 pub(super) const ROW_FOOTER: f32 = 15.0;
@@ -14,6 +15,29 @@ pub(super) fn row_height(ui: &Ui) -> f32 {
 
 fn heading_height(ui: &Ui) -> f32 {
     ui.text_style_height(&TextStyle::Body) + ui.text_style_height(&TextStyle::Small) + 8.0
+}
+
+pub(super) const BADGE_PADDING: egui::Vec2 = egui::vec2(5.0, 1.0);
+
+pub(super) fn badge(ui: &Ui, text: &str) -> Arc<egui::Galley> {
+    let text = RichText::new(text.to_uppercase()).size(9.0);
+    egui::WidgetText::from(text.color(Look::of(ui).muted)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Small,
+    )
+}
+
+/// Draws a [`badge`] whose left edge is centered on `at`.
+pub(super) fn paint_badge(ui: &Ui, at: egui::Pos2, badge: Arc<egui::Galley>, look: Look) {
+    let size = badge.size() + BADGE_PADDING * 2.0;
+    let rect = egui::Align2::LEFT_CENTER.anchor_size(at, size);
+    let line = egui::Stroke::new(1.0, look.line(0.13));
+    ui.painter()
+        .rect_stroke(rect, 5, line, egui::StrokeKind::Inside);
+    ui.painter()
+        .galley(rect.min + BADGE_PADDING, badge, look.muted);
 }
 
 /// A row with a mark, a name, tokens, a cost and a bar, for one project or one device.
@@ -79,17 +103,7 @@ impl Row<'_> {
         );
         icons::paint(ui.painter(), self.icon, mark, main);
         let metrics_left = head.right() - metrics_width;
-        let badge = self.badge.map(|text| {
-            let text = RichText::new(text.to_uppercase())
-                .size(9.0)
-                .color(look.muted);
-            egui::WidgetText::from(text).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                TextStyle::Small,
-            )
-        });
+        let badge = self.badge.map(|text| badge(ui, text));
         let tag = badge.as_ref().map_or(0.0, |badge| badge.size().x + 18.0);
         let mut name = head.with_min_x((head.left() + TEXT).min(metrics_left));
         name.max.x = (metrics_left - ui.spacing().item_spacing.x - tag).max(name.left());
@@ -97,13 +111,7 @@ impl Row<'_> {
         overflow_text::inside(ui, name, title.clone());
         if let Some(badge) = badge {
             let left = name.left() + measure(ui, title).min(name.width()) + 8.0;
-            let size = badge.size() + egui::vec2(10.0, 2.0);
-            let rect = Rect::from_min_size(egui::pos2(left, head.center().y - size.y / 2.0), size);
-            let line = egui::Stroke::new(1.0, look.line(0.13));
-            ui.painter()
-                .rect_stroke(rect, 5, line, egui::StrokeKind::Inside);
-            let at = rect.min + egui::vec2(5.0, 1.0);
-            ui.painter().galley(at, badge, look.muted);
+            paint_badge(ui, egui::pos2(left, head.center().y), badge, look);
         }
 
         let metrics_rect = Rect::from_min_max(egui::pos2(metrics_left, head.top() + 2.0), head.max);

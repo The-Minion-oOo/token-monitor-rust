@@ -1,17 +1,18 @@
-use super::{jump_mark, section_open, text_column};
-use crate::desktop_locale::phrase;
+use super::{
+    section_open,
+    usage_lines::{Line, empty, heading, percent},
+};
+use crate::desktop_locale::{Text, phrase, text};
 use crate::desktop_look::{
-    bold, icons,
+    icons,
     marks::{self, Mark},
 };
 use crate::usage::{ModelReport, Tokens, Tool};
 use crate::windows::{
-    appearance::Palette,
-    detail_tokens,
     model_settings::{Aliases, label as model_label},
     theme::model_vendor,
 };
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::Ui;
 use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -92,7 +93,7 @@ fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
         .map(|(model, row)| ModelRow {
             model,
             tokens: row.tokens,
-            share: ((row.tokens * 100 + total / 2) / total).min(100) as u8,
+            share: percent(row.tokens, total),
             codex_only: row.codex_only(),
         })
         .collect()
@@ -105,72 +106,31 @@ pub(in crate::windows) fn show(
     unavailable: &str,
     limit: usize,
 ) -> bool {
-    let palette = Palette::workspace(ui);
-    let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
-    let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
     let panel = ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(bold(ui, "MODELS").color(ui.visuals().strong_text_color()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                jump_mark(ui, icons::MODELS, palette.secondary);
-            });
-        });
+        heading(ui, text(ui, Text::Models), None, icons::MODELS);
         let Some(report) = report else {
-            ui.small(RichText::new(unavailable).color(palette.secondary));
-            return;
+            return empty(ui, unavailable);
         };
         let rows = ranked(report, limit);
         if rows.is_empty() {
-            let text = phrase(ui, "No model usage in this period");
-            ui.small(RichText::new(text).color(palette.secondary));
+            empty(ui, phrase(ui, "No model usage in this period"));
         }
         for row in rows {
-            let height = (font.size + 5.0).max(16.0);
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), height),
-                egui::Sense::hover(),
-            );
-            let center = egui::pos2(rect.left() + 5.0, rect.center().y);
+            let line = Line {
+                name: model_label(aliases, row.model),
+                badge: None,
+                tokens: row.tokens,
+                share: Some(row.share),
+                quiet: false,
+            };
             let mark = model_mark(row.model, row.codex_only);
-            marks::paint(ui, mark, center, 10.0, palette.text);
-            let right = rect.right();
-            let share_left = right - font.size * 3.1;
-            let count_left = share_left - font.size * 5.7;
-            text_column(
-                ui,
-                rect,
-                rect.left() + 17.0..count_left - 6.0,
-                model_label(aliases, row.model),
-                &font,
-                palette.text,
-                egui::Align::Min,
-            );
-            text_column(
-                ui,
-                rect,
-                count_left..share_left - 7.0,
-                &detail_tokens::compact(ui.ctx()).count(row.tokens),
-                &font,
-                palette.text,
-                egui::Align::Max,
-            );
-            text_column(
-                ui,
-                rect,
-                share_left..right,
-                &format!("{}%", row.share),
-                &small,
-                palette.secondary,
-                egui::Align::Max,
-            );
+            line.show(ui, |ui, center, color| {
+                marks::paint(ui, mark, center, 10.0, color);
+            });
         }
     });
-    section_open(
-        ui,
-        panel.response.rect,
-        "home-model-rows",
-        "Open model usage",
-    )
+    let label = phrase(ui, "Open model usage");
+    section_open(ui, panel.response.rect, "home-model-rows", label)
 }
 
 #[cfg(test)]

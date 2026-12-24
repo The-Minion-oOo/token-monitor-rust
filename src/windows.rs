@@ -12,6 +12,7 @@ mod billing_editor;
 mod billing_history;
 mod billing_services;
 mod billing_summary;
+mod billing_upcoming;
 mod bubble;
 mod captures;
 pub(crate) mod child_job;
@@ -3478,6 +3479,13 @@ impl TrayApp {
     }
 
     fn home_ui(&mut self, ui: &mut Ui) {
+        if self.home_settings.shows(home::Section::Devices) {
+            self.read_devices(ui.ctx());
+        }
+        // Without a record, the section takes no room.
+        let mut billing = (self.home_settings.shows(home::Section::Subscriptions)
+            && !self.billing.lock().expect("Billing").is_empty())
+        .then(|| self.billing_frame());
         if let Some(hub) = &self.hub {
             ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
         }
@@ -3533,13 +3541,16 @@ impl TrayApp {
                 self.activity_view
                     .home(today, data.history, snapshot, lifetime_dates)
             });
-        let report = data
-            .detail_for_period(
-                self.period,
-                self.usage_freshness(),
-                &self.retained_history_days,
-            )
-            .pricing;
+        let usage = data.detail_for_period(
+            self.period,
+            self.usage_freshness(),
+            &self.retained_history_days,
+        );
+        let range_error = match self.period {
+            Period::Today => None,
+            Period::AllTime => self.lifetime_error,
+            _ => self.history_error,
+        };
 
         let mut destination = None;
         let mut sessions_destination = None;
@@ -3550,6 +3561,9 @@ impl TrayApp {
                 ui.spacing_mut().item_spacing.y -= 1.5;
                 let mut previous = None;
                 for section in self.home_settings.sections() {
+                    if section == home::Section::Subscriptions && billing.is_none() {
+                        continue;
+                    }
                     let joined = [home::Section::Activity, home::Section::Trends];
                     if previous.is_some_and(|previous| [previous, section] != joined) {
                         home::rule(ui);
@@ -3570,6 +3584,31 @@ impl TrayApp {
                                 session_limit,
                             );
                         }
+                        home::Section::Tools => {
+                            let collecting = desktop_locale::text(ui, Text::CollectingUsage);
+                            let unavailable = self.message.or(range_error);
+                            if home::tool_rows::show(
+                                ui,
+                                usage.totals,
+                                unavailable
+                                    .map_or(collecting, |text| desktop_locale::phrase(ui, text)),
+                                self.home_settings.tool_row_count(),
+                            ) {
+                                destination = Some(Page::Tools);
+                            }
+                        }
+                        home::Section::Devices => {
+                            if self.devices.home(ui, self.home_settings.device_row_count()) {
+                                destination = Some(Page::Devices);
+                            }
+                        }
+                        home::Section::Subscriptions => {
+                            if let Some(frame) = billing.take()
+                                && self.billing.lock().expect("Billing").home(ui, frame)
+                            {
+                                destination = Some(Page::Subscriptions);
+                            }
+                        }
                         home::Section::Models => {
                             let unavailable = match self.period {
                                 Period::AllTime => {
@@ -3582,9 +3621,9 @@ impl TrayApp {
                             };
                             if home::model_rows::show(
                                 ui,
-                                report,
+                                usage.pricing,
                                 &self.model_settings.aliases,
-                                unavailable,
+                                desktop_locale::phrase(ui, unavailable),
                                 self.home_settings.model_row_count(),
                             ) {
                                 destination = Some(Page::Models);

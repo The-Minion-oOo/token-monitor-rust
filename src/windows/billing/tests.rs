@@ -977,3 +977,58 @@ fn emails_are_masked_wherever_the_page_shows_them() {
         }
     }
 }
+
+#[test]
+fn home_shows_the_next_payments_and_merges_close_ones() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(Billing::open(root.path()).is_empty());
+    let days = [
+        "2026-03-02",
+        "2026-03-03",
+        "2026-03-04",
+        "2026-03-04",
+        "2026-03-20",
+    ];
+    let records = days.iter().enumerate().map(|(index, start)| {
+        let provider = ["codex", "claude", "cursor", "gemini", "kimi"][index];
+        plan(provider, provider, start, 1_000)
+    });
+    save_shared(root.path(), records.collect());
+    let mut billing = Billing::open(root.path());
+    assert!(!billing.is_empty());
+    billing.replay_day = Some(day("2026-04-01"));
+    let rates = rates(root.path());
+    let frame = billing.frame(day("2026-04-01"), rates, None, None);
+    let ctx = eframe::egui::Context::default();
+    let texts = |billing: &mut Billing| {
+        let (texts, _) = super::super::usage_rows::tests::frame(&ctx, Vec::new(), |ui| {
+            assert!(!billing.home(ui, frame));
+        });
+        texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+    };
+    let shown = texts(&mut billing);
+    for wanted in [
+        "SUBSCRIPTIONS",
+        "$50 / mo",
+        "Today",
+        "4/16/26",
+        "5/1/26",
+        "Codex",
+        "Cursor",
+    ] {
+        assert!(
+            shown.iter().any(|text| text == wanted),
+            "{wanted}: {shown:?}"
+        );
+    }
+    // Three payments are listed. The first four share a pin with three tiles and a count, and
+    // the last one has its own.
+    assert!(!shown.iter().any(|text| text == "Kimi"), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "+1"), "{shown:?}");
+
+    save_shared(root.path(), json!([top_ups("codex", "codex", json!([]))]));
+    let mut idle = Billing::open(root.path());
+    idle.replay_day = Some(day("2026-04-01"));
+    let shown = texts(&mut idle);
+    assert_eq!(shown, ["SUBSCRIPTIONS", "$0 / mo", "No upcoming renewals"]);
+}

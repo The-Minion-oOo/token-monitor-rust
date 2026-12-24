@@ -6,6 +6,7 @@ use super::billing_cards::{self as cards, Press};
 use super::billing_editor::{Armed, CLOSE, DISCARD, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
+use super::billing_upcoming as upcoming;
 use super::dashboard_drawer::{self as drawer, Drawer};
 use super::subscriptions::{Binding, Document, Kind, Record, Status, Unreadable};
 use super::{
@@ -424,6 +425,18 @@ impl Billing {
         let outcome = self.drawer(ui, &held, view);
         self.finish(ui.ctx(), outcome);
         self.overview = Some(held);
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.records().is_empty()
+    }
+
+    /// The section on Home. Returns true to open the Subscriptions view.
+    pub(super) fn home(&mut self, ui: &mut Ui, frame: Frame) -> bool {
+        let held = self.overview(ui.ctx(), frame);
+        let opened = upcoming::show(ui, self.data(&held));
+        self.overview = Some(held);
+        opened
     }
 
     /// The Subscriptions page of the main window, or its Top-ups page.
