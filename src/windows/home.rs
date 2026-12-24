@@ -240,19 +240,22 @@ struct Layout {
     middle_range: Period,
     #[serde(default, deserialize_with = "date_tabs::deserialize_order")]
     date_tabs: Vec<Period>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     show_live_rate: bool,
     #[serde(default, deserialize_with = "profile_json::read_known")]
     rate_unit: RateUnit,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     limit_display: LimitDisplay,
-    #[serde(default = "default_limit_accounts")]
+    #[serde(
+        default = "default_limit_accounts",
+        deserialize_with = "read_limit_accounts"
+    )]
     limit_accounts: u8,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     highlight_low_limits: bool,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", deserialize_with = "read_yes")]
     limit_provider_names: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     show_exact_trend_tokens: bool,
     #[serde(default, deserialize_with = "profile_json::read_known")]
     active_days_range: ActiveDaysRange,
@@ -264,7 +267,7 @@ struct Layout {
     model_rows: u8,
     #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
     session_rows: u8,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     detailed_sessions: bool,
     #[serde(default = "default_device_rows", deserialize_with = "read_device_rows")]
     device_rows: u8,
@@ -288,6 +291,16 @@ fn default_row_count() -> u8 {
 
 fn default_device_rows() -> u8 {
     4
+}
+
+fn read_yes<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(input)?.as_bool().unwrap_or(true))
+}
+
+fn read_limit_accounts<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
+    let saved = Value::deserialize(input)?.as_u64();
+    let known = saved.and_then(|count| u8::try_from(count).ok());
+    Ok(known.unwrap_or(default_limit_accounts()))
 }
 
 fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
@@ -1147,6 +1160,36 @@ mod tests {
         }
         fs::write(&path, r#"{"order":3,"hidden":[],"defaultRange":"today"}"#).unwrap();
         assert!(Settings::open(root.path()).unreadable);
+    }
+
+    #[test]
+    fn an_odd_choice_falls_back_on_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("home-layout.json");
+        let mut layout = Layout::default();
+        layout.order.swap(0, 1);
+        layout.default_range = Period::Month;
+        layout.model_rows = 9;
+        let plain = layout.to_file().unwrap();
+        for name in [
+            "detailedSessions",
+            "showLiveRate",
+            "highlightLowLimits",
+            "limitProviderNames",
+            "showExactTrendTokens",
+            "limitDisplay",
+            "limitAccounts",
+        ] {
+            for odd in [json!("yes"), json!(-1), json!(null), json!([true])] {
+                let mut saved = plain.clone();
+                assert!(!saved[name].is_null(), "{name}");
+                saved[name] = odd;
+                fs::write(&path, saved.to_string()).unwrap();
+                let settings = Settings::open(root.path());
+                assert!(!settings.unreadable, "{saved}");
+                assert_eq!(settings.saved, layout, "{saved}");
+            }
+        }
     }
 
     #[test]
