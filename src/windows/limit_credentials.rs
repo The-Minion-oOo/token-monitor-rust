@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER};
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -62,14 +63,20 @@ pub(super) fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
     Ok(STANDARD.encode(protected))
 }
 
-pub(super) fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> Option<T> {
-    let protected = STANDARD.decode(protected).ok()?;
-    let text = dpapi::unprotect(&protected, Some(scope.as_bytes())).ok()?;
-    serde_json::from_slice(&Zeroizing::new(text)).ok()
+/// `InvalidData` is damage. After any other error it may open later, or for another user.
+pub(super) fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> io::Result<T> {
+    let damaged = || io::Error::from(io::ErrorKind::InvalidData);
+    let protected = STANDARD.decode(protected).map_err(|_| damaged())?;
+    let text = dpapi::unprotect(&protected, Some(scope.as_bytes()));
+    let text = text.map_err(|error| match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_INVALID_DATA | ERROR_INVALID_PARAMETER) => damaged(),
+        _ => error,
+    })?;
+    serde_json::from_slice(&Zeroizing::new(text)).map_err(|_| damaged())
 }
 
 impl Record {
-    fn unseal(&self) -> Option<Credential> {
+    fn unseal(&self) -> io::Result<Credential> {
         unseal(&scope(self.id, &self.check, &self.host), &self.protected)
     }
 
@@ -83,7 +90,7 @@ impl Record {
 
     /// The credential, if it was saved here by this Windows user for the host it goes to.
     pub(super) fn open(&self) -> Option<Credential> {
-        let credential = self.unseal()?;
+        let credential = self.unseal().ok()?;
         let host = tool_limits::destination(&self.check, &credential)?;
         (host == self.host).then_some(credential)
     }
@@ -145,7 +152,7 @@ impl Credentials {
     fn read_names(&mut self) {
         let accounts = self.saved.value.accounts.iter();
         let name = |account: &Record| {
-            let name = unseal(NAME_SCOPE, account.name.as_ref()?)?;
+            let name = unseal(NAME_SCOPE, account.name.as_ref()?).ok()?;
             Some((account.id, name))
         };
         self.names = accounts.filter_map(name).collect();
@@ -201,16 +208,17 @@ impl Credentials {
         let mut next = self.saved.value.clone();
         let mut lost = Vec::new();
         let mut same = None;
-        // A check from a newer version is kept as long as this user can open it.
+        // One that Windows can't open now stays, and so does a check from a newer version.
         next.accounts.retain(|account| {
             let opened = account.unseal();
-            if account.check == check && opened.as_ref() == Some(credential) {
+            if account.check == check && opened.as_ref().is_ok_and(|known| known == credential) {
                 same = Some(account.id);
             }
-            if opened.is_none() && Some(account.id) != replace {
+            let damaged = opened.is_err_and(|error| error.kind() == io::ErrorKind::InvalidData);
+            if damaged && Some(account.id) != replace {
                 lost.push(account.clone());
             }
-            opened.is_some()
+            !damaged
         });
         if let Some(id) = same.filter(|same| replace.is_none_or(|id| id == *same)) {
             return Ok(id);
@@ -281,9 +289,8 @@ impl Credentials {
                 "Saved. A damaged limit-credentials.unreadable file can still hold the earlier credential. Delete that file if you don't need it.",
             );
         } else if kept.is_some() {
-            self.saved.message = Some(
-                "Saved. The credentials this Windows user can't open were kept beside the new file.",
-            );
+            self.saved.message =
+                Some("Saved. The damaged credentials were kept beside the new file.");
         }
         Ok(id)
     }
@@ -331,7 +338,7 @@ fn new_id() -> io::Result<u64> {
 /// Takes an account out of the files that were set aside, and deletes what a crash left of
 /// a save. Returns false when a file is too damaged to tell what is in it.
 fn clear_copies(path: &Path, gone: &Record) -> io::Result<bool> {
-    let credential = gone.unseal();
+    let credential = gone.unseal().ok();
     let mut checked = true;
     for file in fs::read_dir(path.parent().ok_or(io::ErrorKind::NotFound)?)? {
         let file = file?;
@@ -369,7 +376,8 @@ fn clear_copy(path: &Path, gone: &Record, credential: Option<&Credential>) -> io
             return true;
         };
         // Another account that this user can't open stays as it is.
-        record.id != gone.id && (credential.is_none() || record.unseal().as_ref() != credential)
+        record.id != gone.id
+            && (credential.is_none() || record.unseal().ok().as_ref() != credential)
     });
     if accounts.len() < before {
         profile_json::write(path, &copy)?;
