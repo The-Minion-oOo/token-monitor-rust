@@ -28,6 +28,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
 #[cfg(windows)]
 use tokio::sync::{mpsc, oneshot};
+#[cfg(windows)]
+use tokio::time::{Instant, timeout_at};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
@@ -49,6 +51,11 @@ const MAX_SUBSCRIBERS: usize = 8;
 #[cfg(windows)]
 const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
 const HEARTBEAT: Duration = Duration::from_secs(30);
+/// How long a reader waits for a removal, which never finishes if it fails.
+const REMOVAL_WAIT: Duration = Duration::from_secs(5);
+/// How long quitting may take to finish what the window asked for.
+#[cfg(windows)]
+const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Published {
@@ -325,11 +332,12 @@ fn change(
     });
 }
 
-/// The latest state, once nothing that the user removed is left in it.
+/// The latest state, once nothing that the user removed is left in it. `None` after a while.
 async fn settled(
     changes: &mut watch::Receiver<LatestSnapshot>,
 ) -> Option<watch::Ref<'_, LatestSnapshot>> {
-    changes.wait_for(|latest| !latest.removing()).await.ok()
+    let removed = changes.wait_for(|latest| !latest.removing());
+    tokio::time::timeout(REMOVAL_WAIT, removed).await.ok()?.ok()
 }
 
 async fn update_staleness(state: ServerState) {
@@ -537,11 +545,15 @@ impl Hub {
         let worker = thread::Builder::new()
             .name("token-monitor-hub".into())
             .spawn(move || {
-                runtime.spawn(applied);
+                let applied = runtime.spawn(applied);
                 let _ = runtime.block_on(server.serve(async {
                     let _ = stopping.await;
                     Ok(())
                 }));
+                // A removal just before quitting still has to be saved.
+                let end = Instant::now() + EXIT_WAIT;
+                let _ = runtime.block_on(async { timeout_at(end, applied).await });
+                runtime.shutdown_timeout(end.duration_since(Instant::now()));
             })?;
         Ok(Self {
             address,
@@ -706,6 +718,8 @@ impl Hub {
 #[cfg(windows)]
 impl Drop for Hub {
     fn drop(&mut self) {
+        // The worker ends after the changes that are already in the queue.
+        self.changes = mpsc::unbounded_channel().0;
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -1401,6 +1415,52 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains(removed));
             hub.settle();
             assert!(!hub.removing());
+        }
+    }
+
+    #[test]
+    fn a_removal_just_before_quitting_is_saved() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let profile = tempfile::tempdir().unwrap();
+        let start = || {
+            let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+            let settings = settings.in_profile(profile.path());
+            Hub::start(settings.with_session_titles(true)).unwrap()
+        };
+        let policy = "/api/sync/titles/peer";
+        let owner = "00000000-0000-4000-8000-000000000001";
+        let allow = json!({"enabled":true,"owner":owner,"claim":true});
+        let hub = start();
+        let answer = send(&hub, "PUT", policy, &auth, &allow);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let permitted = |hub: &Hub| hub.latest.borrow().titles.permits("peer", Some(1));
+        assert!(permitted(&hub));
+
+        hub.queue(|_| thread::sleep(Duration::from_millis(300)));
+        hub.remove_device("peer");
+        drop(hub);
+        assert!(!permitted(&start()));
+
+        // Quitting doesn't wait for a change that hangs.
+        let hub = start();
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        hub.queue(move |_| held.recv().unwrap_or_default());
+        let quit = Instant::now();
+        drop(hub);
+        assert!(quit.elapsed() < 2 * EXIT_WAIT);
+    }
+
+    #[test]
+    fn a_removal_that_fails_answers_its_readers() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        hub.remove(|_, _| panic!("The removal fails"));
+        let paths = ["/api/sync/content", "/api/all-time-projects?deviceId=peer"];
+        for mut waiting in paths.map(|path| request(&hub, "GET", path, &auth)) {
+            waiting.set_read_timeout(Some(2 * REMOVAL_WAIT)).unwrap();
+            let mut answer = String::new();
+            waiting.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
         }
     }
 
