@@ -588,9 +588,10 @@ fn card_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
     let rates = data.key.frame.rates;
     let look = Look::of(ui);
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), HEAD));
-    let name = services::shown(language, &data.records[group.lead]);
+    let lead = &data.records[group.lead];
+    let name = services::shown(language, lead);
     let tile = Rect::from_min_size(rect.min + vec2(0.0, 14.0), vec2(36.0, 36.0));
-    services::paint_tile(ui, tile, name, color);
+    services::paint_tile(ui, tile, &lead.provider, name, color);
     let middle = tile.center().y;
     let mut facts = Vec::new();
     let mut count = |text: &str, count: usize| {

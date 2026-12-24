@@ -4,7 +4,7 @@ use super::appearance::Palette;
 use super::subscriptions::{Binding, Record};
 use super::theme;
 use crate::desktop_locale::{self, Language};
-use crate::desktop_look::{Look, bold_font};
+use crate::desktop_look::{Look, bold_font, marks};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, Color32, Ui};
 
@@ -141,23 +141,29 @@ pub(super) fn fill(ui: &Ui, color: Color32) -> Color32 {
     }
 }
 
-/// A tile with the service's first letter, where its icon goes later.
-pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, name: &str, color: Color32) {
+/// A tile with the service's logo, or the first letter of its name if it has none.
+pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color: Color32) {
     let look = Look::of(ui);
     let size = rect.height();
     let (color, radius) = (fill(ui, color), size * 0.28);
     let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, look.sunken);
-    let inside = egui::StrokeKind::Inside;
-    painter.rect(rect, radius, color.gamma_multiply(0.24), line, inside);
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        name.chars().next().unwrap_or('+').to_uppercase(),
-        bold_font(ui, size * 0.46),
-        look.text,
-    );
+    painter.rect_filled(rect, radius, look.sunken.gamma_multiply(0.42));
+    painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
+    painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
+    let (logo, glyph) = (marks::Mark::Provider(id), size * 0.56);
+    if index(id).is_some() && logo.logo(glyph * ui.pixels_per_point()).is_ok() {
+        let ink = look.text.gamma_multiply(0.78);
+        marks::paint(ui, logo, rect.center(), glyph, ink);
+    } else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            name.chars().next().unwrap_or('+').to_uppercase(),
+            bold_font(ui, size * 0.46),
+            look.text,
+        );
+    }
 }
 
 /// An account this PC can name for a service.
@@ -297,6 +303,29 @@ mod tests {
         assert_eq!(SERVICES.map(|(id, _)| id)[..], shared[..]);
         assert_eq!(for_tool(Tool::Droid), index("factory"));
         assert_eq!(for_tool(Tool::Gemini), None);
+    }
+
+    #[test]
+    fn a_tile_shows_the_logo_or_the_first_letter_of_the_name() {
+        let tile = |id: &str, name: &str| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(8.0, 8.0), egui::Vec2::splat(36.0));
+                paint_tile(ui, rect, id, name, Color32::RED);
+            });
+            output.textures_delta.clear();
+            let logo = |shape: &egui::Shape| shape.texture_id() != egui::TextureId::default();
+            let letter = output.shapes.iter().find_map(|draw| match &draw.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            (output.shapes.iter().any(|draw| logo(&draw.shape)), letter)
+        };
+        assert_eq!(tile("codex", "Codex"), (true, None));
+        assert_eq!(tile("factory", "Factory Droid"), (false, Some("F".into())));
+        assert_eq!(tile(CUSTOM, "Harbor AI"), (false, Some("H".into())));
+        // A logo of a tool that isn't a service in the list stays out.
+        assert_eq!(tile("goose", "Goose"), (false, Some("G".into())));
     }
 
     #[test]
