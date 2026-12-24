@@ -1,5 +1,5 @@
 {
-  "exe_sha256": "f47bb518fa9b2a2951227e7e9290dd362a188888b8138806ae19cb618cbe5140",
+  "exe_sha256": "25ba672190b664337f3c6eb0cc9a60194346d96c0aaf3db2fbc450cb158d0526",
   "observations": {
     "this month": {
       "event": "billing",
@@ -177,7 +177,7 @@
         }
       },
       "error": null,
-      "elapsed_ms": 0.6
+      "elapsed_ms": 0.5
     },
     "pinned Javis reference": {
       "totalMinor": 12000,
@@ -341,7 +341,7 @@
       "month_worth": null,
       "year_worth": null,
       "error": null,
-      "elapsed_ms": 0.5
+      "elapsed_ms": 0.6
     },
     "next month": {
       "event": "billing",
@@ -483,7 +483,7 @@
       "month_worth": null,
       "year_worth": null,
       "error": null,
-      "elapsed_ms": 0.8
+      "elapsed_ms": 18.7
     },
     "reported credits": {
       "event": "codexlimits",
@@ -493,7 +493,7 @@
         "12.5 credits"
       ],
       "history_samples": 0,
-      "elapsed_ms": 99.6
+      "elapsed_ms": 1739.9
     },
     "unlimited credits": {
       "event": "codexlimits",
@@ -503,14 +503,14 @@
         "Unlimited"
       ],
       "history_samples": 0,
-      "elapsed_ms": 65.6
+      "elapsed_ms": 52.6
     },
     "invalid credits are omitted": {
       "event": "codexlimits",
       "status": "empty",
       "rows": [],
       "history_samples": 0,
-      "elapsed_ms": 52.1
+      "elapsed_ms": 60.7
     },
     "incomplete pricing": {
       "event": "billing",
@@ -688,7 +688,7 @@
         }
       },
       "error": null,
-      "elapsed_ms": 0.4
+      "elapsed_ms": 0.7
     },
     "ledger after restart": {
       "event": "billing",
@@ -830,7 +830,7 @@
       "month_worth": null,
       "year_worth": null,
       "error": null,
-      "elapsed_ms": 221.3
+      "elapsed_ms": 432.6
     }
   }
 }
