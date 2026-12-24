@@ -45,6 +45,7 @@ mod footer;
 mod home;
 mod http;
 mod hub_receiver;
+mod installed_tools;
 mod launch;
 mod limit_settings;
 mod model_chart;
@@ -3689,6 +3690,7 @@ impl eframe::App for TrayApp {
                     archived,
                     rate,
                 } => {
+                    self.collection_settings.scanned();
                     self.live_models = models
                         .filter(|(prices, _)| self.collector.is_current_price(*prices))
                         .map(|(_, models)| models);

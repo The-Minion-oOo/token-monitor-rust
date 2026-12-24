@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
 pub(crate) use source_paths::{
-    codebuddy_extension_roots, dsh_sessions, known_folder, reasonix_state,
+    codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, reasonix_state,
 };
 
 /// The worker's waits. Its tests run them 100 times faster.

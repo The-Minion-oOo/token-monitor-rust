@@ -1546,12 +1546,11 @@ Open **Settings → Collection → Sources and export**. I matched the controls 
 
 Every control now saves when it changes. Tests reopen the settings and check that an edit to one control leaves the other saved values alone, including files written before the trend interval existed.
 
-Collection starts with the list of tools. **Track** decides whether a tool is collected. The eye shows or hides its row in **Tools**, and the pin moves it to the top. Drag a row by its mark, or focus it and use the arrow keys, Home and End. The search field finds a tool by name. The last tracked tool can't be turned off. Turning a tool off keeps its retained history, and hiding a row leaves the total as it was.
+Collection starts with the list of tools. **Track** decides whether a tool is collected. The eye shows or hides its row in **Tools**, and the pin moves it to the top. Drag a row by its mark, or focus it and use the arrow keys, Home and End. The search field finds a tool by name. The last tracked tool can't be turned off. Turning a tool off keeps its retained history, and hiding a row leaves the total as it was. Both apps track every tool except CatPaw until you change it.
 
 Rust keeps its extra source folders and a range for each export. These parts of the Javis section are still different:
 
-- Rust tracks every tool except CatPaw until you change it. Javis starts with the tools it finds.
-- A tool shows a green dot once it has usage, and **Waiting for data** until then. Javis can also open a tool to show its sources and last output.
+- A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
 - Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)

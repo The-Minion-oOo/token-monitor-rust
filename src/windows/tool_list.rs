@@ -125,6 +125,28 @@ pub(super) struct Settings {
     open: bool,
 }
 
+/// What this device has of a tool.
+#[derive(Clone, Copy)]
+pub(super) struct Found {
+    pub(super) used: bool,
+    /// Whether it has a source folder, once that has been checked.
+    pub(super) source: Option<bool>,
+}
+
+impl Found {
+    fn state(self, tool: Tool, tracked: bool) -> Option<&'static str> {
+        // Their usage comes from copies made elsewhere, so nothing here can tell.
+        let unknown = matches!(tool, Tool::Cursor | Tool::Antigravity);
+        match (tracked, self.used) {
+            (true, true) => Some("Tracked"),
+            (false, true) => Some("Has data"),
+            (true, false) if self.source == Some(false) && !unknown => Some("Not installed"),
+            (true, false) => Some("Waiting for data"),
+            (false, false) => (self.source == Some(true)).then_some("Detected"),
+        }
+    }
+}
+
 enum Edit {
     Track(Tool),
     Hide(Tool),
@@ -166,12 +188,12 @@ impl Settings {
         tools.filter(|tool| !saved.hidden.contains(tool)).collect()
     }
 
-    /// `used` tells which tools have usage. The collection settings save `untracked`.
+    /// The collection settings save `untracked`.
     pub(super) fn ui(
         &mut self,
         ui: &mut Ui,
         untracked: &mut BTreeSet<Tool>,
-        used: impl Fn(Tool) -> bool,
+        found: impl Fn(Tool) -> Found,
     ) {
         let mut next = self.saved.value.clone();
         ui.horizontal_top(|ui| {
@@ -219,12 +241,15 @@ impl Settings {
                 .filter(|tool| !untracked.contains(tool))
                 .collect();
             let label = fill(ui, "Tracked · {count}", &[("count", &tracked.len())]);
+            ui.add_space(6.0);
             ui.label(group_label(ui, label));
+            ui.add_space(2.0);
             for (index, &tool) in tracked.iter().enumerate() {
                 let last_one = tracked.len() == 1;
                 let row = Row {
                     tool,
-                    state: Some((used(tool), last_one)),
+                    state: found(tool).state(tool, true),
+                    tracked: Some(last_one),
                     order: Some((index, &tracked)),
                 };
                 edit = row.show(ui, &next).or(edit);
@@ -234,7 +259,7 @@ impl Settings {
             }
         }
         if !query.is_empty() || self.open {
-            let mut found = false;
+            let mut listed = false;
             for &tool in &all {
                 let tracks = !untracked.contains(&tool);
                 let matches = [tool.name(), tool.id()]
@@ -243,16 +268,17 @@ impl Settings {
                 if (query.is_empty() && tracks) || !matches {
                     continue;
                 }
-                found = true;
+                listed = true;
                 let last_one = Tool::ALL.len() - count == 1;
                 let row = Row {
                     tool,
-                    state: tracks.then(|| (used(tool), last_one)),
+                    state: found(tool).state(tool, tracks),
+                    tracked: tracks.then_some(last_one),
                     order: None,
                 };
                 edit = row.show(ui, &next).or(edit);
             }
-            if !found {
+            if !listed {
                 rows::note(ui, "No matching tools");
             }
         }
@@ -364,8 +390,9 @@ fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
 
 struct Row<'a> {
     tool: Tool,
-    /// Whether a tracked tool has usage, and whether it's the only one left.
-    state: Option<(bool, bool)>,
+    state: Option<&'static str>,
+    /// Whether a tracked tool is the only one left.
+    tracked: Option<bool>,
     /// The place among the tools that can be reordered.
     order: Option<(usize, &'a [Tool])>,
 }
@@ -381,14 +408,14 @@ impl Row<'_> {
     fn contents(self, ui: &mut Ui, saved: &Saved) -> Option<Edit> {
         let tool = self.tool;
         let look = Look::of(ui);
-        ui.add_space(3.0);
+        ui.add_space(1.0);
         let sense = if self.order.is_some() {
             Sense::DRAG
         } else {
             Sense::HOVER
         };
         let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), sense);
-        ui.add_space(3.0);
+        ui.add_space(1.0);
         let mut edit = None;
         if let Some((index, shown)) = self.order {
             row.dnd_set_drag_payload(tool);
@@ -404,8 +431,8 @@ impl Row<'_> {
         let layout = Layout::right_to_left(Align::Center);
         let mut controls = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
         controls.spacing_mut().item_spacing.x = 4.0;
-        let mut tracks = self.state.is_some();
-        let last_one = self.state.is_some_and(|(_, last_one)| last_one);
+        let mut tracks = self.tracked.is_some();
+        let last_one = self.tracked == Some(true);
         let name = fill(ui, "Track {name}", &[("name", &tool.name())]);
         let switch = controls
             .add_enabled_ui(!last_one, |ui| {
@@ -426,11 +453,14 @@ impl Row<'_> {
             edit = Some(Edit::Move(tool, target));
         }
         let hidden = saved.hidden.contains(&tool);
-        if let Some((used, _)) = self.state {
-            // The two buttons and the name come first.
+        if let Some(state) = self.state {
+            // The name and the two buttons of a tracked tool come first.
+            let buttons = if self.tracked.is_some() { 52.0 } else { 0.0 };
             let name = rows::text_width(ui, tool.name());
-            let room = controls.available_width() - 27.0 - name - 52.0;
-            status(&mut controls, used, room);
+            let room = controls.available_width() - 27.0 - name - buttons;
+            status(&mut controls, state, room);
+        }
+        if self.tracked.is_some() {
             let pinned = saved.pinned.contains(&tool);
             let pin = if pinned {
                 "Unpin {name}"
@@ -476,13 +506,16 @@ impl Row<'_> {
     }
 }
 
-/// A dot for a tool with usage. The others say what they wait for, or have a gray dot when
-/// there is no `room` for it.
-fn status(ui: &mut Ui, used: bool, room: f32) {
+/// A dot for a tracked tool with usage. The other states are words, or a gray dot when there
+/// is no `room` for them.
+fn status(ui: &mut Ui, state: &str, room: f32) {
     let look = Look::of(ui);
-    let text = phrase(ui, if used { "Tracked" } else { "Waiting for data" });
-    if !used && rows::text_width(ui, text) <= room {
+    let used = state == "Tracked";
+    let text = phrase(ui, state);
+    if !used && rows::text_width(ui, text) + 10.0 <= room {
         ui.label(RichText::new(text).small().color(look.muted));
+        let (rect, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.0, look.muted);
         return;
     }
     let (rect, response) = ui.allocate_exact_size(vec2(10.0, 20.0), Sense::hover());
@@ -515,6 +548,34 @@ mod tests {
     use super::*;
     use std::fs;
 
+    const USED: Found = Found {
+        used: true,
+        source: None,
+    };
+    const UNUSED: Found = Found {
+        used: false,
+        source: None,
+    };
+
+    #[test]
+    fn each_tool_says_what_was_found() {
+        let state = |tool, tracked, used, source| Found { used, source }.state(tool, tracked);
+        let tracked = |used, source| state(Tool::Grok, true, used, source);
+        assert_eq!(tracked(true, Some(false)), Some("Tracked"));
+        assert_eq!(tracked(false, None), Some("Waiting for data"));
+        assert_eq!(tracked(false, Some(true)), Some("Waiting for data"));
+        assert_eq!(tracked(false, Some(false)), Some("Not installed"));
+        for tool in [Tool::Cursor, Tool::Antigravity] {
+            let nothing = state(tool, true, false, Some(false));
+            assert_eq!(nothing, Some("Waiting for data"));
+        }
+        let off = |used, source| state(Tool::Grok, false, used, source);
+        assert_eq!(off(true, Some(true)), Some("Has data"));
+        assert_eq!(off(false, Some(true)), Some("Detected"));
+        assert_eq!(off(false, Some(false)), None);
+        assert_eq!(off(false, None), None);
+    }
+
     fn totals(usage: &[(Tool, u128)]) -> ByTool<u128> {
         let mut totals = crate::usage::empty_tool_counts();
         for &(tool, tokens) in usage {
@@ -532,7 +593,7 @@ mod tests {
 
         let mut untracked = BTreeSet::from([Tool::CatPaw]);
         let mut click = |list: &mut Settings, name: &str| {
-            frame(Some(name), |ui| list.ui(ui, &mut untracked, |_| true));
+            frame(Some(name), |ui| list.ui(ui, &mut untracked, |_| USED));
             untracked.clone()
         };
         click(&mut list, "Pin Codex to top");
@@ -604,14 +665,14 @@ mod tests {
         let mut untracked: BTreeSet<_> = Tool::ALL.into_iter().collect();
         untracked.remove(&Tool::Codex);
         frame(Some("Track Claude Code"), |ui| {
-            list.ui(ui, &mut untracked, |_| false);
+            list.ui(ui, &mut untracked, |_| UNUSED);
         });
         assert!(!untracked.contains(&Tool::Claude));
         untracked.insert(Tool::Claude);
         list.query.clear();
         let refused = std::panic::AssertUnwindSafe(|| {
             frame(Some("Track Codex"), |ui| {
-                list.ui(ui, &mut untracked, |_| false);
+                list.ui(ui, &mut untracked, |_| UNUSED);
             });
         });
         let message = std::panic::catch_unwind(refused).unwrap_err();
@@ -632,7 +693,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 900.0))),
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| list.ui(ui, &mut untracked, |_| true));
+            let mut output = ctx.run_ui(input, |ui| list.ui(ui, &mut untracked, |_| USED));
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
             let name = |id| {

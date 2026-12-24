@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 const CONFIG_NAMES: [&str; 2] = ["omo.jsonc", "omo.json"];
 
+/// OpenClaw and its earlier names.
+const CLAWS: [&str; 4] = [".openclaw", ".clawdbot", ".moltbot", ".moldbot"];
+
 #[derive(Default)]
 pub(super) struct AgentRoots {
     pub(super) transcripts: Vec<(Tool, PathBuf)>,
@@ -39,21 +42,36 @@ fn folders(path: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|entry| entry.path())
 }
 
-pub(super) fn roots(config: &Config) -> AgentRoots {
+/// The folders that don't depend on what the sessions name.
+pub(super) fn fixed_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
     let home = &config.scanner_home;
     let senpi = configured_path("SENPI_CODING_AGENT_DIR")
         .unwrap_or_else(|| home.join(".senpi/agent"))
         .join("sessions");
     let native = home.join(".omo/agent/sessions");
-    let memory = home.join(".omo/memory");
-    let home_projects = home.join(".omo/agent/projects");
     let extra = configured_path("SENPI_CODING_AGENT_SESSION_DIR");
     let configured = config.extra_roots.get(&Tool::Senpi).into_iter().flatten();
-    let roots = [senpi, native]
+    let senpi = [senpi, native]
         .into_iter()
         .chain(extra)
-        .chain(configured.flat_map(|root| [root.clone(), root.join("sessions")]))
-        .collect::<BTreeSet<_>>();
+        .chain(configured.flat_map(|root| [root.clone(), root.join("sessions")]));
+    let claws = CLAWS.map(|name| (Tool::OpenClaw, home.join(name).join("agents")));
+    [
+        (Tool::Pi, home.join(".pi/agent/sessions")),
+        (Tool::Omp, home.join(".omp/agent/sessions")),
+    ]
+    .into_iter()
+    .chain(senpi.map(|root| (Tool::Senpi, root)))
+    .chain(claws)
+}
+
+pub(super) fn roots(config: &Config) -> AgentRoots {
+    let home = &config.scanner_home;
+    let memory = home.join(".omo/memory");
+    let home_projects = home.join(".omo/agent/projects");
+    let fixed: BTreeSet<_> = fixed_roots(config).collect();
+    let senpi = |(tool, root): &(Tool, PathBuf)| (*tool == Tool::Senpi).then(|| root.clone());
+    let roots: Vec<_> = fixed.iter().filter_map(senpi).collect();
 
     let mut projects = BTreeSet::from([home.to_owned()]);
     projects.extend(std::env::current_dir().ok());
@@ -86,22 +104,16 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
         watches.extend(CONFIG_NAMES.map(|name| project.join(".omo").join(name)));
     }
     children.extend(folders(&home_projects).map(|root| root.join("senpi-task/children")));
-    let mut transcripts = vec![
-        (Tool::Pi, home.join(".pi/agent/sessions")),
-        (Tool::Omp, home.join(".omp/agent/sessions")),
-    ];
+    watches.extend(fixed.iter().map(|(_, root)| root.clone()));
+    let mut transcripts: Vec<_> = fixed.into_iter().collect();
+    transcripts.retain(|(tool, _)| *tool != Tool::OpenClaw);
     transcripts.extend(
-        roots
+        [memory]
             .into_iter()
-            .chain([memory])
             .chain(children)
             .map(|root| (Tool::Senpi, root)),
     );
     watches.extend(transcripts.iter().map(|(_, root)| root.clone()));
-    watches.extend(
-        [".openclaw", ".clawdbot", ".moltbot", ".moldbot"]
-            .map(|name| home.join(name).join("agents")),
-    );
     AgentRoots {
         transcripts,
         watches,

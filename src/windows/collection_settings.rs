@@ -1,5 +1,6 @@
+use super::installed_tools::Finder;
 use super::profile_json::{self, Stored};
-use super::tool_list;
+use super::tool_list::{self, Found};
 use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
@@ -157,6 +158,7 @@ pub(super) struct Settings {
     /// Sessions kept only by the archive, once a session list has counted them.
     retained: Option<usize>,
     wsl: Panel,
+    installed: Finder,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -196,6 +198,7 @@ impl Settings {
             clear: Clear::default(),
             retained: None,
             wsl: Panel::default(),
+            installed: Finder::default(),
         }
     }
 
@@ -203,6 +206,7 @@ impl Settings {
     pub(super) fn collector_config(&mut self) -> Config {
         let config = self.config();
         self.wsl.follow(config.clone());
+        self.installed.scanned();
         config
     }
 
@@ -230,6 +234,11 @@ impl Settings {
         if clearing {
             self.clear = Clear::Running;
         }
+    }
+
+    /// New usage arrived, so the folders can have changed too.
+    pub(super) fn scanned(&mut self) {
+        self.installed.scanned();
     }
 
     pub(super) fn scan_finished(&mut self, outcome: FullScan) {
@@ -296,7 +305,17 @@ impl Settings {
         let shown = self.saved.value.clone();
         let mut next = shown.clone();
         let mut untracked = next.untracked();
-        tools.ui(ui, &mut untracked, used);
+        if self.installed.is_due(ui) {
+            let config = self.config();
+            self.installed.start(ui, config);
+        }
+        let found = self.installed.found();
+        let inside: BTreeSet<_> = self.wsl.tools().collect();
+        let found = |tool| Some(found?.contains(&tool) || inside.contains(&tool));
+        tools.ui(ui, &mut untracked, |tool| Found {
+            used: used(tool),
+            source: found(tool),
+        });
         next.set_untracked(untracked);
         card(ui, "Usage collection", |ui| {
             let cadence = next.cadence.label();

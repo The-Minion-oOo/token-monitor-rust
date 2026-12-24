@@ -2,8 +2,8 @@
 
 use crate::desktop_locale::phrase;
 use crate::desktop_look::{Look, rows::tag};
-use crate::usage::Config;
 use crate::usage::wsl::detection::{self, Detection, State};
+use crate::usage::{Config, Tool};
 use eframe::egui::{Align, Color32, Label, Layout, RichText, TextStyle, Ui, vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -63,6 +63,15 @@ impl Panel {
             config: Some(config),
             ..Self::default()
         };
+    }
+
+    /// The tools that the last check found inside WSL.
+    pub(super) fn tools(&self) -> impl Iterator<Item = Tool> + '_ {
+        let found = self.found.as_ref().and_then(|found| found.as_ref().ok());
+        found
+            .into_iter()
+            .flat_map(|found| &found.tools)
+            .map(|found| found.tool)
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
@@ -153,7 +162,6 @@ fn line(ui: &mut Ui, indent: f32, name: &str, color: Color32, state: &str, good:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::Tool;
     use crate::usage::wsl::detection::{DetectedTool, Distribution};
     use eframe::egui::{Context, RawInput, Rect, pos2};
 
