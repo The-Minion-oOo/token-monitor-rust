@@ -55,6 +55,11 @@ pub(super) fn is_database(path: &Path) -> bool {
     has_extension(path, &["db", "sqlite", "sqlite3"])
 }
 
+/// Whether new records are only added at the end.
+pub(super) fn is_log(path: &Path) -> bool {
+    name(path).contains(".jsonl") || has_extension(path, &["ndjson", "log"]) || hermes_log(path)
+}
+
 fn json(path: &Path) -> bool {
     has_extension(path, &["json"])
 }

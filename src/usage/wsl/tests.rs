@@ -677,6 +677,68 @@ fn usage_without_a_copy_is_named() {
 }
 
 #[test]
+fn a_file_that_changes_during_its_copy_is_copied_again() {
+    let fixture = Fixture::new();
+    // Larger than one read, so the copy is still open when the file changes.
+    let text = |letter: u8, size: usize| vec![letter; 600_000 + size];
+    let path = ".cline/data/sessions/one.json";
+    let log = ".copilot/otel/one.jsonl";
+    let mut home = Home::new(fixture.home());
+    let holds = |home: &Home, path: &str| {
+        let bytes = fs::read(home.current.as_ref()?.path().join(path)).ok()?;
+        Some((bytes[0], *bytes.last()?, bytes.len()))
+    };
+    // Whether a copy that starts with this letter was begun.
+    let begun = |path: &str, letter: u8| {
+        let staging = fixture.config.cache.join(STAGING);
+        let folders = staging.read_dir().into_iter().flatten().flatten();
+        let mut files = folders.filter_map(|folder| fs::File::open(folder.path().join(path)).ok());
+        files.any(|file| {
+            std::io::Read::bytes(file)
+                .next()
+                .is_some_and(|byte| byte.unwrap() == letter)
+        })
+    };
+    fixture.write(path, &text(b'a', 0));
+    fixture.write(log, &text(b'a', 0));
+    let change = || {
+        if begun(path, b'a') {
+            fixture.write(path, &text(b'b', 1));
+        }
+    };
+    assert!(fixture.copy(&mut home, &LIMITS, &change));
+    assert_eq!(holds(&home, path), Some((b'b', b'b', 600_001)));
+
+    // A file that never settles keeps its last good copy.
+    fixture.write(path, &text(b'c', 5));
+    let size = Cell::new(5);
+    let change = || {
+        if begun(path, b'c') {
+            size.set(size.get() + 1);
+            fixture.write(path, &text(b'c', size.get()));
+        }
+    };
+    assert!(fixture.copy(&mut home, &LIMITS, &change));
+    assert!(size.get() > 7);
+    assert_eq!(holds(&home, path), Some((b'b', b'b', 600_001)));
+    assert!(home.unread.is_empty());
+
+    // Lines added to a log don't matter, and the next pass reads them.
+    fixture.write(log, &text(b'd', 5));
+    let grow = || {
+        if begun(log, b'd') {
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(fixture.home().join(log))
+                .unwrap();
+            std::io::Write::write_all(&mut file, b"d").unwrap();
+        }
+    };
+    assert!(fixture.copy(&mut home, &LIMITS, &grow));
+    assert_eq!(holds(&home, log), Some((b'd', b'd', 600_005)));
+}
+
+#[test]
 fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
     let fixture = Fixture::new();
     let database = database(b"rows");

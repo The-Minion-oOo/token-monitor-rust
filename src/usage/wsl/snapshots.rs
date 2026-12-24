@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::reports::Reports;
-use super::sources::{self, Source, is_database};
+use super::sources::{self, Source, is_database, is_log};
 use super::{NoAnswer, STAGING, safe_dir, safe_folders};
 use crate::transcripts::{ClaudeSession, claude_sessions, ordinary};
 use crate::usage::{Config, Tool};
@@ -921,8 +921,7 @@ fn copy_wanted(
     guard: &Guard,
 ) -> Result<Stamp, Problem> {
     if !is_database(&wanted.path) {
-        copy(&wanted.path, target, stamp.file, guard)?;
-        return Ok(stamp.clone());
+        return copy_file(&wanted.path, target, stamp.file, guard);
     }
     let mut result = Err(Problem::Unread);
     for _ in 0..COPY_ATTEMPTS {
@@ -940,6 +939,31 @@ fn copy_wanted(
         guard.check()?;
     }
     result
+}
+
+/// Copies a file until it is the same before and after. A log may grow in between.
+fn copy_file(
+    source: &Path,
+    target: &Path,
+    mut before: FileStamp,
+    guard: &Guard,
+) -> Result<Stamp, Problem> {
+    for _ in 0..COPY_ATTEMPTS {
+        guard.tick()?;
+        copy(source, target, before, guard)?;
+        let meta = fs::symlink_metadata(source)?;
+        let after = (meta.len(), meta.modified()?);
+        if before == after || (is_log(source) && after.0 >= before.0) {
+            return Ok(Stamp {
+                file: before,
+                header: Vec::new(),
+                wal: None,
+            });
+        }
+        fs::remove_file(target)?;
+        before = after;
+    }
+    Err(Problem::Unread)
 }
 
 /// Copies the database before its WAL, which then holds every page a checkpoint could
