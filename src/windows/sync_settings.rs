@@ -14,6 +14,8 @@ use crate::hub::Hub;
 use eframe::egui::{Button, Context, Ui};
 use std::mem;
 
+const AGENT_SENDS: &str = "An agent on this computer already sends its usage to a Hub, so the app doesn’t send it as well. Stop the agent to send it from here.";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Method {
     Local,
@@ -180,6 +182,9 @@ impl TrayApp {
             chosen = method_ui(ui, method, self.android_sync.is_some());
             if chosen.is_some() {
                 return;
+            }
+            if self.usage_sender.elsewhere() {
+                note(ui, phrase(ui, AGENT_SENDS));
             }
             if method == Method::Local {
                 self.hub_receiver.error_ui(ui);

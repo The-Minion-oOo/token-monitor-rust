@@ -117,7 +117,8 @@ def check(root, agent, hub, scanner, hermes):
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                CODEX_HOME=str(home / '.codex'), CLAUDE_CONFIG_DIR=str(home / '.claude'),
                HERMES_HOME=str(home / '.hermes'), XDG_DATA_HOME=str(home / '.local/share'),
-               XDG_CONFIG_HOME=str(home / '.config'), TOKEN_MONITOR_RUST_HUB_SECRET=secret)
+               XDG_CONFIG_HOME=str(home / '.config'), XDG_STATE_HOME=str(home / '.local/state'),
+               LOCALAPPDATA=str(home / 'AppData/Local'), TOKEN_MONITOR_RUST_HUB_SECRET=secret)
     port = available_port()
     clients = 'codex,claude,hermes' if hermes else 'codex,claude'
     argv = [str(agent), '--hub', f'http://{HOST}:{port}', '--scanner', str(scanner),
@@ -159,9 +160,14 @@ def check(root, agent, hub, scanner, hermes):
         write_codex(home, at, 3, identity)
         with service(hub, root / 'hub', secret, port) as (host, _, _, _):
             assert wait_for(producer, lambda: check_tokens(3)) == device
+            other = argv.copy()
+            other[other.index('--state-dir') + 1] = str(root / 'second-agent')
+            second = subprocess.run([*other, '--once'], env=env, capture_output=True, timeout=30)
+            assert second.returncode != 0 and b'already sends the usage' in second.stderr
             assert json.loads((state / 'identity.json').read_text())['id'] == device
     with service(hub, root / 'hub', secret, port):
-        subprocess.run([*argv, '--once'], env=env, check=True, timeout=30)
+        # Another state directory on this computer is still the same device.
+        subprocess.run([*other, '--once'], env=env, check=True, timeout=30)
         assert check_tokens(3) == device
 
 

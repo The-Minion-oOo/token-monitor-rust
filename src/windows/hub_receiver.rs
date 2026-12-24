@@ -245,7 +245,7 @@ impl Receiver {
         let snapshot = self.state.snapshot.as_ref()?;
         Some(super::dashboard_window::DeviceFeed {
             source: super::dashboard_window::DeviceSource::Connected(self.outbound_connection),
-            local_id: self.profiles.producer_id().map(Arc::from),
+            local_id: Some(self.profiles.computer().into()),
             devices: Arc::clone(&snapshot.devices),
             published_at: snapshot.published_at,
             ready: self.state.status == Status::Connected,
@@ -357,6 +357,18 @@ impl Receiver {
         if let Some(connection) = &self.connection {
             connection.offer_usage(None);
         }
+    }
+
+    /// The device ID of this computer, which an agent on it uses too.
+    pub(super) fn computer(&self) -> &str {
+        self.profiles.computer()
+    }
+
+    pub(super) fn shares_usage(&self, own_hub: Option<SocketAddr>) -> bool {
+        self.local_device().is_some()
+            && self.connection.as_ref().is_some_and(|connection| {
+                !own_hub.is_some_and(|address| connection.sends_to(address))
+            })
     }
 
     pub(super) fn shares_sessions(&self, own_hub: Option<SocketAddr>) -> bool {

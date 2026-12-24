@@ -178,6 +178,8 @@ struct LatestSnapshot {
     generation: u64,
     checked_at: Option<DateTime<Utc>>,
     local: Option<(NaiveDate, Observation)>,
+    /// An agent sends the usage of this computer, so the app adds none.
+    local_elsewhere: bool,
     frame: Option<Arc<Frame>>,
     /// The window replaces this at once. `change` never brings an earlier one back.
     secret: Arc<[u8]>,
@@ -267,7 +269,7 @@ impl LatestSnapshot {
                 // Publish the removal before the local collector finishes. An
                 // empty stream would leave receivers showing the old devices.
                 if !rolled_with_peer {
-                    if self.frame.is_none() && !self.standalone {
+                    if self.frame.is_none() && !self.standalone && !self.local_elsewhere {
                         return rolled_over;
                     }
                     if self.frame.as_ref().is_some_and(|frame| {
@@ -627,7 +629,22 @@ impl Hub {
             observation.mark_stale(stale || observation.expired(now));
             state.change(|latest, uploads| {
                 latest.local = Some((day, observation));
+                latest.local_elsewhere = false;
                 latest.refresh(day, now, uploads)
+            });
+        });
+    }
+
+    /// Takes out the usage of this computer while an agent on it sends the same.
+    pub(crate) fn leave_out_local(&self) {
+        if self.latest.borrow().local_elsewhere {
+            return;
+        }
+        self.queue(|state| {
+            state.change(|latest, uploads| {
+                latest.local = None;
+                latest.local_elsewhere = true;
+                latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
             });
         });
     }
@@ -1381,6 +1398,44 @@ mod tests {
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
         let status = head.split(' ').nth(1).unwrap().parse().unwrap();
         (status, serde_json::from_str(body).unwrap())
+    }
+
+    #[test]
+    fn usage_that_an_agent_on_this_computer_sends_is_counted_once() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let day = Local::now().date_naive();
+        let usage = Snapshot {
+            day,
+            total: 17,
+            tools: BTreeMap::from([(
+                Tool::Codex,
+                Tokens {
+                    input: 17,
+                    ..Tokens::default()
+                },
+            )]),
+            sessions: Vec::new(),
+        };
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let today = || {
+            let stats = json_reply(&response(&hub, "GET", "/api/stats", &auth)).1;
+            let devices = stats["devices"].as_array().unwrap();
+            let ids: Vec<_> = devices.iter().map(|row| row["deviceId"].clone()).collect();
+            (stats["periods"]["today"]["totalTokens"].clone(), ids)
+        };
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
+        // The agent was there first. The Hub works without the usage of the app.
+        hub.leave_out_local();
+        hub.settle();
+        assert_eq!(today().1, Vec::<Value>::new());
+        let agent = json!({"deviceId":"this-computer","today":{"totalTokens":17}});
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &agent).contains(" 200 "));
+        assert_eq!(today(), (json!(17), vec![json!("this-computer")]));
+        // Then the agent stops, and the app takes over.
+        hub.remove_device("this-computer");
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
     }
 
     #[test]

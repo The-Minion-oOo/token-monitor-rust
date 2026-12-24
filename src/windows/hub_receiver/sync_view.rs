@@ -54,7 +54,7 @@ impl Receiver {
     }
 
     /// The device ID this app uploads as, while it shares usage.
-    fn local_device(&self) -> Option<&str> {
+    pub(super) fn local_device(&self) -> Option<&str> {
         self.profiles.usage_device(self.active?)
     }
 
