@@ -1,5 +1,5 @@
 use super::{
-    Action, Period, ProjectRange, RangeUsage, TITLE,
+    Action, Period, ProjectRange, READINGS_AGE, RangeUsage, TITLE,
     appearance::Palette,
     chrome::{Chrome, WindowMode},
     composition::{self, Drawn, Look, Mark, Part, Reader, Typing},
@@ -706,6 +706,8 @@ pub(super) struct Surface {
     /// What the preview in Settings shows.
     parts: Vec<Part>,
     last_style: Option<Style>,
+    /// The colours for a drawn icon, and when they were read from Windows.
+    drawing: Option<(Instant, Palette, (Look, i32))>,
     expiry: Option<Instant>,
     tooltip_retry: Option<Instant>,
     dirty: bool,
@@ -764,6 +766,7 @@ impl Surface {
             image: Image::default(),
             parts: Vec::new(),
             last_style: None,
+            drawing: None,
             expiry: None,
             tooltip_retry: None,
             dirty: true,
@@ -912,7 +915,7 @@ impl Surface {
         let style = Style {
             currency,
             show_used: limit_settings::show_used(ctx),
-            drawing: layout.drawn.map(|_| taskbar(Palette::active(ctx))),
+            drawing: layout.drawn.map(|_| self.drawing(ctx, now)),
         };
         if !self.dirty
             && self.last_style == Some(style)
@@ -963,6 +966,19 @@ impl Surface {
             wake(expiry);
         }
         self.set_readouts(rows)
+    }
+
+    /// The frames of an animation use the last colours.
+    fn drawing(&mut self, ctx: &Context, now: Instant) -> (Look, i32) {
+        let palette = Palette::active(ctx);
+        match self.drawing {
+            Some((at, last, drawing)) if last == palette && now - at < READINGS_AGE => drawing,
+            _ => {
+                let drawing = taskbar(palette);
+                self.drawing = Some((now, palette, drawing));
+                drawing
+            }
+        }
     }
 
     fn set_readouts(&mut self, rows: Vec<String>) -> bool {
@@ -1385,6 +1401,32 @@ mod tests {
         drop(held);
         let (_, size) = taskbar(palette);
         assert!((16..=64).contains(&size));
+    }
+
+    #[test]
+    fn the_frames_of_an_animation_use_the_last_taskbar_colours() {
+        use crate::windows::surface_facts::tests::with_facts;
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = composition::tests::typing();
+        let mut tray = Surface::new(&ctx, &std::sync::mpsc::channel().0, root.path()).unwrap();
+        tray.settings.saved = Layout::drawing(Drawn::Limits);
+        let currency = currency::Settings::open(root.path()).display();
+        let update = |tray: &mut Surface| {
+            with_facts(None, |facts| {
+                tray.update(&ctx, currency, || Facts { ..*facts });
+            });
+            tray.drawing.as_ref().unwrap().0
+        };
+        let first = update(&mut tray);
+        let later = Instant::now() + Duration::from_secs(600);
+        assert!(first < later);
+        tray.drawing.as_mut().unwrap().0 = later;
+        assert_eq!(update(&mut tray), later);
+        // Windows can have another theme since.
+        let before = Instant::now().checked_sub(READINGS_AGE).unwrap();
+        tray.drawing.as_mut().unwrap().0 = before;
+        assert_ne!(update(&mut tray), before);
     }
 
     #[test]

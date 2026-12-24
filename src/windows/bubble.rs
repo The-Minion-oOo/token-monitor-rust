@@ -300,6 +300,9 @@ pub(super) struct Bubble {
     window: Option<native::Window>,
     /// What the preview in Settings shows.
     parts: Vec<Part>,
+    last_style: Option<(Palette, currency::Display, bool, bool)>,
+    expiry: Option<Instant>,
+    dirty: bool,
     sender: Sender<Action>,
     benchmark: bool,
 }
@@ -320,6 +323,9 @@ impl Bubble {
             typing: Typing::default(),
             window: None,
             parts: Vec::new(),
+            last_style: None,
+            expiry: None,
+            dirty: true,
             sender,
             benchmark,
         }
@@ -336,8 +342,13 @@ impl Bubble {
         drawn.map_or([false; 3], |drawn| drawn.wants(&self.saved.items()))
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
     fn save(&mut self, layout: Layout) -> bool {
         self.typing.take();
+        self.dirty = true;
         let result = profile_json::save_items(
             &self.path,
             &layout,
@@ -438,6 +449,7 @@ impl Bubble {
         if next != self.saved || (self.unreadable && chosen) {
             if !self.unreadable && next.items != self.saved.items && self.typing.wait(ui.ctx()) {
                 self.saved = next;
+                self.dirty = true;
             } else {
                 self.save(next);
             }
@@ -468,18 +480,41 @@ impl Bubble {
         self.available = available;
         if !self.saved.enabled {
             self.window = None;
+            self.dirty = true;
             return;
         }
+        let palette = Palette::active(ctx);
+        let show_used = limit_settings::show_used(ctx);
+        let style = (palette, currency, show_used, available);
+        let now = Instant::now();
+        let wake = |expiry: Option<Instant>| {
+            if let Some(expiry) = expiry.filter(|_| available) {
+                ctx.request_repaint_after(expiry.saturating_duration_since(now));
+            }
+        };
+        if !self.dirty
+            && self.last_style == Some(style)
+            && self.expiry.is_none_or(|expiry| now < expiry)
+        {
+            wake(self.expiry);
+            if let Some(window) = &mut self.window {
+                window.settle();
+            }
+            return;
+        }
+        self.dirty = false;
+        self.last_style = Some(style);
         // The preview in Settings shows a drawing even without the bubble.
         let drawing = self.saved.drawn.map(|drawn| {
             let reader = Reader {
                 facts: &facts(),
                 currency,
-                show_used: limit_settings::show_used(ctx),
+                show_used,
                 now: Utc::now(),
             };
             reader.resolve(drawn, &self.saved.items(), true)
         });
+        self.expiry = drawing.as_ref().and_then(|drawing| drawing.next);
         if let Some(drawing) = &drawing {
             self.parts.clone_from(&drawing.parts);
         }
@@ -488,7 +523,7 @@ impl Bubble {
             return;
         }
         if self.window.is_none() && !self.unavailable {
-            let wake = ctx.clone();
+            let root = ctx.clone();
             let sender = self.sender.clone();
             self.window = native::Window::new(self.benchmark, move |event| {
                 let action = match event {
@@ -496,18 +531,16 @@ impl Bubble {
                     Event::Move(position) => Action::MoveBubble(position),
                     Event::Preview(bounds) => Action::PreviewBubble(bounds),
                 };
-                dispatch(&sender, &wake, action);
+                dispatch(&sender, &root, action);
             });
             self.unavailable = self.window.is_none();
         }
         if let Some(window) = &mut self.window {
             let content = self.saved.content();
             if let Some(drawing) = drawing {
-                if let Some(next) = drawing.next {
-                    ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
-                }
+                wake(self.expiry);
                 let data = Readout {
-                    palette: Palette::active(ctx),
+                    palette,
                     period: None,
                     tokens: None,
                     compact: Compact::default(),
@@ -542,7 +575,7 @@ impl Bubble {
             window.update(
                 &self.saved,
                 Readout {
-                    palette: Palette::active(ctx),
+                    palette,
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
                     compact: detail_tokens::compact(ctx),
@@ -739,6 +772,13 @@ mod tests {
         };
         update(&mut bubble);
         assert_eq!(bubble.wants(), [false; 3]);
+        assert!(!bubble.parts.is_empty());
+        // The next frame draws nothing again until something has changed.
+        bubble.parts.clear();
+        update(&mut bubble);
+        assert!(bubble.parts.is_empty());
+        bubble.invalidate();
+        update(&mut bubble);
         assert!(!bubble.parts.is_empty());
 
         // Typed text is written after a pause or on the way out.

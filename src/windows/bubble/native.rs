@@ -113,8 +113,8 @@ impl Window {
         }
         if needs_placement {
             state.restore(window, layout);
-        } else if state.needs_resize() && state.press.is_none() {
-            state.reflow(window);
+        } else {
+            state.settle(window);
         }
         if changed
             && state.benchmark
@@ -129,6 +129,11 @@ impl Window {
                 label: state.label.clone(),
             });
         }
+    }
+
+    /// Takes the size that has to wait while the pointer holds the bubble.
+    pub(super) fn settle(&mut self) {
+        self.popup.state.borrow_mut().settle(self.popup.window);
     }
 
     pub(super) fn restore(&mut self, layout: &Layout) {
@@ -181,6 +186,12 @@ impl State {
             .unwrap();
         self.place(window, target, bounds);
         self.record_placement();
+    }
+
+    fn settle(&mut self, window: HWND) {
+        if self.needs_resize() && self.press.is_none() {
+            self.reflow(window);
+        }
     }
 
     fn width_at_dpi(&self) -> Option<i32> {

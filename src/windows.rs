@@ -123,6 +123,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
@@ -2211,6 +2212,9 @@ struct TrayApp {
     limit_list: limits_view::list::List,
     /// The accounts of the enabled providers, as the Limits page and Home show them.
     limit_accounts: Vec<limits_view::Account>,
+    /// A background check has another state.
+    limits_read: Arc<AtomicBool>,
+    readings_at: Option<Instant>,
     /// The account names a benchmark last reported.
     reported_accounts: Vec<String>,
     provider_status: crate::desktop_status::Status,
@@ -2381,7 +2385,10 @@ impl TrayApp {
             history.keep(job, &mut quota);
             Ok(quota)
         };
+        let limits_read = Arc::new(AtomicBool::default());
+        let announced = Arc::clone(&limits_read);
         let limit_checks = limit_checks::Checks::new(check, move || {
+            announced.store(true, Ordering::Relaxed);
             limit_wake.request_repaint_of(egui::ViewportId::ROOT);
         });
         let codex_limits = codex_limits::Limits::new(
@@ -2446,6 +2453,8 @@ impl TrayApp {
             limit_reports: Default::default(),
             limit_list: Default::default(),
             limit_accounts: Vec::new(),
+            limits_read,
+            readings_at: None,
             reported_accounts: Vec::new(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
@@ -3643,8 +3652,7 @@ impl TrayApp {
     }
 
     fn refresh_model_costs(&mut self) {
-        self.tray.invalidate();
-        self.edge_dock.invalidate();
+        self.invalidate_surfaces();
         self.collector.reprice();
         self.live_models = None;
         self.recent_reconciled = false;
@@ -3668,8 +3676,7 @@ impl TrayApp {
     }
 
     fn reset_collection(&mut self) {
-        self.tray.invalidate();
-        self.edge_dock.invalidate();
+        self.invalidate_surfaces();
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
         self.hub_stale = false;
@@ -3718,10 +3725,33 @@ impl TrayApp {
         }
     }
 
-    fn sync_quota_sources(&mut self) {
-        self.sync_quota_demand();
+    fn invalidate_surfaces(&mut self) {
         self.tray.invalidate();
         self.edge_dock.invalidate();
+        self.bubble.invalidate();
+    }
+
+    /// Whether to read again what the surfaces show. The frames of an animation use what is
+    /// there. The time is for a change that nothing here announces.
+    fn readings_due(&mut self, changed: bool) -> bool {
+        let settings = matches!(self.page, Page::Settings | Page::Limits);
+        let ended = |quota: &Quota| quota.until <= Utc::now();
+        let due = changed
+            || settings
+            || self.limits_read.swap(false, Ordering::Relaxed)
+            || self.surface_readings.0.iter().any(ended)
+            || self
+                .readings_at
+                .is_none_or(|at| at.elapsed() >= READINGS_AGE);
+        if due {
+            self.readings_at = Some(Instant::now());
+        }
+        due
+    }
+
+    fn sync_quota_sources(&mut self) {
+        self.sync_quota_demand();
+        self.invalidate_surfaces();
     }
 
     fn sync_limit_settings(&mut self, ctx: &Context) {
@@ -3792,6 +3822,8 @@ impl TrayApp {
         }
     }
 }
+
+const READINGS_AGE: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl eframe::App for TrayApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -4600,14 +4632,18 @@ impl eframe::App for TrayApp {
             );
         }
         self.sync_detail_visibility(ctx);
-        self.claude_quota = self.dashboard_window.sync_claude_limits(
+        let claude_quota = self.dashboard_window.sync_claude_limits(
             ctx,
             self.limit_settings.saved().claude,
             self.surface_wants()[1] || self.home_settings.show_limits(),
         );
         let open = self.page == Page::Limits && !self.quitting && self.view_visible(ctx);
         let benchmark = self.benchmark;
-        let received = codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
+        let (received, checked) =
+            codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
+        let changed = updated || checked || self.claude_quota != claude_quota;
+        self.claude_quota = claude_quota;
+        let due = self.readings_due(changed);
         if open {
             let now = Utc::now();
             let quota = self.codex_limits.quota_reading(now);
@@ -4640,19 +4676,20 @@ impl eframe::App for TrayApp {
             self.report_history(Local::now().date_naive());
         }
         if updated {
-            self.tray.invalidate();
-            self.edge_dock.invalidate();
+            self.invalidate_surfaces();
         }
         let currency = self.currency.display();
-        let discord_today = (self.discord.enabled() && !self.quitting)
-            .then(|| self.discord_today(ctx))
-            .flatten();
-        if self.discord.update(ctx, discord_today) && self.benchmark {
-            emit_benchmark(BenchmarkEvent::Discord {
-                status: self.discord.evidence(),
-            });
+        if due {
+            let discord_today = (self.discord.enabled() && !self.quitting)
+                .then(|| self.discord_today(ctx))
+                .flatten();
+            if self.discord.update(ctx, discord_today) && self.benchmark {
+                emit_benchmark(BenchmarkEvent::Discord {
+                    status: self.discord.evidence(),
+                });
+            }
         }
-        let limits = self.read_limits();
+        let limits = due.then(|| self.read_limits());
         let snapshot = self
             .snapshot
             .as_ref()
@@ -4682,13 +4719,20 @@ impl eframe::App for TrayApp {
         );
         let fresh = self.usage_freshness();
         let rate = self.live_rate.reading(Instant::now());
-        let readings = (limits, rate, detail_tokens::compact(ctx));
+        let compact = detail_tokens::compact(ctx);
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
-        if self.surface_readings != readings {
-            self.surface_readings = readings;
-            self.edge_dock.invalidate();
+        let shown = &mut self.surface_readings;
+        let limits = limits.filter(|limits| *limits != shown.0);
+        if limits.is_some() || (rate, compact) != (shown.1, shown.2) {
+            *shown = (
+                limits.unwrap_or(std::mem::take(&mut shown.0)),
+                rate,
+                compact,
+            );
             self.tray.invalidate();
+            self.edge_dock.invalidate();
+            self.bubble.invalidate();
         }
         let (quotas, rate, compact) = &self.surface_readings;
         let usage = || {
@@ -5028,6 +5072,49 @@ mod tests {
             app.set_visible(&ctx, true);
             assert!(app.codex_limits.asked());
         }
+    }
+
+    #[test]
+    fn the_frames_of_an_animation_use_the_last_readings() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let options = Options {
+            config: Config::fixture(root.path()),
+            benchmark: true,
+            claude_statusline: false,
+            claude_history_profile: None,
+            tray_start: false,
+            hub: None,
+            isolated_profile: true,
+            new_profile: true,
+            scanner_override: None,
+        };
+        let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+        // Nothing arrives by itself.
+        app.collector.updates = mpsc::channel().1;
+        app.set_page(Page::Usage, &ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut read = |app: &mut TrayApp| {
+            let before = app.readings_at;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                eframe::App::logic(app, ui.ctx(), &mut frame);
+            });
+            output.textures_delta.clear();
+            app.readings_at != before
+        };
+        read(&mut app);
+        read(&mut app);
+        // A slow PC gets the time to draw the next frame.
+        let later = Instant::now() + std::time::Duration::from_secs(600);
+        app.readings_at = Some(later);
+        assert!(!read(&mut app) && !read(&mut app));
+        // A check that ended is read in the next frame, and only then.
+        app.limits_read.store(true, Ordering::Relaxed);
+        assert!(read(&mut app));
+        app.readings_at = Some(later);
+        assert!(!read(&mut app));
+        app.readings_at = Instant::now().checked_sub(READINGS_AGE);
+        assert!(read(&mut app));
     }
 
     #[test]

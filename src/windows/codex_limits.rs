@@ -106,15 +106,17 @@ pub(super) fn refresh_due(
     [codex, claude]: [&mut Limits; 2],
     ctx: &Context,
     benchmark: bool,
-) -> bool {
+) -> (bool, bool) {
     let received = codex.poll(benchmark);
-    claude.poll(benchmark);
+    let mut changed = claude.poll(benchmark) || received;
     for limits in [codex, claude] {
         if open || limits.in_background() {
+            let before = limits.outcome;
             limits.refresh_when_due(ctx);
+            changed |= limits.outcome != before;
         }
     }
-    received
+    (received, changed)
 }
 
 impl Limits {
