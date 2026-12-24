@@ -228,3 +228,24 @@ fn settings_dont_wait_while_a_reading_is_saved() {
         assert_eq!(saving.join().unwrap(), [30.0]);
     });
 }
+
+#[test]
+fn a_reading_without_its_known_account_is_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = archive(root.path().join("history.json"));
+    let mut credentials = Credentials::open(root.path());
+    let named = job(Origin::Saved(save(&mut credentials, None, "fixture-one")));
+    let unnamed = job(Origin::Saved(save(&mut credentials, None, "fixture-two")));
+    let now = Utc::now();
+    let kept = |job, person, ago, used| {
+        let checked = now - TimeDelta::seconds(ago);
+        keep(&archive, job, person, checked, used)
+    };
+    assert_eq!(kept(&named, Some("ada"), 9, 10.0), [10.0]);
+    assert!(kept(&named, None, 8, 20.0).is_empty());
+    assert_eq!(kept(&named, Some("ada"), 7, 30.0), [30.0, 10.0]);
+    // A provider that never names the account keeps its one history.
+    assert_eq!(kept(&unnamed, None, 6, 40.0), [40.0]);
+    assert_eq!(kept(&unnamed, None, 5, 50.0), [50.0, 40.0]);
+    assert_eq!(archive.read().unwrap().unwrap().1.accounts.len(), 2);
+}

@@ -173,12 +173,20 @@ impl Archive {
             return Ok(None);
         }
         let (secret, mut file) = self.read_or_start()?;
+        let unnamed = account.is_none();
         let account = account.map_or("", |key| key.key.as_str());
         let fields = [job.wanted.check.as_bytes(), account.as_bytes()];
         let owner = saved.map_or(Some(LOCAL.into()), |id| owner(&secret, id));
-        let Some((owner, account)) = owner.zip(hash(Some(&secret), b"account", &fields)) else {
+        let account = hash(Some(&secret), b"account", &fields);
+        let Some((owner, account)) = owner.zip(account) else {
             return Ok(None);
         };
+        let account = format!("{owner}/{account}");
+        // The provider named the account before, so only that request failed this time.
+        let mut known = file.accounts.keys().filter(|key| key.starts_with(&owner));
+        if unnamed && known.any(|key| *key != account) {
+            return Ok(None);
+        }
         // A provider can name a window after a workspace, so its label isn't in the file.
         let label = |label: &str| {
             let mut key = hash(Some(&secret), b"window", &[label.as_bytes()])?;
@@ -198,7 +206,6 @@ impl Archive {
             })
         });
         let windows: Vec<_> = windows.collect();
-        let account = format!("{owner}/{account}");
         let (changed, mut samples) =
             add(&mut file.accounts, &account, quota.checked, &windows, now);
         if changed {
