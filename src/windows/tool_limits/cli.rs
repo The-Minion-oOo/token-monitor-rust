@@ -13,10 +13,12 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use super::{BailianSite, Error, Source};
 use crate::windows::child_job::ChildJob;
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::proxy;
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const NO_AGY_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// What any of these CLIs can need: its home, where it finds other programs and
 /// certificates, and the proxy.
@@ -96,10 +98,7 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
         );
     }
     let (name, own, minimum, update) = match source {
-        Source::Antigravity => {
-            let update = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-            ("agy", "AGY_", (1, 5, 22), update)
-        }
+        Source::Antigravity => ("agy", "AGY_", (1, 5, 22), NO_AGY_UPDATE),
         // Without its other variables it uses the account in the sign-in file of that folder.
         Source::Grok => ("grok", "GROK_HOME", (2, 0, 0), ("NO_COLOR", "1")),
         Source::Muse => ("muse", "MUSE_", (1, 4, 13), ("MUSE_NO_AUTO_UPDATE", "1")),
@@ -124,6 +123,41 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
         return Err(Error::OldCli);
     }
     run(&["usage", "--json"][..], 20)
+}
+
+/// The Google account `agy` is signed in to. Its usage report doesn't say.
+pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<AccountIdentity> {
+    let exe = executable("agy")?;
+    antigravity_account_with(|args, seconds| {
+        let mut command = command(&exe, &["AGY_"]).ok()?;
+        command.args(args).env(NO_AGY_UPDATE.0, NO_AGY_UPDATE.1);
+        let limit = Duration::from_secs(seconds);
+        // It can write its help to either output.
+        let output = run_with_errors(command, limit, cancel, args[0] == "help").ok()?;
+        String::from_utf8(output).ok()
+    })
+}
+
+/// A version without `--status` would start a sign-in instead, so its help is read first.
+fn antigravity_account_with(
+    mut run: impl FnMut(&[&str], u64) -> Option<String>,
+) -> Option<AccountIdentity> {
+    let help = run(&["help", "login"], 3)?;
+    let mut flags = help
+        .lines()
+        .filter_map(|line| line.split_whitespace().next());
+    if !flags.any(|flag| flag.trim_end_matches([',', ':']) == "--status") {
+        return None;
+    }
+    let status = run(&["login", "--status"], 12)?.trim().to_lowercase();
+    let status = status.strip_suffix('.').unwrap_or(&status);
+    let email = status
+        .strip_prefix("signed in as ")?
+        .strip_suffix(" (google oauth)")?;
+    let (name, domain) = email.split_once('@')?;
+    let whole = !name.is_empty() && !domain.is_empty() && !domain.contains('@');
+    let plain = whole && email.len() <= 254 && !email.contains(char::is_whitespace);
+    plain.then(|| AccountIdentity::from_verified_parts(AccountProvider::Antigravity, &[email]))
 }
 
 /// Grok writes its build after the number, as in `grok 2.1.0 (1a2b3c)`.
@@ -267,24 +301,36 @@ fn run(
 }
 
 pub(super) fn run_command(
+    command: Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    run_with_errors(command, timeout, cancel, false)
+}
+
+/// With `errors`, what the command writes to its error output is read too.
+fn run_with_errors(
     mut command: Command,
     timeout: Duration,
     cancel: &AtomicBool,
+    errors: bool,
 ) -> Result<Vec<u8>, Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Unavailable);
     }
+    let (mut stdout, output) = io::pipe().map_err(|_| Error::Unavailable)?;
+    let errors = errors.then(|| output.try_clone()).transpose();
+    let errors = errors.map_err(|_| Error::Unavailable)?;
     let mut child = command
         .current_dir(env::temp_dir())
         .env_remove(crate::hub::SECRET_ENV)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
+        .stderr(errors.map_or_else(Stdio::null, Stdio::from))
+        .stdout(output)
         .spawn()
         .map_err(|_| Error::Unavailable)?;
     let job = ChildJob::attach(child.as_raw_handle());
-    let mut stdout = child.stdout.take().expect("piped stdout");
     let result = (|| {
         let start = Instant::now();
         let mut output = Vec::new();
@@ -396,6 +442,10 @@ mod tests {
             return;
         };
         let file = PathBuf::from(env::var_os(CHILD_FILE).unwrap());
+        if role == "complains" {
+            eprintln!("fixture complaint");
+            return;
+        }
         if role == "sleeper" {
             // The test header is printed by now, so a closed pipe cannot end this process.
             std::fs::write(&file, std::process::id().to_string()).unwrap();
@@ -504,6 +554,54 @@ mod tests {
             ["usage", "coding-plan", "--output", "json"]
         );
         assert!(bailian_usage_args(Source::AlibabaTeam).is_none());
+    }
+
+    #[test]
+    fn antigravity_names_its_google_account_without_starting_a_sign_in() {
+        let account = |help: &str, status: &str| {
+            let mut asked = Vec::new();
+            let account = antigravity_account_with(|args, _| {
+                asked.push(args.join(" "));
+                Some(if args[0] == "help" { help } else { status }.to_owned())
+            });
+            (account, asked)
+        };
+        let help = "Usage:\n  agy login [flags]\n\nFlags:\n  --status   Show the account\n";
+        let (named, asked) = account(help, "Signed in as Ada@Example.com (Google OAuth).\r\n");
+        // The key of Javis's app for the same account.
+        let expected = AccountIdentity::from_verified_parts(
+            AccountProvider::Antigravity,
+            &["ada@example.com"],
+        );
+        assert_eq!(named, Some(expected));
+        assert_eq!(asked, ["help login", "login --status"]);
+        for status in [
+            "Not signed in.",
+            "Signed in as ada@example.com (API key)",
+            "Signed in as ada example@example.com (Google OAuth)",
+            "Signed in as @example.com (Google OAuth)",
+        ] {
+            assert_eq!(account(help, status).0, None, "{status}");
+        }
+        for older in [
+            "Usage: agy login",
+            "Flags:\n  --status-file   Later, see --status",
+        ] {
+            let (named, asked) = account(older, "Signed in as ada@example.com (Google OAuth)");
+            assert_eq!((named, asked.len()), (None, 1), "{older}");
+        }
+    }
+
+    #[test]
+    fn the_error_output_is_read_only_when_it_is_wanted() {
+        for wanted in [true, false] {
+            let command = fixture("complains", Path::new(""));
+            let cancel = AtomicBool::new(false);
+            let output = run_with_errors(command, Duration::from_secs(10), &cancel, wanted);
+            let output = String::from_utf8(output.unwrap()).unwrap();
+            assert!(output.contains("1 passed"), "{output}");
+            assert_eq!(output.contains("fixture complaint"), wanted);
+        }
     }
 
     #[test]

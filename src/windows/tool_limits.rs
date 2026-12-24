@@ -933,6 +933,12 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
         let read = || readings::parse(source, &cli::check(source, cancel)?, Utc::now());
         return check_grok(sign_in::grok_account, read);
     }
+    if source == Source::Antigravity {
+        let mut snapshot = readings::parse(source, &cli::check(source, cancel)?, Utc::now())?;
+        let account = cli::antigravity_account(cancel);
+        snapshot.rows = readings::identify(snapshot.rows, account);
+        return Ok(snapshot);
+    }
     check_api_with(source, key, team, cancel, |host, route, headers| {
         if route == FACTORY_IDENTITY {
             return http::request_bounded(
