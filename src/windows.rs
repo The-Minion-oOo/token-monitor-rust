@@ -5350,7 +5350,7 @@ mod tests {
         // Home with every section.
         let layout = serde_json::json!({
             "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),
-            "toolsPosition": 1, "defaultRange": "today",
+            "toolsPosition": 1, "defaultRange": "today", "showLiveRate": true,
         });
         std::fs::write(state.join("home-layout.json"), layout.to_string()).unwrap();
         let paid = serde_json::json!({"version": 2, "updatedAt": "", "subscriptions": [
@@ -5374,15 +5374,18 @@ mod tests {
         assert_eq!(options.config.state_root(), state);
         assert_eq!(home::Settings::open(&state).sections().count(), 8);
         let now = Utc::now();
-        let reset = now + chrono::TimeDelta::minutes(3 * 24 * 60 + 25);
-        let quota = serde_json::json!({
-            "checked": now,
-            "seven_day": {"used_percentage": 40.0, "resets_at": reset.timestamp()},
-        });
-        let claude = &options.config.claude_home;
-        std::fs::create_dir_all(claude).unwrap();
-        let file = claude.join("token-monitor-rust-limits.json");
-        std::fs::write(file, quota.to_string()).unwrap();
+        let claude = options.config.claude_home.clone();
+        std::fs::create_dir_all(&claude).unwrap();
+        let limit = |left: chrono::TimeDelta| {
+            let now = Utc::now();
+            let quota = serde_json::json!({
+                "checked": now,
+                "seven_day": {"used_percentage": 40.0, "resets_at": (now + left).timestamp()},
+            });
+            let file = claude.join("token-monitor-rust-limits.json");
+            std::fs::write(file, quota.to_string()).unwrap();
+        };
+        limit(chrono::TimeDelta::minutes(3 * 24 * 60 + 25));
         let session = || -> crate::usage::Session {
             serde_json::from_value(serde_json::json!({
                 "tool": Tool::Codex,
@@ -5495,20 +5498,26 @@ mod tests {
             root.repaint_delay
         };
         // Animations end within two seconds, and a reply in the background may draw a frame.
-        // A frame that asks for another one soon gets it then, as in the app.
-        let mut settles = |app: &mut TrayApp, focused| {
+        // A frame that asks for another one soon gets it then, as in the app. Returns how long
+        // the view waits in the end, when it leaves at least the `allowed` time between frames.
+        let mut rests = |app: &mut TrayApp, focused, allowed: &dyn Fn() -> Duration| {
             let (mut quiet, mut waited) = (0, Duration::ZERO);
-            (0..240).any(|_| {
+            let start = Instant::now();
+            // A view that never rests fails within a minute.
+            let mut frames = (0..240).take_while(|_| start.elapsed().as_secs() < 60);
+            frames.find_map(|_| {
                 let wait = draw(app, focused, waited.as_secs_f64());
-                (quiet, waited) = if wait < Duration::from_secs(30) {
+                (quiet, waited) = if wait < allowed() {
                     std::thread::sleep(wait);
                     (0, wait)
                 } else {
                     (quiet + 1, Duration::ZERO)
                 };
-                quiet == 60
+                (quiet == 60).then_some(wait)
             })
         };
+        let rarely = || Duration::from_secs(30);
+        let mut settles = |app: &mut TrayApp, focused| rests(app, focused, &rarely).is_some();
         let pages = workspace_views::pages().chain([Page::Settings]);
         for page in pages {
             app.set_page(page, &ctx);
@@ -5547,12 +5556,109 @@ mod tests {
         app.usage_revision += 1;
         assert!(app.home_billing_frame().unwrap() == costs);
 
-        app.dashboard_window.close(&ctx, true);
+        // What may draw again by itself, in the Dashboard with Home behind it and in Home.
+        let live = crate::session_activity::Live {
+            state: crate::session_activity::State::Running,
+            ..Default::default()
+        };
+        let used = |tokens| {
+            let counters = crate::scanner_report::Counters {
+                timed_tokens: tokens,
+                timed_output_tokens: tokens,
+                total_duration_ms: 1_000,
+            };
+            live_rate::ModelCounters::from([((Tool::Codex, "gpt-5.4".into()), counters)])
+        };
+        app.set_page(Page::Usage, &ctx);
+        app.dashboard_window
+            .set_pane(&ctx, dashboard_window::Pane::Overview);
+        for dashboard in [true, false] {
+            if !dashboard {
+                app.dashboard_window.close(&ctx, true);
+            }
+            // The live rate draws once more, when it ends. Only Live Flow moves with it, in front.
+            // A slow PC gets the time for the frames before the end.
+            let start = Instant::now();
+            let observed = start + Duration::from_secs(60);
+            app.live_rate = live_rate::Tracker::default();
+            app.live_rate.observe(Default::default(), observed);
+            app.live_rate.observe(used(500), observed);
+            let ends = app.live_rate.reading(observed).unwrap().expires;
+            for focused in [true, false] {
+                let wait = rests(&mut app, focused, &|| {
+                    if dashboard && focused {
+                        Duration::from_millis(33)
+                    } else {
+                        rarely()
+                    }
+                });
+                assert!(wait.is_some_and(|wait| wait <= ends - start), "{wait:?}");
+                assert!(Instant::now() < ends, "the rate kept drawing until its end");
+            }
+            // Its last reading stays for some minutes.
+            let ended = start.checked_sub(ends - observed).unwrap();
+            app.live_rate = live_rate::Tracker::default();
+            app.live_rate.observe(Default::default(), ended);
+            app.live_rate.observe(used(500), ended);
+            assert!(rests(&mut app, true, &rarely).is_some(), "the last rate");
+
+            // The ring of a running session turns ten times a second in front, and rests behind
+            // another window, where only its age follows the clock.
+            let mut running = session();
+            let active = Utc::now() - chrono::TimeDelta::seconds(35);
+            running.last_active_ms = Some(active.timestamp_millis());
+            let sessions = crate::usage::SessionPreviews {
+                recorded: vec![HomeSession::fixture(
+                    &running,
+                    Default::default(),
+                    live.clone(),
+                )],
+                ..Default::default()
+            };
+            publish.send(Update::HomeSessions(today, sessions)).unwrap();
+            let wait = rests(&mut app, true, &|| Duration::from_millis(80));
+            assert!(wait.is_some_and(|wait| wait.as_millis() <= 100), "{wait:?}");
+            let wait = rests(&mut app, false, &rarely);
+            assert!(wait.is_some_and(|wait| wait.as_secs() < 60), "{wait:?}");
+            let sessions = crate::usage::SessionPreviews {
+                recorded: vec![HomeSession::new(&session())],
+                ..Default::default()
+            };
+            publish.send(Update::HomeSessions(today, sessions)).unwrap();
+        }
+
+        // A countdown under an hour changes once a minute, half a minute from now at the soonest.
+        limit(chrono::TimeDelta::seconds(40 * 60 + 25));
+        app.claude_limits.refresh(&ctx);
+        let soon = Utc::now() + chrono::TimeDelta::hours(1);
+        let read = |app: &TrayApp| {
+            app.surface_readings
+                .0
+                .iter()
+                .any(|quota| quota.until < soon)
+        };
+        for page in [Page::Limits, Page::Usage] {
+            app.set_page(page, &ctx);
+            // The new reading may arrive while the first ones rest.
+            let wait = (0..20).find_map(|_| {
+                let wait = rests(&mut app, true, &rarely);
+                (wait.is_none() || read(&app)).then_some(wait)
+            });
+            let wait = wait.flatten();
+            assert!(
+                wait.is_some_and(|wait| wait.as_secs() <= 60),
+                "{page:?}: {wait:?}"
+            );
+        }
+
         app.set_visible(&ctx, false);
         // The benchmark waits for a window that this test doesn't have.
         app.report_hidden = false;
         scan(9_500);
-        assert!(settles(&mut app, false), "the hidden window");
+        assert!(
+            rests(&mut app, false, &rarely).is_some(),
+            "the hidden window"
+        );
     }
 
     #[test]
