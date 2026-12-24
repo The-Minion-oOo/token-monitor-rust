@@ -167,8 +167,9 @@ struct Search<'a> {
     current: Option<&'a Snapshot>,
     files: BTreeMap<String, Found>,
     entries: usize,
-    /// Linux allows names that Windows can't hold side by side.
-    unnamed: bool,
+    /// Linux allows names that Windows can't hold side by side, and some files only have an
+    /// earlier copy because their folder can't be listed.
+    incomplete: bool,
 }
 
 impl<'a> Search<'a> {
@@ -183,7 +184,7 @@ impl<'a> Search<'a> {
             current,
             files: BTreeMap::new(),
             entries,
-            unnamed: false,
+            incomplete: false,
         };
         for source in sources {
             search.collect(home, source, guard)?;
@@ -239,7 +240,7 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 if name.to_string_lossy().ends_with(['.', ' ']) {
-                    self.unnamed = true;
+                    self.incomplete = true;
                 } else if meta.is_dir() {
                     folders.push(below);
                 } else if let Ok(modified) = meta.modified() {
@@ -253,7 +254,7 @@ impl<'a> Search<'a> {
                     let key = target.to_string_lossy().replace('\\', "/").to_lowercase();
                     match self.files.entry(key) {
                         // An earlier source comes first.
-                        Entry::Occupied(old) => self.unnamed |= old.get().root == source.root,
+                        Entry::Occupied(old) => self.incomplete |= old.get().root == source.root,
                         Entry::Vacant(new) => {
                             new.insert(Found {
                                 root: &source.root,
@@ -279,12 +280,15 @@ impl<'a> Search<'a> {
             if let Some(below) =
                 origin.filter(|below| unread.iter().any(|folder| below.starts_with(folder)))
             {
-                self.files.entry(key.clone()).or_insert_with(|| Found {
-                    root: &source.root,
-                    path: home.join(below),
-                    target: file.target.clone(),
-                    file: file.stamp.file,
-                    unlisted: true,
+                self.files.entry(key.clone()).or_insert_with(|| {
+                    self.incomplete = true;
+                    Found {
+                        root: &source.root,
+                        path: home.join(below),
+                        target: file.target.clone(),
+                        file: file.stamp.file,
+                        unlisted: true,
+                    }
                 });
             }
         }
@@ -324,8 +328,8 @@ struct Plan {
     tools: Vec<Tool>,
     files: BTreeMap<String, Wanted>,
     left_out: Vec<&'static str>,
-    /// Tools with a name that has no place in the copy.
-    unnamed: Vec<Tool>,
+    /// Tools whose search was incomplete.
+    incomplete: Vec<Tool>,
     /// Tools with a file that has no copy at all.
     unread: BTreeSet<Tool>,
     bytes: u64,
@@ -363,8 +367,8 @@ impl Plan {
             });
             return Ok(Added::TooLarge);
         };
-        if found.unnamed {
-            self.unnamed.push(tool);
+        if found.incomplete {
+            self.incomplete.push(tool);
         }
         if found.files.is_empty() {
             return Ok(Added::Nothing);
@@ -529,7 +533,7 @@ impl Home {
             tools: Vec::new(),
             files: BTreeMap::new(),
             left_out: Vec::new(),
-            unnamed: Vec::new(),
+            incomplete: Vec::new(),
             unread: BTreeSet::new(),
             bytes: limits.bytes,
         };
@@ -568,7 +572,7 @@ impl Home {
         }
         self.left_out = plan.left_out;
         self.unread = plan.unread;
-        self.unread.extend(plan.unnamed);
+        self.unread.extend(plan.incomplete);
         Ok(())
     }
 

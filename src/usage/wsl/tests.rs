@@ -785,27 +785,33 @@ fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
     let fixture = Fixture::new();
     let database = database(b"rows");
     let kept = [
-        (".hermes/profiles/work/state.db", ".hermes/profiles"),
         (
+            Tool::Hermes,
+            ".hermes/profiles/work/state.db",
+            ".hermes/profiles",
+        ),
+        (
+            Tool::OpenClaw,
             ".openclaw/agents/one/sessions/a.jsonl",
             ".openclaw/agents/one",
         ),
         (
+            Tool::Amp,
             ".config/tokscale/amp-cache/threads/one.json",
             ".config/tokscale/amp-cache/threads",
         ),
-        (".local/share/kilo/kilo.db", ".."),
+        (Tool::Kilo, ".local/share/kilo/kilo.db", ".."),
     ];
     let target = |path: &str| {
         let amp = "AppData/Roaming/tokscale/amp-cache";
         path.replace(".config/tokscale/amp-cache", amp)
     };
-    for (path, _) in kept {
+    for (_, path, _) in kept {
         fixture.write(path, &database);
     }
     fixture.write(".zcode/cli/db/db.sqlite", &database);
     fixture.read();
-    for (path, folder) in kept {
+    for (tool, path, folder) in kept {
         // A folder that something opened for itself can't be listed.
         let folder = fixture.home().join(folder);
         let locked = fs::OpenOptions::new()
@@ -818,13 +824,20 @@ fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
         fixture.write(".zcode/cli/db/db.sqlite", &database);
         let roots = fixture.refresh();
         assert_eq!(copied(&roots, &target(path)).unwrap(), database, "{path}");
-        assert_eq!(fixture.config.wsl_sources.notice(), None);
+        // The home itself can still be read when the folder above it can't.
+        let named = (folder != fixture.home().join("..")).then(|| {
+            let tool = tool.name();
+            format!("Could not copy every file from WSL, so totals may be low: {tool}.")
+        });
+        assert_eq!(fixture.config.wsl_sources.notice(), named);
         drop(locked);
+        fixture.refresh();
+        assert_eq!(fixture.config.wsl_sources.notice(), None);
     }
     // A folder that is gone takes its files with it.
     fs::remove_dir_all(fixture.home().join(".openclaw")).unwrap();
     let roots = fixture.refresh();
-    assert!(copied(&roots, kept[1].0).is_none() && copied(&roots, kept[0].0).is_some());
+    assert!(copied(&roots, kept[1].1).is_none() && copied(&roots, kept[0].1).is_some());
 }
 
 #[test]
