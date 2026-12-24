@@ -35,6 +35,27 @@ pub(in crate::windows) enum Provider {
 }
 
 impl Provider {
+    const ALL: [Self; 13] = [
+        Self::Antigravity,
+        Self::Codex,
+        Self::CommandCode,
+        Self::Factory,
+        Self::Grok,
+        Self::Hermes,
+        Self::Notion,
+        Self::OpenDesign,
+        Self::Qoder,
+        Self::ThirdParty,
+        Self::Volcengine,
+        Self::WorkBuddy,
+        Self::ZaiTeam,
+    ];
+
+    pub(in crate::windows) fn find(name: &str) -> Option<Self> {
+        let mut known = Self::ALL.into_iter();
+        known.find(|provider| provider.name() == name)
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Antigravity => "antigravity",
@@ -83,19 +104,8 @@ struct Edit {
 impl Edit {
     fn account(&self) -> Option<(Provider, &str)> {
         let (provider, key) = match self.key.split_once('/') {
-            Some(("antigravity", key)) => (Provider::Antigravity, key),
-            Some(("commandcode", key)) => (Provider::CommandCode, key),
-            Some(("factory", key)) => (Provider::Factory, key),
-            Some(("grok", key)) => (Provider::Grok, key),
-            Some(("hermes", key)) => (Provider::Hermes, key),
-            Some(("notion", key)) => (Provider::Notion, key),
-            Some(("opendesign", key)) => (Provider::OpenDesign, key),
-            Some(("qoder", key)) => (Provider::Qoder, key),
-            Some(("thirdparty", key)) => (Provider::ThirdParty, key),
-            Some(("volcengine", key)) => (Provider::Volcengine, key),
-            Some(("workbuddy", key)) => (Provider::WorkBuddy, key),
-            Some(("zaiteam", key)) => (Provider::ZaiTeam, key),
-            Some(_) => return None,
+            Some(("codex", _)) => return None,
+            Some((name, key)) => (Provider::find(name)?, key),
             None => (Provider::Codex, self.key.as_str()),
         };
         digest_key(key).then_some((provider, key))

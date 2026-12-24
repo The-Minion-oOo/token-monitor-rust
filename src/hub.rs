@@ -35,6 +35,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 mod devices;
 pub(crate) mod fixed_ranges;
 pub(crate) mod history;
+pub(crate) mod limits;
 mod listener;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
@@ -178,6 +179,7 @@ struct LatestSnapshot {
     generation: u64,
     checked_at: Option<DateTime<Utc>>,
     local: Option<(NaiveDate, Observation)>,
+    local_limits: limits::Local,
     /// An agent sends the usage of this computer, so the app adds none.
     local_elsewhere: bool,
     frame: Option<Arc<Frame>>,
@@ -219,6 +221,7 @@ impl LatestSnapshot {
                 .local
                 .as_ref()
                 .is_some_and(|(_, local)| !local.stale && local.expired(now))
+            || self.local_limits.aged([checked_at, now])
             || uploads
                 .devices()
                 .iter()
@@ -257,12 +260,24 @@ impl LatestSnapshot {
         {
             shared.write(&mut Arc::make_mut(&mut local.published).stats);
         }
+        let peers = uploads.devices();
+        let local_only = peers.is_empty();
+        let stale = self.local.as_ref().is_some_and(|(_, local)| local.stale);
+        let sources = self.local_limits.source(stale).into_iter();
+        let sources: Vec<_> = sources
+            .chain(peers.iter().filter_map(|peer| peer.limits(now)))
+            .collect();
+        let limits = limits::Combined::new(&sources, self.shared_settings.accounts(), now);
+        if let Some((_, local)) = &mut self.local
+            && local_only
+            && !limits.is_in(&local.published.stats)
+        {
+            limits.write(Arc::make_mut(&mut local.published));
+        }
         let local = self
             .local
             .as_ref()
             .map(|(_, observation)| &observation.published);
-        let peers = uploads.devices();
-        let local_only = peers.is_empty();
         let mut published = match (local_only, local) {
             (true, Some(local)) => Arc::clone(local),
             (true, None) => {
@@ -309,6 +324,9 @@ impl LatestSnapshot {
         };
         if !shared.is_in(&published.stats) {
             shared.write(&mut Arc::make_mut(&mut published).stats);
+        }
+        if !limits.is_in(&published.stats) {
+            limits.write(Arc::make_mut(&mut published));
         }
         if self.frame.as_ref().is_some_and(|frame| {
             Arc::ptr_eq(&frame.published, &published) || frame.published == published
@@ -552,6 +570,8 @@ pub struct Hub {
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
     max_age_ms: i64,
+    /// When this app last gave its limits.
+    pub(crate) limits_at: Option<std::time::Instant>,
 }
 
 #[cfg(windows)]
@@ -597,6 +617,7 @@ impl Hub {
             shutdown: Some(shutdown),
             worker: Some(worker),
             max_age_ms: STALE_AFTER_MS,
+            limits_at: None,
         })
     }
 
@@ -644,6 +665,27 @@ impl Hub {
             state.change(|latest, uploads| {
                 latest.local = None;
                 latest.local_elsewhere = true;
+                latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+            });
+        });
+    }
+
+    /// What every device read of its providers.
+    pub(crate) fn limits(&self) -> limits::SharedLimits {
+        let latest = self.latest.borrow();
+        let published = latest.frame.as_ref().map(|frame| &frame.published);
+        published.map_or_else(Default::default, |published| {
+            let stats = &published.stats;
+            limits::SharedLimits::read(&stats["limits"], &stats["devices"])
+        })
+    }
+
+    /// What this app read of its providers. It has no credential and no address.
+    pub(crate) fn share_limits(&self, limits: Value) {
+        self.queue(move |state| {
+            let limits = limits::Local::new(&limits);
+            state.change(|latest, uploads| {
+                latest.local_limits = limits;
                 latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
             });
         });
@@ -1441,6 +1483,68 @@ mod tests {
         hub.remove_device("this-computer");
         hub.publish_and_wait(&usage, Utc::now(), false);
         assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
+    }
+
+    #[test]
+    fn the_limits_of_every_device_reach_the_readers() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let v4 = format!("{auth}X-Token-Monitor-Stream: 4\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let usage = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![],
+        };
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        let read = |path: &str| json_reply(&response(&hub, "GET", path, &auth)).1;
+        // A Hub without limits doesn't say that every device has none.
+        assert!(read("/api/stats").get("limits").is_none());
+        let limits = |used: u32, at: DateTime<Utc>| {
+            json!({"updatedAt":at.to_rfc3339(), "providers":[{
+                "provider":"claude", "accountKey":format!("sha256:{}", "a".repeat(64)),
+                "status":"ok", "source":"oauth", "updatedAt":at.to_rfc3339(),
+                "windows":[{"kind":"session","usedPercent":used}],
+            }]})
+        };
+        let now = Utc::now();
+        hub.share_limits(limits(10, now - TimeDelta::minutes(1)));
+        hub.settle();
+        let stats = read("/api/stats");
+        let own = &stats["limits"]["providers"][0];
+        assert_eq!(own["windows"][0]["usedPercent"], 10);
+        assert_eq!(own["sourceDeviceId"], LOCAL_DEVICE_ID);
+        let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &v4));
+        read_event(&mut stream, "snapshot");
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        let clocks = read_event(&mut stream, "freshness");
+        let updated = &clocks["stats"]["updatedAt"];
+        assert_eq!(&clocks["stats"]["limits"], &json!({"updatedAt":updated}));
+
+        let peer = json!({"deviceId":"peer","today":{"totalTokens":17},"limits":limits(30, now)});
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &peer).contains(" 200 "));
+        let usage_only = json!({"deviceId":"peer","today":{"totalTokens":18}});
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &usage_only).contains(" 200 "));
+        let stats = read("/api/stats");
+        let rows = stats["limits"]["providers"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["windows"][0]["usedPercent"], 30);
+        assert_eq!(rows[0]["sourceDeviceId"], "peer");
+        for devices in [&stats["devices"], &read("/api/devices")["devices"]] {
+            let used = |id: &str| {
+                let mut devices = devices.as_array().unwrap().iter();
+                let device = devices.find(|device| device["deviceId"] == id).unwrap();
+                device["limits"]["providers"][0]["windows"][0]["usedPercent"].clone()
+            };
+            assert_eq!(
+                [used(LOCAL_DEVICE_ID), used("peer")],
+                [json!(10), json!(30)]
+            );
+        }
+        hub.remove_device("peer");
+        hub.settle();
+        let rows = read("/api/stats")["limits"]["providers"].clone();
+        assert_eq!(rows[0]["sourceDeviceId"], LOCAL_DEVICE_ID);
     }
 
     #[test]

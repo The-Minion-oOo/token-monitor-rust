@@ -186,6 +186,8 @@ pub(super) fn accounts(
             let key = quota.as_ref().and_then(|quota| quota.accounts.first());
             let (rank, name) =
                 identify(state.account, key.and_then(|account| account.key.as_ref()));
+            let origin = key.and_then(|account| account.origin.as_ref());
+            let name = name.or_else(|| origin?.name.clone());
             let account = Account {
                 provider: state.provider,
                 status: state.status,
@@ -457,9 +459,19 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         fill(ui, "Updated {time}", &[("time", &time)])
     };
     if limit_settings::show_source(ui.ctx()) {
-        let source = account.provider.source();
-        text.push_str(" · ");
-        text.push_str(phrase(ui, source));
+        let origin = account
+            .details()
+            .and_then(|account| account.origin.as_ref());
+        let source = origin.map_or(Some(account.provider.source()), |origin| origin.source);
+        let device = origin.and_then(|origin| origin.device.as_deref());
+        for part in source
+            .map(|name| phrase(ui, name))
+            .into_iter()
+            .chain(device)
+        {
+            text.push_str(" · ");
+            text.push_str(part);
+        }
     }
     let color = Look::of(ui).muted;
     let rect = line(ui, 13.0);

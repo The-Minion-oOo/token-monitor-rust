@@ -6,6 +6,18 @@ Choose **Remove** on an offline device, then **Confirm removal** within three se
 
 A stale device’s current usage still contributes until its reported period ends. The Hub uses the producer’s period end time when supplied and falls back to the UTC date of the report for older producers. A quota-only update preserves the previous usage and its period. Usage history and project aggregation have their own checklist steps. [Javis device aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/usage.js)
 
+## Limits of every device
+
+Each device sends the limits of the providers that are turned on there. The Hub keeps the last ones of each device and shows one reading per account, the newest. When a device goes offline, its last reading stays and is marked **Stale**, also when the provider is off on another device. A reading that is more than ten minutes old, or older than two checks or uploads, is stale too.
+
+The **Limits** page, Home, the Dashboard, the tray and the Edge Dock show the accounts of the other devices beside those of this computer, for the providers that are turned on here. This works with the Hub in this app and with one from the original Token Monitor. **Show source** in **Settings → AI Tool Limits** adds the name of the device, and **Mask account emails** also covers addresses the original app sends.
+
+This app sends the plan, the quotas and balances, their reset times and the time of the reading. It never sends a saved key, a sign-in, an email address or the name of a saved account. Two accounts of one provider are told apart by a random-looking key when the provider doesn’t say whose they are, so the same account on two computers can then show up twice. If the only reading on this computer doesn’t name its account, as with Claude, it stands for the other devices’ readings of that provider too.
+
+A computer that shares its usage through the headless agent sends no limits to another computer’s Hub. The app’s own Hub has them either way.
+
+I ran the limits code of the original app, v0.113.0, against this one with 8,000 generated sets of devices, and both gave the same result. I also sent its uploads to this Hub, followed the live stream with its reader, and sent this app’s limits to its Hub and back.
+
 ## Windows replay
 
 I checked the Windows receiver, the authenticated device and stats routes, and the health device count against the Rust and Javis v0.108.0 Hubs. The v4 subscriber and the receiver’s default stream followed the same Today totals on both Hubs.

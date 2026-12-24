@@ -417,9 +417,9 @@ impl Receiver {
         note(
             ui,
             if same_hub {
-                "This app already publishes local usage to its own Hub."
+                "This app already publishes local usage, plans and limits to its own Hub."
             } else {
-                "Turning this off stops uploads. Usage already on the Hub stays there."
+                "Turning this off stops uploads of usage, plans and limits. What is already on the Hub stays there."
             },
         );
     }

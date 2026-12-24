@@ -219,6 +219,18 @@ pub(super) mod tests {
         );
     }
 
+    /// Also names the source of each reading.
+    pub(in crate::windows) fn name_sources(ctx: &Context) {
+        let show_source = true;
+        share(
+            ctx,
+            Saved {
+                show_source,
+                ..shared(ctx)
+            },
+        );
+    }
+
     fn saved(root: &Path) -> Saved {
         Settings::open(root).saved()
     }

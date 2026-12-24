@@ -55,6 +55,7 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - Live stats while Android has a stream open. The Hub marks the last good counts as stale when a scan fails or the data expires.
 - The Android app’s **DAY**, **MONTH** → **This month**, and **TOTAL** views show tokens, estimated USD, and unpriced tokens when the Windows scan has verified the selected range. Open **Models** for the combined breakdown or choose a tool under **Tools** to see just its models. Use **Refresh prices** in **Settings → Collection → Models and pricing** on Windows to update the catalogs. [Cost coverage](WINDOWS_HISTORY.md#all-time-and-estimated-cost)
 - The Hub shares aggregate token counts without local project names, session details, or raw logs.
+- Limits of the providers that are turned on in the app: the plan, what is left, when it resets, and when it was read. Saved keys, sign-ins, email addresses and the names I give my accounts stay on the computer. [How the Hub combines them](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 - Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
 - Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
 

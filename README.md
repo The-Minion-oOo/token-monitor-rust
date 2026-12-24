@@ -40,7 +40,7 @@
   <tr>
     <td valign="top" width="33%"><b>Glance, don’t dig</b><br>Keep usage in the Windows tray, on the edge of the screen or in a floating bubble.</td>
     <td valign="top" width="33%"><b>Keep your history</b><br>Daily totals are saved on your computer for up to 400 days, so your trends can outlast a tool’s old logs.</td>
-    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals and model names, not prompts or code. Session titles are shared only if you turn that on, and on Windows you can hide them in the app too. Limit checks send a saved key or sign-in to its own provider.</td>
+    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals, model names, plans and limits, not prompts or code. Session titles are shared only if you turn that on, and on Windows you can hide them in the app too. Limit checks send a saved key or sign-in to its own provider.</td>
   </tr>
 </table>
 
@@ -85,21 +85,21 @@ Both apps had the same made-up usage, the same window size, three running sessio
 <a href="https://github.com/The-Minion-oOo/token-monitor-android">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/android-dark.webp">
-    <img src="docs/assets/readme/android-light.webp" alt="Token Monitor for Android with made-up data: the Home, Limits and Trends screens and the home-screen widget. The limits need the original Token Monitor." width="100%">
+    <img src="docs/assets/readme/android-light.webp" alt="Token Monitor for Android with made-up data: the Home, Limits and Trends screens and the home-screen widget. The pictures come from the original Token Monitor." width="100%">
   </picture>
 </a>
 
-<p align="center"><sub>The limits in these pictures need the original Token Monitor on your computer. The Rust version doesn’t send limits to the phone yet.</sub></p>
+<p align="center"><sub>These pictures come from the original Token Monitor. The Rust version sends limits now too, but I haven’t checked them on a phone yet.</sub></p>
 
 [**Token Monitor for Android**](https://github.com/The-Minion-oOo/token-monitor-android) is my free companion app. Leave a long task running, walk away, and check on it from your phone.
 
 - **Live totals and trends** from your own computer, over home Wi-Fi or Tailscale.
-- **Limits,** for now only when the phone is connected to the original Token Monitor.
-- **Home-screen widgets** for usage, models and activity, and for limits with the original.
+- **Limits** of the providers you turned on, with what’s left and when it resets.
+- **Home-screen widgets** for usage, models, activity and limits.
 - **Read-only.** The phone can’t change anything on your computer. There are no ads or analytics.
 - **Twelve languages,** on Android 8 or newer.
 
-It works with the original Token Monitor and, apart from limits, with this Rust version. [Get the APK](https://github.com/The-Minion-oOo/token-monitor-android/releases/latest) · [See more screens](https://github.com/The-Minion-oOo/token-monitor-android#readme)
+It works with the original Token Monitor and with this Rust version. [Get the APK](https://github.com/The-Minion-oOo/token-monitor-android/releases/latest) · [See more screens](https://github.com/The-Minion-oOo/token-monitor-android#readme)
 
 ## One phone app for all your trackers
 
@@ -108,7 +108,7 @@ People track AI usage with different tools. I’m growing the Android app so one
 | Usage tracker | On Android |
 | --- | --- |
 | [Token Monitor](https://github.com/Javis603/token-monitor) by Javis | Ready |
-| Token Monitor Rust | Ready to try. It shares totals, costs, models and trends so far, without account limits. Pairing passed in an emulator, and the [check on a real phone](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) is still open |
+| Token Monitor Rust | Ready to try. It shares totals, costs, models, trends and limits. Pairing passed in an emulator, and the [check on a real phone](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) is still open |
 | [Tokscale](https://github.com/junhoyeo/tokscale) by Junho Yeo | **Coming.** I’m testing it on my phone now. [Follow the discussion](https://github.com/junhoyeo/tokscale/issues/1846) |
 | More trackers | Planned. [Tell me which one you use](https://github.com/The-Minion-oOo/token-monitor-android/issues/new) |
 

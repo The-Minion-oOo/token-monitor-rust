@@ -1,6 +1,7 @@
 use crate::hub::DeviceSummary;
 pub(crate) use crate::hub::fixed_ranges::read::{NamedRange, SessionReport};
 use crate::hub::history::{RangeHistory, dashboard::DeviceHistories};
+use crate::hub::limits::SharedLimits;
 use crate::hub::projects::ProjectReport;
 use crate::hub::subscriptions::Exchange;
 pub(crate) use crate::hub_endpoint::Endpoint;
@@ -139,6 +140,7 @@ pub struct Snapshot {
     pub(crate) subscriptions_version: Option<Arc<str>>,
     pub(crate) connection_epoch: u64,
     session_revisions: Arc<BTreeMap<String, Arc<str>>>,
+    pub(crate) limits: Arc<SharedLimits>,
 }
 
 impl Snapshot {
@@ -689,6 +691,8 @@ struct Stats {
     subscriptions_updated_at: Value,
     #[serde(default)]
     fixed_range_revisions: Value,
+    #[serde(default)]
+    limits: Value,
 }
 
 impl Stats {
@@ -808,6 +812,7 @@ impl Events {
                 let devices = DeviceSummary::read(&report.stats.devices, Utc::now());
                 let device_calendar = device_calendar(&report.stats.devices);
                 let session_revisions = report.stats.session_revisions(&devices).into();
+                let limits = SharedLimits::read(&report.stats.limits, &report.stats.devices);
                 let history_revision = if report.stats.history_revision.is_empty() {
                     let mut hash = DefaultHasher::new();
                     report.stats.history_preview.hash(&mut hash);
@@ -847,6 +852,7 @@ impl Events {
                         .map(Arc::from),
                     connection_epoch: 0,
                     session_revisions,
+                    limits: limits.into(),
                 });
             }
             self.frame_size = 0;
