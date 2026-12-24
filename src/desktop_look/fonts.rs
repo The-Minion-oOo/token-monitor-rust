@@ -107,22 +107,25 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// egui panics on a face it cannot parse, so this reads the face the same way first and
-/// checks that every table is in the file and that the face can draw `letter`.
-pub(super) fn usable(bytes: &[u8], index: u32, letter: char) -> bool {
-    let Ok(font) = skrifa::FontRef::from_index(bytes, index) else {
-        return false;
-    };
+/// checks that every table is in the file.
+pub(super) fn intact(bytes: &[u8], index: u32) -> Option<skrifa::FontRef<'_>> {
+    let font = skrifa::FontRef::from_index(bytes, index).ok()?;
     let complete = font.table_directory().table_records().iter().all(|table| {
         let end = u64::from(table.offset()) + u64::from(table.length());
         end <= bytes.len() as u64
     });
     let size = skrifa::instance::Size::unscaled();
     let metrics = font.metrics(size, skrifa::instance::LocationRef::default());
-    let letter = font.charmap().map(letter);
-    complete
-        && metrics.units_per_em > 0
-        && metrics.ascent > metrics.descent
-        && letter.is_some_and(|glyph| font.outline_glyphs().get(glyph).is_some())
+    let sized = metrics.units_per_em > 0 && metrics.ascent > metrics.descent;
+    (complete && sized).then_some(font)
+}
+
+/// Whether an intact face can draw `letter`.
+pub(super) fn usable(bytes: &[u8], index: u32, letter: char) -> bool {
+    intact(bytes, index).is_some_and(|font| {
+        let glyph = font.charmap().map(letter);
+        glyph.is_some_and(|glyph| font.outline_glyphs().get(glyph).is_some())
+    })
 }
 
 fn load(folder: &Path, face: &Face) -> Option<FontData> {

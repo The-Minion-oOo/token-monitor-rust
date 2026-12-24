@@ -2,11 +2,11 @@
 //! session title. egui asks once for each such character and remembers the answer, so nothing
 //! here is opened for a window that only shows Latin text.
 
-use super::fonts::{Face, LOWERED, TRANSLATIONS, font_data, latin_is_lowered, usable};
+use super::fonts::{Face, LOWERED, TRANSLATIONS, font_data, intact, latin_is_lowered, usable};
 use crate::desktop_locale::Language;
 use eframe::egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontProvider, Plugin, Ui};
 use memmap2::Mmap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -216,11 +216,17 @@ impl Fallback {
         let mut paths = folders
             .iter()
             .flat_map(|folder| names.iter().map(|name| folder.join(name)));
-        let file = paths.find_map(|path| File::open(path).ok())?;
-        // SAFETY: Installed fonts are replaced by updates, not rewritten in place, and Windows
-        // refuses to shorten a mapped file. The pages stay shared with other apps.
-        let bytes = unsafe { Mmap::map(&file) }.ok()?;
-        Some(font_data(Arc::new(bytes), &face))
+        paths.find_map(|path| {
+            let file = File::open(path).ok()?;
+            if !same_disk(&self.folder, &file.metadata().ok()?) {
+                return None;
+            }
+            // SAFETY: Installed fonts are replaced by updates, not rewritten in place, and
+            // Windows refuses to shorten a mapped file. The pages stay shared with other apps.
+            let bytes = unsafe { Mmap::map(&file) }.ok()?;
+            intact(&bytes, face.1)?;
+            Some(font_data(Arc::new(bytes), &face))
+        })
     }
 }
 
@@ -283,13 +289,28 @@ impl Plugin for Order {
     }
 }
 
+/// Whether a file or folder is on the same disk as the system's font folder. On Linux another
+/// one can be a network share, and the app would end if that went away while a font is mapped.
+#[cfg(target_os = "linux")]
+fn same_disk(root: &Path, found: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(root).is_ok_and(|root| root.dev() == found.dev())
+}
+#[cfg(not(target_os = "linux"))]
+fn same_disk(_: &Path, _: &Metadata) -> bool {
+    true
+}
+
 fn folders(root: &Path) -> Vec<PathBuf> {
     let mut found = vec![root.to_owned()];
     let mut next = 0;
     while let Some(folder) = found.get(next) {
         let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
         let inner: Vec<_> = entries
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| {
+                let found = entry.metadata();
+                found.is_ok_and(|found| found.is_dir() && same_disk(root, &found))
+            })
             .map(|entry| entry.path())
             .collect();
         found.extend(inner);
@@ -407,6 +428,40 @@ mod tests {
                 show(&ctx, "修复登录");
             }
         }
+    }
+
+    #[test]
+    fn a_later_folder_is_tried_when_an_earlier_font_cannot_be_used() {
+        let root = tempfile::tempdir().unwrap();
+        let language = Language::SimplifiedChinese;
+        let folder = root.path().join("noto");
+        std::fs::create_dir(&folder).unwrap();
+        write(&folder, language, SC);
+        for bytes in [&b""[..], &SC[..SC.len() / 2]] {
+            write(root.path(), language, bytes);
+            let (ctx, _) = window(root.path(), None);
+            show(&ctx, "修复");
+            assert!(drawn(&ctx, "修复"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_font_on_another_disk_is_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir_in("/dev/shm").unwrap();
+        let language = Language::SimplifiedChinese;
+        write(other.path(), language, SC);
+        let name = installed::cjk(language)[0].0;
+        std::os::unix::fs::symlink(other.path().join(name), root.path().join(name)).unwrap();
+        let (ctx, _) = window(root.path(), None);
+        show(&ctx, "修复");
+        assert!(!drawn(&ctx, "修"));
+        std::fs::remove_file(root.path().join(name)).unwrap();
+        write(root.path(), language, SC);
+        let (ctx, _) = window(root.path(), None);
+        show(&ctx, "修复");
+        assert!(drawn(&ctx, "修"));
     }
 
     /// Fonts for other languages and the translations have some Chinese characters too.
