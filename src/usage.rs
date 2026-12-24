@@ -17,6 +17,7 @@ mod live_totals;
 pub(crate) use dashboard_work::Row as WorkSessionRow;
 pub use dashboard_work::WorkReport;
 pub(crate) use live_totals::follow_lifetime;
+pub(crate) mod opencode_claims;
 mod source_paths;
 pub(crate) mod wsl;
 
@@ -62,6 +63,8 @@ const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
 const UNMATCHED_RETRIES: u8 = 3;
 /// Minimum gap between activity-driven model scans.
 const MODEL_SPACING: Duration = Duration::from_secs(30);
+/// How long a stopped collector may take before it is left behind.
+const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -867,13 +870,7 @@ impl Config {
         // Win32 environment variable values have a 32,767-character limit.
         let mut units = value.encode_utf16().count();
         for (tool, path) in wsl_paths {
-            // The scanner id for Kilo's extension tasks is kilocode.
-            let scanner = if tool == Tool::Kilo {
-                "kilocode"
-            } else {
-                tool.scanner_id()
-            };
-            let entry = format!("{scanner}:{}", path.display());
+            let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
             let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
             if units + added >= 32_767 {
                 break;
@@ -1041,14 +1038,14 @@ fn session_source_roots<'a>(
     agents: &'a agent_sources::AgentRoots,
     cancelled: &impl Fn() -> bool,
 ) -> impl Iterator<Item = (Tool, PathBuf)> + 'a {
-    let wsl_files = if config.scan_wsl {
-        config.wsl_sources.read(&config.cache, cancelled).roots
+    let wsl = if config.scan_wsl {
+        config.wsl_sources.read(&config.cache, cancelled)
     } else {
-        Vec::new()
+        wsl::Roots::default()
     };
     config
         .roots()
-        .chain(wsl_files)
+        .chain(wsl.title_roots())
         .chain(agents.transcripts.iter().cloned())
         .chain(source_paths::buddy_roots(&config.scanner_home))
 }
@@ -1407,42 +1404,35 @@ fn scan_with_sources(
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     let cursor = config.cursor_ready();
+    let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
     command.args([
         "--client",
         scanner_clients(cursor, config.antigravity_cache_ready, config.catpaw),
     ]);
-    let result = run_scanner(config, command, cancelled)?;
-    config.amp_mirror.verify(config)?;
-    if cursor && !config.cursor_ready() {
-        return Err("Cursor export folders changed while the scanner was reading them.");
-    }
-    Ok(result)
-}
-
-fn run_scanner(
-    config: &Config,
-    mut command: Command,
-    cancelled: impl Fn() -> bool,
-) -> Result<Vec<u8>, &'static str> {
     let wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
         wsl::Roots::default()
     };
+    let result = run_scanner(config, command, &wsl, &cancelled)?;
+    config.amp_mirror.verify(config)?;
+    if cursor && !config.cursor_ready() {
+        return Err("Cursor export folders changed while the scanner was reading them.");
+    }
+    wsl::add_copies(config, &arguments, &wsl, result, &cancelled)
+}
+
+fn run_scanner(
+    config: &Config,
+    mut command: Command,
+    wsl: &wsl::Roots,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
     if cancelled() {
         return Err("The scanner stopped before returning a report.");
     }
-    let minimax = wsl
-        .minimax
-        .iter()
-        .map(|stage| (Tool::Mcode, stage.path().to_owned()));
-    let extra = config.scan_path_env(
-        wsl.roots
-            .into_iter()
-            .chain(minimax)
-            .chain(wsl.snapshots.roots()),
-    );
+    let extra = config.scan_path_env(wsl.scan_paths());
     let mut child = command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
@@ -1573,6 +1563,14 @@ pub enum DetailReport {
     },
 }
 
+/// Tells the history which Claude Code sessions OpenCode ran, after a scan.
+fn claim_sessions(config: &Config, store: &mut Store) {
+    store.claim(config.wsl_sources.claims());
+    if config.preserve_deleted {
+        store.opencode.refresh(config);
+    }
+}
+
 fn scan_activity(
     config: &Config,
     calendar: &Calendar,
@@ -1584,14 +1582,17 @@ fn scan_activity(
         .and_then(|days| {
             // Empty days need no new file. Saved session totals survive log removal.
             let mut saved = true;
-            for day in days
-                .into_iter()
-                .filter(|day| !config.preserve_deleted || day.total > 0 || !day.sessions.is_empty())
-            {
+            claim_sessions(config, store);
+            for day in days {
                 if cancelled() {
                     break;
                 }
-                saved &= store.record(&day).is_ok();
+                let empty = day.total == 0 && day.sessions.is_empty();
+                saved &= if empty && config.preserve_deleted {
+                    store.settle(&day).is_ok()
+                } else {
+                    store.record(&day).is_ok()
+                };
             }
             saved
                 .then_some(())
@@ -1766,6 +1767,8 @@ pub enum Update {
         retained_days: Vec<NaiveDate>,
     },
     HistoryError(&'static str),
+    /// Usage that couldn't be collected although the scan finished.
+    Notice(Option<String>),
     HubSessionDays(
         NaiveDate,
         Result<Vec<history::SessionDay>, history::SessionDayError>,
@@ -1797,7 +1800,7 @@ pub struct Collector {
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<Worker>,
 }
 
 impl Collector {
@@ -1823,7 +1826,7 @@ impl Collector {
         config: Config,
         live_rate: bool,
         wake: impl Fn() + Send + 'static,
-        previous: Option<(JoinHandle<()>, Receiver<Update>)>,
+        previous: Option<(Worker, Receiver<Update>)>,
         clear_archive: bool,
     ) -> Self {
         let (requests, incoming) = mpsc::channel();
@@ -1853,11 +1856,13 @@ impl Collector {
         let price_revision = Arc::new(AtomicU64::new(0));
         let price_requested = Arc::clone(&price_revision);
         let forward = requests.clone();
+        let left_behind = Arc::new(AtomicBool::new(false));
         let worker = {
+            let left_behind = Arc::clone(&left_behind);
             thread::spawn(move || {
                 if let Some((worker, updates)) = previous {
                     // A settings change must finish the old scans before loading the new scope.
-                    let _ = worker.join();
+                    worker.finish(STOP_WAIT);
                     let clear = clear_archive.then(|| config.state_root());
                     if let Some(cleared) = finish_clear(&updates, clear) {
                         let _ = publish.send(Update::ArchiveCleared(cleared));
@@ -1867,6 +1872,7 @@ impl Collector {
                         return;
                     }
                 }
+                wsl::clean_leftovers(&config.cache);
                 let interval = config.cadence.interval();
                 let smart = config.cadence == Cadence::Smart;
                 let activity = Arc::new(AtomicBool::new(false));
@@ -1990,7 +1996,7 @@ impl Collector {
                     .flatten();
                 let mut watched = BTreeMap::new();
                 let source_key = config.source_key();
-                let _amp_cleanup = amp_cache::Cleanup::new(&config);
+                let _amp_cleanup = amp_cache::Cleanup::new(&config, left_behind);
                 let cursor_source = config
                     .cursor_error
                     .is_none()
@@ -2019,6 +2025,7 @@ impl Collector {
                 let mut next_history = Some(next_today);
                 let mut history_scanned: Option<Instant> = None;
                 let mut full_scan = FullScanProgress::default();
+                let mut notice = None;
                 let mut history_waiting: Option<Instant> = None;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
@@ -2048,6 +2055,11 @@ impl Collector {
                     }
                 };
                 while !stop_worker.load(Ordering::Relaxed) {
+                    let latest = config.wsl_sources.notice();
+                    if notice != latest {
+                        notice.clone_from(&latest);
+                        send(Update::Notice(latest));
+                    }
                     let now = Instant::now();
                     let calendar = match Calendar::read() {
                         Ok(calendar) => calendar,
@@ -2201,6 +2213,7 @@ impl Collector {
                                     observed_at: Instant::now(),
                                     revision,
                                 });
+                                claim_sessions(&config, store);
                                 let archived = store.record(&snapshot).ok();
                                 let cached = !config.preserve_deleted
                                     || key.is_some_and(|key| {
@@ -2349,7 +2362,8 @@ impl Collector {
                     if refresh_prices && event_limit.is_none() && !interrupted() {
                         let mut command = Command::new(&config.scanner);
                         command.args(["pricing", "refresh", "--json", "--no-spinner"]);
-                        let result = run_scanner(&config, command, interrupted);
+                        let no_wsl = wsl::Roots::default();
+                        let result = run_scanner(&config, command, &no_wsl, interrupted);
                         send(Update::PriceRefresh(result.map(|_| ()).map_err(
                             |_| "Could not finish refreshing pricing catalogs. Try again.",
                         )));
@@ -2596,6 +2610,7 @@ impl Collector {
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
+                                    claim_sessions(&config, store);
                                     for day in days {
                                         if cancelled() {
                                             break;
@@ -2803,7 +2818,10 @@ impl Collector {
             hub_title_epoch,
             rate_revision,
             price_revision,
-            worker: Some(worker),
+            worker: Some(Worker {
+                thread: worker,
+                left_behind,
+            }),
         }
     }
 
@@ -3042,15 +3060,98 @@ fn finish_clear(updates: &Receiver<Update>, archive: Option<PathBuf>) -> Option<
 impl Drop for Collector {
     fn drop(&mut self) {
         self.stop();
-        if let Some(thread) = self.worker.take() {
-            let _ = thread.join();
+        if let Some(worker) = self.worker.take() {
+            worker.finish(STOP_WAIT);
         }
+    }
+}
+
+struct Worker {
+    thread: JoinHandle<()>,
+    /// Another collector may be using the shared cache folders by now.
+    left_behind: Arc<AtomicBool>,
+}
+
+impl Worker {
+    /// Waits for a stopped worker. One that hangs on an unreachable folder is left to end
+    /// by itself, and it checks for the stop before it saves a report.
+    fn finish(self, wait: Duration) {
+        let end = Instant::now() + wait;
+        while !self.thread.is_finished() {
+            if Instant::now() >= end {
+                self.left_behind.store(true, Ordering::Relaxed);
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.thread.join();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_leaves_a_hung_worker_and_its_folders_alone() {
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scan_wsl = true;
+        let write = |path: &str, bytes: &[u8]| {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let mut collector = Collector::start(config.clone(), false, || ());
+        let (release, wait) = mpsc::channel::<()>();
+        let (ended, end) = mpsc::channel();
+        let left_behind = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&left_behind);
+        let old = config.clone();
+        let hung = Worker {
+            thread: thread::spawn(move || {
+                let cleanup = amp_cache::Cleanup::new(&old, flag);
+                let _ = wait.recv();
+                drop(cleanup);
+                let _ = ended.send(());
+            }),
+            left_behind,
+        };
+        collector.stop();
+        let first = collector.worker.replace(hung).unwrap();
+        first.finish(Duration::from_secs(20));
+
+        // Copies from an earlier run go away even though the setting is now off.
+        write("tokscale/wsl-staging/h00000000/.token-monitor-copy", b"");
+        let copy = write("tokscale/wsl-staging/h00000000/kilo.db", b"rows");
+        config.scan_wsl = false;
+        let start = Instant::now();
+        collector.restart(config.clone(), false, false, || ());
+        assert!(start.elapsed() < STOP_WAIT);
+        // The new collector works, although the old one never ended.
+        collector
+            .updates
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap();
+        assert!(!copy.exists());
+        assert!(!config.cache.join("wsl-staging/h00000000").exists());
+        drop(collector);
+
+        write(
+            "tokscale/amp-cache/threads/.token-monitor-imported/.token-monitor-rust",
+            b"",
+        );
+        let thread = write(
+            "tokscale/amp-cache/threads/.token-monitor-imported/T-new.json",
+            b"{}",
+        );
+        drop(release);
+        end.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(thread.is_file());
+    }
 
     #[test]
     fn another_restart_passes_on_an_unread_clear_result() {
@@ -3075,7 +3176,7 @@ mod tests {
         std::fs::write(&config.scanner, "@ping -n 20 127.0.0.1\r\n").unwrap();
         let start = Instant::now();
         let command = Command::new(&config.scanner);
-        let result = run_scanner(&config, command, || {
+        let result = run_scanner(&config, command, &wsl::Roots::default(), || {
             start.elapsed() > Duration::from_millis(500)
         });
         assert!(result.is_err());

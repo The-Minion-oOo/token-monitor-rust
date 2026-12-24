@@ -1,3 +1,5 @@
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -160,6 +162,142 @@ impl Statement<'_> {
             sqlite3_clear_bindings(stmt);
         }
         complete
+    }
+}
+
+/// A Claude Code session that OpenCode ran, which both tools saved.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ClaudeSession {
+    pub claude: String,
+    pub opencode: String,
+}
+
+/// Lists the Claude Code sessions in an OpenCode database by the scanner's rule, and
+/// whether the whole database was read.
+pub(crate) fn claude_sessions(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+) -> (BTreeSet<ClaudeSession>, bool) {
+    let mut sessions = BTreeSet::new();
+    let Some(db) = Database::open(path) else {
+        return (sessions, false);
+    };
+    let complete = db.with_progress(&cancelled, || {
+        let mut found = false;
+        let listed = db
+            .prepare(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+            .is_some_and(|mut tables| {
+                tables.scan("session_message", |_| {
+                    found = true;
+                    true
+                })
+            });
+        if !found {
+            // Older databases don't have this table.
+            return listed;
+        }
+        let Some(mut statement) = db.prepare(
+            c"SELECT data, session_id FROM session_message WHERE type = ?1 AND data LIKE '%\"native\"%sessionID%'",
+        ) else {
+            return false;
+        };
+        let mut readable = true;
+        statement.scan("assistant", |row| {
+            readable &= add_claude_sessions(row, &mut sessions);
+            true
+        }) && readable
+    });
+    (sessions, complete)
+}
+
+/// The same for a few OpenCode sessions, reading only their own messages. Every OpenCode
+/// version indexes them, and a database without that index is skipped.
+pub(crate) fn claude_sessions_of(
+    path: &Path,
+    opencode: &BTreeSet<&str>,
+    cancelled: impl Fn() -> bool,
+) -> (BTreeSet<ClaudeSession>, bool) {
+    let mut sessions = BTreeSet::new();
+    let Some(db) = Database::open(path) else {
+        return (sessions, false);
+    };
+    let complete = db.with_progress(&cancelled, || {
+        let mut indexed = false;
+        let listed = db
+            .prepare(
+                c"SELECT 1 FROM pragma_index_list('session_message') AS list, pragma_index_info(list.name) AS part WHERE part.seqno = 0 AND part.name = ?1",
+            )
+            .is_some_and(|mut indexes| {
+                indexes.scan("session_id", |_| {
+                    indexed = true;
+                    true
+                })
+            });
+        if !indexed {
+            return listed;
+        }
+        let Some(mut statement) = db.prepare(
+            c"SELECT data, session_id FROM session_message WHERE session_id = ?1 AND type = 'assistant' AND data LIKE '%\"native\"%sessionID%'",
+        ) else {
+            return false;
+        };
+        opencode.iter().all(|id| {
+            let mut readable = true;
+            statement.scan(id, |row| {
+                readable &= add_claude_sessions(row, &mut sessions);
+                true
+            }) && readable
+        })
+    });
+    (sessions, complete)
+}
+
+fn add_claude_sessions(row: &Statement, sessions: &mut BTreeSet<ClaudeSession>) -> bool {
+    let (Some(data), Some(opencode)) = (row.text(0), row.text(1)) else {
+        return false;
+    };
+    if let Ok(data) = serde_json::from_str::<Value>(data)
+        && counts_as_usage(&data)
+    {
+        native_sessions(&data, &mut |claude| {
+            sessions.insert(ClaudeSession {
+                claude: claude.to_owned(),
+                opencode: opencode.to_owned(),
+            });
+        });
+    }
+    true
+}
+
+/// The scanner skips an OpenCode message without one of these.
+fn counts_as_usage(message: &Value) -> bool {
+    let tokens = &message["tokens"];
+    let counts = [
+        &tokens["input"],
+        &tokens["output"],
+        &tokens["cache"]["read"],
+        &tokens["cache"]["write"],
+    ];
+    counts.iter().all(|count| count.is_i64())
+        && message["time"]["created"].is_number()
+        && (message["modelID"].is_string() || message["model"]["id"].is_string())
+        && message["role"]
+            .as_str()
+            .is_none_or(|role| role == "assistant")
+}
+
+fn native_sessions(value: &Value, found: &mut impl FnMut(&str)) {
+    if let Some(id) = value["native"]["sessionID"].as_str()
+        && !id.is_empty()
+    {
+        found(id);
+    }
+    match value {
+        Value::Object(fields) => fields
+            .values()
+            .for_each(|field| native_sessions(field, found)),
+        Value::Array(items) => items.iter().for_each(|item| native_sessions(item, found)),
+        _ => (),
     }
 }
 
