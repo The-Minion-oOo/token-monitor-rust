@@ -1,5 +1,5 @@
-//! Usage of the tasks that ChatGPT's Chat and Work tabs run on this computer. Codex leaves no
-//! session log of them, so their token counts can only be observed while they run. They are kept
+//! Usage of the tasks that ChatGPT's Chat and Work tabs run on this computer, and of Codex's cloud
+//! tasks that were started here. Codex leaves no session log of them, so their token counts can only be observed while they run. They are kept
 //! as session logs in the app's own folder, which the scanner reads like those of Codex.
 
 mod executors;
@@ -27,7 +27,10 @@ const REPLACED: &str = "replaced";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Choice {
+    /// Collects the tasks that run on this computer.
     pub collect: bool,
+    /// Collects the cloud tasks that were started on it.
+    pub cloud: bool,
     /// Counts what was recorded, whether or not more is collected.
     pub show: bool,
 }
@@ -36,6 +39,7 @@ impl Default for Choice {
     fn default() -> Self {
         Self {
             collect: false,
+            cloud: false,
             show: true,
         }
     }

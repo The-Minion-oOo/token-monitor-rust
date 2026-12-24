@@ -31,7 +31,9 @@ ChatGPT can run tasks of its Chat and Work tabs on this computer. Codex keeps no
 - **What can be missing.** The first reading after each connection only sets the starting point, because the server can repeat an old one. A task with a single reading, or one that ran while the app was closed, isn’t counted and can’t be recovered.
 - **No session twice.** Each task becomes a small log in the app’s own `usage\codex-work` folder, which the scanner reads like a Codex session. It holds token counts, the model, the folder and the task’s name. Once Codex writes a log for the same task, that log counts alone, also on the days that are already saved.
 
-**Show local Codex Work usage** takes the recorded tasks out of every total without deleting them. Turning it back on brings them back.
+**Collect Codex cloud usage** does the same for cloud tasks of Codex that you start in ChatGPT’s app on this computer. It has its own switch and starts off too. The server lists the cloud tasks of your whole account, so the app looks in ChatGPT’s saved state, `.codex-global-state.sqlite` in the Codex folder, to see which of them were started here. That file is only read, and what it holds is sent nowhere. Each cloud task then counts on one computer. As soon as that file names a task, the app stays connected to the same server, also while nothing runs. A cloud task keeps the name of its folder in the cloud as its project, and nothing is looked up at that path on this computer.
+
+**Show local Codex Work and cloud task usage** takes the recorded tasks out of every total without deleting them. Turning it back on brings them back.
 
 ## Compare with Javis
 

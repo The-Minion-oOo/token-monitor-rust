@@ -1392,7 +1392,10 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
 #[cfg(test)]
 pub(crate) use sqlite::write_fixture;
-pub(crate) use sqlite::{ClaudeSession, claude_sessions, claude_sessions_of, opencode_credentials};
+pub(crate) use sqlite::{
+    ClaudeSession, Unread, claude_sessions, claude_sessions_of, opencode_credentials,
+    tasks_started_here,
+};
 
 pub struct Turns {
     pub canonical_session_id: Option<String>,

@@ -3,8 +3,8 @@
 //! answers a question or changes a setting, and drops everything else that the server tells.
 
 use super::socket::{Socket, connect};
-use super::{Ledger, Reading, Task, executors, folder};
-use crate::transcripts::is_conversation_uuid;
+use super::{Choice, Ledger, Reading, Task, executors, folder};
+use crate::transcripts::{Unread, is_conversation_uuid, tasks_started_here};
 use crate::usage::{Config, Tool};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep, timeout};
@@ -31,7 +31,8 @@ const fn wait(seconds: u64) -> Duration {
 const SERVER: &str = "https://codex-cloud-backend.chatgpt.com/";
 /// How often tasks are listed while one can run.
 const POLL: Duration = wait(5);
-/// How often this computer is checked for something that can run a task.
+/// How often this computer is checked for something that can run a task, since that takes more
+/// than the list. The server tells when something that ran one is gone.
 const IDLE: Duration = wait(30);
 const ANSWER: Duration = wait(15);
 /// Following a task again can load it on the server, so each attempt waits longer.
@@ -43,6 +44,8 @@ const WORK: [(&str, &str); 3] = [
     ("codex_work_web", "user"),
     ("codex_work_desktop", "user"),
 ];
+/// The same for a task in the cloud.
+const CLOUD: (&str, &str) = ("codex_cloud", "user");
 
 /// Records until it is dropped.
 pub(in crate::usage) struct Observer {
@@ -51,7 +54,8 @@ pub(in crate::usage) struct Observer {
 
 impl Observer {
     pub(in crate::usage) fn start(config: &Config) -> Option<Self> {
-        if !config.tracks(Tool::Codex) || !config.codex_work.collect {
+        let choice = config.codex_work;
+        if !config.tracks(Tool::Codex) || !(choice.collect || choice.cloud) {
             return None;
         }
         let (stop, stopped) = oneshot::channel();
@@ -96,8 +100,9 @@ async fn observe(config: &Config) {
     let mut retries = Retries::new();
     let mut account = String::new();
     let mut failures = 0;
+    let mut started = Started::new(&config.codex_home);
     loop {
-        let Some(access) = Access::read(config, None) else {
+        let Some(access) = Access::read(config, &mut started, None) else {
             sleep(IDLE).await;
             continue;
         };
@@ -106,9 +111,9 @@ async fn observe(config: &Config) {
             retries.clear();
         }
         if let Ok(Ok(socket)) = timeout(ANSWER, open(&access.sign_in)).await {
-            let mut session = Session::new(socket, &mut ledger, &mut retries, &access);
-            let unchanged = || Access::read(config, Some(&access)).as_ref() == Some(&access);
-            let ended = session.run(unchanged).await;
+            let mut session = Session::new(socket, &mut ledger, &mut retries, access);
+            let look = |before: &Access| Access::read(config, &mut started, Some(before));
+            let ended = session.run(look).await;
             if session.connected {
                 failures = 0;
             }
@@ -121,29 +126,97 @@ async fn observe(config: &Config) {
     }
 }
 
-/// What a connection depends on.
-#[derive(PartialEq)]
+/// Whose tasks can be read, and which of them count.
+#[cfg_attr(test, derive(Clone))]
 struct Access {
     sign_in: SignIn,
+    choice: Choice,
+    /// What can run a task here, and when that was looked up.
     environments: BTreeSet<String>,
+    looked: Instant,
+    /// The cloud tasks among these were started here.
+    started: BTreeSet<String>,
 }
 
 impl Access {
-    /// `None` when no task can run here. A failed look at the processes changes nothing.
-    fn read(config: &Config, before: Option<&Self>) -> Option<Self> {
+    /// `None` when no task can count. A failed look at the processes changes nothing.
+    fn read(config: &Config, started: &mut Started, before: Option<&Self>) -> Option<Self> {
+        let choice = config.codex_work;
         let sign_in = SignIn::read(&config.codex_home)?;
-        let environments = executors::environments()
-            .or_else(|| before.map(|before| before.environments.clone()))
-            .filter(|environments| !environments.is_empty())?;
-        Some(Self {
+        let recent = before.filter(|before| before.looked.elapsed() < IDLE);
+        let mut access = Self {
             sign_in,
-            environments,
-        })
+            choice,
+            environments: BTreeSet::new(),
+            looked: recent.map_or_else(Instant::now, |recent| recent.looked),
+            started: BTreeSet::new(),
+        };
+        if choice.collect {
+            let known = |access: &Self| access.environments.clone();
+            access.environments = recent
+                .map(known)
+                .or_else(executors::environments)
+                .or_else(|| before.map(known))
+                .unwrap_or_default();
+        }
+        if choice.cloud {
+            access.started.clone_from(started.read());
+        }
+        (!access.environments.is_empty() || !access.started.is_empty()).then_some(access)
+    }
+
+    fn originators(&self) -> Vec<&'static str> {
+        let work = WORK.iter().filter(|_| self.choice.collect);
+        let cloud = self.choice.cloud.then_some(&CLOUD);
+        work.chain(cloud).map(|(name, _)| *name).collect()
+    }
+}
+
+type Stamp = Option<(SystemTime, u64)>;
+
+/// The tasks that ChatGPT's app started on this computer. The server lists the cloud tasks of the
+/// whole account, and each one must count on one computer only.
+struct Started {
+    file: PathBuf,
+    /// The database and its log, as they were when it was read.
+    stamp: Option<[Stamp; 2]>,
+    tasks: BTreeSet<String>,
+}
+
+impl Started {
+    fn new(codex_home: &Path) -> Self {
+        Self {
+            file: codex_home.join(".codex-global-state.sqlite"),
+            stamp: None,
+            tasks: BTreeSet::new(),
+        }
+    }
+
+    fn read(&mut self) -> &BTreeSet<String> {
+        let log = self.file.with_extension("sqlite-wal");
+        let stamp = [&self.file, &log].map(|file| {
+            let meta = fs::metadata(file).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        });
+        if self.stamp != Some(stamp) {
+            let read = match stamp[0] {
+                Some(_) => tasks_started_here(&self.file),
+                None => Ok(BTreeSet::new()),
+            };
+            self.stamp = read.is_ok().then_some(stamp);
+            match read {
+                Ok(tasks) => self.tasks = tasks,
+                Err(Unread::Locked) => {}
+                Err(Unread::Failed) => self.tasks.clear(),
+            }
+        }
+        &self.tasks
     }
 }
 
 /// The ChatGPT sign-in of Codex, which is only read. It has no `Debug`, so nothing can log it.
 #[derive(PartialEq)]
+#[cfg_attr(test, derive(Clone))]
 struct SignIn {
     token: Zeroizing<String>,
     account: String,
@@ -218,28 +291,37 @@ async fn open(sign_in: &SignIn) -> io::Result<Socket<Upgraded>> {
     connect(&client, SERVER, headers).await
 }
 
-/// The task, when it is one that runs here and that Codex doesn't log itself.
-fn local_task(thread: &Value, environments: &BTreeSet<String>) -> Option<Task> {
+/// The task, when it is one that counts here and that Codex doesn't log itself.
+fn own_task(thread: &Value, access: &Access) -> Option<Task> {
     let originator = thread["originator"].as_str()?;
-    let source = WORK.iter().find(|(name, _)| *name == originator)?.1;
+    let mut known = WORK.iter().chain([&CLOUD]);
+    let source = known.find(|(name, _)| *name == originator)?.1;
     let [environment] = thread["environments"].as_array()?.as_slice() else {
         return None;
     };
-    let id = environment["environmentId"].as_str()?;
-    let folder = environment["cwd"].as_str()?;
-    let absolute = folder.starts_with(['/', '\\']) || Path::new(folder).is_absolute();
-    let model = thread["model"].as_str().filter(|model| !model.is_empty())?;
+    let filled = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let task = Task {
+        id: filled(&thread["id"])?,
+        model: filled(&thread["model"])?,
+        name: filled(&thread["name"]).unwrap_or_default(),
+        folder: filled(&environment["cwd"])?,
+        environment: filled(&environment["environmentId"])?,
+        originator: originator.to_owned(),
+    };
+    let here = if originator == CLOUD.0 {
+        access.started.contains(&task.id)
+    } else {
+        let folder = &task.folder;
+        let absolute = folder.starts_with(['/', '\\']) || Path::new(folder).is_absolute();
+        absolute && access.environments.contains(&task.environment)
+    };
     let kept = !has_log(thread) && thread["ephemeral"] != true;
-    (thread["threadSource"] == source && kept && absolute && environments.contains(id)).then(|| {
-        Task {
-            id: thread["id"].as_str().unwrap_or_default().to_owned(),
-            model: model.to_owned(),
-            name: thread["name"].as_str().unwrap_or_default().to_owned(),
-            folder: folder.to_owned(),
-            environment: id.to_owned(),
-            originator: originator.to_owned(),
-        }
-    })
+    (here && kept && thread["threadSource"] == source).then_some(task)
 }
 
 fn has_log(thread: &Value) -> bool {
@@ -287,7 +369,7 @@ struct Session<'a, S> {
     socket: Socket<S>,
     ledger: &'a mut Ledger,
     retries: &'a mut Retries,
-    environments: &'a BTreeSet<String>,
+    access: Access,
     followed: BTreeMap<String, Followed>,
     /// Tasks that started while the server's answer to something else was awaited.
     started: Vec<Value>,
@@ -300,13 +382,13 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
         socket: Socket<S>,
         ledger: &'a mut Ledger,
         retries: &'a mut Retries,
-        access: &'a Access,
+        access: Access,
     ) -> Self {
         Self {
             socket,
             ledger,
             retries,
-            environments: &access.environments,
+            access,
             followed: BTreeMap::new(),
             started: Vec::new(),
             requests: 0,
@@ -314,15 +396,21 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
         }
     }
 
-    /// Records until the connection is lost, or until what it depends on changed.
-    async fn run(&mut self, unchanged: impl Fn() -> bool) -> Result<(), Failure> {
+    /// Records until the connection is lost, nothing can count any more or the sign-in changed.
+    async fn run(
+        &mut self,
+        mut look: impl FnMut(&Access) -> Option<Access>,
+    ) -> Result<(), Failure> {
         let client = json!({"name": "token_monitor_rust", "version": env!("CARGO_PKG_VERSION")});
         let hello = json!({"clientInfo": client, "capabilities": {"experimentalApi": true}});
         self.request("initialize", hello).await.map_err(lost)?;
         self.send(json!({"method": "initialized", "params": {}}))
             .await?;
         self.connected = true;
-        while unchanged() {
+        while let Some(access) =
+            look(&self.access).filter(|access| access.sign_in == self.access.sign_in)
+        {
+            self.access = access;
             self.discover().await?;
             let until = Instant::now() + POLL;
             while let Some(message) = self.message(until).await? {
@@ -383,7 +471,7 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
                 "limit": 100,
                 "sortKey": "updated_at",
                 "sortDirection": "desc",
-                "originators": WORK.map(|(originator, _)| originator),
+                "originators": self.access.originators(),
             });
             if let Some(cursor) = &cursor {
                 query["cursor"] = json!(cursor);
@@ -396,7 +484,7 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
                     .as_str()
                     .and_then(|id| self.followed.get_mut(id))
                 {
-                    followed.left |= local_task(thread, self.environments).is_none();
+                    followed.left |= own_task(thread, &self.access).is_none();
                 }
             }
             for thread in threads {
@@ -433,7 +521,7 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
         if !is_conversation_uuid(id) {
             return Ok(());
         }
-        let Some(task) = local_task(thread, self.environments) else {
+        let Some(task) = own_task(thread, &self.access) else {
             if has_log(thread) {
                 self.ledger.replaced(id)?;
             }
@@ -566,6 +654,7 @@ fn is_running(thread: &Value) -> bool {
 mod tests {
     use super::super::socket::tests::Server;
     use super::*;
+    use crate::usage::wsl::tests::Sqlite;
     use tokio::io::DuplexStream;
 
     const TASK: &str = "01a2b3c4-0000-7000-8000-000000000001";
@@ -595,7 +684,13 @@ mod tests {
                 token: Zeroizing::new("generated".into()),
                 account: "generated".into(),
             },
+            choice: Choice {
+                collect: true,
+                ..Choice::default()
+            },
             environments: ["here".to_owned()].into(),
+            looked: Instant::now(),
+            started: BTreeSet::new(),
         }
     }
 
@@ -614,15 +709,23 @@ mod tests {
     /// what it tells after it. It hangs up when the script ends.
     type Reply = (Vec<Value>, Option<Value>, Vec<Value>);
 
-    /// Runs a session against a server with a script, and returns every message it sent.
-    async fn talk(
+    /// Runs a session against a server with a script, and returns every message it sent. The
+    /// session finds these accesses one after another, and then the last one again.
+    async fn talk<const N: usize>(
         ledger: &mut Ledger,
         retries: &mut Retries,
+        accesses: [Access; N],
         mut script: impl FnMut(&str, &Value) -> Option<Reply>,
     ) -> Vec<Value> {
         let (near, far): (DuplexStream, _) = tokio::io::duplex(1024 * 1024);
-        let access = access();
-        let mut session = Session::new(Socket::new(near), ledger, retries, &access);
+        let first = accesses[0].clone();
+        let same = accesses.iter().all(|next| next.sign_in == first.sign_in);
+        let mut accesses = accesses.into_iter();
+        let look = |last: &Access| accesses.next().or_else(|| Some(last.clone()));
+        let observe = async {
+            let mut session = Session::new(Socket::new(near), ledger, retries, first);
+            session.run(look).await
+        };
         let mut server = Server(far);
         let mut sent = Vec::new();
         let serve = async {
@@ -646,8 +749,8 @@ mod tests {
             }
             drop(server);
         };
-        let (ended, ()) = tokio::join!(session.run(|| true), serve);
-        assert!(matches!(ended, Err(Failure::Lost)));
+        let (ended, ()) = tokio::join!(observe, serve);
+        assert_eq!(ended.is_err(), same, "only another sign-in ends it early");
         sent
     }
 
@@ -691,10 +794,12 @@ mod tests {
             ),
             thread(OTHERS[4], "idle"),
         ];
-        let sent = talk(&mut ledger, &mut Retries::new(), |method, params| {
+        let sent = talk(&mut ledger, &mut Retries::new(), [access()], |method, params| {
             match method {
                 "initialize" | "thread/unsubscribe" => fine(),
                 "thread/list" => {
+                    let work = WORK.map(|(originator, _)| originator);
+                    assert_eq!(params["originators"], json!(work));
                     lists += 1;
                     let mine = match lists {
                         1 | 3 => thread(TASK, "active"),
@@ -813,14 +918,19 @@ mod tests {
         let mut retries = Retries::new();
         for connection in 0..2 {
             let mut lists = 0;
-            let sent = talk(&mut ledger, &mut retries, |method, _| match method {
-                "thread/list" => {
-                    lists += 1;
-                    (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
-                }
-                "thread/resume" => Some((vec![], None, vec![])),
-                _ => fine(),
-            })
+            let sent = talk(
+                &mut ledger,
+                &mut retries,
+                [access()],
+                |method, _| match method {
+                    "thread/list" => {
+                        lists += 1;
+                        (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
+                    }
+                    "thread/resume" => Some((vec![], None, vec![])),
+                    _ => fine(),
+                },
+            )
             .await;
             let tries = methods(&sent).into_iter();
             let tries = tries.filter(|method| *method == "thread/resume").count();
@@ -834,22 +944,27 @@ mod tests {
         let config = Config::fixture(temp.path());
         let mut ledger = Ledger::open(&config);
         let mut lists = 0;
-        let sent = talk(&mut ledger, &mut Retries::new(), |method, _| match method {
-            "thread/list" => {
-                lists += 1;
-                (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
-            }
-            "thread/resume" => Some((
-                vec![update(TASK, "1", (100, 20), (40, 10))],
-                Some(json!({})),
-                vec![
-                    json!({"method": "thread/environment/disconnected",
+        let sent = talk(
+            &mut ledger,
+            &mut Retries::new(),
+            [access()],
+            |method, _| match method {
+                "thread/list" => {
+                    lists += 1;
+                    (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
+                }
+                "thread/resume" => Some((
+                    vec![update(TASK, "1", (100, 20), (40, 10))],
+                    Some(json!({})),
+                    vec![
+                        json!({"method": "thread/environment/disconnected",
                         "params": {"threadId": TASK, "environmentId": "here"}}),
-                    update(TASK, "1", (150, 30), (50, 10)),
-                ],
-            )),
-            _ => fine(),
-        })
+                        update(TASK, "1", (150, 30), (50, 10)),
+                    ],
+                )),
+                _ => fine(),
+            },
+        )
         .await;
         let ends = [
             "thread/resume",
@@ -859,6 +974,122 @@ mod tests {
         ];
         assert_eq!(methods(&sent)[3..], ends);
         assert!(!folder(&config).join("sessions").exists());
+    }
+
+    #[tokio::test]
+    async fn a_cloud_task_counts_only_where_it_was_started() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::fixture(temp.path());
+        let mut ledger = Ledger::open(&config);
+        let mut access = access();
+        access.environments.clear();
+        access.choice.collect = false;
+        access.choice.cloud = true;
+        access.started = [TASK, OTHERS[1]].map(str::to_owned).into();
+        let place = json!([{"environmentId": "cloud", "cwd": "/workspace/generated"}]);
+        let cloud = |id| {
+            let thread = with(thread(id, "active"), "originator", json!("codex_cloud"));
+            with(thread, "environments", place.clone())
+        };
+        let mut lists = 0;
+        let sent = talk(
+            &mut ledger,
+            &mut Retries::new(),
+            [access],
+            |method, params| match method {
+                "thread/list" => {
+                    assert_eq!(params["originators"], json!(["codex_cloud"]));
+                    lists += 1;
+                    let work = thread(OTHERS[1], "active");
+                    (lists < 2).then(|| list(vec![cloud(OTHERS[0]), work, cloud(TASK)]))?
+                }
+                "thread/resume" => Some((
+                    vec![update(TASK, "1", (100, 20), (40, 10))],
+                    Some(json!({})),
+                    vec![update(TASK, "1", (150, 30), (50, 10))],
+                )),
+                _ => fine(),
+            },
+        )
+        .await;
+        let resumed: Vec<_> = sent
+            .iter()
+            .filter(|message| message["method"] == "thread/resume")
+            .map(|message| message["params"]["threadId"].as_str().unwrap())
+            .collect();
+        assert_eq!(resumed, [TASK]);
+        let session = format!("work-{TASK}");
+        assert_eq!(super::super::counted(&config), [session].into());
+    }
+
+    #[tokio::test]
+    async fn a_change_on_this_computer_keeps_the_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(&Config::fixture(temp.path()));
+        let mut empty = access();
+        empty.environments.clear();
+        let mut other = access();
+        other.sign_in.account = "other".into();
+        let mut lists = 0;
+        let script = |method: &str, _: &Value| match method {
+            "thread/list" => {
+                lists += 1;
+                (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
+            }
+            _ => fine(),
+        };
+        let accesses = [access(), empty, other];
+        let sent = talk(&mut ledger, &mut Retries::new(), accesses, script).await;
+        let ends = [
+            "thread/list",
+            "thread/resume",
+            "thread/list",
+            "thread/unsubscribe",
+        ];
+        assert_eq!(methods(&sent)[2..], ends);
+    }
+
+    #[test]
+    fn chatgpt_knows_which_tasks_were_started_here() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut started = Started::new(temp.path());
+        assert!(started.read().is_empty());
+        let row = |key: &str, value: &str| {
+            format!("INSERT INTO settings VALUES ('thread-client-id-v1:{key}', '{value}')")
+        };
+        let new = r#""client-new-thread:generated""#;
+        let rows = [
+            "CREATE TABLE settings (key TEXT, value TEXT)".to_owned(),
+            row(&format!("local%3A{TASK}"), new),
+            row(&format!("local:{}", OTHERS[0]), new),
+            row(&format!("remote%3A{}", OTHERS[1]), new),
+            row(&format!("local%3A{}", OTHERS[2]), r#""opened""#),
+            row(
+                &format!("local%3A{}", OTHERS[3]),
+                "client-new-thread:generated",
+            ),
+            format!(
+                "INSERT INTO settings VALUES ('other:local%3A{}', '{new}')",
+                OTHERS[4]
+            ),
+        ];
+        let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+        crate::transcripts::write_fixture(&started.file, &rows);
+        let two: BTreeSet<_> = [TASK, OTHERS[0]].map(str::to_owned).into();
+        assert_eq!(started.read(), &two);
+        // While ChatGPT writes, the last answer stays.
+        let delete = "DELETE FROM settings WHERE key LIKE '%:local:%'";
+        crate::transcripts::write_fixture(&started.file, &[delete]);
+        started.stamp = None;
+        let writing = Sqlite::open(&started.file, 2);
+        writing.run("BEGIN EXCLUSIVE");
+        assert_eq!(started.read(), &two);
+        drop(writing);
+        assert_eq!(started.read(), &[TASK.to_owned()].into());
+        // Anything else that can't be read says nothing about this computer.
+        crate::transcripts::write_fixture(&started.file, &["DROP TABLE settings"]);
+        started.stamp = None;
+        assert!(started.read().is_empty());
     }
 
     #[test]
@@ -897,12 +1128,33 @@ mod tests {
     }
 
     #[test]
+    fn the_processes_are_not_listed_again_right_away() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(temp.path());
+        config.codex_work.collect = true;
+        let mut started = Started::new(&config.codex_home);
+        let mut before = access();
+        assert!(Access::read(&config, &mut started, Some(&before)).is_none());
+        fs::create_dir_all(&config.codex_home).unwrap();
+        let saved = r#"{"tokens":{"access_token":"generated","account_id":"generated"}}"#;
+        fs::write(config.codex_home.join("auth.json"), saved).unwrap();
+        let mut runs_here = |before: &Access| {
+            let access = Access::read(&config, &mut started, Some(before));
+            access.is_some_and(|access| access.environments.contains("here"))
+        };
+        assert!(runs_here(&before));
+        before.looked = Instant::now().checked_sub(IDLE).unwrap();
+        assert!(!runs_here(&before));
+    }
+
+    #[test]
     fn nothing_is_observed_until_it_is_turned_on_and_only_one_copy_observes() {
         let temp = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(temp.path());
         assert!(Observer::start(&config).is_none());
         assert!(!folder(&config).exists());
         config.codex_work.collect = true;
+        config.codex_work.cloud = true;
         config.untracked.insert(Tool::Codex);
         assert!(Observer::start(&config).is_none());
         let first = lock(&config).unwrap();

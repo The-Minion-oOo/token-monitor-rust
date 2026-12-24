@@ -27,7 +27,7 @@ mod reports;
 mod snapshots;
 mod sources;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 pub(super) use reports::add_copies;
 pub(super) use sources::folder_client;
 

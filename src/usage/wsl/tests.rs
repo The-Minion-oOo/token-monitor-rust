@@ -313,10 +313,10 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-struct Sqlite(*mut c_void);
+pub(in crate::usage) struct Sqlite(*mut c_void);
 
 impl Sqlite {
-    fn open(path: &Path, flags: c_int) -> Self {
+    pub(in crate::usage) fn open(path: &Path, flags: c_int) -> Self {
         let path = CString::new(path.to_str().unwrap()).unwrap();
         let mut db = ptr::null_mut();
         let opened = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db, flags, ptr::null()) };
@@ -339,7 +339,7 @@ impl Sqlite {
     }
 
     /// Runs `sql` and returns the first column.
-    fn run(&self, sql: &str) -> Vec<String> {
+    pub(in crate::usage) fn run(&self, sql: &str) -> Vec<String> {
         unsafe extern "C" fn row(
             rows: *mut c_void,
             _: c_int,

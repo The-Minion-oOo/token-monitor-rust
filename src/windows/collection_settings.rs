@@ -92,6 +92,8 @@ struct Profile {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     codex_work: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    codex_cloud: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     hide_codex_work: bool,
 }
 
@@ -123,6 +125,7 @@ impl Default for Profile {
             scan_wsl: false,
             untracked: BTreeSet::new(),
             codex_work: false,
+            codex_cloud: false,
             hide_codex_work: false,
         }
     }
@@ -233,6 +236,7 @@ impl Settings {
             untracked: self.saved.value.untracked(),
             codex_work: codex_work::Choice {
                 collect: self.saved.value.codex_work,
+                cloud: self.saved.value.codex_cloud,
                 show: !self.saved.value.hide_codex_work,
             },
             scan_wsl: self.saved.value.scan_wsl,
@@ -397,8 +401,13 @@ impl Settings {
                     ui,
                     "Experimental. Counts tasks from ChatGPT's Chat and Work tabs that run on this computer and that Codex keeps no log of. While they can run, the app connects to OpenAI with your Codex sign-in and reads the list of these tasks, with their names, models, folders and token counts. It sends no prompts, files or usage. The first reading after connecting is only the starting point, so short tasks can be missed.",
                 );
+                switch_row(ui, "Collect Codex cloud usage", &mut next.codex_cloud);
+                note(
+                    ui,
+                    "Experimental. Counts Codex cloud tasks that were started in ChatGPT's app on this computer. The app looks up on this computer which tasks those are. Once there are any, it stays connected to OpenAI with your Codex sign-in and reads the list of your cloud tasks, with their names, models, folders and token counts. It sends no prompts, files or usage. The first reading after connecting is only the starting point, so short tasks can be missed.",
+                );
                 let mut show = !next.hide_codex_work;
-                switch_row(ui, "Show local Codex Work usage", &mut show);
+                switch_row(ui, "Show local Codex Work and cloud task usage", &mut show);
                 next.hide_codex_work = !show;
                 note(
                     ui,
@@ -783,13 +792,20 @@ pub(super) mod tests {
         let mut settings = Settings::open(base.clone());
         let choice = |settings: &Settings| {
             let choice = settings.config().codex_work;
-            (choice.collect, choice.show)
+            (choice.collect, choice.cloud, choice.show)
         };
-        assert_eq!(choice(&settings), (false, true));
+        assert_eq!(choice(&settings), (false, false, true));
         for (switch, expected) in [
-            ("Show local Codex Work usage", (false, false)),
-            ("Collect local Codex Work usage", (true, false)),
-            ("Show local Codex Work usage", (true, true)),
+            (
+                "Show local Codex Work and cloud task usage",
+                (false, false, false),
+            ),
+            ("Collect local Codex Work usage", (true, false, false)),
+            ("Collect Codex cloud usage", (true, true, false)),
+            (
+                "Show local Codex Work and cloud task usage",
+                (true, true, true),
+            ),
         ] {
             assert_eq!(draw(&mut settings, Some(switch)), Change::Restart);
             assert_eq!(choice(&settings), expected);
