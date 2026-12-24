@@ -70,18 +70,19 @@ impl Archive {
             .spawn(move || archive.prune(Utc::now()));
     }
 
+    /// Leaves a file alone that can't be used now. It may work again.
     fn prune(&self, now: DateTime<Utc>) -> io::Result<()> {
         let _file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        if !self.path.try_exists()? {
+        let Some((secret, mut file)) = self.read()? else {
             return Ok(());
-        }
-        let (secret, mut file) = self.read()?;
+        };
         let before = file.accounts.len();
         let mut changed = expire(&mut file.accounts, now);
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(saved) = saved.as_ref() {
-            let owners = saved.iter().filter_map(|id| owner(&secret, *id));
-            let owners: Vec<_> = owners.chain([LOCAL.into()]).collect();
+            let owners = saved.iter().map(|id| owner(&secret, *id));
+            let owners: Option<Vec<_>> = owners.chain([Some(LOCAL.into())]).collect();
+            let owners = owners.ok_or(io::ErrorKind::Other)?;
             file.accounts.retain(|key, _| {
                 let owner = key.split_once('/').map(|(owner, _)| owner);
                 owner.is_some_and(|owner| owners.iter().any(|known| known == owner))
@@ -89,27 +90,34 @@ impl Archive {
         }
         drop(saved);
         changed |= file.accounts.len() != before;
-        // This also takes away a file from before it had a secret.
         if file.accounts.is_empty() {
             return std::fs::remove_file(&self.path);
         }
         if changed { self.write(file) } else { Ok(()) }
     }
 
-    /// The file and its opened secret. One that can't be used starts over.
-    fn read(&self) -> io::Result<([u8; 32], File)> {
+    /// The file and its opened secret. One that this version or this Windows user can't use
+    /// is `InvalidData`.
+    fn read(&self) -> io::Result<Option<([u8; 32], File)>> {
         match profile_json::read_limited::<File>(&self.path, FILE_LIMIT) {
             Ok(file) => {
-                if let Some(secret) = unseal(SCOPE, &file.secret) {
-                    return Ok((secret, file));
-                }
+                let secret = unseal(SCOPE, &file.secret).ok_or(io::ErrorKind::InvalidData)?;
+                Ok(Some((secret, file)))
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                ) => {}
-            Err(error) => return Err(error),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            // From before the file had a secret. Its keys could be guessed, so it goes.
+            Err(_) if profile_json::read_limited::<Accounts>(&self.path, FILE_LIMIT).is_ok() => {
+                std::fs::remove_file(&self.path).map(|()| None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The file to add a reading to. One that can't be used is kept beside the new one.
+    fn read_or_start(&self) -> io::Result<([u8; 32], File)> {
+        let opened = profile_json::recover(&self.path, |_| self.read())?;
+        if let Some(opened) = opened.flatten() {
+            return Ok(opened);
         }
         let mut secret = [0; 32];
         dpapi::random(&mut secret)?;
@@ -161,7 +169,7 @@ impl Archive {
         if gone || job.cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let (secret, mut file) = self.read()?;
+        let (secret, mut file) = self.read_or_start()?;
         let account = account.map_or("", |key| key.key.as_str());
         let fields = [job.wanted.check.as_bytes(), account.as_bytes()];
         let owner = saved.map_or(Some(LOCAL.into()), |id| owner(&secret, id));
