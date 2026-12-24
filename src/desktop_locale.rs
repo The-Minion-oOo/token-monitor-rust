@@ -425,15 +425,20 @@ impl Settings {
     }
 
     fn apply(&mut self, ctx: &Context, choice: Language) {
+        let preferred = system::preferred_languages();
         let next = if choice == Language::System {
-            Language::from_preferences(system::preferred_languages())
+            Language::from_preferences(&preferred)
         } else {
             choice
         };
         if !self.fonts
             || next != self.active && (next.font().is_some() || self.active.font().is_some())
         {
-            crate::desktop_look::install(ctx, next.font());
+            let preferred = preferred
+                .iter()
+                .filter_map(|tag| Language::from_preference(tag));
+            let languages: Vec<_> = [next].into_iter().chain(preferred).collect();
+            crate::desktop_look::install(ctx, next.font(), &languages);
             self.fonts = true;
         }
         self.choice = choice;
