@@ -140,19 +140,29 @@ impl HomeSession {
             .lease
             .filter(|lease| lease.expires_after(now.timestamp_millis()).is_some())
         {
-            return lease.state;
+            return match lease.state {
+                State::Idle if self.subagent_works(now) => State::Running,
+                state => state,
+            };
         }
-        if self.recently_active(now) {
+        if self.subagent_works(now) {
+            State::Running
+        } else if self.recently_active(now) {
             self.live.state
         } else {
             State::Idle
         }
     }
 
+    fn subagent_works(&self, now: DateTime<Utc>) -> bool {
+        self.live.subagent && self.recently_active(now)
+    }
+
     /// The last turn ended while the session is still recent.
     pub(crate) fn finished(&self, now: DateTime<Utc>) -> bool {
         let now_ms = now.timestamp_millis();
         self.live.finished
+            && !self.live.subagent
             && self.recently_active(now)
             && self
                 .lease
@@ -394,7 +404,13 @@ impl HomeSessions {
                     } else if !running.reaches(&transcript.path) {
                         None
                     } else {
-                        transcript.live(now, known.as_ref()).ok()
+                        let mut reading = transcript.live(now, known.as_ref()).ok();
+                        if let Some(Reading { live, .. }) = &mut reading {
+                            live.subagent = live.state == State::Idle
+                                && row.recently_active(now)
+                                && transcript.subagent_works();
+                        }
+                        reading
                     };
                     if let Some(reading) = reading {
                         row.setup = reading.live.setup.clone().or(&source.setup);
@@ -632,6 +648,76 @@ mod tests {
         row.last_active_ms = Some(now.timestamp_millis() + 1);
         assert_eq!(row.state(now), State::Idle);
         assert_eq!(row.expires_after(now), None);
+    }
+
+    #[test]
+    fn a_session_runs_while_its_subagent_works_in_the_background() {
+        use std::fs::{self, File};
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let project = config.claude_home.join("projects/fixture");
+        let agents = project.join("main/subagents");
+        fs::create_dir_all(&agents).unwrap();
+        let reply = r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","usage":{}}}"#;
+        fs::write(project.join("main.jsonl"), format!("{reply}\n")).unwrap();
+        fs::write(agents.join("agent-1.jsonl"), "{}\n").unwrap();
+        let ended = std::time::SystemTime::now();
+        let set = |path: std::path::PathBuf, seconds: u64| {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(ended + Duration::from_secs(seconds))
+                .unwrap();
+        };
+        set(project.join("main.jsonl"), 0);
+        let key = (Tool::Claude, "main".to_owned());
+        let mut titles = TitleCache::default();
+        let found = titles.scan_home(
+            &config,
+            [key.clone()].into_iter(),
+            &Default::default(),
+            || false,
+        );
+        let transcript = found.sources[&key].transcript.clone().unwrap();
+        set(agents.join("agent-1.jsonl"), 0);
+        assert!(!transcript.subagent_works());
+        set(agents.join("agent-1.jsonl"), 5);
+        assert!(transcript.subagent_works());
+        let note = agents.join("agent-1.meta.json");
+        for (text, works) in [
+            (r#"{"finished":false}"#, true),
+            (r#"{"finished":true}"#, false),
+            ("{", true),
+        ] {
+            fs::write(&note, text).unwrap();
+            assert_eq!(transcript.subagent_works(), works, "{text}");
+        }
+
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let mut row = HomeSession {
+            key,
+            tokens: 1,
+            last_active_ms: Some(now_ms),
+            model: None,
+            model_count: 0,
+            title: None,
+            project: None,
+            setup: Setup::default(),
+            live: Live {
+                finished: true,
+                subagent: true,
+                ..Live::default()
+            },
+            lease: None,
+        };
+        assert_eq!((row.state(now), row.finished(now)), (State::Running, false));
+        // Claude itself is idle then, or waits for an answer.
+        row.lease = Some(claude_activity::Lease::new(State::Idle, now_ms));
+        assert_eq!(row.state(now), State::Running);
+        row.lease = Some(claude_activity::Lease::new(State::Waiting, now_ms));
+        assert_eq!(row.state(now), State::Waiting);
+        // After ten quiet minutes nothing says that it still works.
+        let later = now + chrono::TimeDelta::milliseconds(ACTIVITY_MS + 1);
+        assert_eq!(row.state(later), State::Idle);
     }
 
     #[test]

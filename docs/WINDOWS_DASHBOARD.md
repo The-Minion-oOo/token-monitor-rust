@@ -28,7 +28,7 @@ The separate Dashboard’s history summary shows total tokens, estimated cost, a
 
 Use **All**, **Running**, **Workspaces**, or **Devices** below Overview to see work for the selected date range. Session rows show the state, model, effort, and the context window or prompt cache of recent work. Subagents, Codex reviews and Grok bot activity share one row as they do in **Sessions**. Workspaces use the available local logs and show their tools and active sessions, and Devices shows this computer.
 
-Every row opens in a drawer over the Dashboard. A group lists its sessions, and opening one leads back to the group. Press Escape or select the page behind to close the drawer. Keyboard focus returns to the row.
+Every row opens in a drawer over the Dashboard. A group lists its sessions with their full titles, and opening one leads back to the group. Press Escape or select the page behind to close the drawer. Keyboard focus returns to the row.
 
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 

@@ -344,8 +344,8 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
     );
     anatomy(ui, &usage.tokens, total.into());
 
-    // Only what decides the height of a row is read for all of them. The text is made for the
-    // rows in view.
+    // Long names wrap, so the text on the left decides the height of a row and is made for all of
+    // them. The rest is made for the rows in view.
     let seen = |row: usize| {
         let seen = report.sessions[row].session.seen_ms();
         let seen = seen.and_then(DateTime::from_timestamp_millis);
@@ -428,9 +428,33 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
         let title = Some(data_row.title.as_str()).filter(|title| Some(*title) != own_project);
         let title = title.unwrap_or_default();
         let own_project = own_project.filter(|_| own_project != project);
-        let has_details = !same_day || !same_model || own_project.is_some();
-        let lines = usize::from(!title.is_empty()) + usize::from(has_details);
-        let height = (26.0 + lines as f32 * 18.0).max(36.0);
+        let own_day = if same_day { String::new() } else { day(member) };
+        let own_model = if same_model {
+            String::new()
+        } else {
+            model(member)
+        };
+        let details = [
+            (!same_day).then_some(own_day.as_str()),
+            own_project,
+            (!same_model).then_some(own_model.as_str()),
+        ];
+        let details = join(details.into_iter().flatten());
+        let name_width = ui.available_width() * 0.56 - 8.0;
+        let lines: Vec<_> = [
+            (title, 12.0, palette.text),
+            (details.as_str(), 11.0, palette.secondary),
+        ]
+        .into_iter()
+        .filter(|(text, ..)| !text.is_empty())
+        .map(|(text, size, color)| {
+            let line = drawer::wrapped(ui, text, size, color, name_width);
+            let height = (line.size().y + 3.0).max(18.0);
+            (line, height, color)
+        })
+        .collect();
+        let height = 26.0 + lines.iter().map(|(_, height, _)| height).sum::<f32>();
+        let height = height.max(36.0);
         let id = ("drawer-member", session.tool.id(), &session.id);
         let open = Next::Member(Item::Session(session.tool, session.id.clone()));
         let place = ui.cursor().with_max_y(ui.cursor().top() + height);
@@ -446,20 +470,8 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
         }
         let tokens = units.compact_count(session.total().into(), language);
         let cost = cost_text(language, data.display, &session.local_cost);
-        let (own_day, own_model) = (day(member), model(member));
-        let details = [
-            (!same_day).then_some(own_day.as_str()),
-            own_project,
-            (!same_model).then_some(own_model.as_str()),
-        ];
-        let details = join(details.into_iter().flatten());
         let time = seen(member);
         let time = time.map_or_else(|| "—".to_owned(), |time| time.format("%H:%M").to_string());
-        let lines = [
-            (title, 12.0, palette.text),
-            (details.as_str(), 11.0, palette.secondary),
-        ];
-        let lines = lines.into_iter().filter(|(line, ..)| !line.is_empty());
         let name = join([title, &details, &time, &tokens, &cost].into_iter());
         let row = drawer::click_row(ui, id, height, &name);
         if row.clicked() {
@@ -467,16 +479,13 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
         }
         let rect = row.rect.shrink2(drawer::INSET);
         let [name_x, tokens_x, cost_x] = columns(rect);
-        let name_width = rect.width() * 0.56 - 8.0;
         ui.painter()
             .hline(rect.x_range(), rect.top(), (1.0, drawer::line(ui)));
         let mut y = rect.top() + 6.0;
         let first = y;
-        for (line, size, color) in lines {
-            let font = desktop_look::font(ui, size);
-            let at = pos2(name_x, y);
-            drawer::text(ui, at, Align2::LEFT_TOP, line, font, color, name_width);
-            y += 18.0;
+        for (line, height, color) in lines {
+            ui.painter().galley(pos2(name_x, y), line, color);
+            y += height;
         }
         let small = desktop_look::font(ui, 11.0);
         let time = drawer::text(
@@ -780,6 +789,9 @@ mod tests {
         display: super::super::currency::Display,
         repaint: Duration,
         painted: Vec<String>,
+        /// The texts that did not fit, and those over several lines.
+        cut: Vec<String>,
+        wrapped: Vec<String>,
     }
 
     /// What the scan says about each model over the same range.
@@ -831,6 +843,8 @@ mod tests {
                 display: super::super::currency::Settings::open(folder.path()).display(),
                 repaint: Duration::MAX,
                 painted: Vec::new(),
+                cut: Vec::new(),
+                wrapped: Vec::new(),
             }
         }
 
@@ -872,14 +886,17 @@ mod tests {
                 self.details.draw(ui, &data, &self.work.rows);
             });
             self.repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            self.painted = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            let texts = |wanted: fn(&egui::Galley) -> bool| -> Vec<_> {
+                let galleys = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(&text.galley),
                     _ => None,
-                })
-                .collect();
+                });
+                let wanted = galleys.filter(|galley| wanted(galley));
+                wanted.map(|galley| galley.text().to_owned()).collect()
+            };
+            self.painted = texts(|_| true);
+            self.cut = texts(|galley| galley.elided);
+            self.wrapped = texts(|galley| galley.rows.len() > 1);
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()
         }
@@ -956,6 +973,33 @@ mod tests {
         assert_eq!(page.draw(Vec::new()).focus, row);
         assert_eq!(page.repaint, Duration::MAX);
         assert!(!page.shows("Codex · shop · 1 subagents · This device"));
+    }
+
+    #[test]
+    fn long_titles_wrap_in_the_drawer() {
+        let mut report = report();
+        let title =
+            "Check the totals of every aisle and the receipts for the spring order ".repeat(2);
+        let title = title.trim_end();
+        let sessions = &mut Arc::get_mut(&mut report).unwrap().sessions;
+        let row = sessions
+            .iter_mut()
+            .find(|row| row.title == "Check the totals");
+        row.unwrap().title = title.to_owned();
+        let mut page = Page::new(report);
+        let opened = page.click("Ship the basket page");
+        let bounds = |label: &str| {
+            let id = node(&opened, label);
+            let (_, node) = opened.nodes.iter().find(|(other, _)| *other == id).unwrap();
+            node.bounds().unwrap()
+        };
+        assert!(bounds(title).height() > 80.0);
+        assert!(page.wrapped.iter().any(|text| text == title));
+        assert!(!page.cut.iter().any(|text| text == title));
+        // Its own page has it as the title.
+        page.click(title);
+        assert!(page.shows("Codex · shop · This device"));
+        assert!(page.wrapped.iter().any(|text| text == title));
     }
 
     #[test]

@@ -103,6 +103,8 @@ pub(crate) struct Live {
     pub(crate) state: State,
     /// The last turn ended, rather than the transcript saying nothing.
     pub(crate) finished: bool,
+    /// A subagent still works in the background.
+    pub(crate) subagent: bool,
     pub(crate) context: Option<Context>,
     /// When Claude's prompt cache runs out.
     pub(crate) cache_ends_ms: Option<i64>,
@@ -443,6 +445,7 @@ pub(crate) fn read_live(
             Live {
                 state: turn.state(now),
                 finished: turn.ended,
+                subagent: false,
                 context: turn.context,
                 cache_ends_ms: None,
                 setup: turn.setup,

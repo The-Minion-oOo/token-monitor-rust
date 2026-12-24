@@ -1,5 +1,6 @@
 mod buddy;
 mod buddy_extension;
+pub(crate) mod claude_desktop;
 mod dsh;
 mod opencode;
 mod pi;
@@ -116,6 +117,34 @@ impl Transcript {
         Ok(file)
     }
 
+    /// Whether a subagent of this Claude session still writes, after the session's own reply ended.
+    pub(crate) fn subagent_works(&self) -> bool {
+        let folder = self.path.with_extension("").join("subagents");
+        let written = |path: &Path| {
+            let meta = fs::symlink_metadata(path).ok()?;
+            (meta.is_file() && ordinary(&meta)).then(|| meta.modified().ok())?
+        };
+        let local = fs::symlink_metadata(&folder).is_ok_and(|meta| ordinary(&meta));
+        let (true, Some(ended)) = (local && self.tool == Tool::Claude, written(&self.path)) else {
+            return false;
+        };
+        let Ok(entries) = fs::read_dir(folder) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if !path.extension().is_some_and(|ext| ext == "jsonl")
+                || written(&path).is_none_or(|at| at <= ended)
+            {
+                return false;
+            }
+            // Without a readable note beside it, the newer transcript is the evidence.
+            let note = File::open(path.with_extension("meta.json")).ok();
+            let note = note.and_then(|file| serde_json::from_reader(file.take(256 * 1024)).ok());
+            note.is_none_or(|note: Value| note["finished"] != true)
+        })
+    }
+
     /// What the end of the file says, reusing the previous reading until the file changes.
     pub(crate) fn live(
         &self,
@@ -188,6 +217,7 @@ impl ClaudeTitle {
 pub struct TitleCache {
     claude: BTreeMap<PathBuf, (Transcript, ClaudeTitle)>,
     codex: CodexTitles,
+    desktop: claude_desktop::Store,
     home: HomeWalk,
     folders: BTreeMap<(Tool, String), (Transcript, Option<String>)>,
     /// Sessions that had no transcript when their folder was looked for.
@@ -440,6 +470,7 @@ impl TitleCache {
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
         dsh::add_sources(config, &mut catalog.sources, &running, &cancelled);
+        self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
         catalog
     }
 
@@ -495,7 +526,30 @@ impl TitleCache {
             &cancelled,
         );
         catalog.more_titles |= !complete;
+        self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
         catalog
+    }
+
+    fn add_desktop_titles(
+        &mut self,
+        config: &Config,
+        sources: &mut Sources,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        if sources.keys().any(|(tool, _)| *tool == Tool::Claude) {
+            self.desktop.refresh(config, cancelled);
+            self.desktop.add_titles(sources);
+        }
+    }
+
+    /// The folders of the Cowork sessions, by session ID.
+    pub(crate) fn cowork(
+        &mut self,
+        config: &Config,
+        cancelled: &impl Fn() -> bool,
+    ) -> impl Iterator<Item = (&str, &claude_desktop::Cowork)> {
+        self.desktop.refresh(config, cancelled);
+        self.desktop.cowork()
     }
 
     fn scan_roots(
