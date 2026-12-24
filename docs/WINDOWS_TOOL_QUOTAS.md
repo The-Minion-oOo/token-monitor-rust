@@ -83,7 +83,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 
 ## Account work still open
 
-All 21 provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+All 21 provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. The Claude Code row has no plan. Javis’s app reads it from Claude Code’s sign-in, and the status line I use doesn’t have it. Codex names its plan in the same reading as its limits. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 The reference also has a web Muse account route, the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 

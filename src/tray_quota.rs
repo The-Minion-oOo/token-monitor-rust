@@ -95,14 +95,16 @@ pub fn duration_label(minutes: u32) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Observation {
     at: DateTime<Utc>,
     windows: [Option<Window>; 2],
+    /// The plan as Codex names it.
+    pub plan: Option<String>,
 }
 
 impl Observation {
-    pub fn at(self) -> DateTime<Utc> {
+    pub fn at(&self) -> DateTime<Utc> {
         self.at
     }
 
@@ -155,6 +157,7 @@ struct Limits<'a> {
     limit_id: Option<&'a str>,
     primary: Option<serde_json::Value>,
     secondary: Option<serde_json::Value>,
+    plan_type: Option<serde_json::Value>,
 }
 
 fn record(line: &[u8], now: DateTime<Utc>) -> Option<Observation> {
@@ -184,6 +187,9 @@ fn record(line: &[u8], now: DateTime<Utc>) -> Option<Observation> {
     Some(Observation {
         at: event.timestamp,
         windows,
+        plan: limits
+            .plan_type
+            .and_then(|plan| Some(plan.as_str()?.to_owned())),
     })
 }
 
@@ -298,6 +304,16 @@ mod tests {
         assert!(parse(quota(now, "model-only")).is_none());
         assert!(parse(quota(now + TimeDelta::seconds(10), "codex")).is_none());
         assert!(parse(quota(now - MAX_AGE, "codex")).is_none());
+        // The plan stands beside the windows, and a reading without one still counts.
+        for (plan, expected) in [
+            (json!("plus"), Some("plus")),
+            (json!(null), None),
+            (json!(7), None),
+        ] {
+            let mut event = quota(now, "codex");
+            event["payload"]["rate_limits"]["plan_type"] = plan;
+            assert_eq!(parse(event).unwrap().plan.as_deref(), expected);
+        }
         let mut event = quota(now, "codex");
         event["payload"]["rate_limits"]["primary"]["window_minutes"] = Value::Null;
         let reading = parse(event).unwrap();

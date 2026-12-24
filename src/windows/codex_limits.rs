@@ -5,7 +5,9 @@ mod rpc;
 
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_checks::{self, Timing};
-use super::limit_readings::{Account, Provider, Quota, State as ProviderState, Status, Window};
+use super::limit_readings::{
+    Account, Provider, Quota, State as ProviderState, Status, Window, codex_plan,
+};
 use super::{BenchmarkEvent, emit_benchmark, limit_settings, proxy};
 use crate::desktop_look::rows;
 use crate::desktop_plugins::QuotaReading;
@@ -627,7 +629,7 @@ impl Limits {
                     provider: AccountProvider::Codex,
                     key,
                 }),
-            plan: snapshot.plan.clone(),
+            plan: snapshot.plan.as_deref().and_then(codex_plan),
             credits: snapshot.credits.map(|credits| match credits {
                 rpc::Credits::Balance(balance) => balance.to_string(),
                 rpc::Credits::Unlimited => "∞".into(),
@@ -698,13 +700,13 @@ impl Limits {
             Latest::Read(quota) => quota.current(now),
             _ => None,
         };
-        // Local files know the windows but not the plan or the credits.
+        // Local files know the windows and the plan but not the account or its credits.
         let accounts = read.as_ref().map(|quota| quota.accounts.clone());
         let mut newest = local
             .into_iter()
             .chain(read)
             .max_by_key(|quota| quota.checked)?;
-        newest.accounts = accounts.unwrap_or_default();
+        newest.accounts = accounts.unwrap_or(newest.accounts);
         if let Latest::Read(last) = &self.latest {
             newest.history = Arc::clone(&last.history);
         }
@@ -1150,7 +1152,7 @@ mod tests {
         let account = &limits.choose(local(30), now).unwrap().accounts[0];
         assert_eq!(
             (account.plan.as_deref(), account.credits.as_deref()),
-            (Some("plus"), Some("12.5"))
+            (Some("Plus"), Some("12.5"))
         );
         assert_eq!(account.reset_credits, Some(2));
         // A failed check keeps the last reading. A sign-out drops both.

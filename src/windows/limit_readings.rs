@@ -210,6 +210,38 @@ pub(super) struct Window {
     pub(super) reset: Option<DateTime<Utc>>,
 }
 
+/// A Codex plan in the words of the desktop app. Codex names its three Pro tiers by price.
+pub(super) fn codex_plan(name: &str) -> Option<String> {
+    if name.len() > 64 || name.contains(|letter: char| letter == '@' || letter.is_control()) {
+        return None;
+    }
+    let name = name.to_lowercase();
+    let words = name.split(|letter: char| letter.is_whitespace() || "_-".contains(letter));
+    let words = words.filter(|word| !word.is_empty());
+    let words = words.skip_while(|word| ["codex", "chatgpt", "openai"].contains(word));
+    let words: Vec<_> = words.collect();
+    Some(match words.join(" ").as_str() {
+        "" => return None,
+        "pro" => "Pro 200".into(),
+        "prolite" | "pro lite" => "Pro 100".into(),
+        "promax" | "pro max" => "Pro 500".into(),
+        "teams" => "Team".into(),
+        "enterprise cbp usage based" => "Enterprise".into(),
+        "self serve business usage based" => "Business".into(),
+        _ => {
+            let shown = words.iter().map(|word| match *word {
+                "ai" | "api" | "cbp" | "gpt" | "k12" => word.to_uppercase(),
+                word => {
+                    let mut letters = word.chars();
+                    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+                    first.chain(letters).collect()
+                }
+            });
+            shown.collect::<Vec<_>>().join(" ")
+        }
+    })
+}
+
 /// Whether a provider can mean this reset. A wrong unit gives one that local time or a
 /// chart has no room for.
 pub(super) fn plausible(reset: &DateTime<Utc>) -> bool {
@@ -432,13 +464,14 @@ impl Quota {
                 window.reset_at(),
             )
         });
-        Self::new(
-            Provider::CODEX,
-            reading.at(),
-            tray_quota::MAX_AGE,
-            windows,
-            now,
-        )
+        let age = tray_quota::MAX_AGE;
+        let mut quota = Self::new(Provider::CODEX, reading.at(), age, windows, now)?;
+        let plan = reading.plan.as_deref().and_then(codex_plan);
+        quota.accounts.extend(plan.map(|plan| Account {
+            plan: Some(plan),
+            ..Default::default()
+        }));
+        Some(quota)
     }
 
     /// The provider and its first two windows on one line.
@@ -596,6 +629,22 @@ pub(super) mod tests {
     pub(in crate::windows) fn quota(provider: Provider, windows: Vec<Window>) -> Quota {
         let now = Utc::now();
         Quota::new(provider, now, TimeDelta::minutes(5), windows, now).unwrap()
+    }
+
+    #[test]
+    fn codex_plans_have_the_names_of_the_desktop_app() {
+        for (name, shown) in [
+            ("plus", Some("Plus")),
+            ("pro", Some("Pro 200")),
+            ("prolite", Some("Pro 100")),
+            ("ChatGPT_Pro-Max", Some("Pro 500")),
+            ("self_serve_business_usage_based", Some("Business")),
+            ("edu_k12", Some("Edu K12")),
+            ("chatgpt", None),
+            ("ada@example.com", None),
+        ] {
+            assert_eq!(codex_plan(name).as_deref(), shown, "{name}");
+        }
     }
 
     #[test]

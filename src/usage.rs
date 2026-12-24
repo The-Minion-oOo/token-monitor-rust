@@ -2335,7 +2335,7 @@ impl Collector {
                             .then(|| quota_sources.read(&codex_sessions, Utc::now()))
                             .flatten();
                         if reading != last_quota {
-                            last_quota = reading;
+                            last_quota.clone_from(&reading);
                             send(Update::TrayQuota(reading));
                         }
                     }
