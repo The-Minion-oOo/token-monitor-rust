@@ -111,10 +111,16 @@ impl Account {
         fill(ui, "Account {number}", &[("number", &(self.place.0 + 1))])
     }
 
+    /// Whether its own name says more than its provider: one of several, or the only account
+    /// behind the general name for third-party services.
+    fn goes_by_name(&self) -> bool {
+        self.place.1 > 1 || self.entry().id == "thirdparty" && self.name.is_some()
+    }
+
     /// The name on Home and on the Dashboard.
     fn heading(&self, ui: &Ui, names: bool) -> String {
         let provider = phrase(ui, self.entry().label);
-        match (self.place.1 > 1, names) {
+        match (self.goes_by_name(), names) {
             (false, _) => provider.into(),
             (true, false) => self.title(ui),
             (true, true) => format!("{provider} · {}", self.title(ui)),
@@ -365,7 +371,12 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     let service = first.provider.logo();
     let mixed = own.iter().any(|account| account.provider.logo() != service);
     logo(ui, if mixed { entry.id } else { service }, icon);
-    let title = (phrase(ui, entry.label), &name, look.text);
+    let title = if several || !first.goes_by_name() {
+        phrase(ui, entry.label).into()
+    } else {
+        first.title(ui)
+    };
+    let title = (title.as_str(), &name, look.text);
     ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
     if first.status == Status::Pending && first.quota.is_none() {
         ghost(ui);

@@ -244,6 +244,33 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
 }
 
 #[test]
+fn the_only_third_party_account_goes_by_its_own_name() {
+    let mut screen = Screen::new(420.0);
+    let mut seen = |ids: &[&str], name: Option<&str>| {
+        let states = ids.iter().map(|id| state(id, Status::Ready, Vec::new()));
+        let accounts = accounts(states.collect(), |_, _| (None, name.map(Into::into)));
+        let mut headings = Vec::new();
+        screen.frame(Vec::new(), |ui| {
+            headings = [false, true]
+                .map(|names| accounts[0].heading(ui, names))
+                .into();
+            provider(ui, &accounts);
+        });
+        headings.push(screen.text.lines().next().unwrap_or_default().to_owned());
+        headings
+    };
+    let general = "Third-party APIs";
+    assert_eq!(
+        seen(&["custom-balance"], Some("Relay")),
+        ["Relay", "Third-party APIs · Relay", "Relay"]
+    );
+    assert_eq!(seen(&["custom-balance"], None), [general; 3]);
+    assert_eq!(seen(&["kimi"], Some("Relay")), ["Kimi"; 3]);
+    let both = seen(&["newapi-key", "sub2api"], Some("Relay"));
+    assert_eq!(both[2], general);
+}
+
+#[test]
 fn accounts_show_the_logo_of_the_service_behind_them() {
     let logos = |ids: &[&str], home: bool| {
         let window = Window::timed(300, 40.0, Some(Utc::now() + TimeDelta::hours(2)));
