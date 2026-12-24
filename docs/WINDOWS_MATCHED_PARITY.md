@@ -1556,7 +1556,7 @@ Follow system uses Light or Dark with its own saved changes. If Windows reports 
 
 The order and visibility of tool rows moved from here to **Settings → Collection**, and a saved choice is copied once. Interface and display fonts, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
 
-Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks and matched captures remain open. The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
+Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks remain open. A matched Dark capture is under [Windows Settings look](#windows-settings-look). The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
 
 ## Windows Collection settings
 

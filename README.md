@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.webp">
-    <img src="docs/assets/readme/banner-light.webp" alt="Token Monitor Rust. Know what your AI coding uses. The Windows app and the Android companion show token totals, limits, models and activity with made-up data." width="100%">
+    <img src="docs/assets/readme/banner-light.webp" alt="Token Monitor Rust. Know what your AI coding uses. The Windows app shows token totals, limits, models and activity, and the Android companion shows the same totals. All of it is made-up data." width="100%">
   </picture>
 </p>
 
@@ -40,7 +40,7 @@
   <tr>
     <td valign="top" width="33%"><b>Glance, don’t dig</b><br>Keep usage in the Windows tray, on the edge of the screen or in a floating bubble.</td>
     <td valign="top" width="33%"><b>Keep your history</b><br>Daily totals are saved on your computer for up to 400 days, so your trends can outlast a tool’s old logs.</td>
-    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals and model names, not prompts or code. Limit checks send a saved key or sign-in to its own provider.</td>
+    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals and model names, not prompts or code. Session titles are shared only if you turn that on. Limit checks send a saved key or sign-in to its own provider.</td>
   </tr>
 </table>
 
@@ -80,18 +80,21 @@ Both apps had the same made-up usage, the same window size, three running sessio
 <a href="https://github.com/The-Minion-oOo/token-monitor-android">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/android-dark.webp">
-    <img src="docs/assets/readme/android-light.webp" alt="Token Monitor for Android with made-up data: the Home, Limits and Trends screens and the home-screen widget." width="100%">
+    <img src="docs/assets/readme/android-light.webp" alt="Token Monitor for Android with made-up data: the Home, Limits and Trends screens and the home-screen widget. The limits need the original Token Monitor." width="100%">
   </picture>
 </a>
 
+<p align="center"><sub>The limits in these pictures need the original Token Monitor on your computer. The Rust version doesn’t send limits to the phone yet.</sub></p>
+
 [**Token Monitor for Android**](https://github.com/The-Minion-oOo/token-monitor-android) is my free companion app. Leave a long task running, walk away, and check on it from your phone.
 
-- **Live totals, limits and trends** from your own computer, over home Wi-Fi or Tailscale.
-- **Home-screen widgets** for usage, limits, models and activity.
+- **Live totals and trends** from your own computer, over home Wi-Fi or Tailscale.
+- **Limits,** for now only when the phone is connected to the original Token Monitor.
+- **Home-screen widgets** for usage, models and activity, and for limits with the original.
 - **Read-only.** The phone can’t change anything on your computer. There are no ads or analytics.
 - **Twelve languages,** on Android 8 or newer.
 
-It works with the original Token Monitor and with this Rust version. [Get the APK](https://github.com/The-Minion-oOo/token-monitor-android/releases/latest) · [See more screens](https://github.com/The-Minion-oOo/token-monitor-android#readme)
+It works with the original Token Monitor and, apart from limits, with this Rust version. [Get the APK](https://github.com/The-Minion-oOo/token-monitor-android/releases/latest) · [See more screens](https://github.com/The-Minion-oOo/token-monitor-android#readme)
 
 ## One phone app for all your trackers
 
@@ -140,5 +143,7 @@ I started the Rust version to see how light the same app could be, and the Andro
 Thanks also to [Tokscale](https://github.com/junhoyeo/tokscale) by Junho Yeo. Its scanner reads the usage logs, through [Javis’s build](https://github.com/Javis603/tokscale).
 
 ## License
+
+Copyright © 2026 The-Minion-oOo
 
 Token Monitor Rust is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Parts I reused from Token Monitor stay under [its MIT license](scripts/packaging/licenses/token-monitor-MIT.txt). Fonts, icons and libraries keep their own licenses. Each desktop download lists them in `THIRD-PARTY-NOTICES.txt`. [Third-party notices in this repository](scripts/packaging/licenses)
