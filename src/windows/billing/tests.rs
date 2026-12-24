@@ -1,6 +1,6 @@
 use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
-use super::super::{dashboard_attribution, model_settings, subscriptions};
+use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
 use super::*;
 use crate::usage::{Tool, parse_lifetime};
 use serde_json::json;
@@ -877,6 +877,33 @@ fn entries_dated_ahead_count_in_their_month() {
     // What another version wrote beside a balance stays.
     let saved = serde_json::to_value(&ledger).unwrap();
     assert_eq!(saved["balances"][0], value["balances"][0]);
+}
+
+#[test]
+fn an_ending_plan_without_a_rate_leaves_the_calendar_total_alone() {
+    let today = day("2026-02-10");
+    let root = tempfile::tempdir().unwrap();
+    let mut ending = plan("a", "codex", "2026-01-15", 2000);
+    ending["periods"][0]["currency"] = json!("XYZ");
+    ending["periods"][0]["autoRenew"] = json!(false);
+    let list = [
+        record(ending),
+        record(plan("b", "claude", "2026-01-20", 1500)),
+    ];
+    let total = |from, through| {
+        let entries = subscriptions::events(&list, day(from), day(through), today);
+        let ends = entries
+            .iter()
+            .filter(|entry| entry.kind == subscriptions::EventKind::Ends)
+            .count();
+        (
+            ends,
+            billing_calendar::payments_usd(&entries, &list, rates(root.path())),
+        )
+    };
+    assert_eq!(total("2026-02-01", "2026-02-28"), (1, 15.0));
+    // A payment that can't be converted still leaves no total.
+    assert!(total("2026-01-01", "2026-01-31").1.is_nan());
 }
 
 #[test]

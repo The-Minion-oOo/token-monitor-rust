@@ -2,6 +2,7 @@ use super::appearance::Palette;
 use super::billing_cards::{self as cards, money};
 use super::billing_services as services;
 use super::billing_summary::{Data, Key};
+use super::currency::BillingRates;
 use super::subscriptions::{Event, EventKind, Record, events};
 use super::{
     BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark, limit_settings,
@@ -20,6 +21,12 @@ pub(super) enum Control {
     Earlier,
     Later,
     Pick(NaiveDate),
+}
+
+/// What the payments add up to. The day a plan ends is not one, so it needs no rate.
+pub(super) fn payments_usd(events: &[Event], records: &[Record], rates: BillingRates) -> f64 {
+    let payments = events.iter().filter(|event| event.kind != EventKind::Ends);
+    payments.map(|event| event.usd(records, rates)).sum()
 }
 
 #[derive(Default)]
@@ -113,10 +120,7 @@ impl Calendar {
             ui.add_space(8.0);
 
             let rates = data.key.frame.rates;
-            let total: f64 = entries
-                .iter()
-                .map(|entry| entry.usd(data.records, rates))
-                .sum();
+            let total = payments_usd(&entries, data.records, rates);
             let upcoming = &data.overview.upcoming;
             ui.horizontal(|ui| match self.selected {
                 Some(day) => {
