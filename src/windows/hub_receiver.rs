@@ -620,6 +620,13 @@ impl Receiver {
         self.sessions.outcome()
     }
 
+    /// Asks the connected Hub for the usage of every device again.
+    pub(super) fn refresh(&self) {
+        if let Some(connection) = &self.connection {
+            connection.refresh();
+        }
+    }
+
     pub(super) fn refresh_sessions(&mut self) {
         self.sessions.refresh();
     }

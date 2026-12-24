@@ -1727,7 +1727,7 @@ These parts are still different:
 
 - Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
 - A device uses its computer name. Javis can use a saved device ID. Only Windows has its own mark in Rust, and other systems show a monitor.
-- Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late.
+- Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
 - A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
 - Status shows a dot instead of the provider's logo. The age reads **just now** or minutes and hours, where Javis counts seconds.

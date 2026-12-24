@@ -659,6 +659,10 @@ impl TrayApp {
             Source::Detail
         } else {
             self.refresh();
+            if page == Page::Devices {
+                self.hub_receiver.refresh();
+                ctx.request_repaint();
+            }
             let detail = match self.detail_view {
                 Some(DetailView::Activity) => true,
                 _ => page == Page::Dashboard,
