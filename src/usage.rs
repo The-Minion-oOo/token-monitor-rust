@@ -2048,30 +2048,7 @@ impl Collector {
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
-                let mut roots: Vec<_> = config
-                    .roots()
-                    .map(|(_, path)| path)
-                    .chain(source_paths::watch_roots(
-                        &config.scanner_home,
-                        config.tracks(Tool::CatPaw),
-                    ))
-                    .chain([config.amp_exports.clone()])
-                    .chain(
-                        config
-                            .antigravity_cache_ready
-                            .then(|| config.antigravity_cache.clone()),
-                    )
-                    .chain(
-                        config
-                            .cursor_error
-                            .is_none()
-                            .then(|| config.cursor_cache.clone()),
-                    )
-                    .chain(
-                        (config.cursor_error.is_none() && !config.uses_private_cursor_cache())
-                            .then(|| config.cache.join("cursor-cache")),
-                    )
-                    .collect();
+                let mut roots = source_paths::watch_roots(&config);
                 let codex_db_dir = config.codex_home.join("sqlite");
                 let codex_sessions = config.codex_home.join("sessions");
                 let quota_sources = Arc::new(tray_quota::Sources::default());
@@ -2333,8 +2310,7 @@ impl Collector {
                         let stable_watches = watcher.as_mut().is_some_and(|watcher| {
                             let next_roots = agents
                                 .watch_paths()
-                                .chain(source_paths::kimi_work_root())
-                                .chain(source_paths::extra_cli_roots(&config.scanner_home))
+                                .chain(source_paths::changing_watch_roots(&config))
                                 .collect::<Vec<_>>();
                             let mut previous =
                                 dynamic_roots.lock().expect("Agent watch roots lock");
@@ -2346,7 +2322,7 @@ impl Collector {
                             update_watches(
                                 watcher,
                                 &roots,
-                                &codex_db_dir,
+                                config.tracks(Tool::Codex).then_some(&codex_db_dir),
                                 &mut watched,
                                 reset.swap(false, Ordering::Relaxed),
                             ) && !moved
@@ -3203,7 +3179,7 @@ fn scanner_key(config: &Config) -> Option<String> {
 fn update_watches(
     watcher: &mut notify::RecommendedWatcher,
     roots: &[PathBuf],
-    codex_db_dir: &std::path::Path,
+    codex_db_dir: Option<&PathBuf>,
     watched: &mut BTreeMap<PathBuf, RecursiveMode>,
     reset: bool,
 ) -> bool {
@@ -3223,9 +3199,9 @@ fn update_watches(
             desired.insert(root.clone(), RecursiveMode::Recursive);
         }
     }
-    if running.reaches(codex_db_dir) && codex_db_dir.is_dir() {
+    if let Some(dir) = codex_db_dir.filter(|dir| running.reaches(dir) && dir.is_dir()) {
         desired
-            .entry(codex_db_dir.to_path_buf())
+            .entry(dir.clone())
             .or_insert(RecursiveMode::NonRecursive);
     }
     let unchanged = reachable_roots && !reset && !desired.is_empty() && *watched == desired;

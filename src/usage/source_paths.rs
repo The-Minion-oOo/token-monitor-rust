@@ -99,17 +99,44 @@ fn owned(
     paths.into_iter().map(move |path| (tool, path))
 }
 
-fn absolute(roots: Vec<(Tool, PathBuf)>) -> impl Iterator<Item = PathBuf> {
+fn tracked(
+    config: &Config,
+    roots: impl IntoIterator<Item = (Tool, PathBuf)>,
+) -> impl Iterator<Item = PathBuf> {
     roots
         .into_iter()
+        .filter(|(tool, _)| config.tracks(*tool))
         .filter_map(|(_, path)| std::path::absolute(path).ok())
 }
 
-pub(super) fn watch_roots(home: &Path, catpaw: bool) -> Vec<PathBuf> {
-    absolute(tool_roots(home, catpaw)).collect()
+/// The folders of the tracked tools that stay the same while the collector runs.
+pub(super) fn watch_roots(config: &Config) -> Vec<PathBuf> {
+    let antigravity = config
+        .antigravity_cache_ready
+        .then(|| config.antigravity_cache.clone());
+    let cursor = config.cursor_error.is_none().then(|| {
+        let private =
+            (!config.uses_private_cursor_cache()).then(|| config.cache.join("cursor-cache"));
+        private.into_iter().chain([config.cursor_cache.clone()])
+    });
+    let caches = owned(Tool::Amp, [config.amp_exports.clone()])
+        .chain(owned(Tool::Antigravity, antigravity))
+        .chain(owned(Tool::Cursor, cursor.into_iter().flatten()));
+    let roots = config.roots().chain(tool_roots(&config.scanner_home));
+    tracked(config, roots.chain(caches)).collect()
 }
 
-fn tool_roots(home: &Path, catpaw: bool) -> Vec<(Tool, PathBuf)> {
+/// The folders of the tracked tools that can change while the collector runs.
+pub(super) fn changing_watch_roots(config: &Config) -> Vec<PathBuf> {
+    let kimi = owned(Tool::Kimi, kimi_work_root());
+    let roots = extra_cli_tool_roots(&config.scanner_home);
+    let mut roots: Vec<_> = tracked(config, roots.into_iter().chain(kimi)).collect();
+    roots.sort_unstable();
+    roots.dedup();
+    roots
+}
+
+fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     let xdg = xdg_data(home);
     let mut roots = vec![(Tool::OpenCode, xdg.join("opencode"))];
     if let Some(path) = opencode_override().and_then(|p| std::path::absolute(p).ok())
@@ -151,7 +178,7 @@ fn tool_roots(home: &Path, catpaw: bool) -> Vec<(Tool, PathBuf)> {
     roots.extend(ide_roots(home, &xdg));
     roots.extend(cli_roots(home, &xdg));
     roots.extend(desktop_roots(home, &xdg));
-    roots.extend(regional_roots(home, catpaw));
+    roots.extend(regional_roots(home));
     roots.extend(cli_archive_roots(home, &xdg));
     roots.extend(owned(Tool::Claude, claude_desktop_roots(home)));
     roots
@@ -196,7 +223,7 @@ fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
         .map(|base| base.join("Kiro/User/globalStorage/kiro.kiroagent"));
     config
         .roots()
-        .chain(tool_roots(home, true))
+        .chain(tool_roots(home))
         .chain(extra_cli_tool_roots(home))
         .chain(owned(Tool::Kimi, kimi_work_root()))
         .chain(owned(Tool::Kiro, kiro))
@@ -320,13 +347,6 @@ pub(super) fn minimax_profile(name: &str) -> bool {
                 .and_then(|part| part.strip_prefix('-'))
                 .is_some_and(|part| !part.is_empty())
     })
-}
-
-pub(super) fn extra_cli_roots(home: &Path) -> Vec<PathBuf> {
-    let mut roots: Vec<_> = absolute(extra_cli_tool_roots(home)).collect();
-    roots.sort_unstable();
-    roots.dedup();
-    roots
 }
 
 fn extra_cli_tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
@@ -520,7 +540,7 @@ pub(crate) fn codebuddy_extension_roots(home: &Path) -> impl Iterator<Item = Pat
     std::iter::once(default).chain(override_path)
 }
 
-fn regional_roots(home: &Path, catpaw: bool) -> Vec<(Tool, PathBuf)> {
+fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     let qoder = nonblank_path("QODER_CONFIG_DIR")
         .unwrap_or_else(|| home.join(".qoder"))
         .join("projects");
@@ -564,11 +584,9 @@ fn regional_roots(home: &Path, catpaw: bool) -> Vec<(Tool, PathBuf)> {
         let paths = ["CodeBuddyIDE", "VSCode"].map(|name| logs.join(name));
         roots.extend(owned(Tool::CodeBuddy, paths));
     }
-    if catpaw {
-        let data = scanner_app_data(home);
-        let paths = ["catpaw-moon", "catpaw-overseas"].map(|name| data.join(name));
-        roots.extend(owned(Tool::CatPaw, paths));
-    }
+    let data = scanner_app_data(home);
+    let paths = ["catpaw-moon", "catpaw-overseas"].map(|name| data.join(name));
+    roots.extend(owned(Tool::CatPaw, paths));
     roots
 }
 
@@ -594,7 +612,7 @@ fn cli_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     roots
 }
 
-pub(super) fn kimi_work_root() -> Option<PathBuf> {
+fn kimi_work_root() -> Option<PathBuf> {
     let desktop = env_path("APPDATA")?.join("kimi-desktop");
     let share = read_kimi_share(&desktop.join("daimon-storage.json"))
         .unwrap_or_else(|| desktop.join("daimon-share"));
@@ -872,7 +890,9 @@ mod tests {
             .unwrap();
         assert!(made.status.success());
 
-        let roots = extra_cli_roots(home);
+        let mut config = Config::fixture(home);
+        config.scanner_home = home.to_owned();
+        let roots = changing_watch_roots(&config);
         let watched = |path: &Path| roots.iter().any(|root| relevant_change(root, path));
         assert!(watched(&home.join("named/projects/p/session.jsonl")));
         assert!(!watched(&own.join("node_modules/package.json")));
@@ -896,9 +916,42 @@ mod tests {
     }
 
     #[test]
+    fn only_tracked_tools_wake_the_collector() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(folder.path());
+        let watched = |config: &Config| {
+            let mut roots: BTreeSet<_> = watch_roots(config).into_iter().collect();
+            roots.extend(changing_watch_roots(config));
+            roots.extend(super::super::agent_sources::roots(config).watch_paths());
+            roots
+        };
+        config.untracked.clear();
+        let all = watched(&config);
+        for tool in Tool::ALL {
+            config.untracked = [tool].into();
+            let rest = watched(&config);
+            assert!(rest.is_subset(&all) && rest.len() < all.len(), "{tool:?}");
+            config.untracked = Tool::ALL
+                .into_iter()
+                .filter(|&other| other != tool)
+                .collect();
+            let own = watched(&config);
+            assert!(own.is_disjoint(&rest), "{tool:?}");
+            assert_eq!(own.len() + rest.len(), all.len(), "{tool:?}");
+        }
+        config.untracked = Tool::ALL.into();
+        assert!(watched(&config).is_empty());
+        // Tracking the tools again adds their folders back.
+        config.untracked.clear();
+        assert_eq!(watched(&config), all);
+    }
+
+    #[test]
     fn claude_desktop_changes_count_only_where_the_scanner_reads() {
         let home = Path::new("C:/generated");
-        let roots = watch_roots(home, false);
+        let mut config = Config::fixture(home);
+        config.scanner_home = home.to_owned();
+        let roots = watch_roots(&config);
         let relevant = |path: &str| {
             let path = home.join("AppData/Roaming/Claude").join(path);
             roots.iter().any(|root| relevant_change(root, &path))

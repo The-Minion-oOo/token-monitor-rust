@@ -72,8 +72,19 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
     let home_projects = home.join(".omo/agent/projects");
     let running = RunningDistributions::default();
     let fixed: BTreeSet<_> = fixed_roots(config)
-        .filter(|(_, root)| running.reaches(root))
+        .filter(|(tool, root)| config.tracks(*tool) && running.reaches(root))
         .collect();
+    let mut found = AgentRoots {
+        watches: fixed.iter().map(|(_, root)| root.clone()).collect(),
+        transcripts: fixed
+            .iter()
+            .filter(|(tool, _)| *tool != Tool::OpenClaw)
+            .cloned()
+            .collect(),
+    };
+    if !config.tracks(Tool::Senpi) {
+        return found;
+    }
     let senpi = |(tool, root): &(Tool, PathBuf)| (*tool == Tool::Senpi).then(|| root.clone());
     let roots: Vec<_> = fixed.iter().filter_map(senpi).collect();
 
@@ -97,7 +108,6 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
     }
     let inherited = task_state(home).flatten();
     let mut children = BTreeSet::new();
-    let mut watches = BTreeSet::from([home_projects.clone()]);
     for project in projects {
         let directory = match task_state(&project) {
             Some(dir) => dir,
@@ -105,23 +115,17 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
         }
         .unwrap_or_else(|| project.join(".omo/senpi-task"));
         children.insert(directory.join("children"));
-        watches.extend(CONFIG_NAMES.map(|name| project.join(".omo").join(name)));
+        found
+            .watches
+            .extend(CONFIG_NAMES.map(|name| project.join(".omo").join(name)));
     }
     children.extend(folders(&home_projects).map(|root| root.join("senpi-task/children")));
-    watches.extend(fixed.iter().map(|(_, root)| root.clone()));
-    let mut transcripts: Vec<_> = fixed.into_iter().collect();
-    transcripts.retain(|(tool, _)| *tool != Tool::OpenClaw);
-    transcripts.extend(
-        [memory]
-            .into_iter()
-            .chain(children)
-            .map(|root| (Tool::Senpi, root)),
-    );
-    watches.extend(transcripts.iter().map(|(_, root)| root.clone()));
-    AgentRoots {
-        transcripts,
-        watches,
-    }
+    children.insert(memory);
+    found.watches.extend(children.iter().cloned());
+    found.watches.insert(home_projects);
+    let children = children.into_iter().map(|root| (Tool::Senpi, root));
+    found.transcripts.extend(children);
+    found
 }
 
 // OmO lets a project replace the whole task block, including with an empty
