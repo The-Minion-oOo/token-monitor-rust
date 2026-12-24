@@ -40,6 +40,7 @@ pub(crate) mod project_pages;
 pub(crate) mod projects;
 pub(crate) mod shared_settings;
 pub(crate) mod titles;
+mod tracked;
 mod uploads;
 #[cfg(windows)]
 pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, DeviceTool};

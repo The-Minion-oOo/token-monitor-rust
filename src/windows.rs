@@ -3471,7 +3471,7 @@ impl TrayApp {
                     return None;
                 }
                 let interval = self.collection_settings.interval().max(upload_interval);
-                let summary = crate::hub_wire::sender_device(
+                let mut summary = crate::hub_wire::sender_device(
                     id,
                     snapshot,
                     // The report builder checks these against Today. All Time can lag
@@ -3482,6 +3482,8 @@ impl TrayApp {
                     stamp,
                     interval,
                 );
+                let untracked = self.collection_settings.config().untracked;
+                crate::hub_wire::name_tracked(&mut summary, |tool| !untracked.contains(&tool));
                 let days = self
                     .hub_session_days
                     .as_ref()
