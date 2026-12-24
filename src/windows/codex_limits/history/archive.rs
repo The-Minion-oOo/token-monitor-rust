@@ -1,7 +1,7 @@
 //! The history of the background checks. Its keys can't be guessed without a secret that
 //! only this Windows user can open.
 
-use super::{Accounts, FILE_LIMIT, Sample, VISIBLE, add, clock, drop_oldest, expire, hash};
+use super::{Accounts, FILE_LIMIT, SEEN, Sample, VISIBLE, add, drop_oldest, expire, hash};
 use crate::dpapi;
 use crate::windows::codex_limits::rpc;
 use crate::windows::limit_checks::{Job, Origin};
@@ -77,8 +77,6 @@ impl Archive {
             return Ok(());
         };
         let before = file.accounts.len();
-        let clock = clock(&file.accounts, now);
-        let mut changed = expire(&mut file.accounts, clock);
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(saved) = saved.as_ref() {
             let owners = saved.iter().map(|id| owner(&secret, *id));
@@ -86,11 +84,12 @@ impl Archive {
             let owners = owners.ok_or(io::ErrorKind::Other)?;
             file.accounts.retain(|key, _| {
                 let owner = key.split_once('/').map(|(owner, _)| owner);
-                owner.is_some_and(|owner| owners.iter().any(|known| known == owner))
+                key == SEEN || owner.is_some_and(|owner| owners.iter().any(|known| known == owner))
             });
         }
         drop(saved);
-        changed |= file.accounts.len() != before;
+        let removed = file.accounts.len() != before;
+        let changed = expire(&mut file.accounts, now).1 || removed;
         if file.accounts.is_empty() {
             return std::fs::remove_file(&self.path);
         }

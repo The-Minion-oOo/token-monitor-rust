@@ -168,11 +168,16 @@ pub(super) fn load(path: &Path, account: &Account, now: DateTime<Utc>) -> io::Re
 
 /// Leaves out what a chart of the last days doesn't need: a reading between two others of the
 /// same day and cycle, once a later one stands for the same few hours. What a day used stays
-/// exact, because its first and last readings and those around a reset stay.
-fn thin(samples: &mut Vec<Sample>, now: DateTime<Utc>) {
+/// exact, because its first and last readings and those around a reset stay. While the time
+/// of the last ones isn't sure, the others keep the age they had and none goes for its number.
+fn thin(samples: &mut Vec<Sample>, clock: DateTime<Utc>, now: DateTime<Utc>) {
     let day = |sample: &Sample| sample.checked.with_timezone(&Local).date_naive();
+    let age = |sample: &Sample| {
+        let from = if sample.checked <= clock { clock } else { now };
+        from - sample.checked
+    };
     let place = |sample: &Sample| {
-        let minutes = match now - sample.checked {
+        let minutes = match age(sample) {
             age if age < RECENT => 5,
             age if age < VISIBLE => 120,
             _ => 24 * 60,
@@ -193,7 +198,7 @@ fn thin(samples: &mut Vec<Sample>, now: DateTime<Utc>) {
     while let Some(sample) = rest.next() {
         let spare = kept.last().zip(rest.peek()).is_some_and(|(before, after)| {
             place(&sample) == place(after)
-                && (now - sample.checked >= VISIBLE
+                && (age(&sample) >= VISIBLE
                     || day(before) == day(after)
                         && joined(before, &sample)
                         && joined(&sample, after))
@@ -202,48 +207,72 @@ fn thin(samples: &mut Vec<Sample>, now: DateTime<Utc>) {
             kept.push(sample);
         }
     }
-    kept.drain(..kept.len().saturating_sub(MAX_SAMPLES));
+    if clock == now {
+        kept.drain(..kept.len().saturating_sub(MAX_SAMPLES));
+    }
     *samples = kept;
 }
 
 type Accounts = BTreeMap<String, Vec<Sample>>;
 
-/// The time that ages count from. After a long gap the clock can be far ahead, so what comes
-/// then only counts once it goes on for a day.
-fn clock(accounts: &Accounts, now: DateTime<Utc>) -> DateTime<Utc> {
-    let times = accounts.values().flatten().map(|sample| sample.checked);
+/// When the app ran after a long time without a reading, beside the accounts.
+const SEEN: &str = "seen";
+/// Two such times and their confirmations.
+const MAX_SEEN: usize = 4;
+
+/// Drops what is older than the history goes back. Returns the time that ages count from and
+/// whether anything changed. After a long gap the clock can be far ahead, so its time only
+/// counts once the app has seen a second one that is at least a day later and not years.
+fn expire(accounts: &mut Accounts, now: DateTime<Utc>) -> (DateTime<Utc>, bool) {
+    let mut seen = accounts.remove(SEEN).unwrap_or_default();
+    let times = accounts.values().chain([&seen]).flatten();
+    let times = times.map(|sample| sample.checked);
     let mut times: Vec<_> = times.filter(|time| *time < now).chain([now]).collect();
     times.sort_unstable();
-    let (mut last, mut known) = (times[0], times[0]);
+    let (mut last, mut clock) = (times[0], times[0]);
     let mut since = None;
+    let mut changed = false;
     for time in times {
-        if time - last > VISIBLE {
+        let before = since;
+        let gap = match since {
+            Some(since) => time - since > RETENTION,
+            None => time - last > VISIBLE,
+        };
+        if gap {
             since = Some(time);
         }
         if since.is_none_or(|since| time - since >= TimeDelta::days(1)) {
-            known = time;
+            (clock, since) = (time, None);
         }
+        // This gap or its confirmation has to be known at the next start.
+        changed = since != before;
         last = time;
     }
-    known
-}
-
-/// Drops what is older than the history goes back. Returns whether anything was.
-fn expire(accounts: &mut Accounts, now: DateTime<Utc>) -> bool {
-    let mut changed = false;
+    if changed {
+        let windows = Vec::new();
+        seen.push(Sample {
+            checked: now,
+            windows,
+        });
+        seen.drain(..seen.len().saturating_sub(MAX_SEEN));
+    }
     accounts.retain(|_, samples| {
         let before = samples.len();
-        samples.retain(|sample| sample.checked >= now - RETENTION);
+        samples.retain(|sample| sample.checked >= clock - RETENTION);
         changed |= samples.is_empty() || samples.len() != before;
         !samples.is_empty()
     });
-    changed
+    if !accounts.is_empty() && !seen.is_empty() {
+        accounts.insert(SEEN.into(), seen);
+    }
+    (clock, changed)
 }
 
 /// Makes room by dropping the account that was read the longest ago.
 fn drop_oldest(accounts: &mut Accounts) {
     let last = |samples: &[Sample]| samples.last().map(|sample| sample.checked);
-    let oldest = accounts.iter().min_by_key(|(_, samples)| last(samples));
+    let own = accounts.iter().filter(|(key, _)| *key != SEEN);
+    let oldest = own.min_by_key(|(_, samples)| last(samples));
     if let Some(key) = oldest.map(|(key, _)| key.clone()) {
         accounts.remove(&key);
     }
@@ -257,8 +286,7 @@ fn add(
     windows: &[Window],
     now: DateTime<Utc>,
 ) -> (bool, Vec<Sample>) {
-    let clock = clock(accounts, now);
-    let mut changed = expire(accounts, clock);
+    let (clock, mut changed) = expire(accounts, now);
     let mut samples = accounts.remove(account).unwrap_or_default();
     let present = samples.partition_point(|sample| sample.checked <= now);
     let windows: Vec<_> = windows
@@ -273,12 +301,12 @@ fn add(
             .is_none_or(|sample| sample.checked < checked && sample.windows != windows)
     {
         samples.insert(present, Sample { checked, windows });
-        thin(&mut samples, clock);
+        thin(&mut samples, clock, now);
         changed = true;
     }
     let visible = visible(&samples, now);
     if !samples.is_empty() {
-        while accounts.len() >= MAX_ACCOUNTS {
+        while accounts.keys().filter(|key| *key != SEEN).count() >= MAX_ACCOUNTS {
             drop_oldest(accounts);
         }
         accounts.insert(account.into(), samples);
@@ -304,8 +332,7 @@ pub(super) fn record(
 /// Drops the readings that are too old. A file that can't be read stays as it is.
 pub(super) fn prune(path: &Path, now: DateTime<Utc>) -> io::Result<()> {
     let mut accounts = read_accounts(path)?;
-    let clock = clock(&accounts, now);
-    if !expire(&mut accounts, clock) {
+    if !expire(&mut accounts, now).1 {
         return Ok(());
     }
     if accounts.is_empty() {
@@ -423,6 +450,66 @@ pub(in crate::windows) mod tests {
     }
 
     #[test]
+    fn old_readings_go_without_new_ones_and_when_the_app_runs_rarely() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.json");
+        let now = Utc::now();
+        let day = |days: i64| now + TimeDelta::days(days);
+        let start = |time| prune(&path, time).unwrap();
+        let saved = || {
+            let mut accounts = read_accounts(&path).unwrap();
+            accounts.remove(SEEN);
+            accounts.into_values().flatten().count()
+        };
+        let read = |time, used| {
+            let windows = sample(time, 300, used, None).windows;
+            record(&path, "one", time, &windows, time).unwrap();
+        };
+        // Nobody uses the tool any more, and the app starts every other day.
+        read(now, 5.0);
+        (1..=90).for_each(|days| start(day(2 * days)));
+        assert_eq!(saved(), 1);
+        // One wrong clock changes nothing, as before.
+        start(day(9_000));
+        start(day(9_000) + TimeDelta::hours(1));
+        assert_eq!(saved(), 1);
+        start(day(182));
+        assert!(!path.exists());
+
+        // The app opens every three weeks, with a new reading each time.
+        (0..20).for_each(|times| read(day(21 * times), times as f64));
+        assert!((9..=10).contains(&saved()), "{}", saved());
+        // Two starts a day apart are enough after a long time.
+        start(day(2_000));
+        assert!(saved() >= 9);
+        start(day(2_001));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_clock_that_is_not_sure_pushes_no_reading_out() {
+        let now = Utc::now();
+        // Each one follows a reset, so none is spare.
+        let old = (1..=MAX_SAMPLES as i64).rev().map(|index| {
+            let checked = now - TimeDelta::minutes(5 * index);
+            sample(checked, 300, index as f64 / 10.0, None)
+        });
+        let old: Vec<_> = old.collect();
+        let mut accounts = Accounts::from([("one".to_owned(), old.clone())]);
+        let years = now + TimeDelta::days(900);
+        for minutes in 0..200 {
+            let checked = years + TimeDelta::minutes(5 * minutes);
+            let windows = sample(checked, 300, minutes as f64 / 10.0, None).windows;
+            assert!(add(&mut accounts, "one", checked, &windows, checked).0);
+        }
+        let samples = &accounts["one"];
+        assert_eq!(samples[..MAX_SAMPLES], old);
+        // The new ones are thinned by their own age.
+        let new = samples.iter().filter(|sample| sample.checked >= years);
+        assert!((72..100).contains(&new.count()));
+    }
+
+    #[test]
     fn a_new_account_takes_the_place_of_the_oldest() {
         let now = Utc::now();
         let mut accounts = Accounts::new();
@@ -486,8 +573,8 @@ pub(in crate::windows) mod tests {
             assert_eq!(record(&path, &first, &sample(later, 18.0), later)?.len(), 1);
             let remaining: BTreeMap<String, Vec<Sample>> =
                 profile_json::read_limited(&path, FILE_LIMIT)?;
-            assert_eq!(remaining.len(), 2);
-            assert!(remaining.contains_key(&first.key) && remaining.contains_key("recent"));
+            let keys: Vec<_> = remaining.keys().map(String::as_str).collect();
+            assert_eq!(keys, [first.key.as_str(), "recent", SEEN]);
             let future = later + TimeDelta::hours(1);
             assert_eq!(
                 record(&path, &first, &sample(future, 75.0), future)?.len(),

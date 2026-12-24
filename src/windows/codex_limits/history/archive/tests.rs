@@ -133,10 +133,9 @@ fn a_reading_is_saved_without_names_until_its_account_is_removed() {
     assert!(kept(&other, 1, 71.0).is_empty());
 
     // Readings that are too old go without a new one, but not because of one wrong clock.
-    let before = read();
     archive.prune(now + TimeDelta::days(181)).unwrap();
-    assert_eq!(read(), before);
     let (_, mut file) = archive.read().unwrap().unwrap();
+    assert!(file.accounts.remove(SEEN).is_some() && file.accounts.len() == 3);
     for sample in file.accounts.values_mut().flatten() {
         sample.checked -= TimeDelta::days(181);
     }
@@ -151,6 +150,11 @@ fn a_reading_is_saved_without_names_until_its_account_is_removed() {
     archive.prune(now).unwrap();
     let (_, file) = archive.read().unwrap().unwrap();
     assert_eq!(file.accounts.into_keys().collect::<Vec<_>>(), [last]);
+    // Two starts a day apart agree, so the rest goes too, although nothing is read any more.
+    archive.prune(now + TimeDelta::days(200)).unwrap();
+    assert_eq!(archive.read().unwrap().unwrap().1.accounts.len(), 2);
+    archive.prune(now + TimeDelta::days(201)).unwrap();
+    assert!(!path.exists());
 }
 
 #[test]
