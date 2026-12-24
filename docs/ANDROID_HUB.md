@@ -18,6 +18,19 @@ Windows Data Protection protects the secret under the current user account. **Co
 
 **Additional sync → Allow devices to sync session titles** is off by default. Turning it off again removes the titles this Hub holds.
 
+### Behind an HTTPS reverse proxy
+
+**HTTPS reverse proxy** in the same panel is off until I enter an address. It is for a proxy that already runs on this PC, with its own certificate.
+
+1. Forward the proxy to `http://127.0.0.1:17324`, or the port in the panel, and let it pass `/api/stats/stream` on without buffering.
+2. Enter the proxy's address, such as `https://hub.example.com`, and choose **Save**.
+
+The Hub then listens only on this PC, and the panel shows only the HTTPS address for pairing. Devices still need the shared secret. Only the proxy's HTTPS port has to be reachable. Don't open the Hub's own port to the internet, because it is plain HTTP.
+
+The address takes a host name and an optional port. If the saved one is damaged, the Hub doesn't start until I correct it. After I clear the field, the Hub stays on this PC until I choose another address and save. [Javis configuration](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/configuration.md)
+
+I tested this with generated settings on this PC, not yet through a real proxy.
+
 For an Android emulator on this PC, choose the loopback address. Windows Settings then shows the emulator address to enter on Android.
 
 [Pairing comparison and preview 4 benchmark](WINDOWS_PREVIEW_4.md)

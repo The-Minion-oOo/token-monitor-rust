@@ -7,6 +7,7 @@ use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use crate::profile_json;
 use eframe::egui::{self, Color32, RichText, Ui};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -37,6 +38,10 @@ struct SavedPairing {
     protected_secret: Vec<u8>,
     #[serde(default)]
     accept_titles: bool,
+    /// Where a reverse proxy on this PC serves the Hub, or empty. The Hub itself then only
+    /// listens on this PC, whatever `address` says.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    https: String,
 }
 
 impl SavedPairing {
@@ -82,7 +87,14 @@ impl SavedPairing {
     /// Opens the address without serving it, so a Hub that is running can stay
     /// up until this succeeds.
     fn listen(&self, profile: &Path) -> io::Result<(TcpListener, HubSettings)> {
-        let settings = HubSettings::new(&self.address.to_string(), self.secret()?.to_string())?
+        // A damaged HTTPS address must not open the plain HTTP port to the network instead.
+        let https = https_address(&self.https)
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+        let mut address = self.address;
+        if !https.is_empty() {
+            address.set_ip(Ipv4Addr::LOCALHOST);
+        }
+        let settings = HubSettings::new(&address.to_string(), self.secret()?.to_string())?
             .in_profile(profile)
             .with_session_titles(self.accept_titles);
         Ok((settings.listen()?, settings))
@@ -91,6 +103,31 @@ impl SavedPairing {
 
 fn invalid_settings() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid Android Sync settings")
+}
+
+/// The address that devices use for a reverse proxy on this PC, with its port. Empty stays
+/// empty. The message never repeats what was typed, because that can hold a password.
+fn https_address(typed: &str) -> Result<String, &'static str> {
+    const INVALID: &str = "Enter an HTTPS Hub address with only a host name and an optional port.";
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Ok(String::new());
+    }
+    let authority = typed
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .map(|_| typed[8..].strip_suffix('/').unwrap_or(&typed[8..]))
+        .ok_or(INVALID)?;
+    let plain = |c: char| !c.is_whitespace() && !c.is_control() && !"\\/?#@".contains(c);
+    if authority.is_empty() || typed.len() > 512 || !authority.chars().all(plain) {
+        return Err(INVALID);
+    }
+    let url = Url::parse(typed).map_err(|_| INVALID)?;
+    let port = url.port_or_known_default().filter(|port| *port != 0);
+    match (url.host_str(), port) {
+        (Some(host), Some(port)) => Ok(format!("https://{host}:{port}")),
+        _ => Err(INVALID),
+    }
 }
 
 fn new_secret() -> io::Result<Zeroizing<String>> {
@@ -172,6 +209,9 @@ fn start_error(error: &io::Error) -> &'static str {
         io::ErrorKind::AddrNotAvailable => {
             "That address is unavailable. Refresh and choose a current address."
         }
+        io::ErrorKind::InvalidInput => {
+            "The saved HTTPS address is damaged, so the Hub did not start. Correct it and choose Save."
+        }
         io::ErrorKind::PermissionDenied => "Windows did not allow a Hub on that address and port.",
         _ => "Could not start the Hub. Check the address and regenerate the secret.",
     }
@@ -184,6 +224,10 @@ pub struct AndroidSync {
     unreadable: bool,
     address: Option<Ipv4Addr>,
     port: String,
+    /// The HTTPS address in the panel.
+    https: String,
+    /// Opens the HTTPS section once, after an address was saved in it.
+    show_https: bool,
     addresses: Vec<Ipv4Addr>,
     addresses_unavailable: bool,
     message: Option<(bool, &'static str)>,
@@ -211,6 +255,8 @@ impl AndroidSync {
             unreadable: message.is_some(),
             address: None,
             port: String::new(),
+            https: String::new(),
+            show_https: false,
             addresses: Vec::new(),
             addresses_unavailable: false,
             message: message.map(|message| (true, message)),
@@ -231,6 +277,9 @@ impl AndroidSync {
         self.port = saved
             .map_or(DEFAULT_PORT, |address| address.port())
             .to_string();
+        let https = self.saved.as_ref().map(|saved| saved.https.clone());
+        self.https = https.unwrap_or_default();
+        self.show_https = !self.https.is_empty();
     }
 
     /// Reads settings that failed to load at startup. Only a damaged file is
@@ -286,11 +335,7 @@ impl AndroidSync {
             return false;
         };
         // Choosing another address or port replaces the saved pairing.
-        let unchanged = self.saved.as_ref().is_some_and(|saved| {
-            self.address == Some(*saved.address.ip())
-                && self.port.trim() == saved.address.port().to_string()
-        });
-        if hub.is_some() || !unchanged {
+        if hub.is_some() || self.changed() {
             self.retry = None;
             return false;
         }
@@ -355,7 +400,13 @@ impl AndroidSync {
 
     /// A running Hub keeps serving until the new address is open and saved.
     fn start(&mut self, hub: &mut Option<Hub>) -> Result<(), &'static str> {
-        let address = self.address.ok_or("Choose a local address first.")?;
+        let https = https_address(&self.https)?;
+        // Saved like this too, so an earlier version stays on this PC as well.
+        let address = if https.is_empty() {
+            self.address.ok_or("Choose a local address first.")?
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
         let port = self
             .port
             .trim()
@@ -377,7 +428,20 @@ impl AndroidSync {
             address: SocketAddrV4::new(address, port),
             protected_secret,
             accept_titles: self.accepts_titles(),
+            https,
         };
+        // Only what devices are told changes, so the running Hub keeps its socket.
+        if hub
+            .as_ref()
+            .is_some_and(|hub| hub.address == next.address.into())
+        {
+            next.save(&self.path)
+                .map_err(|_| "Could not save the Hub settings. Try again.")?;
+            self.saved = Some(next);
+            self.message = None;
+            self.reset_draft();
+            return Ok(());
+        }
         // The same port on another address is a separate socket, so both can be
         // open at once.
         let opened = next.listen(self.profile());
@@ -400,6 +464,8 @@ impl AndroidSync {
             self.saved = Some(previous);
             *hub = self.resume(RETRY_START);
             self.message = message;
+        } else {
+            self.reset_draft();
         }
         Ok(())
     }
@@ -484,7 +550,13 @@ impl AndroidSync {
         self.saved.as_ref().is_none_or(|saved| {
             self.address != Some(*saved.address.ip())
                 || self.port.trim() != saved.address.port().to_string()
+                || self.https.trim() != saved.https
         })
+    }
+
+    /// The HTTPS address that the Hub is shared under, or empty.
+    fn shared_https(&self) -> &str {
+        self.saved.as_ref().map_or("", |saved| &saved.https)
     }
 
     /// Returns true when the Hub starts.
@@ -497,14 +569,16 @@ impl AndroidSync {
             None if failed => ui.visuals().error_fg_color,
             None => palette.secondary,
         };
+        let listening = if self.shared_https().is_empty() {
+            "Listening on port {port}"
+        } else {
+            "Hub listening locally on port {port}"
+        };
         rows::node(ui, icons::HOST, Some(color), |ui| {
             match hub.as_ref() {
                 Some(hub) => {
                     let port = hub.address.port();
-                    ui.label(rows::heading(
-                        ui,
-                        fill(ui, "Listening on port {port}", &[("port", &port)]),
-                    ));
+                    ui.label(rows::heading(ui, fill(ui, listening, &[("port", &port)])));
                 }
                 None if self.message.is_none() => {
                     ui.label(rows::heading(ui, phrase(ui, "Hub stopped")));
@@ -519,17 +593,21 @@ impl AndroidSync {
         });
         rule(ui);
         if let Some(hub) = hub.as_ref() {
-            address_ui(ui, hub);
+            address_ui(ui, hub, self.shared_https());
         }
         self.secret_ui(ui, hub.as_ref());
         let language = desktop_locale::language(ui);
         let label = |address| address_label(address, language);
-        let addresses = self.addresses.iter().copied().map(label);
-        let selected = self.address.map(label).unwrap_or_default();
-        if let Some(index) = menu(ui, "Address", &selected, addresses) {
-            self.address = self.addresses.get(index).copied();
+        // Behind a proxy the Hub only listens on this PC, so there is nothing to choose.
+        let direct = self.https.trim().is_empty();
+        if direct {
+            let addresses = self.addresses.iter().copied().map(label);
+            let selected = self.address.map(label).unwrap_or_default();
+            if let Some(index) = menu(ui, "Address", &selected, addresses) {
+                self.address = self.addresses.get(index).copied();
+            }
         }
-        if self.addresses_unavailable {
+        if direct && self.addresses_unavailable {
             note(
                 ui,
                 "Windows could not list network addresses. Try refreshing.",
@@ -542,10 +620,13 @@ impl AndroidSync {
                 .char_limit(5);
             ui.add(port).labelled_by(title);
         });
-        note(
-            ui,
-            "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
-        );
+        self.https_ui(ui);
+        if direct {
+            note(
+                ui,
+                "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
+            );
+        }
         ui.add_space(3.0);
         rows::actions(ui, |ui| {
             let ready = hub.is_none() || self.changed();
@@ -556,11 +637,28 @@ impl AndroidSync {
                 self.save(hub);
                 started = hub.is_some();
             }
-            if ui.button(phrase(ui, "Refresh addresses")).clicked() {
+            if direct && ui.button(phrase(ui, "Refresh addresses")).clicked() {
                 self.refresh_addresses();
             }
         });
         started
+    }
+
+    fn https_ui(&mut self, ui: &mut Ui) {
+        let state = if self.shared_https().is_empty() {
+            "Optional"
+        } else {
+            "Enabled"
+        };
+        let open = mem::take(&mut self.show_https).then_some(true);
+        rows::fold_row(ui, "HTTPS reverse proxy", state, open, |ui| {
+            let https = rows::text_edit(&mut self.https).char_limit(512);
+            rows::hint_field(ui, "HTTPS address", "https://hub.example.com", https);
+            note(
+                ui,
+                "Enter the HTTPS address of a reverse proxy on this computer. Forward it to the Hub’s local port. Leave this blank for direct LAN access.",
+            );
+        });
     }
 
     pub fn message_ui(&self, ui: &mut Ui) {
@@ -644,10 +742,12 @@ impl AndroidSync {
     }
 }
 
-fn address_ui(ui: &mut Ui, hub: &Hub) {
+fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) {
     let port = hub.address.port();
     let loopback = hub.address.ip().is_loopback();
-    if loopback {
+    if !https.is_empty() {
+        note(ui, "Other devices connect with:");
+    } else if loopback {
         note(
             ui,
             "Only apps on this PC can connect. Choose a LAN or Tailscale address below for other devices.",
@@ -680,6 +780,10 @@ fn address_ui(ui: &mut Ui, hub: &Hub) {
             });
         });
     };
+    if !https.is_empty() {
+        row(https.to_owned());
+        return;
+    }
     row(format!("http://{}", hub.address));
     if loopback {
         row(format!("http://10.0.2.2:{port}"));
@@ -799,6 +903,7 @@ mod tests {
             address: SocketAddrV4::new(ip, port),
             protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
             accept_titles: false,
+            https: String::new(),
         }
     }
 
@@ -836,6 +941,120 @@ mod tests {
         assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
         let kept = sync.saved.as_ref().unwrap().secret().unwrap();
         assert_eq!(*kept, *secret);
+    }
+
+    #[test]
+    fn an_https_address_has_only_a_host_and_a_port() {
+        for (typed, expected) in [
+            ("", ""),
+            ("  ", ""),
+            (
+                "https://hub.example.ts.net/",
+                "https://hub.example.ts.net:443",
+            ),
+            (" HTTPS://EXAMPLE.com:8443/ ", "https://example.com:8443"),
+            ("https://[fd00::1]:9", "https://[fd00::1]:9"),
+        ] {
+            assert_eq!(https_address(typed).unwrap(), expected);
+        }
+        for typed in [
+            "http://hub.example.com",
+            "hub.example.com",
+            "https:hub.example.com",
+            "https://",
+            "https:///",
+            "https://hub.example.com/api",
+            "https://hub.example.com//",
+            "https://name:hunter2@hub.example.com",
+            "https://hub.example.com?",
+            "https://hub.example.com?secret=hunter2",
+            "https://hub.example.com#hunter2",
+            "https://hub.example.com:0",
+            "https://hub.example.com:65536",
+            "https://hub.example.com\\",
+            "https://hub.exa mple.com",
+            "httpsé//hub.example.com",
+        ] {
+            let message = https_address(typed).unwrap_err();
+            assert!(!message.contains("hunter2") && !message.contains("example"));
+        }
+    }
+
+    #[test]
+    fn a_hub_behind_a_proxy_listens_on_this_pc_and_shares_only_its_https_address() {
+        use crate::desktop_look::rows::drawn;
+
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        // A second loopback address stands in for a LAN one.
+        let wider = Ipv4Addr::new(127, 0, 0, 2);
+        let port = free_port();
+        pairing(true, wider, port).save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("https"));
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        assert_eq!(hub.as_ref().unwrap().address.ip(), wider);
+        let secret = sync.saved.as_ref().unwrap().secret().unwrap();
+        let shown = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            let labels = drawn(|ui| {
+                sync.ui(ui, hub);
+            });
+            assert!(!labels.contains_key(secret.as_str()));
+            labels
+        };
+        let lan = format!("http://{wider}:{port}");
+        let labels = shown(&mut sync, &mut hub);
+        assert!(labels.contains_key(&lan) && labels.contains_key("Refresh addresses"));
+
+        // What can't be used is refused and leaves the running Hub as it is.
+        sync.https = "https://hub.example.com/hunter2".to_owned();
+        sync.save(&mut hub);
+        assert_eq!(hub.as_ref().unwrap().address.ip(), wider);
+        assert!(SavedPairing::load(&path).unwrap().https.is_empty());
+
+        sync.https = "https://hub.example.com".to_owned();
+        sync.save(&mut hub);
+        let this_pc = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
+        assert!(sync.message.is_none() && !sync.changed());
+        let labels = shown(&mut sync, &mut hub);
+        assert!(labels.contains_key("https://hub.example.com:443"));
+        assert!(labels.contains_key("Other devices connect with:"));
+        assert!(
+            !labels.keys().any(|label| label.contains("http://")),
+            "{labels:?}"
+        );
+        // Another name for the same Hub doesn't disconnect anybody.
+        sync.https = "https://other.example.com:8443".to_owned();
+        sync.save(&mut hub);
+        assert!(sync.message.is_none());
+        drop(hub);
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
+        assert_eq!(sync.https, "https://other.example.com:8443");
+
+        // Without the proxy the Hub stays on this PC until an address is chosen.
+        sync.https.clear();
+        sync.save(&mut hub);
+        assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
+        assert!(!fs::read_to_string(&path).unwrap().contains("example"));
+    }
+
+    #[test]
+    fn a_damaged_https_address_never_opens_the_plain_port() {
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        let mut saved = pairing(true, Ipv4Addr::new(127, 0, 0, 2), free_port());
+        // The bind address never counts beside an HTTPS address, also in an edited file.
+        saved.https = "https://hub.example.com".to_owned();
+        saved.save(&path).unwrap();
+        let (_, hub) = AndroidSync::open(&profile.0);
+        assert!(hub.as_ref().unwrap().address.ip() == Ipv4Addr::LOCALHOST);
+        drop(hub);
+        saved.https = "http://hub.example.com".to_owned();
+        saved.save(&path).unwrap();
+        let (sync, hub) = AndroidSync::open(&profile.0);
+        assert!(hub.is_none() && sync.enabled() && sync.retry.is_none());
+        assert!(sync.message.unwrap().1.contains("did not start"));
     }
 
     #[test]
