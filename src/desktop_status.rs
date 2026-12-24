@@ -2,6 +2,7 @@ mod data;
 mod worker;
 
 use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, rows};
 use chrono::Utc;
 use data::{Health, PROVIDERS, Provider};
@@ -483,6 +484,15 @@ struct Row {
     affected: String,
 }
 
+fn provider_logo(provider: &Provider) -> Mark<'static> {
+    Mark::Provider(match provider.id {
+        "openai" => "codex",
+        "github" => "copilot",
+        "minimax-intl" => "minimax",
+        id => id,
+    })
+}
+
 /// The whole row opens the provider's own status page.
 fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
     let look = Look::of(ui);
@@ -533,7 +543,8 @@ fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
         };
         paint.rect_stroke(shape, 6, Stroke::new(1.0, edge), StrokeKind::Inside);
         paint.galley(shape.min + vec2(7.0, 2.0), pill, color);
-        paint.circle_filled(pos2(rect.left() + 7.0, middle), 3.0, look.muted);
+        let center = pos2(rect.left() + 7.0, middle);
+        marks::paint(ui, provider_logo(provider), center, 14.0, look.text);
         let left = rect.left() + 20.0;
         let name = bold(ui, provider.label).size(size(12.0)).color(look.text);
         let name = galley(name, shape.left() - 8.0 - left);
@@ -782,6 +793,15 @@ mod tests {
                 assert!(link(3).0.contains(phrase("Not checked")));
             }
         }
+    }
+
+    #[test]
+    fn every_provider_has_a_logo_except_the_two_without_clear_terms() {
+        let missing = PROVIDERS
+            .iter()
+            .filter(|provider| provider_logo(provider).logo(14.0).is_err());
+        let missing: Vec<_> = missing.map(|provider| provider.id).collect();
+        assert_eq!(missing, ["factory", "zed"]);
     }
 
     #[test]
