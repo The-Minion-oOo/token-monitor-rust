@@ -47,6 +47,7 @@ pub(in crate::windows) fn home(ui: &mut Ui, accounts: &[Account], options: Optio
     let panel = Panel::new(ui, accounts, options);
     let small = font(ui, 10.0);
     let section = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y -= 2.0;
         ui.horizontal(|ui| {
             ui.label(bold(ui, text(ui, Text::Limits).to_uppercase()).color(look.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -67,7 +68,7 @@ pub(in crate::windows) fn home(ui: &mut Ui, accounts: &[Account], options: Optio
         } else {
             panel.draw(ui);
         }
-        ui.add_space(5.0);
+        ui.add_space(2.5);
     });
     let rect = section.response.rect;
     section_open(ui, rect, "home-limits-panel", phrase(ui, "Open Limits"))
@@ -236,7 +237,7 @@ impl<'a> Panel<'a> {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (index, (account, rows)) in self.accounts.iter().enumerate() {
             if index > 0 {
-                let gap = super::line(ui, 19.0);
+                let gap = super::line(ui, if self.options.dashboard { 19.0 } else { 14.0 });
                 fading_line(ui, gap.x_range(), gap.center().y);
             }
             let id = (account.entry().id, account.place.0);
@@ -285,7 +286,7 @@ impl<'a> Panel<'a> {
         widths: [f32; 3],
     ) {
         let look = Look::of(ui);
-        let head = super::line(ui, 18.0);
+        let head = super::line(ui, if self.options.dashboard { 18.0 } else { 20.0 });
         let stacked = self.options.display == LimitDisplay::Bars;
         let height = if stacked { 25.0 } else { 19.0 };
         let lines: Vec<_> = rows.iter().map(|_| super::line(ui, height)).collect();
@@ -481,7 +482,8 @@ fn ghosts(ui: &mut Ui, count: usize) {
     let look = Look::of(ui);
     for index in 0..count {
         let strength = [1.0, 0.72, 0.4][index.min(2)];
-        let rect = super::line(ui, 57.0);
+        let last = index + 1 == count;
+        let rect = super::line(ui, if last { 38.0 } else { 56.0 });
         let width = rect.width();
         let name = if index % 2 == 0 { 92.0 } else { 68.0 };
         for (x, y, width, height, opacity) in [
@@ -495,8 +497,8 @@ fn ghosts(ui: &mut Ui, count: usize) {
             ui.painter()
                 .rect_filled(bar, 3, look.overlay(opacity * strength));
         }
-        if index + 1 < count {
-            fading_line(ui, rect.x_range(), rect.top() + 48.0);
+        if !last {
+            fading_line(ui, rect.x_range(), rect.top() + 49.5);
         }
     }
 }
