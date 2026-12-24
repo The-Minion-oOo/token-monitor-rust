@@ -585,6 +585,17 @@ fn a_reading_keeps_its_accounts_details_balances_and_age() {
 }
 
 #[test]
+fn an_amount_of_nothing_has_no_sign() {
+    for nothing in [-0.0, -0.000_000_001, 0.0] {
+        assert_eq!(readings::shown(nothing).to_string(), "0");
+        assert_eq!(readings::money(nothing), "0.00");
+    }
+    assert_eq!(readings::shown(-0.006).to_string(), "-0.01");
+    let shown = [-0.5, 0.000_1, 12.0].map(readings::money);
+    assert_eq!(shown, ["-0.50", "0.0001", "12.00"]);
+}
+
+#[test]
 fn only_a_signed_in_cli_is_checked_without_a_credential() {
     let check = |id| {
         check_in_background(&Job {

@@ -246,7 +246,12 @@ impl Display {
         compact: Compact,
     ) -> String {
         let amount = usd * self.rate;
-        if !full && let Some(text) = compact.amount(amount) {
+        let short = match digits {
+            _ if full => None,
+            Some(digits) => compact.amount_to(amount, digits),
+            None => compact.amount(amount),
+        };
+        if let Some(text) = short {
             return format!("{}{text}", self.currency.symbol);
         }
         match digits {
