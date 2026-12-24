@@ -360,7 +360,7 @@ The Rust reply label fits within the layout at 340 and 900 egui points in Light 
 
 Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The bars compare each tool with the most used one, so Claude Code fills its bar and Codex reaches 54%. [Focused replay](../benchmarks/windows_tools_usage.py)
 
-Each row shows the tool's logo, name, tokens, estimated cost and bar. A press opens it to **Input (Cache Hit)**, **Input (Cache Miss)** and **Output**, and closes the row that was open. **Tokens** and **Models** next to the settings button switch an open tool between those numbers and its models. A row with unpriced tokens adds **+ ?** to its cost. A period without usage shows four empty rows under the reason. I compared the closed and open rows with Javis v0.108.0 at 360 × 640 in Light and Dark. [Rust rows test](../src/windows/usage_rows.rs)
+Each row shows the tool's logo, name, tokens, estimated cost and bar. A press opens it to **Input (Cache Hit)**, **Input (Cache Miss)** and **Output**, and closes the row that was open. **Tokens** and **Models** next to the settings button switch an open tool between those numbers and its models. A row with unpriced tokens adds **+ ?** to its cost. A period without usage shows four empty rows under the reason. I compared the closed and open rows with Javis v0.108.0 at 480 × 900 in Light and Dark, and in Spanish at 340 × 690. [Rust rows test](../src/windows/usage_rows.rs)
 
 Native keyboard checks remain open.
 
@@ -373,6 +373,12 @@ The generated Codex rows used 401 tokens and $1.51. Javis v0.109.0 and Rust orde
 The Javis v0.109.0 renderer and the Rust compact layout test placed Daily Claude first by tokens and Daily Codex first by estimated cost. The generated total was split 260 and 140 tokens, with estimated costs of $0.17 and $0.42. The fixture also included 35 unpriced Codex tokens. Searching for `daily co` kept Daily Codex in the Rust list. [Rust layout test](../src/windows/models_view.rs)
 
 Models uses the same rows as Tools, with the logo of the model's vendor. The search is behind the icon beside the cost, and **Clear search** appears when nothing matches. The ranking is only in Settings.
+
+| Javis v0.108.0 | Rust |
+| --- | --- |
+| ![Javis Models with an open row in Light mode](assets/windows-matched/logos-models-javis.jpg) | ![Rust Models with an open row in Light mode](assets/windows-matched/logos-models-rust.jpg) |
+
+Home, Sessions, and the Dashboard lists and drawers use the same logos. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
 
 The date-control comparison and native keyboard checks remain open.
 
@@ -1068,6 +1074,8 @@ Rust puts search and sort beside the period cost. I cleared the query with Escap
 
 ## Windows Sessions row layout and focus
 
+Each row shows the logo of its tool. The logos under the list show the sessions of one tool, and a second press shows all of them again.
+
 I used the same two generated sessions on the same display with Total selected. Both apps showed 630 tokens. The 340-token Codex session showed two calls and 11% cache share. The 290-token Claude Code session showed two calls and 40% cache share. With Most tokens selected, the Codex bar filled the track and the Claude Code bar filled about 85%.
 
 In the compact view, searching for `wa` kept the 340-token result and the 630-token total. In Rust, I opened that result and pressed Escape. Windows reported keyboard focus on Warehouse count audit again. The regression test also moves a session below the viewport before returning from details.
@@ -1732,8 +1740,8 @@ I compared both apps in Light and Dark at 480 × 900 with the same generated usa
 
 These parts are still different:
 
-- Tools and Models have their own row layout, and Models keeps its search field and sort button above the list.
-- Home sections end a few pixels higher than in Javis, and the marks for AI tools are drawn differently.
+- Rows without a price show a dash, where Javis shows $0.0000.
+- Home sections end a few pixels higher than in Javis.
 - Javis repeats the first date under a trend with two days of usage. Rust leaves the middle date out.
 - The Rust view menu also has **Overview**, a page for each kind of limit, Plugins and Top-ups.
 - The live rate covers this device only.
