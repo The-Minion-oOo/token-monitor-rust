@@ -2,6 +2,7 @@ use super::{
     Backing, FILE_LIMIT, Operation, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns,
     clean_title, finish_turns, for_reader, model_name, open_local, ordinary,
 };
+use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
 use chrono::DateTime;
 use serde_json::Value;
@@ -53,12 +54,19 @@ fn parse_line(line: &[u8]) -> Option<Value> {
     serde_json::from_slice(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)).ok()
 }
 
-pub(super) fn add_sources(config: &Config, sources: &mut Sources, cancelled: &impl Fn() -> bool) {
+pub(super) fn add_sources(
+    config: &Config,
+    sources: &mut Sources,
+    running: &RunningDistributions,
+    cancelled: &impl Fn() -> bool,
+) {
     if !sources.keys().any(|(tool, _)| *tool == Tool::Dsh) {
         return;
     }
     let root = dsh_sessions(&config.scanner_home);
-    if !fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
+    if !running.reaches(&root)
+        || !fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir() && ordinary(&meta))
+    {
         return;
     }
     let Ok(root) = root.canonicalize() else {

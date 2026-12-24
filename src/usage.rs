@@ -903,7 +903,7 @@ impl Config {
     }
 
     pub(crate) fn opencode_databases(&self) -> Vec<PathBuf> {
-        source_paths::opencode_databases(&self.scanner_home)
+        source_paths::opencode_databases(&self.scanner_home, &Default::default())
     }
 
     /// Extra folders and `wsl_paths` for the scanner, which would start a stopped distribution.
@@ -2512,9 +2512,13 @@ impl Collector {
                         let epoch = share_titles.load(Ordering::Relaxed);
                         next_shared_titles = None;
                         if epoch != 0 {
-                            let names = crate::transcripts::shared_codex_titles(&config, || {
-                                interrupted() || share_titles.load(Ordering::Relaxed) != epoch
-                            });
+                            let cancelled =
+                                || interrupted() || share_titles.load(Ordering::Relaxed) != epoch;
+                            let names = crate::transcripts::shared_codex_titles(
+                                &config,
+                                &Default::default(),
+                                cancelled,
+                            );
                             if share_titles.load(Ordering::Relaxed) == epoch {
                                 let delay = if names.is_some() {
                                     interval

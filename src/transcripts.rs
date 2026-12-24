@@ -438,7 +438,7 @@ impl TitleCache {
             return catalog;
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
-        dsh::add_sources(config, &mut catalog.sources, &cancelled);
+        dsh::add_sources(config, &mut catalog.sources, &running, &cancelled);
         catalog
     }
 
@@ -462,6 +462,7 @@ impl TitleCache {
             &config.codex_home,
             &mut catalog.sources,
             &mut retained,
+            &RunningDistributions::default(),
             cancelled,
         );
         retained
@@ -482,6 +483,7 @@ impl TitleCache {
             &config.codex_home,
             &mut catalog.sources,
             &mut Sources::new(),
+            running,
             &cancelled,
         );
         let complete = self.scan_roots(
@@ -684,7 +686,7 @@ impl TitleCache {
             let tools: BTreeSet<_> = unknown.iter().map(|(tool, _)| *tool).collect();
             let roots = roots().filter(|(tool, _)| tools.contains(tool));
             self.scan_roots(roots, &mut catalog, Walk::Locate, running, cancelled);
-            dsh::add_sources(config, &mut catalog.sources, cancelled);
+            dsh::add_sources(config, &mut catalog.sources, running, cancelled);
             if !cancelled() {
                 self.without_transcript.extend(missing(&catalog.sources));
             }
@@ -851,6 +853,7 @@ impl CodexTitles {
         home: &Path,
         sources: &mut Sources,
         retained: &mut Sources,
+        running: &RunningDistributions,
         cancelled: impl Fn() -> bool,
     ) -> bool {
         let live = || CodexThread {
@@ -882,7 +885,7 @@ impl CodexTitles {
                 }
             }
         }
-        if ids.is_empty() {
+        if ids.is_empty() || !running.reaches(home) {
             return false;
         }
         let path = home.join("session_index.jsonl");
@@ -1101,11 +1104,12 @@ fn codex_title_source_is_local(config: &Config) -> bool {
 
 pub(crate) fn shared_codex_titles(
     config: &Config,
+    running: &RunningDistributions,
     cancelled: impl Fn() -> bool,
 ) -> Option<SharedCodexTitles> {
     // With more than one Codex source, the scanner's accounting IDs do not
     // reliably identify the native index that supplied the title.
-    if !codex_title_source_is_local(config) {
+    if !codex_title_source_is_local(config) || !running.reaches(&config.codex_home) {
         return Some(BTreeMap::new());
     }
     let path = config.codex_home.join("session_index.jsonl");
@@ -1739,6 +1743,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn titles_are_not_read_in_a_stopped_distribution() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        let index = json!({"id": id, "thread_name": "Generated"}).to_string() + "\n";
+        fs::create_dir_all(&config.codex_home).unwrap();
+        fs::write(config.codex_home.join("session_index.jsonl"), index).unwrap();
+        let session = config.scanner_home.join(".dsh/sessions/one");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("session.jsonl"),
+            "{\"type\":\"session\",\"id\":\"one\"}\n",
+        )
+        .unwrap();
+        let codex = (Tool::Codex, id);
+        let dsh = (Tool::Dsh, "one".to_owned());
+        let found = |running: RunningDistributions| {
+            let mut titles = TitleCache::default();
+            let keys = [codex.clone()].into_iter();
+            let named = titles.scan_home(&config, keys, &running, || false).sources[&codex]
+                .title
+                .is_some();
+            let mut sources = Sources::from([(dsh.clone(), SessionSource::default())]);
+            dsh::add_sources(&config, &mut sources, &running, &|| false);
+            let shared = shared_codex_titles(&config, &running, || false).unwrap();
+            (named, sources[&dsh].transcript.is_some(), shared.len())
+        };
+        assert_eq!(found(RunningDistributions::default()), (true, true, 1));
+        let stopped = RunningDistributions::without(root.path());
+        assert_eq!(found(stopped), (false, false, 0));
+    }
+
+    #[test]
     fn configured_registry_root_must_match_the_normalized_windows_directory() {
         let expected = Path::new(r"C:\Example\Projects");
         assert!(same_windows_directory(
@@ -2141,7 +2178,13 @@ mod tests {
         .into_iter()
         .map(|key| (key, SessionSource::default()))
         .collect();
-        CodexTitles::default().scan(home.path(), &mut live, &mut retained, || false);
+        CodexTitles::default().scan(
+            home.path(),
+            &mut live,
+            &mut retained,
+            &Default::default(),
+            || false,
+        );
         assert_eq!(live[&live_key].title.as_deref(), Some("Active"));
         assert_eq!(retained[&retained_key].title.as_deref(), Some("Saved"));
         assert!(retained.values().all(|source| source.transcript.is_none()));
@@ -2182,7 +2225,13 @@ mod tests {
         let mut sources: Sources = ["plain", "review", "asked", "old"]
             .map(|id| ((Tool::Codex, id.to_owned()), SessionSource::default()))
             .into();
-        CodexTitles::default().scan(home.path(), &mut sources, &mut Sources::new(), || false);
+        CodexTitles::default().scan(
+            home.path(),
+            &mut sources,
+            &mut Sources::new(),
+            &Default::default(),
+            || false,
+        );
         let source = |id: &str| &sources[&(Tool::Codex, id.to_owned())];
         assert_eq!(source("plain").title.as_deref(), Some("Sort the shelves"));
         assert_eq!(source("plain").setup.model.as_deref(), Some("gpt-5.5"));

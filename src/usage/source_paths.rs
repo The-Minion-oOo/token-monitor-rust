@@ -42,11 +42,21 @@ fn opencode_override() -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-pub(super) fn opencode_databases(home: &Path) -> Vec<PathBuf> {
-    if let Some(path) = opencode_override().filter(|path| path.is_file()) {
-        return vec![path];
+pub(super) fn opencode_databases(home: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
+    if let Some(path) = opencode_override() {
+        if !running.reaches(&path) {
+            return Vec::new();
+        }
+        if path.is_file() {
+            return vec![path];
+        }
     }
-    let Ok(entries) = xdg_data(home).join("opencode").read_dir() else {
+    let folder = xdg_data(home).join("opencode");
+    let Some(entries) = running
+        .reaches(&folder)
+        .then(|| folder.read_dir().ok())
+        .flatten()
+    else {
         return Vec::new();
     };
     let mut paths: Vec<_> = entries
@@ -829,6 +839,17 @@ mod tests {
         fs::create_dir_all(config.scanner_home.join(".pi/agent/sessions")).unwrap();
         let found = installed_tools(&config);
         assert!(found.contains(&Tool::Cursor) && found.contains(&Tool::Pi));
+    }
+
+    #[test]
+    fn opencode_is_not_looked_for_in_a_stopped_distribution() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".local/share/opencode");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("opencode.db"), "").unwrap();
+        let found = |running| opencode_databases(home.path(), &running).len();
+        assert_eq!(found(RunningDistributions::default()), 1);
+        assert_eq!(found(RunningDistributions::without(home.path())), 0);
     }
 
     #[test]
