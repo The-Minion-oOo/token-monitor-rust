@@ -412,9 +412,13 @@ fn history_chart(ui: &mut Ui, area: Rect, readings: &[(Instant, f64)], unit: Rat
     let base = Stroke::new(1.0, look.line(0.2));
     let ends = [0.0, rate_chart::WIDTH].map(|x| at(pos2(x, rate_chart::BASE)));
     painter.line_segment(ends, base);
-    let points: Vec<_> = rate_chart::curve(readings).into_iter().map(at).collect();
+    let animated = motion::visible(ui);
+    let drawn = rate_chart::show(ui, response.id, readings, unit, live, animated);
+    let points: Vec<_> = drawn.curve.into_iter().map(at).collect();
     if let Some(&last) = points.last() {
-        painter.circle_filled(last, 2.0 * scale.max(0.75), color);
+        let (size, strength) = drawn.dot;
+        let color = color.gamma_multiply(strength);
+        painter.circle_filled(last, 2.0 * scale.max(0.75) * size, color);
     }
     painter.add(Shape::line(
         points,

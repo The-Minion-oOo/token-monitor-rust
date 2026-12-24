@@ -20,6 +20,12 @@ pub(super) fn watched(ui: &Ui) -> bool {
     allowed() && ui.input(|input| input.focused)
 }
 
+/// Whether something may move in a window that can be seen, also behind the one in use. Only for
+/// short movements with long breaks between them.
+pub(super) fn visible(ui: &Ui) -> bool {
+    allowed() && ui.input(|input| input.viewport().visible() != Some(false))
+}
+
 /// The CSS curve `cubic-bezier(x1, y1, x2, y2)`.
 fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
     let curve = |a: f64, b: f64, s: f64| {
@@ -41,6 +47,11 @@ fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
 /// The CSS curve `ease`.
 fn ease(at: f64) -> f64 {
     bezier([0.25, 0.1, 0.25, 1.0], at)
+}
+
+/// The CSS curve `ease-in-out`.
+pub(super) fn ease_in_out(at: f64) -> f64 {
+    bezier([0.42, 0.0, 0.58, 1.0], at)
 }
 
 fn ease_bar(at: f64) -> f64 {
@@ -255,6 +266,23 @@ mod tests {
 
         assert_eq!(frame(&ctx, 4.0, show(70, 1, false)).0, 70);
         assert_eq!(frame(&ctx, 4.1, show(70, 1, false)).1, Duration::MAX);
+    }
+
+    #[test]
+    fn nothing_moves_in_a_hidden_window() {
+        for (minimized, shown) in [
+            (Some(false), allowed()),
+            (Some(true), false),
+            (None, allowed()),
+        ] {
+            let mut input = RawInput::default();
+            let window = input.viewports.entry(ViewportId::ROOT).or_default();
+            (window.minimized, window.focused) = (minimized, Some(false));
+            input.focused = false;
+            let ctx = Context::default();
+            let mut output = ctx.run_ui(input, |ui| assert_eq!(visible(ui), shown));
+            output.textures_delta.clear();
+        }
     }
 
     #[test]
