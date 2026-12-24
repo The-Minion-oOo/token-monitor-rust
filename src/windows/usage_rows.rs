@@ -328,9 +328,9 @@ pub(super) fn categories(ui: &mut Ui, total: u128, tokens: Tokens) {
 /// How many seconds the outline of rows may fade in and out.
 const FADES_FOR: f64 = 30.0;
 
-/// Whether [`ghosts`] still fade. They start again after a frame without them.
+/// Whether the [`outline`] still fades. It starts again after a frame without it.
 fn fading(ui: &Ui) -> bool {
-    if !surface::in_front(ui) || !surface::client_animations_enabled() {
+    if !surface::in_front(ui) {
         return false;
     }
     let now = ui.input(|input| input.time);
@@ -349,6 +349,10 @@ fn fading(ui: &Ui) -> bool {
 /// The outline of four rows under the reason that there are none. It fades in and out for a
 /// while when the first numbers are on their way.
 pub(super) fn ghosts(ui: &mut Ui, reason: Option<&str>, pending: bool) {
+    outline(ui, reason, pending && surface::client_animations_enabled());
+}
+
+fn outline(ui: &mut Ui, reason: Option<&str>, animated: bool) {
     let look = Look::of(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
     if let Some(reason) = reason {
@@ -364,7 +368,7 @@ pub(super) fn ghosts(ui: &mut Ui, reason: Option<&str>, pending: bool) {
         ui.add_space(GAP + 3.0);
     }
     let mut strength = 1.0;
-    if pending && fading(ui) {
+    if animated && fading(ui) {
         let turn = ui.input(|input| input.time) / 1.4 % 2.0;
         let ease = (1.0 - (std::f64::consts::PI * turn).cos()) / 2.0;
         strength = 1.0 - 0.55 * ease as f32;
@@ -664,7 +668,7 @@ pub(super) mod tests {
         let ctx = Context::default();
         let mut time = 0.0;
         // Draws ten frames a second and returns when the one after them is due.
-        let mut next = |pending, focused, seconds: u32| {
+        let mut next = |animated, focused, seconds: u32| {
             let mut last = Duration::ZERO;
             for _ in 0..seconds * 10 {
                 time += 0.1;
@@ -673,20 +677,18 @@ pub(super) mod tests {
                     time: Some(time),
                     ..RawInput::default()
                 };
-                last = galleys(&ctx, input, |ui| ghosts(ui, Some("Why"), pending)).1;
+                last = galleys(&ctx, input, |ui| outline(ui, Some("Why"), animated)).1;
             }
             last
         };
         assert_eq!(next(false, true, 1), Duration::MAX);
         assert_eq!(next(true, false, 1), Duration::MAX);
-        if surface::client_animations_enabled() {
-            let steps = Duration::from_millis(60)..=Duration::from_millis(100);
-            assert!(steps.contains(&next(true, true, 1)));
-            // Numbers that never come don't keep the window busy.
-            assert_eq!(next(true, true, 30), Duration::MAX);
-            assert_eq!(next(true, true, 5), Duration::MAX);
-            assert_eq!(next(false, true, 1), Duration::MAX);
-            assert!(steps.contains(&next(true, true, 1)));
-        }
+        let steps = Duration::from_millis(60)..=Duration::from_millis(100);
+        assert!(steps.contains(&next(true, true, 1)));
+        // Numbers that never come don't keep the window busy.
+        assert_eq!(next(true, true, 30), Duration::MAX);
+        assert_eq!(next(true, true, 5), Duration::MAX);
+        assert_eq!(next(false, true, 1), Duration::MAX);
+        assert!(steps.contains(&next(true, true, 1)));
     }
 }
