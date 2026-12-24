@@ -428,6 +428,19 @@ pub(super) struct Refresh {
     pub(super) at: Option<DateTime<Local>>,
     /// Whether the pointer or the focus was near in the last frame.
     revealed: bool,
+    focused: bool,
+}
+
+/// Settings at the end of the footer, with `before` to its left and earlier in the Tab
+/// order, so Refresh can follow Settings and cover it.
+fn settings_after(ui: &mut Ui, open: bool, before: impl FnOnce(&mut Ui)) -> Response {
+    let size = chrome::FOOTER_CONTROL;
+    let right = ui.max_rect().right();
+    ui.add_space(size.x + 6.0);
+    before(ui);
+    let center = egui::pos2(right - size.x / 2.0, ui.min_rect().center().y);
+    let corner = egui::UiBuilder::new().max_rect(Rect::from_center_size(center, size));
+    chrome::settings_button(&mut ui.new_child(corner), open)
 }
 
 impl Refresh {
@@ -477,6 +490,43 @@ impl Refresh {
         }
     }
 
+    /// Shows the button beside Settings when the pointer or the focus comes near. With
+    /// `over` something else is there, and the button covers it only while it's shown.
+    fn beside(
+        &mut self,
+        ui: &mut Ui,
+        settings: &Response,
+        open: bool,
+        over: bool,
+        animated: bool,
+    ) -> bool {
+        let near = match over && !self.revealed {
+            true => settings.rect,
+            false => settings.rect.expand2(egui::vec2(40.0, 4.0)),
+        };
+        let focused = settings.has_focus() || (over && self.focused);
+        let revealed = open || focused || ui.rect_contains_pointer(near);
+        // One more frame lets Tab move from Settings to the button.
+        let before = std::mem::replace(&mut self.revealed, revealed);
+        if before != revealed {
+            ui.ctx().request_repaint();
+        }
+        if !over {
+            return self.show(ui, revealed, animated);
+        }
+        self.focused = false;
+        if !revealed && !before && self.state == State::Idle {
+            return false;
+        }
+        let place = settings.rect.translate(egui::vec2(-40.0, 0.0));
+        ui.painter()
+            .rect_filled(place, 7, Palette::workspace(ui).panel);
+        let builder = egui::UiBuilder::new()
+            .scope_id(egui::Id::unique("refresh-over"))
+            .max_rect(place);
+        self.show(&mut ui.new_child(builder), true, animated)
+    }
+
     /// Returns true when it's time to refresh. `revealed` shows the button while there's
     /// nothing to report.
     fn show(&mut self, ui: &mut Ui, revealed: bool, animated: bool) -> bool {
@@ -504,6 +554,7 @@ impl Refresh {
         let (rect, response) = ui.allocate_exact_size(chrome::FOOTER_CONTROL, Sense::click());
         let name = self.name(ui);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, &name));
+        self.focused = response.has_focus();
         let lit = !busy && (response.hovered() || response.has_focus());
         if self.state == State::Idle && !revealed && !lit {
             return response.clicked();
@@ -613,34 +664,31 @@ impl TrayApp {
                         self.live_rate_ui(ui, row, covered);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.utility_buttons(ui, current);
+                        self.utility_buttons(ui, current, tool_switch);
                         if breakdown && !stacked {
                             self.project_view.breakdown.show(ui, picker);
-                        }
-                        if tool_switch {
-                            self.tools_view.switch(ui);
                         }
                     });
                 });
             });
     }
 
-    fn utility_buttons(&mut self, ui: &mut Ui, current: Page) {
+    fn utility_buttons(&mut self, ui: &mut Ui, current: Page, tool_switch: bool) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let open = self.page == Page::Settings;
-        let settings = chrome::settings_button(ui, open);
+        let settings = if tool_switch {
+            let tools = &mut self.tools_view;
+            settings_after(ui, open, |ui| tools.switch(ui))
+        } else {
+            chrome::settings_button(ui, open)
+        };
         if settings.clicked() {
             let page = if open { current } else { Page::Settings };
             self.set_page(page, ui.ctx());
         }
         self.poll_refresh();
-        // Refresh appears beside Settings when the pointer or the focus comes near.
-        let near = settings.rect.expand2(egui::vec2(40.0, 4.0));
-        let revealed = open || settings.has_focus() || ui.rect_contains_pointer(near);
-        if std::mem::replace(&mut self.refresh_button.revealed, revealed) != revealed {
-            ui.ctx().request_repaint();
-        }
-        if self.refresh_button.show(ui, revealed, motion::allowed()) {
+        let refresh = &mut self.refresh_button;
+        if refresh.beside(ui, &settings, open, tool_switch, motion::allowed()) {
             // Settings covers the view, so Refresh reads the usage there.
             self.refresh_page(self.page, ui.ctx());
         }
@@ -1039,6 +1087,95 @@ mod tests {
             let kept = source == Source::Usage;
             assert_eq!(refresh.state != State::Idle, kept);
             refresh.cancel(source);
+        }
+    }
+
+    #[test]
+    fn refresh_covers_the_tool_switch_only_near_settings_or_with_the_focus() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut refresh = Refresh::default();
+        let mut models = false;
+        let mut frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(340.0, 60.0))),
+                events,
+                ..Default::default()
+            };
+            let mut spots = [Rect::NOTHING; 2];
+            let mut clicked = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let settings = settings_after(ui, false, |ui| {
+                        if let Some(shown) = usage_rows::switch(ui, models) {
+                            models = shown;
+                        }
+                        spots[0] = ui.min_rect();
+                    });
+                    spots[1] = settings.rect;
+                    clicked = refresh.beside(ui, &settings, false, true, true);
+                });
+            });
+            output.textures_delta.clear();
+            let update = output.platform_output.accesskit_update.unwrap();
+            let label = |id| {
+                let (_, node) = update.nodes.iter().find(|(node, _)| *node == id)?;
+                node.label().map(str::to_owned)
+            };
+            let shown = update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Refresh stats"));
+            (shown, clicked, label(update.focus), spots, models)
+        };
+        let press = |at, pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (shown, .., [_, settings], _) = frame(vec![]);
+        let covered = settings.center() - egui::vec2(40.0, 0.0);
+        assert!(!shown);
+
+        // The switch keeps its whole width until the pointer is on Settings.
+        frame(vec![Event::PointerMoved(covered)]);
+        frame(vec![press(covered, true)]);
+        let (shown, clicked, .., models) = frame(vec![press(covered, false)]);
+        assert_eq!((shown, clicked, models), (false, false, true));
+        frame(vec![Event::PointerMoved(settings.center())]);
+        assert!(frame(vec![Event::PointerMoved(covered)]).0);
+        frame(vec![press(covered, true)]);
+        assert!(frame(vec![press(covered, false)]).1);
+        for _ in 0..2 {
+            frame(vec![Event::PointerMoved(pos2(5.0, 5.0))]);
+        }
+        assert!(!frame(vec![]).0);
+
+        // Tab goes from the switch to Settings and then to Refresh.
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            frame(vec![tab(true)]);
+            let (shown, _, focus, ..) = frame(vec![tab(false)]);
+            seen.push((focus.unwrap_or_default(), shown));
+        }
+        let expected = [
+            ("Tokens", false),
+            ("Models", false),
+            ("Settings", true),
+            ("Refresh stats", true),
+        ];
+        assert_eq!(seen, expected.map(|(name, shown)| (name.to_owned(), shown)));
+    }
+
+    fn tab(pressed: bool) -> Event {
+        Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
         }
     }
 
