@@ -4,8 +4,9 @@ use super::dashboard_window::{DeviceSource, DeviceUsage};
 use super::hub_receiver::{AGE_REFRESH, synced};
 use super::page_header::Headline;
 use super::project_rows::{self, Row};
-use super::{Page, TrayApp, dashboard, detail_tokens, home, model_label, overflow_text};
+use super::{Page, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
 use crate::desktop_locale::{self, Text, phrase};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons};
 use crate::desktop_ui::format_tokens;
 use crate::hub::DeviceTool;
@@ -317,12 +318,12 @@ impl Device {
             let count = mode.count(tool.tokens, language);
             let count = text(&count, 11.0, look.text.gamma_multiply(0.85));
             let left = value(ui, line, mode, count, tool.tokens);
-            let color = known.map_or(palette.vendor("default"), |known| palette.tool_color(known));
             let center = pos2(line.left() + 4.5, line.center().y);
             match known {
-                Some(known) => home::tool_mark(ui, center, known, color),
+                Some(known) => marks::paint(ui, Mark::Tool(known), center, 9.0, look.muted),
                 None => {
-                    ui.painter().circle_filled(center, 3.0, color);
+                    let color = palette.vendor("default");
+                    ui.painter().circle_filled(center, 4.5, color);
                 }
             }
             let percent = 100.0 * tool.tokens as f64 / self.tokens().max(1) as f64;

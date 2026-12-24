@@ -17,6 +17,8 @@ use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Mark<'a> {
     Tool(Tool),
+    /// A tool in a settings list, where every logo has the color of the text.
+    Listed(Tool),
     /// A model's vendor. An unknown one shows the app's own Σ.
     Vendor(Option<&'a str>),
     /// The account or plan a quota belongs to.
@@ -49,6 +51,8 @@ logos! {
 
 /// The one logo that keeps its own colors.
 const FULL_COLOR: &str = "gemini-cli";
+/// The same logo in the color of the text.
+const ONE_COLOR: &str = "gemini-cli-ink";
 
 /// Xiaomi's logo is two lines of text, which can't be read below this many pixels.
 const SMALLEST_XIAOMI: f32 = 28.0;
@@ -61,6 +65,10 @@ impl Mark<'_> {
             Self::Tool(Tool::Grok) => "xai",
             Self::Vendor(Some("xai")) => "grok",
             Self::Vendor(None) => return Err('Σ'),
+            Self::Listed(Tool::Gemini) => {
+                return logo(FULL_COLOR).map(|(_, svg)| (ONE_COLOR, svg)).ok_or('G');
+            }
+            Self::Listed(tool) => return Self::Tool(tool).logo(pixels),
             Self::Tool(tool) => tool.id(),
             Self::Vendor(Some(id)) | Self::Provider(id) => id,
         };
@@ -75,7 +83,13 @@ impl Mark<'_> {
             _ => id,
         })
         .filter(|logo| logo.0 != "xiaomi" || pixels >= SMALLEST_XIAOMI)
-        .ok_or_else(|| id.chars().next().map_or('Σ', |c| c.to_ascii_uppercase()))
+        .ok_or_else(|| {
+            let name = match self {
+                Self::Tool(tool) => tool.name(),
+                _ => id,
+            };
+            name.chars().next().map_or('Σ', |c| c.to_ascii_uppercase())
+        })
     }
 }
 
@@ -240,16 +254,17 @@ mod tests {
     }
 
     #[test]
-    fn only_gemini_cli_keeps_its_own_colors() {
-        for &name in LOGOS {
+    fn only_gemini_cli_keeps_its_own_colors_outside_the_settings() {
+        let own = |logo| {
             let red = Color32::from_rgb(200, 30, 30);
-            let own = pixels(logo(name).unwrap(), 24, red)
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[2] > pixel[0]);
-            assert_eq!(own, name == FULL_COLOR, "{name}");
+            let image = pixels(logo, 24, red);
+            let mut dots = image.as_chunks::<4>().0.iter();
+            dots.any(|pixel| pixel[2] > pixel[0])
+        };
+        for &name in LOGOS {
+            assert_eq!(own(logo(name).unwrap()), name == FULL_COLOR, "{name}");
         }
+        assert!(!own(Mark::Listed(Tool::Gemini).logo(24.0).unwrap()));
     }
 
     #[test]
@@ -269,6 +284,7 @@ mod tests {
             assert_eq!(at(Mark::Tool(Tool::Codex)), Ok("codex"));
         }
         assert_eq!(name(Mark::Provider("zed")), Err('Z'));
+        assert_eq!(name(Mark::Listed(Tool::Droid)), Err('F'));
         assert_eq!(name(Mark::Vendor(None)), Err('Σ'));
         let letters: Vec<_> = Tool::ALL
             .into_iter()

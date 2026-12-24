@@ -1,16 +1,16 @@
 //! The tool list in Collection settings: which tools are collected, and which ones the Tools
 //! view shows, in what order.
 
-use super::home::tool_mark;
 use super::ordered_rows;
 use super::profile_json::{self, Stored};
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::icons::{self, Icon, paint};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, outlined, rows};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{
-    self, Align, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle,
-    TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, Align, Color32, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind,
+    TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
@@ -414,7 +414,7 @@ impl Settings {
             }
             let line = Stroke::new(1.0, look.line(0.16));
             painter.circle(center, 9.0, look.panel, line);
-            tool_mark(ui, center, tool, look.muted);
+            marks::paint(ui, Mark::Listed(tool), center, 10.0, look.muted);
         }
     }
 }
@@ -425,6 +425,20 @@ fn group_label(ui: &Ui, text: String) -> RichText {
         .size(size)
         .extra_letter_spacing(size * 0.04)
         .color(Look::of(ui).readable())
+}
+
+/// The tool's logo, or a small letter in a frame of the same size.
+fn logo(ui: &Ui, tool: Tool, center: egui::Pos2, color: Color32) {
+    const SIZE: f32 = 14.0;
+    let mark = Mark::Listed(tool);
+    if mark.logo(SIZE * ui.pixels_per_point()).is_ok() {
+        return marks::paint(ui, mark, center, SIZE, color);
+    }
+    let look = Look::of(ui);
+    let frame = Rect::from_center_size(center, vec2(SIZE, SIZE));
+    let line = Stroke::new(1.0, look.line(0.24));
+    ui.painter().rect_stroke(frame, 4, line, StrokeKind::Inside);
+    marks::paint(ui, mark, center, 7.3, look.muted);
 }
 
 fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
@@ -531,7 +545,7 @@ impl Row<'_> {
         }
 
         let color = if tracks { look.text } else { look.muted };
-        tool_mark(ui, rect.left_center() + vec2(7.0, 0.0), tool, color);
+        logo(ui, tool, rect.left_center() + vec2(7.0, 0.0), color);
         let left = rect.left() + 21.0;
         let room = controls.min_rect().left() - 6.0 - left;
         let text = egui::WidgetText::from(tool.name()).into_galley(
@@ -659,6 +673,29 @@ mod tests {
         click(&mut list, "Not tracked · 2");
         assert!(list.open);
         assert_eq!(click(&mut list, "Track CatPaw"), [Tool::Amp].into());
+    }
+
+    #[test]
+    fn a_tool_without_a_logo_keeps_its_place_with_a_framed_letter() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (tool, y) in [(Tool::Codex, 20.0), (Tool::Zed, 60.0)] {
+                logo(ui, tool, pos2(20.0, y), Color32::WHITE);
+            }
+        });
+        output.textures_delta.clear();
+        let mut sizes = Vec::new();
+        let mut letters = Vec::new();
+        for draw in &output.shapes {
+            match &draw.shape {
+                egui::Shape::Text(text) => letters.push(text.galley.text()),
+                egui::Shape::Noop => {}
+                egui::Shape::Rect(frame) => sizes.push(frame.rect.size()),
+                logo => sizes.push(logo.visual_bounding_rect().size()),
+            }
+        }
+        assert_eq!(sizes, [vec2(14.0, 14.0); 2]);
+        assert_eq!(letters, ["Z"]);
     }
 
     #[test]
