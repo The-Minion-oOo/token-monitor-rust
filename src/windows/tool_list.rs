@@ -19,11 +19,23 @@ use std::io;
 use std::path::Path;
 
 /// A tool in a settings file. A newer version can have saved one that this version doesn't know.
-#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(untagged)]
 pub(super) enum SavedTool {
     Known(Tool),
     Unknown(String),
+}
+
+impl From<Tool> for SavedTool {
+    fn from(tool: Tool) -> Self {
+        Self::Known(tool)
+    }
+}
+
+impl PartialEq<Tool> for SavedTool {
+    fn eq(&self, tool: &Tool) -> bool {
+        self.known() == Some(*tool)
+    }
 }
 
 impl SavedTool {
@@ -35,9 +47,18 @@ impl SavedTool {
     }
 }
 
-fn known<'de, D: Deserializer<'de>, T: FromIterator<Tool>>(tools: D) -> Result<T, D::Error> {
-    let tools = Vec::<SavedTool>::deserialize(tools)?;
-    Ok(tools.iter().filter_map(SavedTool::known).collect())
+/// `tools` with the ones that only a newer version knows, each after the tool it followed.
+fn with_unknown(tools: &[Tool], before: &[SavedTool]) -> Vec<SavedTool> {
+    let mut kept: Vec<SavedTool> = tools.iter().copied().map(SavedTool::from).collect();
+    let mut previous = None;
+    for tool in before {
+        if tool.known().is_none() {
+            let after = kept.iter().position(|kept| Some(kept) == previous);
+            kept.insert(after.map_or(0, |index| index + 1), tool.clone());
+        }
+        previous = Some(tool);
+    }
+    kept
 }
 
 const FILE: &str = "tool-list.json";
@@ -46,19 +67,24 @@ const FILE: &str = "tool-list.json";
 #[serde(default)]
 struct Saved {
     /// Every tool in the order the list was dragged to. Empty means by usage.
-    #[serde(deserialize_with = "known")]
-    order: Vec<Tool>,
+    order: Vec<SavedTool>,
     /// The tools that come first while the others stay in order of usage.
-    #[serde(deserialize_with = "known")]
-    pinned: Vec<Tool>,
-    #[serde(deserialize_with = "known")]
-    hidden: BTreeSet<Tool>,
+    pinned: Vec<SavedTool>,
+    hidden: BTreeSet<SavedTool>,
 }
 
 impl Saved {
     fn place(&self, tool: Tool) -> usize {
         let chosen = self.pinned.iter().chain(&self.order);
-        chosen.take_while(|&&chosen| chosen != tool).count()
+        chosen.take_while(|&chosen| *chosen != tool).count()
+    }
+
+    fn pins(&self, tool: Tool) -> bool {
+        self.pinned.iter().any(|pinned| *pinned == tool)
+    }
+
+    fn hides(&self, tool: Tool) -> bool {
+        self.hidden.contains(&tool.into())
     }
 
     fn all(&self) -> Vec<Tool> {
@@ -69,10 +95,10 @@ impl Saved {
 
     fn pin(&mut self, tool: Tool) {
         self.order.clear();
-        if self.pinned.contains(&tool) {
-            self.pinned.retain(|&pinned| pinned != tool);
+        if self.pins(tool) {
+            self.pinned.retain(|pinned| *pinned != tool);
         } else {
-            self.pinned.push(tool);
+            self.pinned.push(tool.into());
         }
     }
 
@@ -94,12 +120,14 @@ impl Saved {
                 }
             })
             .collect();
-        let (first, _) = order.split_at(self.pinned.len());
-        if !first.is_empty() && first.iter().all(|tool| self.pinned.contains(tool)) {
-            self.pinned = first.to_vec();
+        let pinned = self.pinned.iter().filter_map(SavedTool::known).count();
+        let (first, _) = order.split_at(pinned);
+        if !first.is_empty() && first.iter().all(|&tool| self.pins(tool)) {
+            self.pinned = with_unknown(first, &self.pinned);
         } else {
+            self.pinned.append(&mut self.order);
+            self.order = with_unknown(&order, &self.pinned);
             self.pinned.clear();
-            self.order = order;
         }
     }
 }
@@ -136,7 +164,7 @@ fn load(path: &Path) -> io::Result<Saved> {
         let mut saved: Saved = profile_json::read(path)?;
         for tools in [&mut saved.order, &mut saved.pinned] {
             let mut seen = BTreeSet::new();
-            tools.retain(|&tool| seen.insert(tool));
+            tools.retain(|tool| seen.insert(tool.clone()));
         }
         return Ok(saved);
     }
@@ -152,14 +180,14 @@ fn load(path: &Path) -> io::Result<Saved> {
     Ok(Saved {
         order: Vec::new(),
         pinned: if reordered {
-            order.to_vec()
+            order.map(SavedTool::from).to_vec()
         } else {
             Vec::new()
         },
         hidden: order
             .into_iter()
             .zip(hidden)
-            .filter_map(|(tool, hidden)| hidden.then_some(tool))
+            .filter_map(|(tool, hidden)| hidden.then_some(tool.into()))
             .collect(),
     })
 }
@@ -220,7 +248,7 @@ impl Settings {
         let saved = &self.saved.value;
         let mut tools: Vec<_> = Tool::ALL
             .into_iter()
-            .filter(|tool| totals[tool.index()] != 0 && !saved.hidden.contains(tool))
+            .filter(|&tool| totals[tool.index()] != 0 && !saved.hides(tool))
             .collect();
         tools.sort_by_key(|&tool| (saved.place(tool), Reverse(totals[tool.index()])));
         tools
@@ -231,7 +259,7 @@ impl Settings {
         let both = |tool: &Tool| matches!(tool, Tool::Codex | Tool::Claude);
         let saved = &self.saved.value;
         let tools = saved.all().into_iter().filter(both);
-        tools.filter(|tool| !saved.hidden.contains(tool)).collect()
+        tools.filter(|&tool| !saved.hides(tool)).collect()
     }
 
     /// The collection settings save `untracked`.
@@ -336,6 +364,7 @@ impl Settings {
                 }
             }
             Some(Edit::Hide(tool)) => {
+                let tool = tool.into();
                 if !next.hidden.remove(&tool) {
                     next.hidden.insert(tool);
                 }
@@ -511,7 +540,7 @@ impl Row<'_> {
         {
             edit = Some(Edit::Move(tool, target));
         }
-        let hidden = saved.hidden.contains(&tool);
+        let hidden = saved.hides(tool);
         if let Some(state) = self.state {
             // The name and the two buttons of a tracked tool come first.
             let buttons = if self.tracked.is_some() { 52.0 } else { 0.0 };
@@ -520,7 +549,7 @@ impl Row<'_> {
             status(&mut controls, state, room);
         }
         if self.tracked.is_some() {
-            let pinned = saved.pinned.contains(&tool);
+            let pinned = saved.pins(tool);
             let pin = if pinned {
                 "Unpin {name}"
             } else {
@@ -729,14 +758,40 @@ mod tests {
         let saved =
             r#"{"order":["later","kilo"],"pinned":["zed","later"],"hidden":["later","amp"]}"#;
         fs::write(folder.path().join("tool-list.json"), saved).unwrap();
-        let settings = Settings::open(folder.path());
+        let mut settings = Settings::open(folder.path());
         assert!(settings.saved.message.is_none());
-        let saved = &settings.saved.value;
-        assert_eq!(
-            (&saved.order[..], &saved.pinned[..]),
-            (&[Tool::Kilo][..], &[Tool::Zed][..])
-        );
-        assert_eq!(saved.hidden, [Tool::Amp].into());
+        let usage = totals(&[(Tool::Amp, 1), (Tool::Codex, 1), (Tool::Zed, 1)]);
+        assert_eq!(settings.listed(usage), [Tool::Zed, Tool::Codex]);
+
+        // Saving a change keeps the tool for the version that knows it.
+        frame(Some("Show Amp in the Tools list"), |ui| {
+            settings.ui(ui, &mut BTreeSet::new(), |_| USED);
+        });
+        let saved: Saved = profile_json::read(&folder.path().join(FILE)).unwrap();
+        let later = SavedTool::Unknown("later".into());
+        assert_eq!(saved.order, [later.clone(), Tool::Kilo.into()]);
+        assert_eq!(saved.pinned, [Tool::Zed.into(), later.clone()]);
+        assert_eq!(saved.hidden, [later].into());
+    }
+
+    #[test]
+    fn a_move_keeps_a_tool_from_a_newer_version_after_the_same_tool() {
+        let later = SavedTool::Unknown("later".into());
+        let mut saved = Saved {
+            pinned: vec![Tool::Amp.into(), later.clone(), Tool::Claude.into()],
+            ..Saved::default()
+        };
+        let shown = saved.all();
+        assert_eq!(shown[..3], [Tool::Amp, Tool::Claude, Tool::Codex]);
+        saved.move_to(Tool::Claude, 0, &shown);
+        let pinned = [Tool::Claude.into(), Tool::Amp.into(), later.clone()];
+        assert_eq!(saved.pinned, pinned);
+
+        let shown = saved.all();
+        saved.move_to(Tool::Codex, 0, &shown);
+        assert!(saved.pinned.is_empty());
+        assert_eq!(saved.order[0], Tool::Codex);
+        assert_eq!(saved.order[1..4], pinned);
     }
 
     #[test]
