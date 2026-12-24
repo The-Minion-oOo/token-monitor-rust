@@ -279,6 +279,47 @@ fn a_ledger_takes_what_was_typed_but_not_added() {
 }
 
 #[test]
+fn the_total_of_a_ledger_counts_entries_dated_ahead() {
+    let saved = record(top_ups(
+        "c",
+        "deepseek",
+        json!([
+            {"id": "t1", "date": "2026-01-01", "amountMinor": 500},
+            {"id": "t2", "date": "2026-02-20", "amountMinor": 1250},
+        ]),
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let key = Key {
+        revision: 0,
+        today: day(TODAY),
+        frame: Frame {
+            day: day(TODAY),
+            rates: currency::Settings::open(root.path()).billing_rates(),
+            month: None,
+            year: None,
+        },
+    };
+    let records = std::slice::from_ref(&saved);
+    let data = Data {
+        records,
+        accounts: &[],
+        overview: &Overview::new(records, &key),
+        key: &key,
+    };
+    let editor = edit(&saved);
+    let ctx = egui::Context::default();
+    let (texts, _) = super::super::usage_rows::tests::frame(&ctx, Vec::new(), |ui| {
+        editor.head(ui, data);
+    });
+    let facts = texts.iter().map(|(text, _)| text.as_str());
+    let facts = facts.filter(|text| text.contains("Topped up"));
+    assert_eq!(
+        facts.collect::<Vec<_>>(),
+        ["Since 1/1/26 · Topped up $17.50"]
+    );
+}
+
+#[test]
 fn an_account_holds_one_record_of_each_kind() {
     let account = |key: &str| Account {
         service: "codex".into(),
