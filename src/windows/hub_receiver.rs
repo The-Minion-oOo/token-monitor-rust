@@ -540,10 +540,6 @@ impl Receiver {
         }
     }
 
-    pub(super) fn account_label(&self, key: &str) -> Option<&str> {
-        self.provider_label(AccountProvider::Codex, key)
-    }
-
     pub(super) fn provider_label(&self, provider: AccountProvider, key: &str) -> Option<&str> {
         if matches!(self.state.status, Status::Connected | Status::Reconnecting) {
             self.accounts.display(provider, key)

@@ -208,6 +208,14 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     ] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
+    let rows: Vec<_> = accounts.iter().map(|own| own.rows(&screen.ctx)).collect();
+    // A benchmark reads what the page draws.
+    for row in rows.iter().flatten() {
+        assert!(screen.text.lines().any(|line| line == row), "{row}");
+    }
+    let spark = ["Spark Session", "95% left", "Reset 2h 30m"];
+    assert_eq!(rows[0][6..9], spark);
+    assert_eq!(rows[0][9..], ["Credits", "12.50", "2 resets"]);
     assert!(asked.is_empty());
     // The countdowns are drawn again within a minute and nothing sooner.
     assert!(
@@ -287,6 +295,7 @@ fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     screen.frame(Vec::new(), |ui| {
         page(ui, &accounts);
     });
+    assert_eq!(accounts[0].rows(&screen.ctx)[1..], ["—", "Reset now"]);
     for text in ["Stale · 8m ago", "—", "Reset now"] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }

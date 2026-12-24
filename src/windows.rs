@@ -4653,10 +4653,6 @@ impl eframe::App for TrayApp {
             } else if quota.is_none() {
                 self.plugins.close_quota_alert();
             }
-            if self.benchmark {
-                self.codex_limits.report(&self.hub_receiver, ctx);
-                self.claude_limits.report(&self.hub_receiver, ctx);
-            }
         }
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
@@ -4690,6 +4686,10 @@ impl eframe::App for TrayApp {
             }
         }
         let limits = due.then(|| self.read_limits());
+        if open && self.benchmark {
+            self.codex_limits.report(&self.limit_accounts, ctx);
+            self.claude_limits.report(&self.limit_accounts, ctx);
+        }
         let snapshot = self
             .snapshot
             .as_ref()

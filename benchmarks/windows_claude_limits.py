@@ -15,10 +15,10 @@ from windows_baseline import RenderEvents, roots_and_settings, send_command
 
 
 def show_reset(seconds):
-    local = datetime.fromtimestamp(seconds).astimezone()
-    offset = local.strftime('%z')
-    return (f"Resets {local:%b} {local.day}, {local:%I:%M %p}".replace(', 0', ', ', 1)
-            + f" ({offset[:3]}:{offset[3:]})")
+    minutes = int((seconds - time.time()) / 60 + 0.5)
+    if minutes >= 1440:
+        return f'Reset {minutes // 1440}d {minutes % 1440 // 60}h'
+    return f'Reset {minutes // 60}h {minutes % 60}m' if minutes >= 60 else f'Reset {minutes}m'
 
 
 def compare(mapper, values):
@@ -74,12 +74,14 @@ def check(exe, scanner, mapper, root):
                     raise item
                 at, event = item
                 if (at >= start and event.get('event') == 'claudelimits'
-                        and event.get('status') == status and event.get('rows') == rows):
-                    samples.append({'status': status, 'rows': rows, 'refresh_ms': round((at-start)*1000, 1)})
+                        and event.get('status') == status and event.get('rows') == rows()):
+                    samples.append({'status': status, 'rows': event['rows'], 'refresh_ms': round((at-start)*1000, 1)})
                     return
-            raise AssertionError((status, rows))
+            raise AssertionError((status, rows()))
 
-        expect('unavailable', [])
+        both = lambda: ['Session', '88% left', show_reset(future),
+                        'Weekly', '66% left', show_reset(future + 86400)]
+        expect('unavailable', list)
         display = write(windows, powershell=True)
         assert display == 'Claude Code 5h 88.0% left · 7d 65.5% left', display
         saved = json.loads(snapshot.read_text(encoding='utf-8'))
@@ -90,8 +92,7 @@ def check(exe, scanner, mapper, root):
         for row, expected in zip(reference, windows.values(), strict=True):
             assert row['usedPercent'] == expected['used_percentage']
             assert datetime.fromisoformat(row['resetsAt']).timestamp() == expected['resets_at']
-        expect('current', ['Session', '88% left', show_reset(future),
-                           'Weekly', '65.5% left', show_reset(future + 86400)])
+        expect('current', both)
 
         alternate = root / 'alternate-claude-config'
         write({'five_hour': {'used_percentage': 99, 'resets_at': future}},
@@ -101,18 +102,18 @@ def check(exe, scanner, mapper, root):
 
         write({'five_hour': {'used_percentage': 101, 'resets_at': future},
                'seven_day': windows['seven_day']})
-        expect('current', ['Weekly', '65.5% left', show_reset(future + 86400)])
+        expect('current', lambda: ['Weekly', '66% left', show_reset(future + 86400)])
         write({'five_hour': {'used_percentage': 100, 'resets_at': int(time.time()) - 1}})
-        expect('current', ['Session', 'Awaiting a new reading', 'Reset time passed · Refresh to check again'])
+        expect('current', lambda: ['Session', '—', 'Reset now'])
 
         saved['checked'] = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
         snapshot.write_text(json.dumps(saved), encoding='utf-8')
-        expect('stale', [])
+        expect('stale', both)
         write(None)
         assert json.loads(snapshot.read_text(encoding='utf-8')) == saved
         snapshot.unlink()
         write(None)
-        expect('empty', [])
+        expect('empty', list)
         send_command(process, 'quit')
         assert process.wait(timeout=10) == 0
         return {'reference': reference, 'input': windows, 'rust_scenarios': samples,
