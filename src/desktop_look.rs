@@ -4,7 +4,7 @@ mod fonts;
 pub(crate) mod icons;
 pub(crate) mod rows;
 
-use eframe::egui::{Color32, Context, Id, Rect, Shape, Stroke, Theme, Ui};
+use eframe::egui::{self, Color32, Context, Id, Rect, Response, Shape, Stroke, Theme, Ui};
 pub(crate) use fonts::{bold, display, font, install};
 #[cfg(windows)]
 pub(crate) use fonts::{bold_font, install_sans, sans_style};
@@ -21,6 +21,8 @@ pub(crate) struct Look {
     pub(crate) surface: Color32,
     pub(crate) overlay: Color32,
     pub(crate) line: Color32,
+    /// Something that works or is on. It does not follow a custom accent.
+    pub(crate) success: Color32,
 }
 
 fn look_id(theme: Theme) -> Id {
@@ -48,6 +50,7 @@ impl Look {
                 surface: visuals.panel_fill,
                 overlay: text,
                 line: text,
+                success: visuals.hyperlink_color,
             }
         })
     }
@@ -82,6 +85,29 @@ impl Look {
     pub(crate) fn surface(self, strength: f32) -> Color32 {
         self.tint(self.surface, strength)
     }
+}
+
+/// Whether the pointer was used after the keyboard. A focused control needs no outline then.
+pub(crate) fn pointer_last(ctx: &Context) -> bool {
+    let id = Id::unique("pointer-last");
+    let key = |event: &egui::Event| matches!(event, egui::Event::Key { pressed: true, .. });
+    let (key, pointer) = ctx.input(|input| {
+        let key = input.events.iter().any(key);
+        (
+            key,
+            input.pointer.any_pressed() || input.pointer.any_click(),
+        )
+    });
+    ctx.data_mut(|data| {
+        let last = data.get_temp_mut_or_default::<bool>(id);
+        *last = !key && (*last || pointer);
+        *last
+    })
+}
+
+/// Whether to outline a control because the keyboard put the focus on it.
+pub(crate) fn outlined(response: &Response) -> bool {
+    response.has_focus() && !pointer_last(&response.ctx)
 }
 
 #[cfg(test)]
@@ -134,6 +160,48 @@ mod tests {
         };
         stop.store(true, Ordering::Relaxed);
         assert!(!blocked, "the frame is blocked");
+    }
+
+    #[test]
+    fn a_click_focuses_without_an_outline_until_a_key_is_pressed() {
+        use eframe::egui::{Event, Key, Modifiers, PointerButton, Rect, Sense, pos2, vec2};
+        let ctx = Context::default();
+        let draw = |events| {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut shown = (false, false);
+            let mut output = ctx.run_ui(input, |ui| {
+                let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0));
+                let response = ui.allocate_rect(area, Sense::click());
+                if response.clicked() {
+                    response.request_focus();
+                }
+                shown = (response.has_focus(), super::outlined(&response));
+            });
+            output.textures_delta.clear();
+            shown
+        };
+        let button = |pressed| Event::PointerButton {
+            pos: pos2(20.0, 20.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![]);
+        draw(vec![Event::PointerMoved(pos2(20.0, 20.0)), button(true)]);
+        draw(vec![button(false)]);
+        assert_eq!(draw(vec![]), (true, false));
+        let key = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(draw(vec![key]), (true, true));
+        assert_eq!(draw(vec![]), (true, true));
     }
 
     /// The methods that hold egui's lock while their closure runs.

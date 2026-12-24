@@ -17,11 +17,11 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Dashboard Overview, Day | [Window capture](assets/windows-matched/overview-javis.jpg) | [Window capture](assets/windows-matched/overview-rust.jpg) | Both show 290 tokens and the same token categories. Javis opens a separate Dashboard with message count, cache hit rate, live velocity and a connected device, project and session view. |
 | Trends by tool, 30 days, token bars | [Window capture](assets/windows-matched/trends-javis.jpg) | [Window capture](assets/windows-matched/trends-rust.jpg) | Both show 240 Codex and 290 Claude Code tokens. In the Dashboard window, the chart modes, cost and filter controls, legend, and daily columns now follow Javis. [Current captures](#windows-dashboard-trends-daily-breakdown) |
 | Trends by model, 30 days, token bars | [Window capture](assets/windows-matched/model-trends-javis.jpg) | [Window capture](assets/windows-matched/model-trends-rust.jpg) | In the Dashboard window, the series colors, selection controls, and daily breakdown now follow Javis. |
-| Projects, Day | [Window capture](assets/windows-matched/projects-javis.jpg) | [Window capture](assets/windows-matched/projects-rust.jpg) | Both show one project and 290 tokens. The entry point, project row, and cost display differ. |
+| Projects, Day | [Window capture](assets/windows-matched/projects-javis.jpg) | [Window capture](assets/windows-matched/projects-rust.jpg) | Both show one project and 290 tokens. The project row now follows Javis. [Current captures](#windows-devices-trends-and-status-views) |
 | Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
 | Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. The search, sort, tool filter, and rows now follow Javis. [Current captures](#windows-sessions-details) |
 | Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
-| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. The Javis tool and provider lists are still missing. [Current captures](#windows-settings-look) |
+| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. Collection has the Javis tool list, and AI Tool Limits still lists only Codex and Claude Code. [Current captures](#windows-settings-look) |
 | Dashboard Subscriptions | [Window capture](assets/windows-matched/dashboard-subscriptions-javis.jpg) | [Window capture](assets/windows-matched/dashboard-subscriptions-rust.jpg) | Both show the same spend, history, calendar, renewals, and services. [Differences](#windows-dashboard-subscriptions) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
 | Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
@@ -489,7 +489,7 @@ The separate Trends and Subscriptions tabs, Dashboard settings, native taskbar i
 
 ## Separate Windows Dashboard Trends
 
-Click the Home activity chart or press Enter or Space on it to open Trends in the widget. The arrow keys still move between recorded dates. Use **Open Dashboard window**, then choose **Trends** in the separate window. Reopening an already open Dashboard keeps its tab, range, chart mode, and filters.
+Click the Home activity chart or press Enter or Space on it to open **Trends** in the main window. The arrow keys still move between recorded dates. Choose **Dashboard** at the end of the view menu, then **Trends** in the separate window. Reopening an already open Dashboard keeps its tab, range, chart mode, and filters.
 
 I compared the actual Trends chart and daily breakdown with Javis v0.109.0 on Windows. The generated Codex and Claude Code sessions covered four dates across the 7D, 30D, and 90D ranges. Both apps showed 840, 1,400, and 2,030 tokens respectively. The Codex tool filter showed 980 tokens, and the Claude Sonnet model filter showed 1,050. The 90D K-line used the same generated prices and the ledger totaled $0.01704. After reopening Trends and refreshing, both apps showed 2,170 tokens with the existing selection.
 
@@ -1523,7 +1523,7 @@ Follow system uses Light or Dark with its own saved changes. If Windows reports 
 
 `TM1` theme codes leave out the default chart color. `TM2` codes include a custom one. Both apps accept the same codes. Vendor colors stay in the profile. The list matches Javis except for Moonshot, which has no use in Rust yet.
 
-Rust keeps its **Tool rows** controls in this section. Interface and display fonts, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
+The order and visibility of tool rows moved from here to **Settings → Collection**, and a saved choice is copied once. Interface and display fonts, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
 
 Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks and matched captures remain open. The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
 
@@ -1546,11 +1546,21 @@ Open **Settings → Collection → Sources and export**. I matched the controls 
 
 Every control now saves when it changes. Tests reopen the settings and check that an edit to one control leaves the other saved values alone, including files written before the trend interval existed.
 
-Rust keeps its extra source folders, the CatPaw switch, and a range for each export. These parts of the Javis section are still different:
+Collection starts with the list of tools. **Track** decides whether a tool is collected. The eye shows or hides its row in **Tools**, and the pin moves it to the top. Drag a row by its mark, or focus it and use the arrow keys, Home and End. The search field finds a tool by name. The last tracked tool can't be turned off. Turning a tool off keeps its retained history, and hiding a row leaves the total as it was. Both apps track every tool except CatPaw until you change it.
 
-- Javis can track, show, pin, reorder, and search each tool. Rust collects every supported tool.
+I captured both apps at 480 × 900 with the same generated usage. Cursor, Antigravity, and Qwen were off in both, and I added empty Gemini CLI, Qwen, and Grok Build folders to show the other states.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis tool list in Collection](assets/windows-matched/collection-tools-javis.jpg) | ![Rust tool list in Collection](assets/windows-matched/collection-tools-rust.jpg) |
+
+Rust keeps its extra source folders and a range for each export. These parts of the Javis section are still different:
+
+- A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
+- Most tools have a dot instead of their logo. The header names what the section holds, where Javis counts healthy tools and tools to review.
+- Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
-- Javis lists the tools it found in WSL. Rust shows only the switch.
+- **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
 - Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
 
 I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:
@@ -1674,6 +1684,8 @@ I compared both apps in Light and Dark at 480 × 900 with the same generated usa
 | Home, Light | ![Javis Home in Light mode](assets/windows-matched/shell-home-javis.jpg) | ![Rust Home in Light mode](assets/windows-matched/shell-home-rust.jpg) |
 | View menu, Dark | ![Javis view menu in Dark mode](assets/windows-matched/shell-menu-javis.jpg) | ![Rust view menu in Dark mode](assets/windows-matched/shell-menu-rust.jpg) |
 
+- **Dashboard** at the end of the view menu opens the separate window. The Dashboard view in the main window is called **Overview**, and it leaves the total to the header.
+- An outline marks the control with the keyboard focus. After a click on a date tab or in a menu there is none until the next key press.
 - The active middle date tab opens the list of ranges. The arrow keys, Home, End, and Escape work there and in the view menu.
 - The view button goes to the next view. The arrow beside it, a right-click, or holding the button opens the menu.
 - **Refresh** turns while a scan runs, then shows a green or an error state for a moment. Its tooltip has the time of the last refresh. A refresh without a reply for two minutes ends as failed. In Settings it reads the usage again, whichever view is behind.
@@ -1684,11 +1696,45 @@ I compared both apps in Light and Dark at 480 × 900 with the same generated usa
 These parts are still different:
 
 - Tools and Models have their own row layout, and Models keeps its search field and sort button above the list.
-- Home rows sit slightly further apart, and the marks for AI tools are drawn differently.
+- Home sections end a few pixels higher than in Javis, and the marks for AI tools are drawn differently.
 - Javis repeats the first date under a trend with two days of usage. Rust leaves the middle date out.
-- The view menu calls the separate window **Open Dashboard window**. Javis calls it Dashboard.
-- The menus have a flat background, where Javis uses a slight gradient.
+- The Rust view menu also has **Overview**, a page for each kind of limit, Plugins and Top-ups.
 - The live rate covers this device only.
+
+## Windows Devices, Trends and Status views
+
+These views are in the main window. I compared each with Javis v0.109.0 at 480 × 900, in Light and Dark, with the same generated usage and an opaque background.
+
+| View | What it shows |
+| --- | --- |
+| **Projects** | One line per project with its tokens and cost, and a bar split by tool color. The parent folder appears only when two projects share a name |
+| **Devices** | A row for each device with its name, tokens and cost, and a bar. Open a row for the tools and models it used in the range |
+| **Trends** | Daily bars for the chosen range, or monthly bars for long ranges, above active days, current streak, active time and the peak day. The arrow opens the Dashboard window |
+| **Status** | Provider, status label, headline, then the affected parts, incidents, maintenance and age. A row opens the provider's status page |
+
+| View | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Projects, Month | ![Javis Projects for the month](assets/windows-matched/main-projects-month-javis.jpg) | ![Rust Projects for the month](assets/windows-matched/main-projects-month-rust.jpg) |
+| Trends | ![Javis Trends for the last seven days](assets/windows-matched/main-trends-javis.jpg) | ![Rust Trends for the last seven days](assets/windows-matched/main-trends-rust.jpg) |
+| Devices, row open | ![Javis Devices with one device open](assets/windows-matched/main-devices-javis.jpg) | ![Rust Devices with one device open](assets/windows-matched/main-devices-rust.jpg) |
+| Status | ![Javis provider status](assets/windows-matched/main-status-javis.jpg) | ![Rust provider status](assets/windows-matched/main-status-rust.jpg) |
+
+The device name and the provider statuses in these captures are generated. Each project was used with both Claude Code and Codex, and both apps show it as one line.
+
+**Trends** replaces the Trends tab inside the Dashboard view. The chart by tool or model, K-line, filters and **Exact daily counts** are in the separate Dashboard window.
+
+These parts are still different:
+
+- Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
+- A device uses its computer name. Javis can use a saved device ID. Only Windows has its own mark in Rust, and other systems show a monitor.
+- Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
+- A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
+- Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
+- Status shows a dot instead of the provider's logo. The age reads **just now** or minutes and hours, where Javis counts seconds.
+- **Degraded** is orange in Rust and yellow in Javis, where it is hard to read in Light.
+- For a provider without an incident, the Status headline names the first affected part. Javis shows the page’s own summary there.
+
+For a capture with a generated profile, start the app with `--benchmark` and send `devices`, `trends` or `provider-status` on standard input.
 
 ## Windows Settings look
 
@@ -1708,8 +1754,8 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 
 These parts are still different:
 
-- Collection has no per-tool **Track** list, search, or health summary, and AI Tool Limits lists only Codex and Claude Code.
-- Main follows the Javis order. Rust has no Devices view, uses **Dashboard** where Javis has Trends, and keeps separate pages for Codex limits, Claude Code limits, tool quotas, and top-ups. Home sections have no options of their own or vendor colors.
+- The tools in Collection have no details to open or health summary, and AI Tool Limits lists only Codex and Claude Code.
+- Main follows the Javis order. Rust has an extra **Overview** and keeps separate pages for Codex limits, Claude Code limits, tool quotas, and top-ups. Home sections have no options of their own or vendor colors.
 - Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download or update status, and About has no star button.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.

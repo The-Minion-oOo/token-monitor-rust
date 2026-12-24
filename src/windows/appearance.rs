@@ -2,7 +2,7 @@ use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
 use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
-use super::{color_picker, detail_tokens, ordered_rows};
+use super::{color_picker, detail_tokens, tool_list};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::rows::{self, card, note, row};
 use crate::desktop_look::{Look, icons};
@@ -189,6 +189,7 @@ impl Palette {
             surface: self.surface,
             overlay: self.overlay,
             line: self.line,
+            success: self.success(),
         }
     }
 
@@ -204,6 +205,8 @@ impl Palette {
         visuals.extreme_bg_color = self.panel.lerp_to_gamma(self.sunken, 0.48);
         visuals.override_text_color = Some(self.text);
         visuals.weak_text_color = Some(self.secondary);
+        visuals.warn_fg_color = self.warning;
+        visuals.error_fg_color = self.error;
         visuals.selection.bg_fill = self.selection;
         visuals.selection.stroke.color = self.accent;
         // egui takes strong text from here.
@@ -258,40 +261,6 @@ impl TextSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct ToolRows {
-    order: [Tool; 2],
-    hidden: [bool; 2],
-}
-
-impl Default for ToolRows {
-    fn default() -> Self {
-        Self {
-            order: [Tool::Codex, Tool::Claude],
-            hidden: [false; 2],
-        }
-    }
-}
-
-impl ToolRows {
-    pub(super) fn visible(self) -> impl Iterator<Item = Tool> {
-        self.order
-            .into_iter()
-            .zip(self.hidden)
-            .filter_map(|(tool, hidden)| (!hidden).then_some(tool))
-    }
-
-    fn ui(&mut self, ui: &mut Ui) {
-        if let Some((from, to)) =
-            ordered_rows::edit(ui, self.order.map(Tool::name), Some(&mut self.hidden))
-        {
-            self.order.swap(from, to);
-            self.hidden.swap(from, to);
-        }
-    }
-}
-
 const DEFAULT_GLASS_OPACITY: u8 = 35;
 const DEFAULT_BACKGROUND_IMAGE_OPACITY: u8 = 28;
 
@@ -306,7 +275,6 @@ struct Profile {
     theme: theme::Settings,
     text_size: TextSize,
     zoom: Zoom,
-    tool_rows: ToolRows,
     show_compact_token_total: bool,
     detail_tokens_use_compact_units: bool,
     compact_token_units: detail_tokens::Units,
@@ -315,6 +283,11 @@ struct Profile {
     glass_opacity: u8,
     glass_depth: u8,
     background_image_opacity: u8,
+    #[serde(
+        deserialize_with = "tool_list::earlier_rows",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tool_rows: Option<tool_list::Rows>,
 }
 
 impl Default for Profile {
@@ -323,7 +296,6 @@ impl Default for Profile {
             theme: theme::Settings::default(),
             text_size: TextSize::default(),
             zoom: Zoom::default(),
-            tool_rows: ToolRows::default(),
             show_compact_token_total: false,
             detail_tokens_use_compact_units: false,
             compact_token_units: detail_tokens::Units::default(),
@@ -332,6 +304,7 @@ impl Default for Profile {
             glass_opacity: DEFAULT_GLASS_OPACITY,
             glass_depth: 0,
             background_image_opacity: DEFAULT_BACKGROUND_IMAGE_OPACITY,
+            tool_rows: None,
         }
     }
 }
@@ -357,9 +330,6 @@ impl Default for Zoom {
 impl Profile {
     fn load(path: &Path) -> io::Result<Self> {
         let mut profile: Self = profile_json::read(path)?;
-        if profile.tool_rows.order[0] == profile.tool_rows.order[1] {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         profile.theme.migrate();
         profile.zoom = Zoom::bounded(profile.zoom.0);
         profile.glass_style = profile.glass_style.main_style();
@@ -501,10 +471,6 @@ impl Settings {
         detail_tokens::compact_amount(tokens as f64, self.draft.compact_token_units, language)
     }
 
-    pub(super) fn tool_rows(&self) -> ToolRows {
-        self.draft.tool_rows
-    }
-
     pub(super) fn text_size(&self) -> TextSize {
         self.draft.text_size
     }
@@ -535,6 +501,8 @@ impl Settings {
         {
             return;
         }
+        let rows = self.saved.tool_rows;
+        self.draft.tool_rows = rows.filter(|_| tool_list::Rows::needed(&self.path));
         let result =
             profile_json::save(&self.path, &self.draft, &mut self.unreadable, Profile::load);
         self.message = match result {
@@ -632,10 +600,6 @@ impl Settings {
         card(ui, language.text(Text::AppearanceUsage), |ui| {
             self.usage_ui(ui, language);
             usage(ui);
-        });
-        card(ui, "Tool rows", |ui| {
-            note(ui, "Choose which tools appear in Dashboard summaries.");
-            self.draft.tool_rows.ui(ui);
         });
         self.vendor_ui(ui, language);
         if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
@@ -1134,6 +1098,33 @@ mod tests {
     }
 
     #[test]
+    fn the_earlier_tool_rows_stay_until_the_tool_list_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        let rows = serde_json::json!({"order": ["claude", "codex"], "hidden": [false, true]});
+        profile_json::write(&path, &serde_json::json!({ "toolRows": rows })).unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let mut save = |opacity| {
+            settings.draft = Profile {
+                glass_opacity: opacity,
+                ..Profile::default()
+            };
+            settings.settle(&ctx);
+            let saved: serde_json::Value = profile_json::read(&path).unwrap();
+            assert_eq!(saved["glassOpacity"], opacity);
+            saved.get("toolRows").cloned()
+        };
+        assert_eq!(save(60), Some(rows));
+        tool_list::Settings::open(root.path());
+        assert_eq!(save(70), None);
+        // Rows that can't be read don't cost the other settings.
+        let bad = serde_json::json!({ "toolRows": {"order": ["later"]}, "glassOpacity": 60 });
+        profile_json::write(&path, &bad).unwrap();
+        assert_eq!(Settings::open(root.path(), &ctx).saved.glass_opacity, 60);
+    }
+
+    #[test]
     fn glass_tint_keeps_a_saved_value_across_modes_and_restart() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("appearance.json");
@@ -1373,7 +1364,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_defaults_and_reopens_saved_tool_choices() {
+    fn preserves_defaults_and_reopens_saved_choices() {
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1385,32 +1376,13 @@ mod tests {
         let ctx = Context::default();
         let mut settings = Settings::open(&root, &ctx);
         assert_eq!(ctx.theme(), Theme::Dark);
-        assert_eq!(
-            settings.tool_rows().visible().collect::<Vec<_>>(),
-            [Tool::Codex, Tool::Claude]
-        );
         settings.draft.theme.choose(Choice::Light);
         settings.draft.text_size = TextSize::Largest;
-        settings.draft.tool_rows = ToolRows {
-            order: [Tool::Claude, Tool::Codex],
-            hidden: [false, true],
-        };
         settings.settle(&ctx);
         let reopened = Settings::open(&root, &ctx);
         assert_eq!(reopened.saved, settings.draft);
-        assert_eq!(
-            reopened.tool_rows().visible().collect::<Vec<_>>(),
-            [Tool::Claude]
-        );
         assert_eq!(ctx.theme(), Theme::Light);
-        let bad = Profile {
-            tool_rows: ToolRows {
-                order: [Tool::Claude; 2],
-                hidden: [false; 2],
-            },
-            ..settings.saved
-        };
-        profile_json::write(&settings.path, &bad).unwrap();
+        fs::write(&settings.path, "{\"textSize\":7}").unwrap();
         let reset = Settings::open(&root, &ctx);
         assert!(reset.unreadable);
         assert_eq!(reset.saved, Profile::default());
@@ -1776,8 +1748,9 @@ mod tests {
                 models.ui(ui, std::iter::empty());
             });
             let mut collection = collection_settings::Settings::open(Config::fixture(path));
+            let mut tools = tool_list::Settings::open(path);
             check("collection", &mut |ui| {
-                collection.ui(ui);
+                collection.ui(ui, &mut tools, |tool| tool == Tool::Codex);
             });
             let mut limits = limit_settings::Settings::open(path);
             check("limits", &mut |ui| {

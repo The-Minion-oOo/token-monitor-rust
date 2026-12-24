@@ -146,7 +146,7 @@ pub(super) fn section_open(
 
 /// The view a heading opens.
 pub(super) fn jump_mark(ui: &mut Ui, icon: icons::Icon, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
     paint(ui.painter(), icon, rect, color);
 }
 
@@ -403,7 +403,7 @@ fn limit_countdown(remaining: TimeDelta) -> String {
 
 pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
     for (last, name_width, strength) in [(false, 92.0, 1.0), (true, 68.0, 0.43)] {
-        let height = if last { 34.0 } else { (small + 40.0).max(53.0) };
+        let height = if last { 32.0 } else { (small + 40.0).max(53.0) };
         let (row, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
@@ -411,11 +411,11 @@ pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
         let paint = ui.painter();
         let right = row.width();
         for (x, width, height, y, opacity) in [
-            (2.0, 6.0, 6.0, 7.0, 0.28),
-            (18.0, name_width, 7.0, 8.0, 0.19),
-            (18.0, 48.0, 6.0, 30.0, 0.19),
-            (82.0, (right - 124.0).max(0.0), 4.0, 30.0, 0.16),
-            (right - 34.0, 34.0, 7.0, 30.0, 0.19),
+            (2.0, 6.0, 6.0, 5.0, 0.28),
+            (18.0, name_width, 7.0, 6.0, 0.19),
+            (18.0, 48.0, 6.0, 28.0, 0.19),
+            (82.0, (right - 124.0).max(0.0), 4.0, 28.0, 0.16),
+            (right - 34.0, 34.0, 7.0, 28.0, 0.19),
         ] {
             paint.rect_filled(
                 egui::Rect::from_min_size(row.min + egui::vec2(x, y), egui::vec2(width, height)),
@@ -451,10 +451,10 @@ pub(super) fn empty(ui: &mut Ui) -> bool {
 
 /// The hairline between two sections.
 pub(super) fn rule(ui: &mut Ui) {
-    let size = egui::vec2(ui.available_width(), 13.0);
+    let size = egui::vec2(ui.available_width(), 14.5);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let line = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
-    ui.painter().hline(rect.x_range(), rect.center().y, line);
+    ui.painter().hline(rect.x_range(), rect.top() + 8.0, line);
 }
 
 /// A hairline inside a section, which fades out at both ends.

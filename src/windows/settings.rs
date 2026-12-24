@@ -8,6 +8,7 @@ use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
 use crate::desktop_look::{Look, bold, icons};
 use crate::desktop_plugins;
+use crate::usage::{Tool, snapshot_totals};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
@@ -483,7 +484,13 @@ impl TrayApp {
     }
 
     fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let change = self.collection_settings.ui(ui);
+        let totals = self.snapshot.as_ref().map(snapshot_totals);
+        let lifetime = self.lifetime.as_ref();
+        let used = |tool: Tool| {
+            totals.is_some_and(|totals| totals[tool.index()] > 0)
+                || lifetime.is_some_and(|report| report.tools.contains_key(&tool))
+        };
+        let change = self.collection_settings.ui(ui, &mut self.tool_list, used);
         self.change_collection(change, ui.ctx());
         self.export.ui(
             ui,
@@ -515,7 +522,7 @@ impl TrayApp {
         self.reset_collection();
         self.collection_settings.restarted(clear_archive);
         self.collector.restart(
-            self.collection_settings.config(),
+            self.collection_settings.collector_config(),
             self.live_rate_enabled,
             clear_archive,
             move || wake.request_repaint_of(egui::ViewportId::ROOT),

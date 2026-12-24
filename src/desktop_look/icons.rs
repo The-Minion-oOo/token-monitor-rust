@@ -83,6 +83,7 @@ pub(crate) const TRENDS: Icon = view(
     2.24,
     "M12 16v5M16 14.639V21M20 10.656V21M22 3l-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15M4 18.463V21M8 14.656V21",
 );
+pub(crate) const OVERVIEW: Icon = line("M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3");
 pub(crate) const CHEVRON_DOWN: Icon = line("m6 9 6 6 6-6");
 pub(crate) const CHEVRON_UP: Icon = line("m6 15 6-6 6 6");
 pub(crate) const CIRCLE: Icon = line("M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0");
@@ -122,9 +123,13 @@ pub(crate) const SHOW: Icon = line(
 pub(crate) const HIDE: Icon = line(
     "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20",
 );
+pub(crate) const PIN: Icon = line(
+    "M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z",
+);
 pub(crate) const MORE: Icon = Icon(2.0, 20.0, 4.4, "M5 12h.01M12 12h.01M19 12h.01");
 pub(crate) const EXTERNAL_LINK: Icon =
     line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
+pub(crate) const OPEN: Icon = line("M7 17 17 7M8 7h9v9");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
 pub(crate) const SEARCH: Icon = line("M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3");
@@ -145,6 +150,17 @@ const fn thin(path: &'static str) -> Icon {
     Icon(0.0, 24.0, 1.6, path)
 }
 pub(crate) const DEVICE: Icon = thin("M5 4h14v12H5zM2 20h20l-3-4H5z");
+pub(crate) const DEVICES: Icon = view(
+    2.0,
+    "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8M12 17v4",
+);
+/// Four window panes, drawn as wide lines.
+pub(crate) const WINDOWS: Icon = Icon(
+    0.0,
+    24.0,
+    9.2,
+    "M2 6.6h9.2M12.8 6.6h9.2M2 17.4h9.2M12.8 17.4h9.2",
+);
 pub(crate) const LINK: Icon = thin(
     "M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2",
 );
@@ -347,6 +363,7 @@ mod tests {
             PROJECTS,
             SESSIONS,
             TRENDS,
+            OVERVIEW,
             CHEVRON_DOWN,
             CHEVRON_UP,
             UNDO,
@@ -360,6 +377,7 @@ mod tests {
             REMOVE,
             SHOW,
             HIDE,
+            PIN,
             MORE,
             BELL,
             ZAP,
@@ -374,6 +392,8 @@ mod tests {
             ARROW_UP,
             ARROW_DOWN,
             DEVICE,
+            DEVICES,
+            WINDOWS,
             LINK,
             HOST,
             LINKED,

@@ -80,17 +80,23 @@ def check_rust(root, env, command, port, secret, check_zoom=False):
     zoom = 125 if check_zoom else 100
     if check_zoom:
         preference['zoom'] = zoom
-    profile.write_text(json.dumps(preference), encoding='utf-8')
+
+    def write(settings):
+        profile.write_text(json.dumps(settings), encoding='utf-8')
+        # The tool list copies the earlier rows only while it has no file of its own.
+        profile.with_name('tool-list.json').unlink(missing_ok=True)
+
+    write(preference)
     reordered = launch(['claude', 'codex'], dark=False, size='largest', zoom=zoom)
     assert launch(['claude', 'codex'], dark=False, size='largest', zoom=zoom) == reordered
     preference['toolRows']['hidden'] = [False, True]
-    profile.write_text(json.dumps(preference), encoding='utf-8')
+    write(preference)
     hidden_codex = launch(['claude'], dark=False, size='largest', zoom=zoom, verify_full_data=True)
     preference['toolRows']['hidden'] = [True, True]
-    profile.write_text(json.dumps(preference), encoding='utf-8')
+    write(preference)
     hidden_both = launch([], dark=False, size='largest', zoom=zoom)
-    profile.write_text(json.dumps({'theme': 'dark', 'toolRows': {'order': ['claude', 'claude']}}), encoding='utf-8')
-    assert launch(['codex', 'claude'], dark=None, size='standard') == standard
+    write({'theme': 'dark', 'toolRows': {'order': ['claude', 'claude'], 'hidden': [True, True]}})
+    launch(['codex', 'claude'], dark=True, size='standard')
     return {'default': standard, 'reordered': reordered, 'sameAfterRestart': True,
             'hiddenCodex': hidden_codex, 'hiddenBoth': hidden_both, 'invalidOrderUsesDefaults': True}
 

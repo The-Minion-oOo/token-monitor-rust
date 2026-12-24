@@ -22,6 +22,19 @@ pub(super) fn show(ui: &Ui, rect: Rect, text: RichText) -> Response {
     response
 }
 
+/// How wide `text` is when nothing is cut off.
+pub(super) fn width(ui: &Ui, text: &RichText) -> f32 {
+    WidgetText::from(text.clone())
+        .into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Body,
+        )
+        .size()
+        .x
+}
+
 /// The same for text inside a widget that already has a name for screen readers.
 pub(super) fn inside(ui: &Ui, rect: Rect, text: RichText) -> Response {
     draw(ui, rect, text, motion::allowed()).0

@@ -19,7 +19,7 @@ use super::reports::Reports;
 use super::sources::{self, Source, is_database};
 use super::{NoAnswer, STAGING, safe_dir, safe_folders};
 use crate::transcripts::{ClaudeSession, claude_sessions, ordinary};
-use crate::usage::Tool;
+use crate::usage::{Config, Tool};
 
 /// Marks a folder as a copy. It stays open while the copy is in use, which keeps another
 /// collector from cleaning or reusing the folder.
@@ -391,10 +391,12 @@ impl Snapshot {
         &self.slot.folder
     }
 
-    pub(super) fn clients(&self) -> String {
+    /// The scanner names of the tools here that are tracked.
+    pub(super) fn clients(&self, config: &Config) -> String {
         let clients: Vec<_> = self
             .tools
             .iter()
+            .filter(|&&tool| config.tracks(tool))
             .map(|&tool| sources::scanner_clients(tool))
             .collect();
         clients.join(",")
@@ -438,6 +440,7 @@ pub(super) struct Home {
     pub path: PathBuf,
     pub current: Option<Arc<Snapshot>>,
     pub reports: Arc<Reports>,
+    pub checks: Arc<Reports>,
     /// Usage with too much data to copy.
     pub left_out: Vec<&'static str>,
     /// Tools with files that couldn't be copied.
@@ -453,6 +456,7 @@ impl Home {
             path,
             current: None,
             reports: Arc::default(),
+            checks: Arc::default(),
             left_out: Vec::new(),
             unread: BTreeSet::new(),
             previous: None,

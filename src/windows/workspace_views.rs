@@ -2,7 +2,7 @@ use super::{Page, model_settings};
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::{Look, bold, icons, paint, rows};
 use crate::profile_json;
-use eframe::egui::{self, Key, Modifiers, Ui};
+use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::io;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// The views in the order a new profile shows them. A new view needs one line here.
 #[rustfmt::skip]
-const VIEWS: [View; 13] = [
+const VIEWS: [View; 15] = [
     View::shown(Page::Usage, Text::Home, icons::HOME),
     View::shown(Page::CodexLimits, Text::CodexLimits, icons::LIMITS),
     View::shown(Page::ClaudeLimits, Text::ClaudeLimits, icons::LIMITS),
@@ -19,7 +19,9 @@ const VIEWS: [View; 13] = [
     View::shown(Page::Models, Text::Models, icons::MODELS),
     View::shown(Page::Projects, Text::Projects, icons::PROJECTS),
     View::shown(Page::Sessions, Text::Sessions, icons::SESSIONS),
-    View::shown(Page::Dashboard, Text::Dashboard, icons::TRENDS),
+    View::shown(Page::Devices, Text::DashboardDevices, icons::DEVICES),
+    View::shown(Page::Trends, Text::Trends, icons::TRENDS),
+    View::shown(Page::Dashboard, Text::Overview, icons::OVERVIEW),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
     View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
     View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),
@@ -308,62 +310,20 @@ impl Settings {
                         if handle.clicked() {
                             handle.request_focus();
                         }
-                        if handle.has_focus() {
-                            ui.memory_mut(|memory| {
-                                memory.set_focus_lock_filter(
-                                    handle.id,
-                                    egui::EventFilter {
-                                        vertical_arrows: true,
-                                        ..Default::default()
-                                    },
-                                );
-                            });
-                            let last = shown.len() - 1;
-                            let target = ui.input_mut(|input| {
-                                [
-                                    (Key::ArrowUp, index.saturating_sub(1)),
-                                    (Key::ArrowDown, (index + 1).min(last)),
-                                    (Key::Home, 0),
-                                    (Key::End, last),
-                                ]
-                                .into_iter()
-                                .find_map(|(key, target)| {
-                                    input.consume_key(Modifiers::NONE, key).then_some(target)
-                                })
-                            });
-                            if let Some(target) = target {
-                                ui.memory_mut(|memory| {
-                                    memory.move_focus(egui::FocusDirection::None)
-                                });
-                                self.selected = view;
-                                moved = Some(Edit::Move(view, target));
-                            }
+                        if let Some(target) =
+                            super::ordered_rows::keys(ui, &handle, index, shown.len() - 1)
+                        {
+                            self.selected = view;
+                            moved = Some(Edit::Move(view, target));
                         }
                         self.view_button(ui, view);
                     })
                 })
                 .inner
                 .response;
-            if let Some(dragged) = row.dnd_hover_payload::<Page>()
-                && *dragged != view
-                && let Some(source) = shown.iter().position(|page| page == dragged.as_ref())
-                && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
+            if let Some((dragged, target)) = super::ordered_rows::drop(ui, &row, view, index, shown)
             {
-                let after = pointer.y >= row.rect.center().y;
-                let edge = if after {
-                    row.rect.bottom()
-                } else {
-                    row.rect.top()
-                };
-                ui.painter()
-                    .hline(row.rect.x_range(), edge, ui.visuals().selection.stroke);
-                let boundary = index + usize::from(after);
-                if row.dnd_release_payload::<Page>().is_some() {
-                    moved = Some(Edit::Move(
-                        *dragged,
-                        boundary - usize::from(source < boundary),
-                    ));
-                }
+                moved = Some(Edit::Move(dragged, target));
             }
         }
         if !self.saved.hidden.is_empty() {
@@ -517,12 +477,14 @@ mod tests {
             Page::CodexLimits,
             Page::ClaudeLimits,
             Page::ToolLimits,
+            Page::Devices,
+            Page::Trends,
             Page::ProviderStatus,
             Page::Plugins,
             Page::Subscriptions,
             Page::TopUps,
         ];
-        assert_eq!(earlier.saved.order[..13], order);
+        assert_eq!(earlier.saved.order, order);
 
         // A saved layout keeps its own order, and only its own hidden views stay hidden.
         let saved = r#"{"order":["home","tools","models"],"hidden":["tools"]}"#;
@@ -665,11 +627,11 @@ mod tests {
             frame(
                 &mut settings,
                 vec![egui::Event::Key {
-                    key: Key::ArrowDown,
-                    physical_key: Some(Key::ArrowDown),
+                    key: egui::Key::ArrowDown,
+                    physical_key: Some(egui::Key::ArrowDown),
                     pressed: true,
                     repeat: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers: egui::Modifiers::NONE,
                 }],
             );
             frame(&mut settings, Vec::new());

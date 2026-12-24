@@ -84,7 +84,8 @@ pub(in crate::windows) fn show(
     limit: usize,
 ) -> bool {
     let palette = Palette::workspace(ui);
-    let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size + 1.0);
+    let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
+    let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
     let panel = ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.label(bold(ui, "MODELS").color(ui.visuals().strong_text_color()));
@@ -139,7 +140,7 @@ pub(in crate::windows) fn show(
                 rect,
                 share_left..right,
                 &format!("{}%", row.share),
-                &font,
+                &small,
                 palette.secondary,
                 egui::Align::Max,
             );

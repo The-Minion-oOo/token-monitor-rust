@@ -27,7 +27,7 @@ const UPLOAD_LABELS: [&str; 4] = [
     "Every 30 minutes",
 ];
 const CONFIRM_FOR: Duration = Duration::from_secs(3);
-const AGE_REFRESH: Duration = Duration::from_secs(30);
+pub(in crate::windows) const AGE_REFRESH: Duration = Duration::from_secs(30);
 
 /// Which device list to show.
 #[derive(Clone, Copy)]
@@ -203,7 +203,7 @@ impl Receiver {
             .and_then(|device| device.received_at)
             .map_or_else(
                 || language.phrase("Not uploaded yet").to_owned(),
-                |at| language.fill("Last upload {age}", &[("age", &age(at, now, language))]),
+                |at| language.fill("Last upload {age}", &[("age", &language.age(at, now))]),
             );
         match self.upload_label() {
             "Live" => uploaded,
@@ -595,22 +595,16 @@ fn sorted<'a>(devices: &'a [DeviceSummary], local: Option<&str>) -> Vec<&'a Devi
     rows
 }
 
-fn age(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
-    let seconds = (now - at).num_seconds().max(0);
-    let minutes = (seconds + 30) / 60;
-    let hours = (minutes + 30) / 60;
-    match (seconds, minutes, hours) {
-        (..45, ..) => language.phrase("just now").to_owned(),
-        (_, ..60, _) => language.fill("{minutes}m ago", &[("minutes", &minutes)]),
-        (_, _, ..24) => language.fill("{hours}h ago", &[("hours", &hours)]),
-        _ => language.fill("{days}d ago", &[("days", &((hours + 12) / 24))]),
-    }
+pub(in crate::windows) fn synced(
+    at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    language: Language,
+) -> String {
+    language.fill("Synced {age}", &[("age", &language.age(at, now))])
 }
 
 fn presence(device: &DeviceSummary, local: bool, now: DateTime<Utc>, language: Language) -> String {
-    let synced = device
-        .received_at
-        .map(|at| language.fill("Synced {age}", &[("age", &age(at, now, language))]));
+    let synced = device.received_at.map(|at| synced(at, now, language));
     match (synced, device.stale) {
         (None, _) if local => language.phrase("Not uploaded yet").to_owned(),
         (Some(synced), true) => format!("{} · {synced}", language.phrase("Offline")),
@@ -1047,7 +1041,7 @@ mod tests {
             (36 * 3600, "2d ago"),
         ] {
             let at = now - TimeDelta::seconds(seconds);
-            assert_eq!(age(at, now, Language::English), text);
+            assert_eq!(Language::English.age(at, now), text);
         }
     }
 }

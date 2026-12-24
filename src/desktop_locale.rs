@@ -4,7 +4,7 @@ mod system;
 use crate::desktop_look::rows;
 use crate::profile_json;
 pub(crate) use catalog::Text;
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -94,6 +94,19 @@ impl Language {
             text = text.replace(&format!("{{{name}}}"), &value.to_string());
         }
         text
+    }
+
+    /// How long before `now` something happened.
+    pub(crate) fn age(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+        let seconds = (now - at).num_seconds().max(0);
+        let minutes = (seconds + 30) / 60;
+        let hours = (minutes + 30) / 60;
+        match (seconds, minutes, hours) {
+            (..45, ..) => self.phrase("just now").to_owned(),
+            (_, ..60, _) => self.fill("{minutes}m ago", &[("minutes", &minutes)]),
+            (_, _, ..24) => self.fill("{hours}h ago", &[("hours", &hours)]),
+            _ => self.fill("{days}d ago", &[("days", &((hours + 12) / 24))]),
+        }
     }
 
     /// Where the catalog keeps this language.

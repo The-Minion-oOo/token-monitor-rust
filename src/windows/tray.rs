@@ -407,11 +407,12 @@ impl MenuCommands {
         };
         let views = Submenu::new("Open View", true);
         views.append(&item("Home", || Action::Show))?;
-        views.append(&item("Dashboard", || Action::Dashboard(None)))?;
+        views.append(&item("Dashboard", || Action::Dashboard))?;
         views.append(&item("Projects", || Action::Projects(ProjectRange::Today)))?;
         views.append(&item("Sessions", || Action::Sessions))?;
         views.append(&item("Limits", || Action::CodexLimits))?;
-        views.append(&item("Trends", || Action::Dashboard(Some(Period::Last30))))?;
+        views.append(&item("Devices", || Action::Devices))?;
+        views.append(&item("Trends", || Action::Trends))?;
         views.append(&item("Status", || Action::ProviderStatus))?;
         let display = Submenu::new("Tray Display", true);
         let mut commands = Self {
@@ -696,12 +697,8 @@ impl Surface {
         usage: impl FnOnce() -> UsageView<'a>,
     ) -> bool {
         let now = Instant::now();
-        if let Some(retry) = self.tooltip_retry {
-            if now >= retry {
-                self.update_tooltip(ctx);
-            } else {
-                ctx.request_repaint_after(retry - now);
-            }
+        if self.tooltip_retry.is_some_and(|retry| now >= retry) {
+            self.update_tooltip();
         }
         if !self.dirty
             && self.last_currency == Some(currency)
@@ -739,10 +736,10 @@ impl Surface {
             windows.into_iter().flatten(),
             limit_settings::show_used(ctx),
         );
-        self.set_readouts(rows, ctx)
+        self.set_readouts(rows)
     }
 
-    fn set_readouts(&mut self, rows: Vec<String>, ctx: &Context) -> bool {
+    fn set_readouts(&mut self, rows: Vec<String>) -> bool {
         if self.rows == rows {
             return false;
         }
@@ -766,20 +763,17 @@ impl Surface {
             }
         }
         self.rows = rows;
-        self.update_tooltip(ctx);
+        self.update_tooltip();
         true
     }
 
-    fn update_tooltip(&mut self, ctx: &Context) {
+    /// Fails while Windows shows no taskbar, for example when Explorer restarts. The next
+    /// frame that is drawn anyway tries again.
+    fn update_tooltip(&mut self) {
         let tooltip = tooltip(&self.rows);
         let shown = |icon: &TrayIcon| icon.set_tooltip(Some(tooltip)).is_ok();
-        self.tooltip_retry = if self.icon.as_ref().is_none_or(shown) {
-            None
-        } else {
-            let delay = Duration::from_secs(5);
-            ctx.request_repaint_after(delay);
-            Some(Instant::now() + delay)
-        };
+        let failed = !self.icon.as_ref().is_none_or(shown);
+        self.tooltip_retry = failed.then(|| Instant::now() + Duration::from_secs(5));
     }
 }
 
@@ -833,8 +827,8 @@ mod tests {
             let submenu = unsafe { GetSubMenu(root, 1) };
             assert_eq!(unsafe { GetMenuItemCount(root) }, expected_count);
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
-            (0..7)
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
+            (0..8)
                 .map(|index| unsafe { GetMenuItemID(submenu, index) })
                 .collect::<Vec<_>>()
         };
@@ -847,7 +841,7 @@ mod tests {
                 .iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            7
+            8
         );
         let rows = (1..=5)
             .map(|index| MenuItem::new(format!("Readout {index}"), false, None))
@@ -870,11 +864,12 @@ mod tests {
                 matches!(
                     (name.as_str(), action.action()),
                     ("Home", Action::Show)
-                        | ("Dashboard", Action::Dashboard(None))
+                        | ("Dashboard", Action::Dashboard)
                         | ("Projects", Action::Projects(ProjectRange::Today))
                         | ("Sessions", Action::Sessions)
                         | ("Limits", Action::CodexLimits)
-                        | ("Trends", Action::Dashboard(Some(Period::Last30)))
+                        | ("Devices", Action::Devices)
+                        | ("Trends", Action::Trends)
                         | ("Status", Action::ProviderStatus)
                 ),
                 "Incorrect route for {name}"
@@ -889,6 +884,7 @@ mod tests {
                 "Projects",
                 "Sessions",
                 "Limits",
+                "Devices",
                 "Trends",
                 "Status"
             ]

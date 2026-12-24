@@ -6,9 +6,7 @@ from datetime import datetime, time as clock_time, timedelta
 import json
 import os
 from pathlib import Path
-from queue import Empty
 import tempfile
-import time
 from urllib.parse import urlsplit
 import uuid
 
@@ -19,6 +17,7 @@ from windows_baseline import (
     APP_PAGE, DevTools, RenderEvents, claude_turn, codex_turn, iso, json_lines, port_for_run,
     read_json, repeat_until, roots_and_settings, send_command,
 )
+from windows_saved_hubs import dashboard_trends
 from windows_session_search import SCANNER_SHA, digest
 
 
@@ -62,31 +61,14 @@ def fixture_ranges(today, daily):
             for key, first in firsts.items()}
 
 
-def rust_models(process, expected, today, count):
+def rust_models(process, expected, count):
     events = RenderEvents(process)
     events.wait(0, render={'tokens': count})
     results = {}
+    send_command(process, 'dashboard-window')
     for period, daily in expected.items():
-        started = time.perf_counter()
-        send_command(process, f'models-{period}')
-        deadline = started + 45
-        last = None
-        while time.perf_counter() < deadline:
-            try:
-                item = events.events.get(timeout=max(0, deadline - time.perf_counter()))
-            except Empty:
-                break
-            if isinstance(item, Exception):
-                raise item
-            stamp, event = item
-            if stamp < started or event['event'] != 'modeltrends' or event['range'] != period:
-                continue
-            last = event['days']
-            if last == daily:
-                results[period] = last
-                break
-        if period not in results:
-            raise ValueError(f'Rust {period} did not match the fixture for {today}. Last rows: {last}')
+        dashboard_trends(process, events, period, 'model', daily)
+        results[period] = daily
     send_command(process, 'quit')
     process.wait(timeout=10)
     return results
@@ -184,7 +166,7 @@ def main():
         if rust:
             cmd = [str(exe), '--benchmark', '--scanner', str(scanner)]
             result = run_app(
-                root, env, cmd, lambda process: rust_models(process, expected, today, sum(daily[today].values())), True,
+                root, env, cmd, lambda process: rust_models(process, expected, sum(daily[today].values())), True,
             )
             result = {'results': result}
         else:

@@ -528,7 +528,8 @@ impl TitleCache {
             .filter(|source| source.transcript.is_none())
             .count();
         let mut scanned = walk.visited;
-        'roots: for (tool, dir) in roots {
+        let running = RunningDistributions::default();
+        'roots: for (tool, dir) in roots.filter(|(_, dir)| running.reaches(dir)) {
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
             }

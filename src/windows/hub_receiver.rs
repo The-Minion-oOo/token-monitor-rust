@@ -27,7 +27,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-pub(super) use sync_view::{Devices, online};
+pub(super) use sync_view::{AGE_REFRESH, Devices, online, synced};
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -618,6 +618,13 @@ impl Receiver {
     /// Whether the last session read worked, once it has ended.
     pub(super) fn sessions_outcome(&self) -> Option<bool> {
         self.sessions.outcome()
+    }
+
+    /// Asks the connected Hub for the usage of every device again.
+    pub(super) fn refresh(&self) {
+        if let Some(connection) = &self.connection {
+            connection.refresh();
+        }
     }
 
     pub(super) fn refresh_sessions(&mut self) {

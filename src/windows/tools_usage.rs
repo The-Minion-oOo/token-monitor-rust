@@ -7,7 +7,6 @@ use crate::desktop_locale;
 use crate::scanner_report::ModelUsage;
 use crate::usage::Tool;
 use eframe::egui::{self, RichText, Ui};
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, serde::Serialize)]
@@ -90,15 +89,11 @@ impl TrayApp {
         let Some(totals) = usage.totals else {
             return;
         };
-        let mut tools: Vec<_> = Tool::ALL
-            .into_iter()
-            .filter(|tool| totals[tool.index()] != 0)
-            .collect();
-        tools.sort_by_key(|tool| Reverse(totals[tool.index()]));
+        let tools = self.tool_list.listed(totals);
         if self.benchmark {
             report_tools(ui, period, &usage, &tools, &self.model_settings.aliases);
         }
-        let Some(peak) = tools.first().map(|tool| totals[tool.index()]) else {
+        let Some(peak) = tools.iter().map(|tool| totals[tool.index()]).max() else {
             ui.small("No tool usage in this date range.");
             return;
         };

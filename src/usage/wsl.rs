@@ -20,6 +20,7 @@ use crate::history::Claim;
 use crate::transcripts::ordinary;
 
 use snapshots::{Guard, Halted, Home, LIMITS};
+pub(crate) mod detection;
 mod merge;
 mod minimax;
 mod reports;
@@ -263,6 +264,7 @@ impl Sources {
                         found.copies.push(reports::Copy {
                             snapshot: snapshot.clone(),
                             reports: home.reports.clone(),
+                            checks: home.checks.clone(),
                         });
                     }
                 }
@@ -326,7 +328,16 @@ impl Sources {
         state.read_at = None;
         for home in &state.homes {
             home.reports.retry();
+            home.checks.retry();
         }
+    }
+
+    /// The distributions, homes and folders of the last read, unless one is under way.
+    fn current(&self) -> Option<(Vec<Mount>, Vec<PathBuf>, Roots)> {
+        let state = self.state.try_lock().ok()?;
+        let homes = state.homes.iter().map(|home| home.path.clone()).collect();
+        state.read_at?;
+        Some((state.mounts.clone(), homes, state.roots.clone()))
     }
 
     /// Claude Code sessions that OpenCode ran, for homes that were counted.
@@ -417,6 +428,10 @@ pub(super) fn clean_leftovers(cache: &Path) {
 
 /// Lists the running distributions without starting any.
 fn running_distros() -> Result<Vec<String>, NoAnswer> {
+    list(&["--list", "--running", "--quiet"])
+}
+
+fn list(arguments: &[&str]) -> Result<Vec<String>, NoAnswer> {
     // Tests never ask this computer's WSL.
     if cfg!(test) || !installed() {
         return Ok(Vec::new());
@@ -426,7 +441,7 @@ fn running_distros() -> Result<Vec<String>, NoAnswer> {
         .filter(|exe| exe.is_absolute())
         .ok_or(NoAnswer)?;
     let mut command = Command::new(exe);
-    command.args(["--list", "--running", "--quiet"]);
+    command.args(arguments);
     list_distros(command)
 }
 
@@ -592,7 +607,7 @@ impl RunningDistributions {
     }
 
     #[cfg(test)]
-    pub(super) fn fixture(names: &[&str]) -> Self {
+    pub(in crate::usage) fn fixture(names: &[&str]) -> Self {
         Self(
             names
                 .iter()

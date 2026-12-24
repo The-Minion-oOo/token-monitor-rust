@@ -1,4 +1,7 @@
+use super::installed_tools::Finder;
 use super::profile_json::{self, Stored};
+use super::tool_list::{self, Found, SavedTool};
+use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::rows::{
@@ -8,7 +11,7 @@ use crate::usage::{Config, FullScan, Tool};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
@@ -77,12 +80,32 @@ fn configure_scanner_root(
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 struct Profile {
-    extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
+    extra_roots: BTreeMap<SavedTool, Vec<PathBuf>>,
     cadence: Cadence,
     trend_minutes: u64,
     preserve_deleted: bool,
     catpaw: bool,
     scan_wsl: bool,
+    /// CatPaw is the only tool that starts untracked, so it has its own setting.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    untracked: BTreeSet<SavedTool>,
+}
+
+impl Profile {
+    fn untracked(&self) -> BTreeSet<Tool> {
+        let mut tools: BTreeSet<_> = self.untracked.iter().filter_map(SavedTool::known).collect();
+        if !self.catpaw {
+            tools.insert(Tool::CatPaw);
+        }
+        tools
+    }
+
+    fn set_untracked(&mut self, mut tools: BTreeSet<Tool>) {
+        self.catpaw = !tools.remove(&Tool::CatPaw);
+        self.untracked.retain(|tool| tool.known().is_none());
+        self.untracked
+            .extend(tools.into_iter().map(SavedTool::Known));
+    }
 }
 
 impl Default for Profile {
@@ -94,6 +117,7 @@ impl Default for Profile {
             preserve_deleted: true,
             catpaw: false,
             scan_wsl: false,
+            untracked: BTreeSet::new(),
         }
     }
 }
@@ -103,8 +127,15 @@ fn load(path: &Path, base: &Config) -> io::Result<Profile> {
     if !TREND_MINUTES.contains(&saved.trend_minutes) {
         saved.trend_minutes = DEFAULT_TREND_MINUTES;
     }
+    saved.untracked.remove(&SavedTool::Known(Tool::CatPaw));
+    if saved.untracked().len() == Tool::ALL.len() {
+        saved.untracked.retain(|tool| tool.known().is_none());
+    }
     let defaults = base.default_roots();
-    saved.extra_roots.retain(|&tool, folders| {
+    saved.extra_roots.retain(|tool, folders| {
+        let Some(tool) = tool.known() else {
+            return true;
+        };
         let mut distinct = Vec::new();
         for folder in folders.iter().filter_map(|path| clean_path(path).ok()) {
             if !is_covered(&defaults, tool, &folder, &distinct) {
@@ -131,6 +162,8 @@ pub(super) struct Settings {
     clear: Clear,
     /// Sessions kept only by the archive, once a session list has counted them.
     retained: Option<usize>,
+    wsl: Panel,
+    installed: Finder,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -169,20 +202,38 @@ impl Settings {
             scan: Scan::default(),
             clear: Clear::default(),
             retained: None,
+            wsl: Panel::default(),
+            installed: Finder::default(),
         }
+    }
+
+    /// The settings for a collector that starts now. The WSL rows show what it reads.
+    pub(super) fn collector_config(&mut self) -> Config {
+        let config = self.config();
+        self.wsl.follow(config.clone());
+        self.installed.scanned();
+        config
     }
 
     pub(super) fn config(&self) -> Config {
         Config {
-            extra_roots: self.saved.value.extra_roots.clone(),
+            extra_roots: self
+                .extra_roots()
+                .map(|(tool, folders)| (tool, folders.clone()))
+                .collect(),
             cadence: self.saved.value.cadence,
             trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
             preserve_deleted: self.saved.value.preserve_deleted,
-            catpaw: self.saved.value.catpaw,
+            untracked: self.saved.value.untracked(),
             scan_wsl: self.saved.value.scan_wsl,
             wsl_sources: Default::default(),
             ..self.base.clone()
         }
+    }
+
+    fn extra_roots(&self) -> impl Iterator<Item = (Tool, &Vec<PathBuf>)> {
+        let saved = self.saved.value.extra_roots.iter();
+        saved.filter_map(|(tool, folders)| Some((tool.known()?, folders)))
     }
 
     pub(super) fn interval(&self) -> Duration {
@@ -196,6 +247,11 @@ impl Settings {
         if clearing {
             self.clear = Clear::Running;
         }
+    }
+
+    /// New usage arrived, so the folders can have changed too.
+    pub(super) fn scanned(&mut self) {
+        self.installed.scanned();
     }
 
     pub(super) fn scan_finished(&mut self, outcome: FullScan) {
@@ -220,7 +276,7 @@ impl Settings {
             .saved
             .value
             .extra_roots
-            .get(&self.tool)
+            .get(&SavedTool::Known(self.tool))
             .cloned()
             .unwrap_or_default();
         if is_covered(&self.base.default_roots(), self.tool, &path, &folders) {
@@ -232,9 +288,9 @@ impl Settings {
         }
         folders.push(path.clone());
         folders.sort_by_key(|path| path_key(path));
-        let tool = self.tool;
+        let tool = SavedTool::Known(self.tool);
         let changed = self.save(|profile| {
-            profile.extra_roots.insert(tool, folders);
+            profile.extra_roots.insert(tool.clone(), folders);
         });
         // The first edit after a failed read can load the saved folders instead.
         let folders = self.saved.value.extra_roots.get(&tool);
@@ -251,10 +307,29 @@ impl Settings {
         self.saved.save(next, |path| load(path, &self.base))
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> Change {
+    /// `used` tells which tools have usage.
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        tools: &mut tool_list::Settings,
+        used: impl Fn(Tool) -> bool,
+    ) -> Change {
         let mut change = Change::None;
         let shown = self.saved.value.clone();
         let mut next = shown.clone();
+        let mut untracked = next.untracked();
+        if self.installed.is_due(ui) {
+            let config = self.config();
+            self.installed.start(ui, config);
+        }
+        let found = self.installed.found();
+        let inside: BTreeSet<_> = self.wsl.tools().collect();
+        let found = |tool| Some(found?.contains(&tool) || inside.contains(&tool));
+        tools.ui(ui, &mut untracked, |tool| Found {
+            used: used(tool),
+            source: found(tool),
+        });
+        next.set_untracked(untracked);
         card(ui, "Usage collection", |ui| {
             let cadence = next.cadence.label();
             menu_with(ui, "Collection frequency", cadence, |ui| {
@@ -303,6 +378,7 @@ impl Settings {
                 ui,
                 "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
             );
+            self.wsl.ui(ui);
         });
         card(ui, "Data retention", |ui| {
             switch_row(
@@ -319,7 +395,6 @@ impl Settings {
             }
         });
         card(ui, "Extra sources", |ui| {
-            switch_row(ui, "Collect CatPaw usage", &mut next.catpaw);
             if self.folders_ui(ui) {
                 change = Change::Restart;
             }
@@ -425,7 +500,7 @@ impl Settings {
             note(ui, hint);
         }
         let mut remove = None;
-        for (&tool, folders) in &self.saved.value.extra_roots {
+        for (tool, folders) in self.extra_roots() {
             ui.label(tool.name());
             for (index, path) in folders.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -440,7 +515,7 @@ impl Settings {
         }
         if let Some((tool, index)) = remove {
             changed |= self.save(|profile| {
-                if let Some(folders) = profile.extra_roots.get_mut(&tool) {
+                if let Some(folders) = profile.extra_roots.get_mut(&SavedTool::Known(tool)) {
                     folders.remove(index);
                 }
                 profile.extra_roots.retain(|_, folders| !folders.is_empty());
@@ -616,7 +691,9 @@ pub(super) mod tests {
     }
 
     fn draw(settings: &mut Settings, click: Option<&str>) -> Change {
-        frame(click, |ui| settings.ui(ui))
+        let root = settings.base.state_root();
+        let mut tools = tool_list::Settings::open(&root);
+        frame(click, |ui| settings.ui(ui, &mut tools, |_| false))
     }
 
     #[test]
@@ -626,7 +703,8 @@ pub(super) mod tests {
         let config = settings.config();
         assert!(config.cadence == Cadence::Live);
         assert_eq!(config.trend_interval, Duration::from_secs(900));
-        assert!(config.preserve_deleted && !config.scan_wsl && !config.catpaw);
+        assert!(config.preserve_deleted && !config.scan_wsl);
+        assert_eq!(config.untracked, [Tool::CatPaw].into());
         assert_eq!(draw(&mut settings, None), Change::None);
         assert!(!settings.saved.path.exists());
     }
@@ -663,8 +741,33 @@ pub(super) mod tests {
         assert_eq!(second, first);
 
         let reopened = Settings::open(base).config();
-        assert!(reopened.scan_wsl && reopened.catpaw && !reopened.preserve_deleted);
+        assert!(reopened.scan_wsl && reopened.untracked.is_empty() && !reopened.preserve_deleted);
         assert!(reopened.cadence == Cadence::Every15Minutes);
+    }
+
+    #[test]
+    fn a_tool_from_a_newer_version_keeps_the_others_untracked() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        let path = base.state_root().join("collection.json");
+        std::fs::create_dir_all(base.state_root()).unwrap();
+        let saved = r#"{"untracked":["later","claude"],"extra_roots":{"later":["C:/later"]}}"#;
+        std::fs::write(&path, saved).unwrap();
+        let mut settings = Settings::open(base.clone());
+        assert!(settings.saved.message.is_none());
+        let config = settings.config();
+        assert!(!config.tracks(Tool::Claude) && config.extra_roots.is_empty());
+        assert_eq!(draw(&mut settings, Some("Track Codex")), Change::Restart);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["untracked"],
+            serde_json::json!(["codex", "claude", "later"])
+        );
+        assert_eq!(
+            saved["extra_roots"],
+            serde_json::json!({"later": ["C:/later"]})
+        );
+        assert!(!Settings::open(base).config().tracks(Tool::Claude));
     }
 
     #[test]
@@ -698,14 +801,14 @@ pub(super) mod tests {
             .open(&path)
             .unwrap();
         let mut settings = Settings::open(base);
-        assert!(!settings.config().catpaw);
+        assert!(!settings.config().tracks(Tool::CatPaw));
         let click = Some("Scan tools inside WSL");
         assert_eq!(draw(&mut settings, click), Change::None);
         drop(locked);
         settings.input = extra.display().to_string();
         assert_eq!(draw(&mut settings, Some("Add folder")), Change::Restart);
         let config = settings.config();
-        assert!(config.catpaw && !config.scan_wsl && config.extra_roots.is_empty());
+        assert!(config.untracked.is_empty() && !config.scan_wsl && config.extra_roots.is_empty());
         assert_eq!(config.trend_interval, Duration::from_secs(900));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         // The folder is still typed in, so it can be added now.

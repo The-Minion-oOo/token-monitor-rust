@@ -2,6 +2,7 @@ use super::{
     Backing, FILE_LIMIT, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns, add_tool,
     clean_title, finish_turns, for_reader, model_name, open_local, ordinary, timestamp,
 };
+use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Session, SessionCost, Tokens, Tool, reasonix_state};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -165,17 +166,23 @@ fn directories(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The scanner doesn't list these sessions, so its tool filter doesn't cover them.
+fn state_root(config: &Config) -> Option<PathBuf> {
+    config
+        .tracks(Tool::Reasonix)
+        .then(|| reasonix_state(&config.scanner_home))
+}
+
 pub(crate) fn append_sessions(
     config: &Config,
     sessions: &mut Vec<Session>,
     sources: &mut Sources,
     cancelled: &impl Fn() -> bool,
 ) {
-    let root = reasonix_state(&config.scanner_home);
-    if !ordinary_directory(&root) {
-        return;
-    }
-    let Ok(root) = root.canonicalize() else {
+    let Some(root) = state_root(config)
+        .filter(|root| path_is_available(root) && ordinary_directory(root))
+        .and_then(|root| root.canonicalize().ok())
+    else {
         return;
     };
     let mut latest = BTreeMap::<String, (Session, super::SessionSource)>::new();
@@ -564,4 +571,18 @@ pub(super) fn read_turns(
         scan.complete && scan.next < FILE_LIMIT,
         true,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untracked_reasonix_sessions_are_left_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(folder.path());
+        assert!(state_root(&config).is_some());
+        config.untracked.insert(Tool::Reasonix);
+        assert!(state_root(&config).is_none());
+    }
 }

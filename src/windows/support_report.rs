@@ -137,7 +137,7 @@ impl Measured {
         let mut sources = BTreeMap::<_, [i64; 2]>::new();
         for (tool, path) in config.roots() {
             let [found, checked] = sources.entry(tool).or_default();
-            *found += i64::from(path.is_dir());
+            *found += i64::from(crate::usage::wsl::path_is_available(&path) && path.is_dir());
             *checked += 1;
         }
         thread::sleep(CPU_SAMPLE.saturating_sub(begun.elapsed()));
@@ -209,7 +209,7 @@ fn system_memory() -> Option<[f64; 2]> {
         .then(|| [status.ullTotalPhys, status.ullAvailPhys].map(megabytes))
 }
 
-fn os_version() -> Option<[u64; 3]> {
+pub(super) fn os_version() -> Option<[u64; 3]> {
     let mut info = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
@@ -342,7 +342,7 @@ impl Sources<'_> {
 
         body.section("Configuration");
         body.line("preserveDeletedUsage", config.preserve_deleted);
-        body.line("catpawEnabled", config.catpaw);
+        body.line("catpawEnabled", config.tracks(Tool::CatPaw));
         body.line("wslScanEnabled", config.scan_wsl);
         body.line("networkProxySource", self.proxy);
 
@@ -722,7 +722,7 @@ mod tests {
             antigravity_cache_ready: true,
             amp_exports: root.join("amp"),
             amp_mirror: Default::default(),
-            catpaw: false,
+            untracked: [Tool::CatPaw].into(),
             scan_wsl: true,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),

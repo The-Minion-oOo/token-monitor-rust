@@ -1,0 +1,600 @@
+//! The Devices view: what this computer and the devices on its Hub used in the date range.
+
+use super::dashboard_window::{DeviceSource, DeviceUsage};
+use super::hub_receiver::{AGE_REFRESH, synced};
+use super::page_header::Headline;
+use super::project_rows::{self, Row};
+use super::{Page, TrayApp, dashboard, detail_tokens, home, model_label, overflow_text};
+use crate::desktop_locale::{self, Text, phrase};
+use crate::desktop_look::{Look, icons};
+use crate::desktop_ui::format_tokens;
+use crate::hub::DeviceTool;
+use crate::usage::{ModelReport, Tool};
+use crate::windows::appearance::Palette;
+use chrono::{DateTime, Utc};
+use eframe::egui::{
+    self, Align, Color32, Context, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+};
+
+const SYNCED: Color32 = Color32::from_rgb(115, 189, 245);
+const STALE: Color32 = Color32::from_rgb(140, 151, 167);
+
+#[derive(Default)]
+pub(super) struct View {
+    rows: Vec<Device>,
+    opened: Option<String>,
+}
+
+struct Device {
+    /// Empty for this computer.
+    id: String,
+    name: String,
+    system: String,
+    synced: Option<DateTime<Utc>>,
+    stale: bool,
+    usage: DeviceUsage,
+    tools: Vec<DeviceTool>,
+}
+
+impl Device {
+    fn local(&self) -> bool {
+        self.id.is_empty()
+    }
+
+    fn tokens(&self) -> u64 {
+        let tokens = self.usage.tokens.unwrap_or(0);
+        u64::try_from(tokens).unwrap_or(u64::MAX)
+    }
+}
+
+impl TrayApp {
+    /// Whether the open view adds up days that another Hub keeps.
+    pub(super) fn devices_need_history(&self) -> bool {
+        self.visible && self.page == Page::Devices && self.period.derived().is_some()
+    }
+
+    /// Brings the rows up to date before the total above them is drawn.
+    pub(super) fn read_devices(&mut self, ctx: &Context) {
+        let now = Utc::now();
+        let range = self.period.derived();
+        let hosted = self.hub.as_ref().map(|hub| hub.address);
+        let feed = match (self.hub_receiver.dashboard_devices(hosted), &self.hub) {
+            (None, Some(hub)) => Some(self.dashboard_window.hub_devices(hub)),
+            (feed, _) => feed,
+        };
+        let history = feed.as_ref().filter(|_| range.is_some()).and_then(|feed| {
+            let history = match feed.source {
+                DeviceSource::Hosted => self.dashboard_window.dashboard_hosted_history(),
+                DeviceSource::Connected(_) => self.hub_receiver.dashboard_history(true, ctx),
+            };
+            history.filter(|history| history.matches(&feed.devices))
+        });
+        let mut rows = vec![self.this_computer()];
+        for device in feed.iter().flat_map(|feed| feed.peers()) {
+            let mut usage = DeviceUsage::default();
+            let mut tools = Vec::new();
+            if let Some(range) = range {
+                let days = history
+                    .as_deref()
+                    .and_then(|history| history.device(&device.id)?.derived(device, range, now));
+                if let Some(days) = days {
+                    usage.tokens = Some(0);
+                    days.values().for_each(|day| usage.add(Some(day)));
+                    let counts = usage.tools.into_iter().flatten();
+                    tools = used(Tool::ALL.into_iter().zip(counts), None);
+                }
+            } else {
+                let key = self.period.hub_key();
+                usage.add(device.accounting(key, now));
+                if usage.tokens.is_some() {
+                    tools = device.tools(key).to_vec();
+                }
+            }
+            rows.push(Device {
+                id: device.id.clone(),
+                name: device.name.clone(),
+                system: device.system.clone(),
+                synced: device.received_at,
+                stale: device.stale,
+                usage,
+                tools,
+            });
+        }
+        self.devices.set(rows);
+        ctx.request_repaint_after(AGE_REFRESH);
+    }
+
+    /// This computer reads its own usage, so its row matches the other views.
+    fn this_computer(&self) -> Device {
+        let usage = self.current_usage().detail_for_period(
+            self.period,
+            self.usage_freshness(),
+            &self.retained_history_days,
+        );
+        let counts = usage.totals.into_iter().flatten();
+        Device {
+            id: String::new(),
+            // Captures of test runs never show the real name.
+            name: if self.benchmark {
+                "benchmark-windows"
+            } else {
+                computer_name()
+            }
+            .to_owned(),
+            system: format!("{} · Widget v{}", windows_name(), env!("CARGO_PKG_VERSION")),
+            synced: self.hub_observed_at,
+            stale: false,
+            usage: DeviceUsage::from_local(
+                usage.totals.map(|totals| totals.into_iter().sum()),
+                dashboard::dashboard_price(&usage),
+                None,
+                usage.totals,
+            ),
+            tools: used(Tool::ALL.into_iter().zip(counts), usage.pricing),
+        }
+    }
+
+    pub(super) fn devices_ui(&mut self, ui: &mut Ui) {
+        self.sync_detail_visibility(ui.ctx());
+        let (aliases, currency) = (&self.model_settings.aliases, self.currency.display());
+        egui::ScrollArea::vertical()
+            .id_salt("devices")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.devices.show(ui, aliases, currency));
+    }
+}
+
+fn used(
+    counts: impl Iterator<Item = (Tool, u128)>,
+    models: Option<&ModelReport>,
+) -> Vec<DeviceTool> {
+    counts
+        .filter(|(_, tokens)| *tokens > 0)
+        .map(|(tool, tokens)| {
+            let models = models.and_then(|report| report.models.get(&tool));
+            let models = models.into_iter().flatten().filter_map(|(model, usage)| {
+                let tokens = usage.tokens.total();
+                (tokens > 0).then(|| (model.clone(), tokens))
+            });
+            DeviceTool {
+                id: tool.id().to_owned(),
+                tokens: u64::try_from(tokens).unwrap_or(u64::MAX),
+                models: models.collect(),
+            }
+        })
+        .collect()
+}
+
+impl View {
+    /// The largest total comes first. Tokens without a tool form their own part.
+    fn set(&mut self, mut rows: Vec<Device>) {
+        for device in &mut rows {
+            let known = device.tools.iter().map(|tool| tool.tokens).sum();
+            let rest = device.tokens().saturating_sub(known);
+            if rest > 0 {
+                device.tools.push(DeviceTool {
+                    id: String::new(),
+                    tokens: rest,
+                    models: Vec::new(),
+                });
+            }
+            for tool in &mut device.tools {
+                tool.models
+                    .sort_by(|(a, more), (b, less)| less.cmp(more).then_with(|| a.cmp(b)));
+            }
+            device
+                .tools
+                .sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.id.cmp(&b.id)));
+        }
+        rows.sort_by_key(|device| std::cmp::Reverse(device.tokens()));
+        self.rows = rows;
+    }
+
+    /// `local` with the usage that the other devices reported.
+    pub(super) fn headline(&self, local: Headline) -> Headline {
+        let peers = self.rows.iter().filter(|device| !device.local());
+        peers.fold(local, |sum, peer| {
+            let tokens = peer.usage.tokens.unwrap_or(0);
+            let (usd, _, unpriced) = peer.usage.price.unwrap_or((0.0, tokens, tokens));
+            Headline {
+                tokens: sum.tokens.map(|total| total + tokens),
+                cost: sum
+                    .cost
+                    .map(|(total, without)| (total + usd, without + unpriced)),
+            }
+        })
+    }
+
+    /// What to say about a total that leaves out a device without a reading.
+    pub(super) fn note(&self, total: Headline) -> Option<Text> {
+        let mut peers = self.rows.iter().filter(|device| !device.local());
+        let partial = total.tokens.is_some() && peers.any(|peer| peer.usage.tokens.is_none());
+        partial.then_some(Text::DashboardPartialDevices)
+    }
+
+    fn show(&mut self, ui: &mut Ui, aliases: &super::Aliases, currency: super::currency::Display) {
+        let language = desktop_locale::language(ui);
+        let peak = self.rows.iter().map(Device::tokens).max().unwrap_or(0);
+        let now = Utc::now();
+        for device in &self.rows {
+            let expanded = self.opened.as_ref() == Some(&device.id);
+            let tokens = device.usage.tokens;
+            let cost = tokens.map_or_else(
+                || "—".to_owned(),
+                |tokens| {
+                    let (usd, _, unpriced) = device.usage.price.unwrap_or((0.0, tokens, tokens));
+                    currency.localized_cost(language, usd, tokens, unpriced)
+                },
+            );
+            let share = device.tokens() as f64 / peak.max(1) as f64;
+            let share = if device.tokens() == 0 {
+                0.0
+            } else {
+                share.max(0.02)
+            };
+            let color = if device.stale { STALE } else { SYNCED };
+            let synced = device.synced.map(|at| synced(at, now, language));
+            let about = [Some(device.system.clone()), synced].into_iter().flatten();
+            let about: Vec<_> = about.filter(|part| !part.is_empty()).collect();
+            let about = about.join(" · ");
+            let count = tokens.map_or_else(|| "—".into(), format_tokens);
+            let row = Row {
+                icon: if device.system.starts_with("Windows") {
+                    icons::WINDOWS
+                } else {
+                    icons::DEVICES
+                },
+                title: &device.name,
+                badge: device.local().then_some("you"),
+                tokens: tokens.map(|_| device.tokens()),
+                cost: &cost,
+                expanded,
+                quiet: device.stale,
+                spans: &[(color, 0.0..share as f32)],
+                name: format!("{}, {count} tokens, {cost}", device.name),
+                description: Some(&about),
+            }
+            .show(ui, ("device", &device.id));
+            if row.clicked() {
+                row.request_focus();
+                self.opened = (!expanded).then(|| device.id.clone());
+                ui.ctx().request_repaint();
+            }
+            if expanded {
+                device.detail(ui, &about, aliases);
+            }
+        }
+    }
+}
+
+impl Device {
+    /// The tools and models behind the bar, beside a line, above what the device runs.
+    fn detail(&self, ui: &mut Ui, about: &str, aliases: &super::Aliases) {
+        let look = Look::of(ui);
+        let language = desktop_locale::language(ui);
+        let mode = detail_tokens::Mode::read(ui);
+        let palette = Palette::workspace(ui);
+        let body = egui::TextStyle::Body.resolve(ui.style()).size;
+        let size = |points: f32| body * points / 11.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let outer = ui.available_rect_before_wrap().x_range();
+        ui.add_space(-project_rows::ROW_FOOTER);
+        let top = ui.cursor().top();
+        ui.add_space(5.0);
+        let divider = |ui: &mut Ui| {
+            ui.add_space(6.0);
+            let y = ui.cursor().top();
+            project_rows::draw_rule(ui, outer.min + 17.0..=outer.max, y);
+            ui.add_space(6.0);
+        };
+        let text = |text: &str, points, color| RichText::new(text).size(size(points)).color(color);
+        if self.tools.is_empty() {
+            let empty = if self.usage.tokens.is_some() {
+                "No tool usage in this period"
+            } else {
+                "Tool details are unavailable from this device."
+            };
+            let line = row(ui, size(10.0) * 1.35);
+            overflow_text::show(ui, line, text(phrase(ui, empty), 10.0, look.muted));
+        }
+        for (index, tool) in self.tools.iter().enumerate() {
+            if index > 0 {
+                divider(ui);
+            }
+            let known = Tool::ALL.into_iter().find(|known| known.id() == tool.id);
+            let name = match known {
+                Some(known) => known.name(),
+                None if tool.id.is_empty() => language.text(Text::RibbonUnclassified),
+                None => &tool.id,
+            };
+            let line = row(ui, size(11.0) * 1.35);
+            let count = mode.count(tool.tokens, language);
+            let count = text(&count, 11.0, look.text.gamma_multiply(0.85));
+            let left = value(ui, line, mode, count, tool.tokens);
+            let color = known.map_or(palette.vendor("default"), |known| palette.tool_color(known));
+            let center = pos2(line.left() + 4.5, line.center().y);
+            match known {
+                Some(known) => home::tool_mark(ui, center, known, color),
+                None => {
+                    ui.painter().circle_filled(center, 3.0, color);
+                }
+            }
+            let percent = 100.0 * tool.tokens as f64 / self.tokens().max(1) as f64;
+            let percent = text(
+                &format!("{percent:.0}%"),
+                10.0,
+                look.muted.gamma_multiply(0.6),
+            );
+            let percent = egui::WidgetText::from(percent).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            );
+            let name = text(name, 11.0, look.muted);
+            let wide = overflow_text::width(ui, &name);
+            let room = Rect::from_x_y_ranges(line.left() + 15.0..=left - 12.0, line.y_range());
+            let end = room.right() - percent.size().x - 6.0;
+            let room = room.with_max_x((room.left() + wide).min(end).max(room.left()));
+            overflow_text::show(ui, room, name);
+            let at = pos2(room.right() + 6.0, line.center().y - percent.size().y / 2.0);
+            ui.painter().galley(at, percent, look.muted);
+            for (model, tokens) in &tool.models {
+                ui.add_space(2.0);
+                let line = row(ui, size(10.0) * 1.3);
+                let count = if mode.enabled() {
+                    mode.count(*tokens, language)
+                } else {
+                    mode.compact_count((*tokens).into(), language)
+                };
+                let count = text(&count, 10.0, look.muted.gamma_multiply(0.62));
+                let left = value(ui, line, mode, count, *tokens);
+                let room = Rect::from_x_y_ranges(line.left() + 15.0..=left - 10.0, line.y_range());
+                let name = text(model_label(aliases, model), 10.0, look.muted);
+                overflow_text::show(ui, room, name);
+            }
+        }
+        divider(ui);
+        let inset = egui::Margin {
+            left: 17,
+            ..Default::default()
+        };
+        egui::Frame::new().inner_margin(inset).show(ui, |ui| {
+            let about = text(about, 9.0, look.muted);
+            ui.add(egui::Label::new(about).wrap().selectable(false));
+        });
+        ui.add_space(2.0);
+        let line = Stroke::new(1.0, look.line(0.08));
+        let bottom = ui.cursor().top();
+        ui.painter().vline(outer.min + 4.5, top..=bottom, line);
+        ui.add_space(10.0);
+        project_rows::draw_rule(ui, outer, ui.cursor().top());
+        ui.add_space(8.0);
+    }
+}
+
+/// The next line of the detail, inside its margin.
+fn row(ui: &mut Ui, height: f32) -> Rect {
+    let size = vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    rect.with_min_x(rect.left() + 17.0)
+}
+
+/// Draws a count at the end of `line` and returns where it starts.
+fn value(ui: &mut Ui, line: Rect, mode: detail_tokens::Mode, count: RichText, tokens: u64) -> f32 {
+    let builder = egui::UiBuilder::new()
+        .max_rect(line)
+        .layout(Layout::right_to_left(Align::Center));
+    let mut area = ui.new_child(builder);
+    mode.label(&mut area, count, || format_tokens(tokens))
+        .rect
+        .left()
+}
+
+/// The name this computer has on the network. It stays on this screen.
+fn computer_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut name = [0_u16; 256];
+        let mut length = name.len() as u32;
+        let read = unsafe {
+            GetComputerNameExW(
+                ComputerNamePhysicalDnsHostname,
+                name.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        let name = name.get(..length as usize).filter(|_| read != 0);
+        name.map_or_else(|| "Windows".into(), String::from_utf16_lossy)
+    })
+}
+
+/// Such as "Windows 11 26H2".
+fn windows_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let build = super::support_report::os_version().map_or(0, |version| version[2]);
+        let name = if build >= 22_000 {
+            "Windows 11"
+        } else {
+            "Windows 10"
+        };
+        let mut version = [0_u16; 32];
+        let mut bytes = size_of_val(&version) as u32;
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                windows_sys::w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+                windows_sys::w!("DisplayVersion"),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                version.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        let version = String::from_utf16_lossy(&version);
+        let version = version.trim_end_matches('\0');
+        if read == ERROR_SUCCESS && !version.is_empty() {
+            format!("{name} {version}")
+        } else {
+            name.to_owned()
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::DeviceSummary;
+    use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Shape};
+    use serde_json::json;
+
+    fn view() -> View {
+        let now = Utc::now();
+        let reported = json!([
+            {"deviceId": "studio", "hostname": "Studio", "platform": "darwin", "updatedAt": now,
+             "periods": {"today": {
+                "totalTokens": 1_200, "costUsd": 0.5, "unpricedTokens": 100,
+                "clients": {"codex": 900, "newtool": 200},
+                "clientModels": {"codex": {"gpt-5.4": 300, "gpt-5.4-codex-with-a-long-name": 600}},
+             }}},
+            {"deviceId": "laptop", "hostname": "Travel laptop", "platform": "win32", "stale": true},
+        ]);
+        let device = |summary: &DeviceSummary| {
+            let mut usage = DeviceUsage::default();
+            usage.add(summary.accounting("today", now));
+            Device {
+                id: summary.id.clone(),
+                name: summary.name.clone(),
+                system: summary.system.clone(),
+                synced: summary.received_at,
+                stale: summary.stale,
+                usage,
+                tools: summary.tools("today").to_vec(),
+            }
+        };
+        let devices = DeviceSummary::read(&reported, now);
+        let local = Device {
+            id: String::new(),
+            name: "This one".into(),
+            system: "Windows 11 26H2 · Widget v1".into(),
+            synced: Some(now),
+            stale: false,
+            usage: DeviceUsage::from_local(Some(290), Some((0.25, 290, 0)), None, None),
+            tools: used([(Tool::Claude, 290)].into_iter(), None),
+        };
+        let mut view = View::default();
+        let peers = devices.iter().rev().map(device);
+        view.set(std::iter::once(local).chain(peers).collect());
+        view
+    }
+
+    #[test]
+    fn devices_rank_by_usage_and_add_to_the_total() {
+        let mut view = view();
+        let names: Vec<_> = view
+            .rows
+            .iter()
+            .map(|device| device.name.as_str())
+            .collect();
+        assert_eq!(names, ["Studio", "This one", "Travel laptop"]);
+        let tools = &view.rows[0].tools;
+        let shown: Vec<_> = tools.iter().map(|tool| (&*tool.id, tool.tokens)).collect();
+        assert_eq!(shown, [("codex", 900), ("newtool", 200), ("", 100)]);
+        assert_eq!(tools[0].models[0].1, 600);
+
+        let local = Headline {
+            tokens: Some(290),
+            cost: Ok((0.25, 0)),
+        };
+        let total = view.headline(local);
+        assert_eq!(total.tokens, Some(1_490));
+        assert_eq!(total.cost, Ok((0.75, 100)));
+        let unread = Headline {
+            tokens: None,
+            cost: Err("Reading"),
+        };
+        assert_eq!(view.headline(unread), unread);
+
+        // The laptop has no reading for today.
+        assert!(view.rows[2].usage.tokens.is_none());
+        assert!(view.note(total).is_some());
+        assert!(view.note(unread).is_none());
+        view.rows[2].usage = DeviceUsage::from_local(Some(0), None, None, None);
+        assert!(view.note(view.headline(local)).is_none());
+    }
+
+    #[test]
+    fn the_keyboard_opens_one_device_and_its_detail_fits() {
+        let root = tempfile::tempdir().unwrap();
+        let money = super::super::currency::Settings::open(root.path());
+        for language in desktop_locale::Language::CHOICES {
+            for (width, zoom) in [(212.5, 1.2), (320.0, 1.0), (480.0, 1.2)] {
+                let mut view = view();
+                let ctx = Context::default();
+                desktop_locale::Settings::open(root.path(), &ctx, true).choose(language, &ctx);
+                let mut time = 0.0;
+                let mut frame = |key: Option<Key>| {
+                    time += 0.1;
+                    let press = |pressed| {
+                        key.map(|key| Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        })
+                    };
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
+                        time: Some(time),
+                        events: [press(true), press(false)].into_iter().flatten().collect(),
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        for font in ui.style_mut().text_styles.values_mut() {
+                            font.size *= zoom;
+                        }
+                        let currency = money.display();
+                        view.show(ui, &Default::default(), currency);
+                        let right = ui.min_rect().right();
+                        assert!(right <= width.ceil(), "{language:?} {width} {right}");
+                    });
+                    output.textures_delta.clear();
+                    let text = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                        Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    });
+                    text.collect::<Vec<_>>()
+                };
+                let shows =
+                    |texts: &[String], wanted: &str| texts.iter().any(|text| text == wanted);
+                assert!(!shows(&frame(None), "Codex"));
+                frame(Some(Key::Tab));
+                frame(Some(Key::Enter));
+                let open = frame(None);
+                let rest = language.text(Text::RibbonUnclassified);
+                for text in ["Codex", "newtool", rest, "gpt-5.4", "75%"] {
+                    assert!(shows(&open, text), "{language:?} {text}: {open:?}");
+                }
+                // The device that reported nothing says so instead of showing zero.
+                frame(Some(Key::Tab));
+                frame(Some(Key::Tab));
+                frame(Some(Key::Enter));
+                let open = frame(None);
+                assert!(!shows(&open, "Codex") && shows(&open, "—"));
+                let missing = "Tool details are unavailable from this device.";
+                assert!(
+                    shows(&open, language.phrase(missing)),
+                    "{language:?}: {open:?}"
+                );
+            }
+        }
+    }
+}

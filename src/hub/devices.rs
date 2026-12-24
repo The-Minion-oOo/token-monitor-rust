@@ -362,7 +362,39 @@ pub(crate) struct DeviceSummary {
     pub observation_day: Option<NaiveDate>,
     pub shares_projects: bool,
     accounting: [Option<DeviceAccounting>; 3],
+    tools: [Box<[DeviceTool]>; 3],
     ends_at: [Option<DateTime<Utc>>; 2],
+}
+
+/// What one tool used on a device, with its models. This app may not know the tool.
+#[cfg(windows)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DeviceTool {
+    pub id: String,
+    pub tokens: u64,
+    pub models: Vec<(String, u64)>,
+}
+
+#[cfg(windows)]
+impl DeviceTool {
+    fn read(period: &Value) -> Box<[Self]> {
+        let counts = |value: &Value| -> Vec<(String, u64)> {
+            let rows = value.as_object().into_iter().flatten();
+            rows.filter_map(|(key, value)| {
+                let tokens = count(value).filter(|&tokens| tokens > 0)?;
+                Some((clean(key, 120)?, tokens))
+            })
+            .collect()
+        };
+        counts(&period["clients"])
+            .into_iter()
+            .map(|(id, tokens)| Self {
+                models: counts(&period["clientModels"][&id]),
+                id,
+                tokens,
+            })
+            .collect()
+    }
 }
 
 #[cfg(windows)]
@@ -436,6 +468,12 @@ impl DeviceSummary {
     pub(crate) fn raw_accounting(&self, period: &str) -> Option<&DeviceAccounting> {
         let index = PERIODS.iter().position(|&key| key == period)?;
         self.accounting[index].as_ref()
+    }
+
+    /// The tools behind `accounting` for the same period.
+    pub(crate) fn tools(&self, period: &str) -> &[DeviceTool] {
+        let index = PERIODS.iter().position(|&key| key == period);
+        index.map_or(&[], |index| &self.tools[index])
     }
 
     pub(crate) fn accounting(&self, period: &str, now: DateTime<Utc>) -> Option<&DeviceAccounting> {
@@ -522,6 +560,7 @@ impl DeviceSummary {
                 }
                 let received_at = time(&row["receivedAt"]).or_else(|| time(&row["updatedAt"]));
                 let observed_at = time(&row["updatedAt"]);
+                let period = |key| row["periods"].get(key).or_else(|| row.get(key));
                 let mut device = Self {
                     id: id.to_owned(),
                     name: display_text(&row["hostname"], 120).unwrap_or_else(|| id.to_owned()),
@@ -534,12 +573,8 @@ impl DeviceSummary {
                         .as_str()
                         .and_then(history::parse_date),
                     shares_projects: row["projectsEnabled"] != false,
-                    accounting: PERIODS.map(|key| {
-                        row["periods"]
-                            .get(key)
-                            .or_else(|| row.get(key))
-                            .and_then(DeviceAccounting::read)
-                    }),
+                    accounting: PERIODS.map(|key| period(key).and_then(DeviceAccounting::read)),
+                    tools: PERIODS.map(|key| period(key).map(DeviceTool::read).unwrap_or_default()),
                     ends_at: std::array::from_fn(|index| {
                         time(&row["periodWindows"][PERIODS[index]]["endsAt"])
                     }),
@@ -597,8 +632,11 @@ pub(super) fn time(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 fn display_text(value: &Value, limit: usize) -> Option<String> {
+    clean(value.as_str()?, limit)
+}
+
+fn clean(value: &str, limit: usize) -> Option<String> {
     let value: String = value
-        .as_str()?
         .trim()
         .chars()
         .filter(|ch| !ch.is_control())

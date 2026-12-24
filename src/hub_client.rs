@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, mpsc as results};
 use std::thread;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout_at};
 
 const INITIAL_WAIT: Duration = Duration::from_secs(15);
@@ -180,6 +180,7 @@ pub(crate) type ProjectReply = (ProjectRequest, Result<ProjectReport, &'static s
 type Worker<Q, R> = (mpsc::Receiver<Q>, results::Sender<R>);
 
 struct ReadWorkers {
+    refresh: Arc<Notify>,
     history: Worker<Arc<str>, HistoryReply>,
     dashboard_history: Worker<DeviceHistoryKey, DeviceHistoryReply>,
     projects: Worker<ProjectRequest, ProjectReply>,
@@ -194,6 +195,7 @@ struct SendWorker {
 
 pub struct Connection {
     updates: watch::Receiver<State>,
+    refresh: Arc<Notify>,
     removals: mpsc::Sender<String>,
     results: results::Receiver<Result<(), &'static str>>,
     history_requests: mpsc::Sender<Arc<str>>,
@@ -219,6 +221,8 @@ impl Connection {
             status: Status::Connecting,
             ..State::default()
         });
+        let refresh = Arc::new(Notify::new());
+        let refreshed = Arc::clone(&refresh);
         let (cancel, cancelled) = oneshot::channel();
         let (removals, commands) = mpsc::channel(1);
         let (reply, results) = results::channel();
@@ -246,6 +250,7 @@ impl Connection {
                 };
                 runtime.block_on(async {
                     let reads = ReadWorkers {
+                        refresh: refreshed,
                         history: (requested, respond),
                         dashboard_history: (dashboard_history_commands, dashboard_history_respond),
                         projects: (project_commands, project_respond),
@@ -260,6 +265,7 @@ impl Connection {
             })?;
         Ok(Self {
             updates,
+            refresh,
             removals,
             results,
             history_requests,
@@ -281,6 +287,11 @@ impl Connection {
 
     pub fn state(&mut self) -> State {
         self.updates.borrow_and_update().clone()
+    }
+
+    /// Asks for all the numbers again now, also while waiting to reconnect.
+    pub fn refresh(&self) {
+        self.refresh.notify_one();
     }
 
     pub fn remove(&self, id: String) -> bool {
@@ -401,7 +412,7 @@ async fn run(
     };
     let (uploads, requests) = watch::channel(None);
     tokio::select! {
-        _ = connect(&client, &settings, &send, &wake) => (),
+        _ = connect(&client, &settings, &send, &reads.refresh, &wake) => (),
         _ = remove_devices(&client, &settings, removal.0, removal.1, &wake) => (),
         _ = receive_reports(reads.history, &wake, async |revision| {
             let result = get_json(&client, &settings, settings.resource(&["history"]), MAX_HISTORY).await;
@@ -536,6 +547,7 @@ async fn connect(
     client: &Client,
     settings: &Endpoint,
     send: &watch::Sender<State>,
+    refresh: &Notify,
     wake: &impl Fn(),
 ) {
     let mut retry = RETRY_START;
@@ -543,20 +555,26 @@ async fn connect(
     let mut epoch = 0_u64;
     loop {
         epoch = epoch.wrapping_add(1);
-        let failure = read_stream(client, settings, |mut snapshot| {
+        let stream = read_stream(client, settings, |mut snapshot| {
             snapshot.connection_epoch = epoch;
             last = Some(snapshot.clone());
             retry = RETRY_START;
             report(send, Status::Connected, Some(snapshot), None, wake);
-        })
-        .await;
+        });
+        // A new stream starts with all the numbers, and the last ones stay until then.
+        let failure = tokio::select! {
+            failure = stream => failure,
+            () = refresh.notified() => continue,
+        };
         if failure.is_none() {
             report(send, Status::Unauthorized, None, None, wake);
             return;
         }
         report(send, Status::Reconnecting, last.clone(), failure, wake);
-        sleep(retry).await;
-        retry = (retry * 2).min(RETRY_MAX);
+        tokio::select! {
+            () = sleep(retry) => retry = (retry * 2).min(RETRY_MAX),
+            () = refresh.notified() => retry = RETRY_START,
+        }
     }
 }
 
@@ -933,6 +951,52 @@ mod tests {
                 .push(b"event: stats\ndata: {}\n\n", |_| unreachable!())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_refresh_reads_the_numbers_again_without_losing_them() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let mut open = Vec::new();
+            for tokens in [100, 250] {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                }
+                let stats = serde_json::json!({
+                    "type": "stats",
+                    "stats": {"devices": [], "periods": {"today": {"totalTokens": tokens}}},
+                });
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                write!(socket, "{head}event: snapshot\ndata: {stats}\n\n").unwrap();
+                open.push(socket);
+            }
+            open
+        });
+        let endpoint = Endpoint::new(&format!("http://{address}"), "test-secret").unwrap();
+        let mut connection = Connection::start(endpoint, || ()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let wait = |connection: &mut Connection, epoch| {
+            loop {
+                let state = connection.state();
+                if let Some(snapshot) = &state.snapshot {
+                    assert!(state.status == Status::Connected);
+                    if snapshot.connection_epoch == epoch {
+                        break;
+                    }
+                }
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut connection, 1);
+        connection.refresh();
+        wait(&mut connection, 2);
+        drop(worker.join().unwrap());
     }
 
     #[test]

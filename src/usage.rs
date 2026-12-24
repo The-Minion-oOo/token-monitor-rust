@@ -43,9 +43,10 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use project_roots::{ProjectRoots, Projects};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::io::{self, BufReader, Read};
 use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -55,7 +56,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
 pub(crate) use source_paths::{
-    codebuddy_extension_roots, dsh_sessions, known_folder, reasonix_state,
+    codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, reasonix_state,
 };
 
 /// The worker's waits. Its tests run them 100 times faster.
@@ -90,31 +91,20 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
-fn scanner_clients(
-    cursor_ready: bool,
-    antigravity_cache_ready: bool,
-    catpaw: bool,
-) -> &'static str {
-    static CLIENTS: [std::sync::OnceLock<String>; 8] = [const { std::sync::OnceLock::new() }; 8];
-    let index = usize::from(cursor_ready)
-        + 2 * usize::from(antigravity_cache_ready)
-        + 4 * usize::from(catpaw);
-    let clients = &CLIENTS[index];
-    clients.get_or_init(|| {
-        Tool::ALL
-            .into_iter()
-            .filter(|&tool| cursor_ready || tool != Tool::Cursor)
-            .filter(|&tool| antigravity_cache_ready || tool != Tool::Antigravity)
-            .filter(|&tool| catpaw || tool != Tool::CatPaw)
-            .map(Tool::scanner_id)
-            .chain(
-                SCANNER_ALIASES
-                    .into_iter()
-                    .filter_map(|(id, tool)| (id != tool.scanner_id()).then_some(id)),
-            )
-            .collect::<Vec<_>>()
-            .join(",")
-    })
+fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
+    let aliases = SCANNER_ALIASES
+        .into_iter()
+        .filter(|(id, tool)| *id != tool.scanner_id() && config.tracks(*tool))
+        .map(|(id, _)| id);
+    Tool::ALL
+        .into_iter()
+        .filter(|&tool| cursor_ready || tool != Tool::Cursor)
+        .filter(|&tool| config.antigravity_cache_ready || tool != Tool::Antigravity)
+        .filter(|&tool| config.tracks(tool))
+        .map(Tool::scanner_id)
+        .chain(aliases)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -706,14 +696,6 @@ pub struct ModelTrends {
     pub pricing_error: Option<&'static str>,
 }
 
-impl ModelTrends {
-    #[cfg(windows)]
-    pub(crate) fn clear_pricing(&mut self) {
-        self.pricing = None;
-        self.pricing_error = None;
-    }
-}
-
 pub(crate) fn parse_lifetime(
     bytes: &[u8],
     graph: Option<&[u8]>,
@@ -877,7 +859,8 @@ pub struct Config {
     pub antigravity_cache_ready: bool,
     pub amp_exports: PathBuf,
     pub(crate) amp_mirror: Arc<amp_cache::Mirror>,
-    pub catpaw: bool,
+    /// Tools whose usage is neither collected nor counted.
+    pub untracked: BTreeSet<Tool>,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -891,6 +874,10 @@ impl Config {
         source_paths::roaming_app_data()
             .unwrap_or_else(|| home.join("AppData/Roaming"))
             .join("tokscale")
+    }
+
+    pub(crate) fn tracks(&self, tool: Tool) -> bool {
+        !self.untracked.contains(&tool)
     }
 
     fn cursor_ready(&self) -> bool {
@@ -934,13 +921,16 @@ impl Config {
         source_paths::opencode_databases(&self.scanner_home)
     }
 
+    /// Extra folders and `wsl_paths` for the scanner, which would start a stopped distribution.
     fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
+        let running = wsl::RunningDistributions::default();
         let mut value = self
             .extra_roots
             .iter()
             .flat_map(|(&tool, paths)| {
                 paths
                     .iter()
+                    .filter(|path| running.reaches(path))
                     .map(move |path| format!("{}:{}", tool.scanner_id(), path.display()))
             })
             .collect::<Vec<_>>()
@@ -1001,7 +991,7 @@ impl Config {
             amp_exports: root.join("amp-cache"),
             amp_mirror: Default::default(),
             home,
-            catpaw: false,
+            untracked: [Tool::CatPaw].into(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1509,10 +1499,8 @@ fn read_with_sources<T: Send + 'static>(
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
-    command.args([
-        "--client",
-        scanner_clients(cursor, config.antigravity_cache_ready, config.catpaw),
-    ]);
+    let clients = scanner_clients(config, cursor);
+    command.arg("--client").arg(&clients);
     let wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
@@ -1525,17 +1513,49 @@ fn read_with_sources<T: Send + 'static>(
         }
         Ok(())
     };
+    // The scanner refuses an empty list, as when Cursor is the only tracked tool and its
+    // exports can't be read.
+    let empty = clients.is_empty().then(|| empty_report(&arguments));
     if !wsl.has_copies() {
-        let result = read_scanner(config, command, &wsl, limit, read, &cancelled)?;
+        let result = match empty {
+            Some(report) => read(&mut report.as_slice()),
+            None => read_scanner(config, command, &wsl, limit, read, &cancelled)?,
+        };
         verify()?;
         return Ok(result);
     }
     // Reports of copied homes can only be added to a complete report.
-    let report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
-        .map_err(|_| UNREADABLE_OUTPUT)?;
+    let report = match empty {
+        Some(report) => report,
+        None => read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
+            .map_err(|_| UNREADABLE_OUTPUT)?,
+    };
     verify()?;
     let report = wsl::add_copies(config, &arguments, &wsl, report, limit, &cancelled)?;
     Ok(read(&mut report.as_slice()))
+}
+
+/// What the scanner returns for these arguments when it finds nothing.
+fn empty_report(arguments: &[OsString]) -> Vec<u8> {
+    let values = |name: &'static str| {
+        let named = arguments.windows(2).filter(move |pair| pair[0] == name);
+        named.filter_map(|pair| pair[1].to_str())
+    };
+    let report = serde_json::json!({
+        "groupBy": values("--group-by").next(),
+        "entries": [],
+    });
+    let windows: serde_json::Map<_, _> = values("--window")
+        .filter_map(|window| Some((window.split(':').next()?.to_owned(), report.clone())))
+        .collect();
+    let report = if arguments.first().is_some_and(|command| command == "graph") {
+        serde_json::json!({"contributions": [], "timeMetrics": {"totalActiveTimeMs": 0}})
+    } else if windows.is_empty() {
+        report
+    } else {
+        serde_json::json!({"schemaVersion": 1, "windows": windows})
+    };
+    report.to_string().into_bytes()
 }
 
 fn read_bytes(report: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -1554,6 +1574,26 @@ fn run_scanner(
         .map_err(|_| UNREADABLE_OUTPUT)
 }
 
+/// The scanner opens the folders that these variables name, and that starts a stopped
+/// distribution. It gets a missing folder instead, because without the variable it would read
+/// the default one.
+fn hide_stopped_folders(
+    command: &mut Command,
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+    missing: &Path,
+    running: &wsl::RunningDistributions,
+) {
+    let set = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
+    let stopped: Vec<_> = inherited
+        .filter(|(name, _)| command.get_envs().all(|(own, _)| own != name))
+        .chain(set)
+        .filter(|(_, value)| !running.reaches(Path::new(value)))
+        .collect();
+    command.envs(stopped.into_iter().map(|(name, _)| (name, missing)));
+}
+
 /// Runs the scanner while `read` takes its output on another thread.
 fn read_scanner<T: Send + 'static>(
     config: &Config,
@@ -1567,7 +1607,7 @@ fn read_scanner<T: Send + 'static>(
         return Err("The scanner stopped before returning a report.");
     }
     let extra = config.scan_path_env(wsl.scan_paths());
-    let mut child = command
+    command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
         .env("CODEX_HOME", &config.codex_home)
@@ -1575,7 +1615,14 @@ fn read_scanner<T: Send + 'static>(
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .env("TOKSCALE_EXTRA_DIRS", extra)
         .env_remove(crate::hub::SECRET_ENV)
-        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"))
+        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+    hide_stopped_folders(
+        &mut command,
+        std::env::vars_os(),
+        &config.cache.join("stopped-distribution"),
+        &wsl::RunningDistributions::default(),
+    );
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2034,30 +2081,7 @@ impl Collector {
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
-                let mut roots: Vec<_> = config
-                    .roots()
-                    .map(|(_, path)| path)
-                    .chain(source_paths::watch_roots(
-                        &config.scanner_home,
-                        config.catpaw,
-                    ))
-                    .chain([config.amp_exports.clone()])
-                    .chain(
-                        config
-                            .antigravity_cache_ready
-                            .then(|| config.antigravity_cache.clone()),
-                    )
-                    .chain(
-                        config
-                            .cursor_error
-                            .is_none()
-                            .then(|| config.cursor_cache.clone()),
-                    )
-                    .chain(
-                        (config.cursor_error.is_none() && !config.uses_private_cursor_cache())
-                            .then(|| config.cache.join("cursor-cache")),
-                    )
-                    .collect();
+                let mut roots = source_paths::watch_roots(&config);
                 let codex_db_dir = config.codex_home.join("sqlite");
                 let codex_sessions = config.codex_home.join("sessions");
                 let quota_sources = Arc::new(tray_quota::Sources::default());
@@ -2170,7 +2194,7 @@ impl Collector {
                     cursor: cursor_source,
                     antigravity: Some(antigravity_source),
                     amp: Some(amp_source),
-                    catpaw: config.catpaw,
+                    untracked: config.untracked.clone(),
                 };
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
@@ -2319,8 +2343,7 @@ impl Collector {
                         let stable_watches = watcher.as_mut().is_some_and(|watcher| {
                             let next_roots = agents
                                 .watch_paths()
-                                .chain(source_paths::kimi_work_root())
-                                .chain(source_paths::extra_cli_roots(&config.scanner_home))
+                                .chain(source_paths::changing_watch_roots(&config))
                                 .collect::<Vec<_>>();
                             let mut previous =
                                 dynamic_roots.lock().expect("Agent watch roots lock");
@@ -2332,7 +2355,7 @@ impl Collector {
                             update_watches(
                                 watcher,
                                 &roots,
-                                &codex_db_dir,
+                                config.tracks(Tool::Codex).then_some(&codex_db_dir),
                                 &mut watched,
                                 reset.swap(false, Ordering::Relaxed),
                             ) && !moved
@@ -3164,11 +3187,7 @@ fn scanner_key(config: &Config) -> Option<String> {
         path,
         meta.len(),
         modified.as_nanos(),
-        scanner_clients(
-            config.cursor_ready(),
-            config.antigravity_cache_ready,
-            config.catpaw,
-        ),
+        scanner_clients(config, config.cursor_ready()),
         cursor,
         config.antigravity_cache_ready.then(|| {
             config
@@ -3193,13 +3212,15 @@ fn scanner_key(config: &Config) -> Option<String> {
 fn update_watches(
     watcher: &mut notify::RecommendedWatcher,
     roots: &[PathBuf],
-    codex_db_dir: &std::path::Path,
+    codex_db_dir: Option<&PathBuf>,
     watched: &mut BTreeMap<PathBuf, RecursiveMode>,
     reset: bool,
 ) -> bool {
     let mut desired = BTreeMap::new();
     let mut reachable_roots = true;
-    for root in roots {
+    // Watching a folder in a stopped distribution would start it.
+    let running = wsl::RunningDistributions::default();
+    for root in roots.iter().filter(|root| running.reaches(root)) {
         if let Some(parent) = root.ancestors().skip(1).find(|parent| parent.is_dir()) {
             desired
                 .entry(parent.to_path_buf())
@@ -3211,9 +3232,9 @@ fn update_watches(
             desired.insert(root.clone(), RecursiveMode::Recursive);
         }
     }
-    if codex_db_dir.is_dir() {
+    if let Some(dir) = codex_db_dir.filter(|dir| running.reaches(dir) && dir.is_dir()) {
         desired
-            .entry(codex_db_dir.to_path_buf())
+            .entry(dir.clone())
             .or_insert(RecursiveMode::NonRecursive);
     }
     let unchanged = reachable_roots && !reset && !desired.is_empty() && *watched == desired;
@@ -3280,6 +3301,62 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scanner_gets_no_folder_of_a_stopped_distribution() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        // Tests see every distribution as stopped.
+        let stopped = PathBuf::from(r"\\wsl.localhost\Stopped\home\test\sessions");
+        let local = root.path().join("sessions");
+        config.extra_roots = [(Tool::Codex, vec![stopped, local.clone()])].into();
+        let paths = config.scan_path_env(None);
+        assert_eq!(paths, format!("codex:{}", local.display()));
+
+        let hermes = |distribution: &str| format!(r"\\wsl.localhost\{distribution}\home\test");
+        let mut command = Command::new("scanner");
+        command.env("CODEX_HOME", hermes("Stopped"));
+        let inherited = [
+            ("HERMES_HOME", hermes("Stopped")),
+            ("DSH_HOME", hermes("Started")),
+        ];
+        hide_stopped_folders(
+            &mut command,
+            inherited
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into())),
+            Path::new("missing"),
+            &wsl::RunningDistributions::fixture(&["Started"]),
+        );
+        let changed: BTreeMap<_, _> = command.get_envs().collect();
+        let missing = Some(std::ffi::OsStr::new("missing"));
+        assert_eq!(changed.len(), 2);
+        assert_eq!(changed[std::ffi::OsStr::new("HERMES_HOME")], missing);
+        assert_eq!(changed[std::ffi::OsStr::new("CODEX_HOME")], missing);
+    }
+
+    #[test]
+    fn the_scanner_is_not_started_without_a_tool_to_read() {
+        let root = tempfile::tempdir().unwrap();
+        // This scanner can't start.
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("missing.exe");
+        let calendar = Calendar::read().unwrap();
+        let stop = AtomicBool::new(false);
+        assert!(scan_today(&config, &calendar, &stop, false).is_err());
+
+        config.untracked = Tool::ALL.into();
+        config.untracked.remove(&Tool::Cursor);
+        config.cursor_error = Some("The export folder can't be read.");
+        let today = scan_today(&config, &calendar, &stop, false).unwrap();
+        assert_eq!(today.snapshot.total, 0);
+        let first = calendar.day - chrono::Days::new(2);
+        let days = scan_history(&config, &calendar, first, || false).unwrap();
+        assert_eq!(days.len(), 2);
+        assert!(scan_lifetime(&config, &calendar, || false).is_ok());
+        assert!(scan_recent_models(&config, &calendar, || false).is_ok());
+        assert!(scan_model_trends(&config, &calendar, first, true, || false).is_ok());
+    }
 
     #[test]
     fn a_restart_leaves_a_hung_worker_and_its_folders_alone() {

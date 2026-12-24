@@ -189,14 +189,36 @@ pub(super) struct Native {
     accent_needs_cleanup: bool,
     retry_after: Option<Instant>,
     next_policy_read: Option<Instant>,
+    /// Whether that read follows a change that Windows announced.
+    recheck: bool,
     policy_changes: u32,
     transparency_allowed: bool,
 }
 
 impl Native {
+    /// How soon to draw again after Windows announced a change. The slow check draws nothing
+    /// by itself and runs with the next frame.
     pub(super) fn policy_wait(&self) -> Option<Duration> {
         self.next_policy_read
+            .filter(|_| self.recheck)
             .map(|next| next.saturating_duration_since(Instant::now()))
+    }
+
+    fn read_policy(&mut self, now: Instant, changes: u32, read: impl FnOnce() -> bool) {
+        let announced = changes != self.policy_changes;
+        if announced || self.next_policy_read.is_none_or(|due| now >= due) {
+            self.policy_changes = changes;
+            self.transparency_allowed = read();
+            // Read again soon after a broadcast in case the value is saved after it.
+            // The slow check covers changes that Windows did not announce.
+            self.recheck = announced;
+            let wait = if announced {
+                POLICY_RECHECK
+            } else {
+                POLICY_CHECK
+            };
+            self.next_policy_read = Some(now + wait);
+        }
     }
 
     pub(super) fn retry_at(&self) -> Option<Instant> {
@@ -239,20 +261,7 @@ impl Native {
         }
         let now = Instant::now();
         let changes = POLICY_CHANGES.load(Ordering::Relaxed);
-        let announced = changes != self.policy_changes;
-        if announced || self.next_policy_read.is_none_or(|due| now >= due) {
-            self.policy_changes = changes;
-            self.transparency_allowed = system_transparency();
-            // Read again soon after a broadcast in case the value is saved after it.
-            // The slow check covers changes that Windows did not announce.
-            self.next_policy_read = Some(
-                now + if announced {
-                    POLICY_RECHECK
-                } else {
-                    POLICY_CHECK
-                },
-            );
-        }
+        self.read_policy(now, changes, system_transparency);
         let target = requested.effective(
             inherited,
             self.system_backdrop_available,
@@ -512,6 +521,21 @@ fn system_transparency() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_announced_change_draws_a_frame_to_look_again() {
+        let mut native = Native::default();
+        let start = Instant::now();
+        native.read_policy(start, 0, || true);
+        assert!(native.transparency_allowed && native.policy_wait().is_none());
+        native.read_policy(start + POLICY_CHECK / 2, 0, || unreachable!());
+        native.read_policy(start + POLICY_CHECK, 0, || false);
+        assert!(!native.transparency_allowed && native.policy_wait().is_none());
+        native.read_policy(start + POLICY_CHECK, 1, || true);
+        assert!(native.transparency_allowed && native.policy_wait().is_some());
+        native.read_policy(start + POLICY_CHECK + POLICY_RECHECK, 1, || true);
+        assert!(native.policy_wait().is_none());
+    }
 
     #[test]
     fn transparent_mode_inherits_the_tint_and_respects_windows_accessibility() {

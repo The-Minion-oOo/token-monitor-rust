@@ -40,7 +40,7 @@ pub(crate) mod shared_settings;
 pub(crate) mod titles;
 mod uploads;
 #[cfg(windows)]
-pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary};
+pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, DeviceTool};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";

@@ -1,11 +1,12 @@
-use super::{appearance::Palette, detail_tokens, motion, overflow_text, project_shares::Share};
-use crate::desktop_look::Look;
+use super::{detail_tokens, motion, overflow_text, project_shares::Share};
+use crate::desktop_look::{Look, icons, outlined};
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
+use std::hash::Hash;
 use std::ops::Range;
 
 const BAR_HEIGHT: f32 = 6.0;
-const ROW_FOOTER: f32 = 13.0;
+pub(super) const ROW_FOOTER: f32 = 15.0;
 
 pub(super) fn row_height(ui: &Ui) -> f32 {
     heading_height(ui) + ui.spacing().item_spacing.y + BAR_HEIGHT + ROW_FOOTER
@@ -13,6 +14,139 @@ pub(super) fn row_height(ui: &Ui) -> f32 {
 
 fn heading_height(ui: &Ui) -> f32 {
     ui.text_style_height(&TextStyle::Body) + ui.text_style_height(&TextStyle::Small) + 8.0
+}
+
+/// A row with a mark, a name, tokens, a cost and a bar, for one project or one device.
+pub(super) struct Row<'a> {
+    pub(super) icon: icons::Icon,
+    pub(super) title: &'a str,
+    /// A short tag after the name.
+    pub(super) badge: Option<&'a str>,
+    /// `None` when the device did not report the range.
+    pub(super) tokens: Option<u64>,
+    pub(super) cost: &'a str,
+    pub(super) expanded: bool,
+    pub(super) quiet: bool,
+    pub(super) spans: &'a [(Color32, Range<f32>)],
+    /// What the row says to a screen reader.
+    pub(super) name: String,
+    pub(super) description: Option<&'a str>,
+}
+
+impl Row<'_> {
+    /// `key` stays the same while the row moves.
+    pub(super) fn show(self, ui: &mut Ui, key: impl Hash + std::fmt::Debug) -> Response {
+        const TEXT: f32 = 18.0;
+        let look = Look::of(ui);
+        // One step larger than the text around it.
+        let size = TextStyle::Body.resolve(ui.style()).size * 12.0 / 11.0;
+        let width = ui.available_width().max(0.0);
+        let mode = detail_tokens::Mode::read(ui);
+        let main = if self.quiet { look.muted } else { look.text };
+        let language = desktop_locale::language(ui);
+        let count = self.tokens.map(|tokens| mode.count(tokens, language));
+        let count = count.unwrap_or_else(|| "—".into());
+        let count = RichText::new(count).size(size).color(main);
+        let cost = RichText::new(self.cost).small().color(look.muted);
+        let measure = |ui: &Ui, text: RichText| {
+            egui::WidgetText::from(text)
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), width, TextStyle::Body)
+                .size()
+                .x
+        };
+        let metrics_width =
+            (measure(ui, count.clone()).max(measure(ui, cost.clone())) + 4.0).min(width * 0.5);
+        let (head, _) =
+            ui.allocate_exact_size(egui::vec2(width, heading_height(ui)), egui::Sense::hover());
+        let (track, _) =
+            ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), egui::Sense::hover());
+        let id = ui.scope_id().with(("breakdown-row", &key));
+        let row = ui.interact(head.union(track), id, egui::Sense::click());
+        row.widget_info(|| {
+            let role = egui::Role::DisclosureTriangle;
+            egui::WidgetInfo::labeled(role, ui.is_enabled(), &self.name)
+        });
+        ui.ctx().accesskit_node_builder(row.id, |node| {
+            if let Some(text) = self.description {
+                node.set_description(text);
+            }
+            node.set_expanded(self.expanded);
+        });
+
+        let mark = Rect::from_center_size(
+            head.left_center() + egui::vec2(6.0, 0.0),
+            egui::Vec2::splat(12.0),
+        );
+        icons::paint(ui.painter(), self.icon, mark, main);
+        let metrics_left = head.right() - metrics_width;
+        let badge = self.badge.map(|text| {
+            let text = RichText::new(text.to_uppercase())
+                .size(9.0)
+                .color(look.muted);
+            egui::WidgetText::from(text).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                TextStyle::Small,
+            )
+        });
+        let tag = badge.as_ref().map_or(0.0, |badge| badge.size().x + 18.0);
+        let mut name = head.with_min_x((head.left() + TEXT).min(metrics_left));
+        name.max.x = (metrics_left - ui.spacing().item_spacing.x - tag).max(name.left());
+        let title = RichText::new(self.title).size(size).color(main);
+        overflow_text::inside(ui, name, title.clone());
+        if let Some(badge) = badge {
+            let left = name.left() + measure(ui, title).min(name.width()) + 8.0;
+            let size = badge.size() + egui::vec2(10.0, 2.0);
+            let rect = Rect::from_min_size(egui::pos2(left, head.center().y - size.y / 2.0), size);
+            let line = egui::Stroke::new(1.0, look.line(0.13));
+            ui.painter()
+                .rect_stroke(rect, 5, line, egui::StrokeKind::Inside);
+            let at = rect.min + egui::vec2(5.0, 1.0);
+            ui.painter().galley(at, badge, look.muted);
+        }
+
+        let metrics_rect = Rect::from_min_max(egui::pos2(metrics_left, head.top() + 2.0), head.max);
+        let mut metrics = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(id.with("metrics"))
+                .max_rect(metrics_rect)
+                .layout(Layout::top_down(Align::Max)),
+        );
+        metrics.set_clip_rect(ui.clip_rect().intersect(metrics_rect));
+        metrics.spacing_mut().item_spacing.y = 2.0;
+        let mut count = egui::Label::new(count).truncate().selectable(false);
+        if mode.enabled() {
+            count = count.sense(egui::Sense::click());
+        }
+        let count = metrics.add(count);
+        if let Some(tokens) = self.tokens.filter(|_| mode.enabled()) {
+            mode.decorate(&metrics, count, || format_tokens(tokens))
+                .on_hover_text(mode.hint());
+        }
+        metrics.add(egui::Label::new(cost).truncate().selectable(false));
+
+        let length = self.spans.last().map_or(0.0, |(_, span)| span.end);
+        let shown = motion::bar(ui, &key, length, motion::watched(ui));
+        draw_bar(
+            ui,
+            track,
+            self.spans,
+            shown / length.max(f32::EPSILON),
+            look,
+        );
+        if !self.expanded {
+            draw_rule(ui, track.x_range(), track.bottom() + 10.0);
+        }
+        if outlined(&row) {
+            let ring = egui::Stroke::new(1.0, look.tint(look.accent, 0.5));
+            let around = head.union(track).expand2(egui::vec2(0.0, 2.0));
+            ui.painter()
+                .rect_stroke(around, 5, ring, egui::StrokeKind::Inside);
+        }
+        ui.add_space(ROW_FOOTER);
+        row
+    }
 }
 
 pub(super) fn show(
@@ -24,139 +158,36 @@ pub(super) fn show(
     peak: u64,
     shares: &[Share<'_>],
 ) -> Response {
-    let height = heading_height(ui);
-    let palette = Palette::workspace(ui);
-    let width = ui.available_width().max(0.0);
     let tokens = project.tokens.total();
-    let mode = detail_tokens::Mode::read(ui);
-    let count = mode.count(tokens, desktop_locale::language(ui));
-    let count = RichText::new(count).monospace();
-    let cost = RichText::new(estimate).small().color(palette.secondary);
-    let measure = |text: RichText| {
-        egui::WidgetText::from(text)
-            .into_galley(ui, Some(egui::TextWrapMode::Extend), width, TextStyle::Body)
-            .size()
-            .x
-    };
-    let metrics_width = (measure(count.clone()).max(measure(cost.clone())) + 4.0).min(width * 0.5);
-    let (head, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let (track, _) = ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), egui::Sense::hover());
-    let pointer = ui.interact(
-        head.union(track),
-        ui.scope_id().with(("project-result-row", &project.key)),
-        egui::Sense::CLICK,
-    );
-    let metrics_left = head.right() - metrics_width;
-    let title_rect = Rect::from_min_max(
-        head.min,
-        egui::pos2(
-            (metrics_left - ui.spacing().item_spacing.x).max(head.left()),
-            head.bottom(),
+    let sessions = project.session_count();
+    Row {
+        icon: icons::PROJECTS,
+        title,
+        badge: None,
+        tokens: Some(tokens),
+        cost: estimate,
+        expanded: selected,
+        quiet: false,
+        spans: &share_spans(shares, peak.max(tokens)),
+        name: format!(
+            "{title}, {} tokens, {estimate}, {sessions} sessions",
+            format_tokens(tokens)
         ),
-    );
-    let mut name_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .scope_id(ui.scope_id().with(("project-result-name", &project.key)))
-            .max_rect(title_rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    name_ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
-    let mark_id = egui::IdSalt::new("project-folder");
-    let text_id = egui::IdSalt::new("project-title");
-    let padding = name_ui.spacing().button_padding.x * 2.0 + name_ui.spacing().icon_spacing;
-    let text_width = (title_rect.width() - 12.0 - padding).max(0.0);
-    let name = egui::Button::new((
-        egui::Atom::custom(mark_id, [12.0, 10.0]),
-        egui::Atom::custom(text_id, [text_width, height - 8.0]),
-    ))
-    .min_size(title_rect.size())
-    .frame_when_inactive(selected)
-    .selected(selected)
-    .atom_ui(&mut name_ui);
-    if let Some(rect) = name.rect(mark_id) {
-        let min = rect.min + egui::vec2(1.0, 2.0);
-        let point = |x, y| min + egui::vec2(x, y);
-        name_ui.painter().add(egui::Shape::closed_line(
-            vec![
-                point(0.0, 0.0),
-                point(4.0, 0.0),
-                point(5.0, 1.5),
-                point(9.0, 1.5),
-                point(9.0, 7.0),
-                point(0.0, 7.0),
-            ],
-            egui::Stroke::new(1.0, palette.secondary),
-        ));
+        description: project.key.as_deref().filter(|key| *key != title),
     }
-    if let Some(rect) = name.rect(text_id) {
-        let color = name_ui
-            .style()
-            .interact_selectable(&name.response, selected)
-            .text_color();
-        let title = RichText::new(title).monospace().color(color);
-        overflow_text::inside(&name_ui, rect, title);
-    }
-    let row = name.response;
-    row.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::DisclosureTriangle,
-            ui.is_enabled(),
-            format!(
-                "{title}, {} tokens, {estimate}, {} sessions",
-                format_tokens(tokens),
-                project.session_count()
-            ),
-        )
-    });
-
-    ui.ctx().accesskit_node_builder(row.id, |node| {
-        if let Some(key) = project.key.as_deref().filter(|key| *key != title) {
-            node.set_description(key);
-        }
-        node.set_expanded(selected);
-    });
-
-    let metrics_rect = Rect::from_min_max(egui::pos2(metrics_left, head.top() + 2.0), head.max);
-    let mut metrics = ui.new_child(
-        egui::UiBuilder::new()
-            .scope_id(ui.scope_id().with(("project-result-metrics", &project.key)))
-            .max_rect(metrics_rect)
-            .layout(Layout::top_down(Align::Max)),
-    );
-    metrics.set_clip_rect(ui.clip_rect().intersect(metrics_rect));
-    metrics.spacing_mut().item_spacing.y = 2.0;
-    let mut count = egui::Label::new(count).truncate().selectable(false);
-    if mode.enabled() {
-        count = count.sense(egui::Sense::click());
-    }
-    let count = metrics.add(count);
-    if mode.enabled() {
-        mode.decorate(&metrics, count, || format_tokens(tokens))
-            .on_hover_text(mode.hint());
-    }
-    metrics
-        .add(egui::Label::new(cost).truncate().selectable(false))
-        .on_hover_text(estimate);
-
-    let spans = share_spans(shares, peak.max(tokens));
-    let length = spans.last().map_or(0.0, |(_, span)| span.end);
-    let shown = motion::bar(ui, &project.key, length, motion::watched(ui));
-    draw_bar(ui, track, &spans, shown / length.max(f32::EPSILON), palette);
-    if !selected {
-        draw_rule(ui, track.x_range(), track.bottom() + 8.0);
-    }
-    ui.add_space(ROW_FOOTER);
-    row | pointer
+    .show(ui, &project.key)
 }
 
-pub(super) fn draw_rule(ui: &Ui, width: egui::Rangef, y: f32) {
+pub(super) fn draw_rule(ui: &Ui, width: impl Into<egui::Rangef>, y: f32) {
     ui.painter()
         .hline(width, y, egui::Stroke::new(1.0, Look::of(ui).line(0.06)));
 }
 
-fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
-    let peak = peak.max(1);
-    let at = |amount| (amount as f64 / peak as f64) as f32;
+/// Each part of a bar. A bar with any usage stays visible beside a much longer one.
+pub(super) fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
+    let total: u64 = shares.iter().map(|share| share.tokens).sum();
+    let whole = (total as f64 / peak.max(1) as f64).max(0.02);
+    let at = |amount| (amount as f64 / total.max(1) as f64 * whole) as f32;
     let mut start = 0;
     shares
         .iter()
@@ -170,9 +201,9 @@ fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
 }
 
 /// `grown` is the part of the whole bar that has appeared so far.
-fn draw_bar(ui: &Ui, track: Rect, spans: &[(Color32, Range<f32>)], grown: f32, palette: Palette) {
+fn draw_bar(ui: &Ui, track: Rect, spans: &[(Color32, Range<f32>)], grown: f32, look: Look) {
     let painter = ui.painter();
-    painter.rect_filled(track, 3.0, palette.secondary.gamma_multiply(0.22));
+    painter.rect_filled(track, 3.0, look.tint(look.sunken, 0.46));
     let Some((_, last)) = spans.last() else {
         return;
     };
@@ -386,6 +417,7 @@ pub(super) fn show_share(ui: &mut Ui, share: &Share<'_>, total: u64) {
 mod tests {
     use super::*;
     use crate::usage::{Tokens, Tool};
+    use crate::windows::appearance::Palette;
 
     #[test]
     fn project_focus_id_is_independent_of_visible_rows() {
@@ -468,7 +500,7 @@ mod tests {
     fn viewport_skips_large_hidden_project_and_share_lists() {
         let viewport = Viewport::new(60.0, 25.0, 10_000, Some((200, 1_000)));
         assert_eq!(viewport.row_top(200), 12_000.0);
-        assert_eq!(viewport.detail_row_top(200, 0), 12_047.0);
+        assert_eq!(viewport.detail_row_top(200, 0), 12_045.0);
         assert_eq!(viewport.row_top(201), 37_060.0);
         assert_eq!(viewport.height(), 625_000.0);
         let before = 1_000.0..1_500.0;
@@ -517,6 +549,13 @@ mod tests {
                 (palette.tool_color(Tool::Claude), 0.0..0.6),
                 (palette.tool_color(Tool::Codex), 0.6..1.0)
             ]
+        );
+        // Both parts stay in proportion in a bar that would be too short to see.
+        assert_eq!(
+            share_spans(&Mode::Tools.shares(&mixed, &aliases, palette), 1_000_000)
+                .last()
+                .map(|(_, span)| (span.start / span.end, span.end)),
+            Some((0.6, 0.02))
         );
 
         let mut half = Project::new(None, "Half".into());

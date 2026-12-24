@@ -166,7 +166,7 @@ impl Health {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Operational => "Operational",
-            Self::Degraded => "Degraded performance",
+            Self::Degraded => "Degraded",
             Self::Outage => "Outage",
         }
     }

@@ -263,7 +263,13 @@ impl TrayApp {
     }
 
     fn headline(&self, view: Page) -> Headline {
-        let usage = || self.period_headline(self.view_period(view));
+        let usage = || {
+            let local = self.period_headline(self.view_period(view));
+            match view {
+                Page::Devices => self.devices.headline(local),
+                _ => local,
+            }
+        };
         headline(
             view,
             Local::now().date_naive(),
@@ -348,6 +354,10 @@ impl TrayApp {
                 ),
             });
         }
+        if view == Page::Devices {
+            let note = self.devices.note(headline);
+            notes.extend(note.map(|note| desktop_locale::language(ui).text(note).to_owned()));
+        }
         if notes.is_empty() {
             return;
         }
@@ -368,15 +378,15 @@ impl TrayApp {
             let dark = ui.visuals().dark_mode;
             let text_size = self.appearance.text_size();
             let zoom = (ui.ctx().zoom_factor() * 100.0).round() as u8;
-            let tools = self.appearance.tool_rows();
-            let state = (dark, text_size, zoom, tools, total);
-            if self.reported_appearance != Some(state) {
-                self.reported_appearance = Some(state);
+            let tools = self.tool_list.first_two();
+            let state = Some((dark, text_size, zoom, tools.clone(), total));
+            if self.reported_appearance != state {
+                self.reported_appearance = state;
                 emit_benchmark(BenchmarkEvent::Appearance {
                     dark,
                     text_size,
                     zoom,
-                    tools: tools.visible().collect(),
+                    tools,
                     total,
                 });
             }
