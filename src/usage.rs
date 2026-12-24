@@ -1499,7 +1499,8 @@ fn read_with_sources<T: Send + 'static>(
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
-    command.arg("--client").arg(scanner_clients(config, cursor));
+    let clients = scanner_clients(config, cursor);
+    command.arg("--client").arg(&clients);
     let wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
@@ -1512,17 +1513,49 @@ fn read_with_sources<T: Send + 'static>(
         }
         Ok(())
     };
+    // The scanner refuses an empty list, as when Cursor is the only tracked tool and its
+    // exports can't be read.
+    let empty = clients.is_empty().then(|| empty_report(&arguments));
     if !wsl.has_copies() {
-        let result = read_scanner(config, command, &wsl, limit, read, &cancelled)?;
+        let result = match empty {
+            Some(report) => read(&mut report.as_slice()),
+            None => read_scanner(config, command, &wsl, limit, read, &cancelled)?,
+        };
         verify()?;
         return Ok(result);
     }
     // Reports of copied homes can only be added to a complete report.
-    let report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
-        .map_err(|_| UNREADABLE_OUTPUT)?;
+    let report = match empty {
+        Some(report) => report,
+        None => read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
+            .map_err(|_| UNREADABLE_OUTPUT)?,
+    };
     verify()?;
     let report = wsl::add_copies(config, &arguments, &wsl, report, limit, &cancelled)?;
     Ok(read(&mut report.as_slice()))
+}
+
+/// What the scanner returns for these arguments when it finds nothing.
+fn empty_report(arguments: &[OsString]) -> Vec<u8> {
+    let values = |name: &'static str| {
+        let named = arguments.windows(2).filter(move |pair| pair[0] == name);
+        named.filter_map(|pair| pair[1].to_str())
+    };
+    let report = serde_json::json!({
+        "groupBy": values("--group-by").next(),
+        "entries": [],
+    });
+    let windows: serde_json::Map<_, _> = values("--window")
+        .filter_map(|window| Some((window.split(':').next()?.to_owned(), report.clone())))
+        .collect();
+    let report = if arguments.first().is_some_and(|command| command == "graph") {
+        serde_json::json!({"contributions": [], "timeMetrics": {"totalActiveTimeMs": 0}})
+    } else if windows.is_empty() {
+        report
+    } else {
+        serde_json::json!({"schemaVersion": 1, "windows": windows})
+    };
+    report.to_string().into_bytes()
 }
 
 fn read_bytes(report: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -3300,6 +3333,29 @@ mod tests {
         assert_eq!(changed.len(), 2);
         assert_eq!(changed[std::ffi::OsStr::new("HERMES_HOME")], missing);
         assert_eq!(changed[std::ffi::OsStr::new("CODEX_HOME")], missing);
+    }
+
+    #[test]
+    fn the_scanner_is_not_started_without_a_tool_to_read() {
+        let root = tempfile::tempdir().unwrap();
+        // This scanner can't start.
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("missing.exe");
+        let calendar = Calendar::read().unwrap();
+        let stop = AtomicBool::new(false);
+        assert!(scan_today(&config, &calendar, &stop, false).is_err());
+
+        config.untracked = Tool::ALL.into();
+        config.untracked.remove(&Tool::Cursor);
+        config.cursor_error = Some("The export folder can't be read.");
+        let today = scan_today(&config, &calendar, &stop, false).unwrap();
+        assert_eq!(today.snapshot.total, 0);
+        let first = calendar.day - chrono::Days::new(2);
+        let days = scan_history(&config, &calendar, first, || false).unwrap();
+        assert_eq!(days.len(), 2);
+        assert!(scan_lifetime(&config, &calendar, || false).is_ok());
+        assert!(scan_recent_models(&config, &calendar, || false).is_ok());
+        assert!(scan_model_trends(&config, &calendar, first, true, || false).is_ok());
     }
 
     #[test]
