@@ -19,7 +19,7 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Trends by model, 30 days, token bars | [Window capture](assets/windows-matched/model-trends-javis.jpg) | [Window capture](assets/windows-matched/model-trends-rust.jpg) | The model series use different colors, and the selection controls and daily breakdown differ. |
 | Projects, Day | [Window capture](assets/windows-matched/projects-javis.jpg) | [Window capture](assets/windows-matched/projects-rust.jpg) | Both show one project and 290 tokens. The entry point, project row, and cost display differ. |
 | Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
-| Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. Search, filter placement and the session row still differ. |
+| Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. The search, sort, tool filter, and rows now follow Javis. [Current captures](#windows-sessions-details) |
 | Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
 | Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. The Javis tool and provider lists are still missing. [Current captures](#windows-settings-look) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
@@ -1006,7 +1006,7 @@ I used the same two generated sessions on the same display with Total selected. 
 
 In the compact view, searching for `wa` kept the 340-token result and the 630-token total. In Rust, I opened that result and pressed Escape. Windows reported keyboard focus on Warehouse count audit again. The regression test also moves a session below the viewport before returning from details.
 
-Javis also shows a generation rate on the archived session and a context meter on the live session. Those readings are still gaps in the comparison.
+At the time, only Javis showed a generation rate and a context meter. Rust has both now. [Current captures](#windows-sessions-details)
 
 | Window | Rust | Javis v0.109.0 |
 | --- | --- | --- |
@@ -1098,6 +1098,30 @@ The date-range test verified a measured zero, mixed available and unavailable re
 | Compact Dark | [Rust](assets/windows-matched/session-summary-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-summary-javis-compact-dark.jpg) |
 | Wide Light | [Rust](assets/windows-matched/session-summary-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-summary-javis-wide-light.jpg) |
 | Wide Dark | [Rust](assets/windows-matched/session-summary-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-summary-javis-wide-dark.jpg) |
+
+## Windows Sessions details
+
+Each row now has the latest model with its reasoning effort, the time, calls, cache hits, and output speed. Active sessions show how much of their context window is used. Subagents share a row with the session that started them, and Codex’s automatic reviews have one row. [How to read the list](WINDOWS_SESSIONS.md)
+
+I compared both apps in Light and Dark at 480 × 900 and 100% scaling with the same generated usage. Javis ran v0.109.0. Both windows had an opaque background. Each capture used a new copy of the usage, so the times can differ by a minute.
+
+| | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Day, Light | ![Javis Sessions list in Light mode](assets/windows-matched/sessions-details-javis.jpg) | ![Rust Sessions list in Light mode](assets/windows-matched/sessions-details-rust.jpg) |
+| Day, Dark | ![Javis Sessions list in Dark mode](assets/windows-matched/sessions-details-javis-dark.jpg) | ![Rust Sessions list in Dark mode](assets/windows-matched/sessions-details-rust-dark.jpg) |
+
+Both lists show 1,925,800 tokens and $10.23, with the same tokens, calls, and speed in each row.
+
+These parts are still different:
+
+- Rust gives the number of tokens without a price beside the total and leaves the price of such a row empty. Javis shows $0.0000.
+- The marks for AI tools are drawn differently.
+- The selected tool filter has a filled background in Rust. In Javis only its color changes.
+- Rows are one pixel taller.
+- The last visible row fades out at the bottom of the list. Javis cuts it off.
+- In Light, the 75% context reading is a darker yellow so it stays readable.
+- The latest automatic review shows 9,700 tokens, where Javis shortens it to 9.7K.
+- Rust sorts by the time of the last usage. Javis takes the last line of the transcript, which Codex writes a few seconds later when a task ends. Two sessions used within those seconds can be in the opposite order.
 
 ## Windows taskbar visibility
 

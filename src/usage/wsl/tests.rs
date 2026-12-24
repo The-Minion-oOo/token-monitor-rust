@@ -1069,13 +1069,7 @@ impl Saved {
     fn snapshot(&self, age: u64, rows: &[Value]) -> crate::usage::Snapshot {
         let day = self.today - chrono::Days::new(age);
         let bytes = report(rows).to_string();
-        crate::usage::read_usage(
-            serde_json::from_str(&bytes).unwrap(),
-            day,
-            "client,session,model",
-            None,
-        )
-        .unwrap()
+        crate::usage::read_usage(serde_json::from_str(&bytes).unwrap(), day, None, None).unwrap()
     }
 
     fn totals(&self) -> Vec<u64> {
@@ -1426,6 +1420,28 @@ fn copied_reports_are_added_to_matching_rows_and_dates() {
     );
     // Active time is measured on this computer only, as in Javis.
     assert_eq!(main["timeMetrics"]["totalActiveTimeMs"], 5);
+}
+
+#[test]
+fn copied_sessions_and_workspaces_are_added_even_when_the_main_report_leaves_them_out() {
+    let workspace = |key: &str, path: &str| json!({"workspaceKey": key, "path": path});
+    let copied = json!({
+        "sessions": [{"client": "opencode", "sessionId": "linux"}],
+        "workspaces": [workspace("shared", "/home/me/other"), workspace("app", "/home/me/app")],
+    });
+    let mut main = json!({"entries": []});
+    merge::merge(&mut main, copied.clone());
+    assert_eq!(main["sessions"], copied["sessions"]);
+    assert_eq!(main["workspaces"], copied["workspaces"]);
+
+    // The main report's own folder wins.
+    let host = workspace("shared", "C:/work/shared");
+    let mut main = json!({"entries": [], "workspaces": [host]});
+    merge::merge(&mut main, copied);
+    assert_eq!(
+        main["workspaces"],
+        json!([host, workspace("app", "/home/me/app")])
+    );
 }
 
 fn tree(folder: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {

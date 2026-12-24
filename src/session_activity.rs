@@ -4,6 +4,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 #[cfg(any(target_os = "macos", test))]
 use serde::Serialize;
+use serde_json::Value;
 #[cfg(any(target_os = "macos", test))]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -21,7 +22,7 @@ const ACTIVE_WINDOW: TimeDelta = TimeDelta::minutes(10);
 const MAX_ENTRIES_PER_DAY: usize = 2048;
 #[cfg(any(target_os = "macos", test))]
 const MAX_ROLLOUTS: usize = 24;
-const TAIL_BYTES: u64 = 256 * 1024;
+const TAIL_BYTES: u64 = 1024 * 1024;
 const MAX_PENDING: usize = 32;
 
 #[cfg(any(target_os = "macos", test))]
@@ -38,15 +39,87 @@ impl Activity {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum State {
+    #[default]
     Idle,
     Running,
     Waiting,
 }
 
+/// The model and reasoning effort a session's own replies last used.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Setup {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Setup {
+    pub(crate) fn or(mut self, older: &Self) -> Self {
+        self.model = self.model.or_else(|| older.model.clone());
+        self.effort = self.effort.or_else(|| older.effort.clone());
+        self
+    }
+}
+
+pub(crate) fn effort(value: &str) -> Option<String> {
+    let value = value.trim();
+    let named = value.len() <= 32
+        && value.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
+    (named && !value.eq_ignore_ascii_case("unknown")).then(|| value.to_owned())
+}
+
+/// How much of its context window a session's last request filled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Context {
+    pub(crate) tokens: u64,
+    pub(crate) window: u64,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Context {
+    fn new(tokens: u64, window: u64) -> Option<Self> {
+        (tokens > 0 && window > 0).then_some(Self { tokens, window })
+    }
+
+    pub(crate) fn percent_left(self) -> u8 {
+        let left = self.window.saturating_sub(self.tokens);
+        (left as f64 / self.window as f64 * 100.0).round() as u8
+    }
+}
+
+/// What the end of a transcript says about its session.
+#[cfg(windows)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Live {
+    pub(crate) state: State,
+    /// The last turn ended, rather than the transcript saying nothing.
+    pub(crate) finished: bool,
+    pub(crate) context: Option<Context>,
+    /// When Claude's prompt cache runs out.
+    pub(crate) cache_ends_ms: Option<i64>,
+    pub(crate) setup: Setup,
+}
+
+/// A transcript's reading, kept until the file changes.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+pub(crate) struct Reading {
+    stamp: (Option<std::time::SystemTime>, u64),
+    recheck_at: Option<DateTime<Utc>>,
+    pub(crate) live: Live,
+}
+
 #[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Turn {
+    context: Option<Context>,
+    setup: Setup,
     stamp: Option<DateTime<Utc>>,
     recheck_at: Option<DateTime<Utc>>,
     ended: bool,
@@ -92,9 +165,35 @@ impl Turn {
             self.recheck_at = Some(self.recheck_at.map_or(stamp, |prior| prior.min(stamp)));
             return;
         }
+        let payload = |name: &str| {
+            serde_json::from_slice::<Value>(row)
+                .map_or(Value::Null, |mut row| row["payload"][name].take())
+        };
+        if entry.kind == Some("turn_context") {
+            let named = match payload("effort") {
+                Value::Null => payload("reasoning_effort"),
+                named => named,
+            };
+            self.setup = Setup {
+                model: payload("model").as_str().map(str::to_owned),
+                effort: named.as_str().and_then(effort),
+            };
+        }
+        if let Some(payload_kind) = entry.payload.as_ref().and_then(|payload| payload.kind)
+            && payload_kind == "token_count"
+        {
+            let info = payload("info");
+            let tokens = info["last_token_usage"]["total_tokens"].as_u64();
+            let window = info["model_context_window"].as_u64();
+            let context = tokens
+                .zip(window)
+                .and_then(|(tokens, window)| Context::new(tokens, window));
+            self.context = context.or(self.context);
+        }
         if let Some(payload) = entry.payload {
             match payload.kind {
                 Some("task_started") => {
+                    self.setup.effort = None;
                     self.ended = false;
                     self.pending.clear();
                 }
@@ -279,32 +378,179 @@ fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item = &[u8]> {
 }
 
 #[cfg(windows)]
-pub(crate) fn transcript_state(
+pub(crate) fn read_live(
     file: File,
     tool: crate::usage::Tool,
     now: DateTime<Utc>,
-) -> io::Result<State> {
-    let len = file.metadata()?.len();
-    if tool == crate::usage::Tool::Codex {
-        return read_codex_tail(file, len, now).map(|turn| turn.state(now));
+    previous: Option<&Reading>,
+) -> io::Result<Reading> {
+    let meta = file.metadata()?;
+    let stamp = (meta.modified().ok(), meta.len());
+    if let Some(reading) = previous.filter(|reading| {
+        reading.stamp == stamp && reading.recheck_at.is_none_or(|recheck| recheck > now)
+    }) {
+        return Ok(reading.clone());
     }
-    if tool != crate::usage::Tool::Claude {
-        return Ok(State::Idle);
+    let mut recheck_at = None;
+    let live = match tool {
+        crate::usage::Tool::Codex => {
+            let turn = read_codex_tail(file, stamp.1, now)?;
+            recheck_at = turn.recheck_at;
+            Live {
+                state: turn.state(now),
+                finished: turn.ended,
+                context: turn.context,
+                cache_ends_ms: None,
+                setup: turn.setup,
+            }
+        }
+        crate::usage::Tool::Claude => {
+            let (bytes, partial) = read_tail(file, stamp.1)?;
+            claude_live(complete_lines(&bytes, partial))
+        }
+        _ => Live::default(),
+    };
+    Ok(Reading {
+        stamp,
+        recheck_at,
+        live,
+    })
+}
+
+/// The window Claude Code assumes for a model, which the transcript doesn't record.
+#[cfg(windows)]
+fn claude_window(model: &str) -> u64 {
+    const NATIVE: [&str; 11] = [
+        "opus-5",
+        "opus-4-7",
+        "opus-4-8",
+        "sonnet-5",
+        "fable-5",
+        "fable-5-1",
+        "fable-5.1",
+        "mythos-5",
+        "mythos-5-1",
+        "mythos-5.1",
+        "mythos-preview",
+    ];
+    const REGIONS: [&str; 7] = ["", "global.", "us.", "eu.", "apac.", "au.", "jp."];
+    let model = model.to_lowercase();
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(['-', '@', ':', '[']);
+    let native = model.strip_prefix("claude-").is_some_and(|name| {
+        NATIVE
+            .iter()
+            .any(|known| name.strip_prefix(known).is_some_and(ends))
+    });
+    let provider = model
+        .split_once("anthropic.claude-sonnet-5")
+        .is_some_and(|(region, rest)| REGIONS.contains(&region) && ends(rest));
+    if model.is_empty() {
+        0
+    } else if native || provider || model.contains("[1m]") {
+        1_000_000
+    } else {
+        200_000
     }
-    let (bytes, partial) = read_tail(file, len)?;
-    Ok(claude_state(complete_lines(&bytes, partial)))
 }
 
 #[cfg(windows)]
-fn claude_state<'a>(rows: impl Iterator<Item = &'a [u8]>) -> State {
+impl Live {
+    /// Reads the settings and usage of one Claude reply.
+    fn observe_reply(&mut self, entry: &Value, last_message: &mut String) {
+        if entry["isApiErrorMessage"].as_bool() == Some(true) {
+            return;
+        }
+        let setup = claude_setup(entry);
+        self.setup.model = setup.model.or(self.setup.model.take());
+        let message = &entry["message"];
+        let answered = message["stop_reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty());
+        if answered || entry.get("effort").is_some() || !entry["perTurnEffort"].is_null() {
+            self.setup.effort = setup.effort;
+        }
+        // Usage rolls up every iteration of a request, and each one holds the context again.
+        let usage = message["usage"]["iterations"]
+            .as_array()
+            .and_then(|all| {
+                all.iter().rfind(|item| {
+                    matches!(item["type"].as_str(), Some("message" | "fallback_message"))
+                })
+            })
+            .unwrap_or(&message["usage"]);
+        if !usage.is_object() {
+            return;
+        }
+        let count = |name: &str| match usage.get(name) {
+            None => Some(0),
+            Some(count) => count.as_u64(),
+        };
+        let written = count("cache_creation_input_tokens");
+        let read = count("cache_read_input_tokens");
+        if let (Some(input), Some(written), Some(read)) =
+            (usage["input_tokens"].as_u64(), written, read)
+        {
+            let window = claude_window(message["model"].as_str().unwrap_or_default());
+            self.context = Context::new(input + written + read, window).or(self.context);
+        }
+        // One response can be saved several times. The first copy is nearest its real time.
+        let id = message["id"].as_str().unwrap_or_default();
+        let time = entry["timestamp"]
+            .as_str()
+            .and_then(|time| DateTime::parse_from_rfc3339(time).ok());
+        if let Some(time) = time
+            && (id.is_empty() || id != last_message)
+        {
+            id.clone_into(last_message);
+            let used = |name: &str| usage["cache_creation"][name].as_u64().unwrap_or(0) > 0;
+            let seconds = if written.zip(read).is_none_or(|counts| counts == (0, 0)) {
+                None
+            } else if used("ephemeral_5m_input_tokens") {
+                Some(300)
+            } else {
+                used("ephemeral_1h_input_tokens").then_some(3600)
+            };
+            self.cache_ends_ms = seconds.map(|seconds| time.timestamp_millis() + seconds * 1000);
+        }
+    }
+}
+
+/// The settings one Claude reply recorded.
+#[cfg(windows)]
+pub(crate) fn claude_setup(entry: &Value) -> Setup {
+    let named = if entry["perTurnEffort"].is_null() {
+        &entry["effort"]
+    } else {
+        &entry["perTurnEffort"]
+    };
+    Setup {
+        model: entry["message"]["model"]
+            .as_str()
+            .filter(|model| !model.trim().is_empty() && *model != "<synthetic>")
+            .map(str::to_owned),
+        effort: named.as_str().and_then(effort),
+    }
+}
+
+#[cfg(windows)]
+fn claude_live<'a>(rows: impl Iterator<Item = &'a [u8]>) -> Live {
+    let mut live = Live::default();
+    let mut last_message = String::new();
     let mut state = None;
     let mut local_caveat = false;
     for row in rows {
-        let Ok(entry) = serde_json::from_slice::<serde_json::Value>(row) else {
+        let Ok(entry) = serde_json::from_slice::<Value>(row) else {
             continue;
         };
         if entry["isSidechain"].as_bool() == Some(true) {
             continue;
+        }
+        if entry["subtype"] == "compact_boundary"
+            || entry["isCompactSummary"].as_bool() == Some(true)
+        {
+            live.context = None;
+            live.cache_ends_ms = None;
+            last_message.clear();
         }
         let content = &entry["message"]["content"];
         let meta = entry["isMeta"].as_bool() == Some(true);
@@ -321,6 +567,7 @@ fn claude_state<'a>(rows: impl Iterator<Item = &'a [u8]>) -> State {
         match entry["type"].as_str() {
             Some("assistant") => {
                 local_caveat = false;
+                live.observe_reply(&entry, &mut last_message);
                 if let Some(reason) = entry["message"]["stop_reason"]
                     .as_str()
                     .filter(|reason| !reason.is_empty())
@@ -357,6 +604,7 @@ fn claude_state<'a>(rows: impl Iterator<Item = &'a [u8]>) -> State {
                                 })
                         });
                     if asked {
+                        live.setup.effort = None;
                         state = Some(State::Running);
                     }
                 }
@@ -364,7 +612,9 @@ fn claude_state<'a>(rows: impl Iterator<Item = &'a [u8]>) -> State {
             _ => {}
         }
     }
-    state.unwrap_or(State::Idle)
+    live.finished = state == Some(State::Idle);
+    live.state = state.unwrap_or_default();
+    live
 }
 
 #[cfg(test)]
@@ -383,12 +633,15 @@ mod tests {
             br#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","usage":{}}}"#;
         let live =
             br#"{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":10}}}"#;
-        assert_eq!(claude_state(std::iter::empty()), State::Idle);
+        assert_eq!(claude_live(std::iter::empty()), Live::default());
         assert_eq!(
-            claude_state([malformed.as_slice(), metadata, sidechain].into_iter()),
+            claude_live([malformed.as_slice(), metadata, sidechain].into_iter()).state,
             State::Idle
         );
-        assert_eq!(claude_state([live.as_slice()].into_iter()), State::Running);
+        assert_eq!(
+            claude_live([live.as_slice()].into_iter()).state,
+            State::Running
+        );
     }
 
     #[cfg(windows)]
@@ -400,12 +653,164 @@ mod tests {
         let sidechain =
             br#"{"type":"user","isSidechain":true,"message":{"content":"Generated prompt"}}"#;
         assert_eq!(
-            claude_state([reply.as_slice(), partial, sidechain].into_iter()),
+            claude_live([reply.as_slice(), partial, sidechain].into_iter()).state,
             State::Idle
         );
         assert_eq!(
-            claude_state([reply.as_slice(), prompt, partial].into_iter()),
+            claude_live([reply.as_slice(), prompt, partial].into_iter()).state,
             State::Running
+        );
+    }
+
+    #[test]
+    fn context_colours_follow_the_rounded_share_that_is_left() {
+        let left = |tokens| Context::new(tokens, 200_000).unwrap().percent_left();
+        assert_eq!(left(139_000), 31);
+        assert_eq!(left(139_100), 30);
+        assert_eq!(left(179_100), 10);
+        assert_eq!(left(250_000), 0);
+        assert_eq!(Context::new(0, 200_000), None);
+        assert_eq!(Context::new(10, 0), None);
+    }
+
+    #[test]
+    fn codex_turns_carry_their_model_effort_and_context() {
+        let now = Utc::now();
+        let mut turn = Turn::default();
+        let mut row = |kind: &str, payload| {
+            turn.observe(
+                json!({"timestamp": now, "type": kind, "payload": payload})
+                    .to_string()
+                    .as_bytes(),
+                now,
+            );
+            (turn.setup.clone(), turn.context)
+        };
+        row(
+            "turn_context",
+            json!({"model":"gpt-5.5","effort":"high","summary":"auto"}),
+        );
+        let (setup, context) = row(
+            "event_msg",
+            json!({"type":"token_count","info":{
+                "total_token_usage":{"total_tokens":900_000},
+                "last_token_usage":{"total_tokens":64_000},
+                "model_context_window":258_400}}),
+        );
+        assert_eq!(setup.model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(setup.effort.as_deref(), Some("high"));
+        assert_eq!(context, Context::new(64_000, 258_400));
+        // A count without usage keeps the last known context.
+        let (_, context) = row("event_msg", json!({"type":"token_count","info":null}));
+        assert_eq!(context, Context::new(64_000, 258_400));
+        let (setup, _) = row("event_msg", json!({"type":"task_started"}));
+        assert_eq!(setup.model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(setup.effort, None, "each turn chooses its own effort");
+        let (setup, _) = row(
+            "turn_context",
+            json!({"model":"gpt-5.6","reasoning_effort":"low"}),
+        );
+        assert_eq!(setup.effort.as_deref(), Some("low"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_replies_carry_their_model_effort_context_and_cache() {
+        let reply = |id: &str, time: &str, read: u64, extra: Value| {
+            let mut entry = json!({
+                "type":"assistant","timestamp":time,"effort":"high",
+                "message":{"id":id,"model":"claude-opus-4-6","stop_reason":"end_turn","usage":{
+                    "input_tokens":2_000,"cache_read_input_tokens":read,
+                    "cache_creation_input_tokens":8_000,
+                    "cache_creation":{"ephemeral_1h_input_tokens":8_000}}}});
+            for (name, value) in extra.as_object().unwrap() {
+                entry[name] = value.clone();
+            }
+            entry.to_string()
+        };
+        let read = |rows: &[String]| claude_live(rows.iter().map(String::as_bytes));
+        let first = "2026-12-20T10:00:00Z";
+        let hour = |time: &str| {
+            let time = DateTime::parse_from_rfc3339(time).unwrap();
+            Some(time.timestamp_millis() + 3_600_000)
+        };
+        let mut rows = vec![
+            reply("m1", first, 90_000, json!({})),
+            // The same response saved again must not restart its cache.
+            reply("m1", "2026-12-20T10:05:00Z", 90_000, json!({})),
+            reply("m2", "2026-12-20T10:09:00Z", 1, json!({"isSidechain":true})),
+            reply(
+                "m3",
+                "2026-12-20T10:09:00Z",
+                1,
+                json!({"isApiErrorMessage":true}),
+            ),
+        ];
+        let live = read(&rows);
+        assert!(live.finished);
+        assert_eq!(live.setup.model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(live.setup.effort.as_deref(), Some("high"));
+        assert_eq!(live.context, Context::new(100_000, 200_000));
+        assert_eq!(live.cache_ends_ms, hour(first));
+
+        rows.push(reply(
+            "m4",
+            "2026-12-20T10:10:00Z",
+            90_000,
+            json!({"perTurnEffort":"max"}),
+        ));
+        let live = read(&rows);
+        assert_eq!(live.setup.effort.as_deref(), Some("max"));
+        assert_eq!(live.cache_ends_ms, hour("2026-12-20T10:10:00Z"));
+
+        rows.push(json!({"type":"system","subtype":"compact_boundary"}).to_string());
+        let live = read(&rows);
+        assert_eq!((live.context, live.cache_ends_ms), (None, None));
+
+        rows.push(json!({"type":"user","message":{"content":"Next prompt"}}).to_string());
+        let live = read(&rows);
+        assert!(!live.finished);
+        assert_eq!(live.setup.effort, None);
+
+        for (model, window) in [
+            ("claude-opus-4-7", 1_000_000),
+            ("claude-sonnet-5-20260901", 1_000_000),
+            ("us.anthropic.claude-sonnet-5-v1:0", 1_000_000),
+            ("claude-sonnet-4-5[1m]", 1_000_000),
+            ("claude-opus-51", 200_000),
+            ("claude-haiku-4-5", 200_000),
+        ] {
+            assert_eq!(claude_window(model), window, "{model}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unchanged_transcript_is_read_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("generated.jsonl");
+        let reply = |tokens: u64| {
+            let usage = json!({"input_tokens":tokens});
+            json!({"type":"assistant","message":{
+                "model":"claude-haiku-4-5","stop_reason":"end_turn","usage":usage}})
+            .to_string()
+                + "\n"
+        };
+        fs::write(&path, reply(10_000)).unwrap();
+        let now = Utc::now();
+        let read = |previous: Option<&Reading>| {
+            let file = File::open(&path).unwrap();
+            read_live(file, crate::usage::Tool::Claude, now, previous).unwrap()
+        };
+        let mut reading = read(None);
+        assert_eq!(reading.live.context, Context::new(10_000, 200_000));
+        // A marked reading shows whether the file was parsed again.
+        reading.live.context = Context::new(1, 2);
+        assert_eq!(read(Some(&reading)).live.context, Context::new(1, 2));
+        fs::write(&path, reply(10_000) + &reply(20_000)).unwrap();
+        assert_eq!(
+            read(Some(&reading)).live.context,
+            Context::new(20_000, 200_000)
         );
     }
 

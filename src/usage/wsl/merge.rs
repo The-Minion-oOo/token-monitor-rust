@@ -1,6 +1,6 @@
 //! Adds the scanner report for a copied WSL home to the main report.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, hash_map::Entry};
 
 fn row_key(row: &Value) -> [Option<String>; 4] {
@@ -15,6 +15,10 @@ pub(super) fn merge(report: &mut Value, copied: Value) {
         return;
     };
     for (name, value) in copied {
+        // The scanner leaves these lists out when they are empty.
+        if matches!(name.as_str(), "sessions" | "workspaces") {
+            report.entry(name.as_str()).or_insert_with(|| json!([]));
+        }
         match (name.as_str(), report.get_mut(&name), value) {
             ("windows", Some(Value::Object(windows)), Value::Object(copied)) => {
                 for (name, value) in copied {
@@ -41,6 +45,14 @@ pub(super) fn merge(report: &mut Value, copied: Value) {
             }
             ("sessions", Some(Value::Array(sessions)), Value::Array(copied)) => {
                 sessions.extend(copied);
+            }
+            ("workspaces", Some(Value::Array(workspaces)), Value::Array(copied)) => {
+                for workspace in copied {
+                    let key = &workspace["workspaceKey"];
+                    if workspaces.iter().all(|old| old["workspaceKey"] != *key) {
+                        workspaces.push(workspace);
+                    }
+                }
             }
             ("contributions", Some(Value::Array(days)), Value::Array(copied)) => {
                 add_days(days, copied);

@@ -943,6 +943,7 @@ systemFreeMemoryMb: 16000.0
                 local_cost: Default::default(),
                 native_total: None,
                 recorded_calls: None,
+                metadata: Default::default(),
             }],
         };
         let usage = ModelUsage {

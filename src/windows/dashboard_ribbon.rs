@@ -355,7 +355,8 @@ fn ribbon_widths(slices: &[RibbonSlice], width: f32, gap: f32, minimum: f32) -> 
 
 pub(super) fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
     let base = input + read + write;
-    (base != 0).then(|| (read * 100 + base / 2) / base)
+    // Floating point, as in the desktop app: 34,500 of 60,000 is 57% in both.
+    (base != 0).then(|| (read as f64 / base as f64 * 100.0).round() as u128)
 }
 
 #[cfg(test)]

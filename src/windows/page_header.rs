@@ -611,6 +611,7 @@ mod tests {
             },
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let index = SessionIndex::new((1..=DAY).map(session).collect(), Default::default());
         let mut sessions = SessionView {

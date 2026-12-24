@@ -439,6 +439,7 @@ mod tests {
                 local_cost: Default::default(),
                 native_total: None,
                 recorded_calls: None,
+                metadata: Default::default(),
             }],
         }
     }

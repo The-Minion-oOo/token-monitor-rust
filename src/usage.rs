@@ -15,6 +15,7 @@ mod claude_activity;
 mod dashboard_work;
 mod home_sessions;
 mod live_totals;
+mod project_roots;
 pub(crate) use dashboard_work::Row as WorkSessionRow;
 pub use dashboard_work::WorkReport;
 pub(crate) use live_totals::follow_lifetime;
@@ -37,9 +38,10 @@ pub(crate) use home_sessions::{
 };
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
+use project_roots::{ProjectRoots, Projects};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{self, BufReader, Read};
 use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -69,7 +71,14 @@ const MODEL_SPACING: Duration = Duration::from_secs(30);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
-const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
+const REPORT_LIMIT: u64 = if cfg!(test) {
+    1024 * 1024
+} else {
+    40 * 1024 * 1024
+};
+/// Session history covers seven ranges in one report, which is read as it arrives.
+const SESSION_REPORT_LIMIT: u64 = 7 * REPORT_LIMIT;
+const UNREADABLE_OUTPUT: &str = "Could not read the scanner output.";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
@@ -116,11 +125,31 @@ pub struct Session {
     pub native_total: Option<u64>,
     #[serde(skip)]
     pub recorded_calls: Option<u64>,
+    #[serde(skip)]
+    pub metadata: SessionMetadata,
+}
+
+/// What the scanner reports about a session beside its usage.
+#[derive(Debug, Default)]
+pub struct SessionMetadata {
+    pub title: Option<String>,
+    pub started_ms: Option<i64>,
+    /// The session that started this one, such as for a subagent.
+    pub parent: Option<String>,
+    /// The part of the usage that recorded how long it took.
+    pub timed: Counters,
 }
 
 impl Session {
     pub fn total(&self) -> u64 {
         self.native_total.unwrap_or_else(|| self.tokens.total())
+    }
+
+    /// The last activity, or the start when that is all the source recorded.
+    pub fn seen_ms(&self) -> Option<i64> {
+        self.last_active_ms
+            .filter(|&ms| ms > 0)
+            .or(self.metadata.started_ms)
     }
 
     pub fn usage_available(&self) -> bool {
@@ -154,6 +183,11 @@ pub struct SessionCost {
 }
 
 impl SessionCost {
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.usd += other.usd;
+        self.unpriced += other.unpriced;
+    }
+
     fn record(&mut self, tool: Tool, cost: Option<f64>, tokens: u64) {
         // Grouped rows omit pricing provenance for zeroes.
         let priced = cost.is_some_and(|value| {
@@ -181,6 +215,16 @@ struct Report {
     entries: Vec<ReportEntry>,
     #[serde(default)]
     sessions: Vec<SessionTime>,
+    #[serde(default)]
+    workspaces: Vec<Workspace>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Workspace {
+    workspace_key: String,
+    /// The folder, when the scanner could work it out from the key.
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -191,7 +235,6 @@ struct ReportEntry {
     session_id: Option<String>,
     model: String,
     workspace_key: Option<String>,
-    workspace_label: Option<String>,
     input: i64,
     output: u64,
     cache_read: u64,
@@ -210,8 +253,27 @@ struct SessionTime {
     #[serde(deserialize_with = "scanner_tool")]
     client: Tool,
     session_id: String,
+    first_active_ms: Option<i64>,
     last_active_ms: Option<i64>,
     title: Option<String>,
+    parent_session_id: Option<String>,
+}
+
+impl SessionTime {
+    fn metadata(self) -> SessionMetadata {
+        let text = |value: Option<String>| {
+            value
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        SessionMetadata {
+            title: text(self.title).map(|title| title.chars().take(160).collect()),
+            // Zero means the source recorded no time.
+            started_ms: self.first_active_ms.filter(|&ms| ms > 0),
+            parent: text(self.parent_session_id).filter(|id| *id != self.session_id),
+            timed: Counters::default(),
+        }
+    }
 }
 
 impl ReportEntry {
@@ -242,12 +304,7 @@ fn parse_report(bytes: &[u8], day: NaiveDate, live_rate: bool) -> Result<TodaySc
         serde_json::from_slice(bytes).map_err(|_| "The scanner returned an unreadable report.")?;
     let models = live_totals::live_models(&report, day).map(Box::new);
     let mut counters = ModelCounters::new();
-    let snapshot = read_usage(
-        report,
-        day,
-        SESSION_GROUP,
-        live_rate.then_some(&mut counters),
-    )?;
+    let snapshot = read_usage(report, day, None, live_rate.then_some(&mut counters))?;
     Ok(TodayScan {
         snapshot,
         models,
@@ -258,25 +315,29 @@ fn parse_report(bytes: &[u8], day: NaiveDate, live_rate: bool) -> Result<TodaySc
 fn read_usage(
     report: Report,
     day: NaiveDate,
-    expected_group: &str,
+    projects: Option<&Projects>,
     mut counters: Option<&mut ModelCounters>,
 ) -> Result<Snapshot, &'static str> {
-    if report.group_by != expected_group {
+    let expected = match projects {
+        Some(_) => SESSION_WORKSPACE_GROUP,
+        None => SESSION_GROUP,
+    };
+    if report.group_by != expected {
         return Err("The scanner did not return session usage.");
     }
-    let times: BTreeMap<_, _> = report
+    let mut times: BTreeMap<_, _> = report
         .sessions
         .into_iter()
-        .map(|time| ((time.client, time.session_id), time.last_active_ms))
+        .map(|time| ((time.client, time.session_id.clone()), time))
         .collect();
-    let project_details = expected_group == SESSION_WORKSPACE_GROUP;
     let mut by_session = BTreeMap::new();
     let mut tools: BTreeMap<Tool, Tokens> = BTreeMap::new();
     let mut total = 0_u64;
     for row in report.entries {
         let tokens = row.tokens()?;
+        let performance = row.timed(tokens);
         if let Some(counters) = counters.as_deref_mut()
-            && let Some(performance) = row.timed(tokens)
+            && let Some(performance) = performance
         {
             counters
                 .entry((row.client, row.client.model_label(&row.model).to_owned()))
@@ -292,19 +353,29 @@ fn read_usage(
             .filter(|id| !id.is_empty() && row.client != Tool::Reasonix)
         {
             let key = (row.client, id);
-            let session = by_session.entry(key.clone()).or_insert_with(|| Session {
-                tool: row.client,
-                id: key.1.clone(),
-                last_active_ms: times.get(&key).copied().flatten(),
-                tokens: Tokens::default(),
-                models: BTreeMap::new(),
-                projects: BTreeSet::new(),
-                local_cost: SessionCost::default(),
-                native_total: None,
-                recorded_calls: (project_details && row.client.is_core()).then_some(0),
+            let session = by_session.entry(key.clone()).or_insert_with(|| {
+                let time = times.remove(&key);
+                Session {
+                    tool: row.client,
+                    id: key.1,
+                    last_active_ms: time.as_ref().and_then(|time| time.last_active_ms),
+                    tokens: Tokens::default(),
+                    models: BTreeMap::new(),
+                    projects: BTreeSet::new(),
+                    local_cost: SessionCost::default(),
+                    native_total: None,
+                    recorded_calls: (projects.is_some() && row.client.is_core()).then_some(0),
+                    metadata: time.map(SessionTime::metadata).unwrap_or_default(),
+                }
             });
             session.tokens.add(tokens)?;
-            if project_details {
+            session.metadata.timed.add(performance.unwrap_or_default());
+            if let Some(projects) = projects {
+                if let Some(project) =
+                    projects.of(row.workspace_key.as_deref(), row.client, Some(&session.id))
+                {
+                    session.projects.insert(project.label.clone());
+                }
                 session.recorded_calls = session
                     .recorded_calls
                     .zip(row.message_count)
@@ -318,11 +389,6 @@ fn read_usage(
                 .entry(row.client.local_model(row.model))
                 .or_default()
                 .add(tokens)?;
-            if row.workspace_key.is_some()
-                && let Some(project) = row.workspace_label.as_deref().and_then(project_label)
-            {
-                session.projects.insert(project.to_owned());
-            }
         }
     }
     let mut sessions: Vec<_> = by_session.into_values().collect();
@@ -333,13 +399,6 @@ fn read_usage(
         tools,
         sessions,
     })
-}
-
-fn project_label(label: &str) -> Option<&str> {
-    let label = label.trim().trim_end_matches(['/', '\\']);
-    let name = label.rsplit(['/', '\\']).next()?.trim();
-    (!name.is_empty() && !matches!(name, "." | "..") && !name.chars().any(char::is_control))
-        .then_some(name)
 }
 
 pub struct RecentModelReports {
@@ -948,31 +1007,40 @@ fn scan_sessions(
     store: &Store,
     titles: &mut TitleCache,
     agents: &agent_sources::AgentRoots,
+    project_roots: &mut ProjectRoots,
     cancelled: impl Fn() -> bool,
 ) -> Result<SessionIndex, &'static str> {
-    let bytes = run_report(
-        config,
-        &calendar.zone,
-        SESSION_WORKSPACE_GROUP,
-        std::iter::empty::<&str>(),
-        &cancelled,
-    )?;
-    let report: Report = serde_json::from_slice(&bytes)
-        .map_err(|_| "The scanner returned unreadable session history.")?;
-    let reported_titles: Vec<_> = report
-        .sessions
-        .iter()
-        .filter_map(|time| {
-            let title = time.title.as_deref()?.trim();
-            (!time.client.is_core() && !title.is_empty()).then(|| {
-                (
-                    (time.client, time.session_id.clone()),
-                    title.chars().take(160).collect(),
-                )
-            })
+    // One scan reports every range the list can show.
+    let ranges = BASE_MODEL_WINDOWS
+        .into_iter()
+        .chain(EXTRA_MODEL_WINDOWS)
+        .filter_map(|(name, range)| Some((name, range, range.bounds(calendar.day)?)));
+    let windows = ranges
+        .clone()
+        .map(|(name, _, (first, last))| format!("{name}:{first}:{last}"))
+        .chain(["all::".to_owned()])
+        .flat_map(|window| ["--window".to_owned(), window]);
+    let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, windows);
+    let read = |report: &mut dyn Read| serde_json::from_reader(BufReader::new(report));
+    let batch: WindowBatch<Report> =
+        read_with_sources(config, command, SESSION_REPORT_LIMIT, read, &cancelled)?
+            .map_err(|_| "The scanner returned unreadable session history.")?;
+    let mut windows = batch.windows;
+    let report = windows
+        .remove("all")
+        .filter(|_| batch.schema_version == 1)
+        .ok_or("The scanner did not return session history.")?;
+    let projects = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
+    let mut snapshot = read_usage(report, calendar.day, Some(&projects), None)?;
+    let ranges = ranges
+        .map(|(name, range, _)| {
+            let report = windows
+                .remove(name)
+                .ok_or("The scanner did not return every session range.")?;
+            let usage = read_usage(report, calendar.day, Some(&projects), None)?;
+            Ok((range, usage.sessions))
         })
-        .collect();
-    let mut snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
+        .collect::<Result<Vec<_>, &'static str>>()?;
     let mut catalog = titles.scan(
         config,
         session_source_roots(config, agents, &cancelled),
@@ -985,11 +1053,6 @@ fn scan_sessions(
         &mut catalog.sources,
         &cancelled,
     );
-    for (key, title) in reported_titles {
-        if let Some(source) = catalog.sources.get_mut(&key) {
-            source.title.get_or_insert(title);
-        }
-    }
     let retained = store.retained_sessions(calendar.day, &snapshot.sessions, &cancelled);
     let retained_titles = titles.scan_detail_titles(
         config,
@@ -1002,6 +1065,7 @@ fn scan_sessions(
         &cancelled,
     );
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
+    index.add_ranges(calendar.day, ranges);
     index.add_retained(retained, retained_titles);
     index.more_titles = catalog.more_titles;
     Ok(index)
@@ -1026,6 +1090,7 @@ fn session_source_roots<'a>(
 
 fn read_projects(
     report: &Report,
+    folders: &Projects,
     day: NaiveDate,
     range: ProjectRange,
 ) -> Result<ProjectReport, &'static str> {
@@ -1037,23 +1102,17 @@ fn read_projects(
     for row in &report.entries {
         let tokens = row.tokens()?;
         totals[row.client.index()] += u128::from(tokens.total());
-        let key = row
-            .workspace_key
-            .as_ref()
-            .filter(|key| !key.trim().is_empty());
-        let project = projects.entry(key).or_insert_with(|| {
-            let name = match key.map(String::as_str) {
-                Some(key) => row
-                    .workspace_label
-                    .as_deref()
-                    .and_then(project_label)
-                    .or_else(|| project_label(key))
-                    .unwrap_or("Unnamed project"),
-                None => "Unassigned",
-            };
-            let name = name.to_owned();
-            Project::new(key.cloned(), name)
-        });
+        let folder = folders.of(
+            row.workspace_key.as_deref(),
+            row.client,
+            row.session_id.as_deref(),
+        );
+        let project = projects
+            .entry(folder.map(|folder| &folder.path))
+            .or_insert_with(|| {
+                let name = folder.map_or("Unassigned", |folder| &folder.label);
+                Project::new(folder.map(|folder| folder.path.clone()), name.to_owned())
+            });
         project.add(
             row.client,
             row.client.local_model(row.model.clone()),
@@ -1073,10 +1132,14 @@ fn scan_projects(
     config: &Config,
     calendar: &Calendar,
     range: ProjectRange,
+    titles: &mut TitleCache,
+    agents: &agent_sources::AgentRoots,
+    project_roots: &mut ProjectRoots,
     cancelled: impl Fn() -> bool,
 ) -> Result<ProjectReport, &'static str> {
-    let report = project_entries(config, calendar, range, cancelled)?;
-    read_projects(&report, calendar.day, range)
+    let report = project_entries(config, calendar, range, &cancelled)?;
+    let folders = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
+    read_projects(&report, &folders, calendar.day, range)
 }
 
 fn project_entries(
@@ -1140,7 +1203,7 @@ fn scan_history_with_extra(
     }
     let optional = extra.and_then(|day| {
         let report = batch.windows.remove("extra")?;
-        read_usage(report, day, SESSION_GROUP, None).ok()
+        read_usage(report, day, None, None).ok()
     });
     if batch.windows.len() != dates.len() {
         return Err("The scanner did not return all history dates.");
@@ -1153,7 +1216,7 @@ fn scan_history_with_extra(
                 .windows
                 .remove(&format!("d{i}"))
                 .ok_or("A history date is missing from the report.")?;
-            read_usage(report, day, SESSION_GROUP, None)
+            read_usage(report, day, None, None)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((days, optional))
@@ -1166,6 +1229,16 @@ fn run_report(
     arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    let command = report_command(config, zone, group, arguments);
+    scan_with_sources(config, command, cancelled)
+}
+
+fn report_command(
+    config: &Config,
+    zone: &str,
+    group: &str,
+    arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> Command {
     let common = [
         "--offline",
         "--bucket-timezone",
@@ -1177,7 +1250,7 @@ fn run_report(
     ];
     let mut command = Command::new(&config.scanner);
     command.args(common).args(arguments);
-    scan_with_sources(config, command, cancelled)
+    command
 }
 
 fn scan_lifetime(
@@ -1374,9 +1447,20 @@ fn scan_model_graph(
 
 fn scan_with_sources(
     config: &Config,
-    mut command: Command,
+    command: Command,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    read_with_sources(config, command, REPORT_LIMIT, read_bytes, cancelled)?
+        .map_err(|_| UNREADABLE_OUTPUT)
+}
+
+fn read_with_sources<T: Send + 'static>(
+    config: &Config,
+    mut command: Command,
+    limit: u64,
+    read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
+    cancelled: impl Fn() -> bool,
+) -> Result<T, &'static str> {
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
@@ -1389,20 +1473,51 @@ fn scan_with_sources(
     } else {
         wsl::Roots::default()
     };
-    let result = run_scanner(config, command, &wsl, &cancelled)?;
-    config.amp_mirror.verify(config)?;
-    if cursor && !config.cursor_ready() {
-        return Err("Cursor export folders changed while the scanner was reading them.");
+    let verify = || {
+        config.amp_mirror.verify(config)?;
+        if cursor && !config.cursor_ready() {
+            return Err("Cursor export folders changed while the scanner was reading them.");
+        }
+        Ok(())
+    };
+    if !wsl.has_copies() {
+        let result = read_scanner(config, command, &wsl, limit, read, &cancelled)?;
+        verify()?;
+        return Ok(result);
     }
-    wsl::add_copies(config, &arguments, &wsl, result, &cancelled)
+    // Reports of copied homes can only be added to a complete report.
+    let report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
+        .map_err(|_| UNREADABLE_OUTPUT)?;
+    verify()?;
+    let report = wsl::add_copies(config, &arguments, &wsl, report, limit, &cancelled)?;
+    Ok(read(&mut report.as_slice()))
+}
+
+fn read_bytes(report: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    report.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn run_scanner(
     config: &Config,
-    mut command: Command,
+    command: Command,
     wsl: &wsl::Roots,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    read_scanner(config, command, wsl, REPORT_LIMIT, read_bytes, cancelled)?
+        .map_err(|_| UNREADABLE_OUTPUT)
+}
+
+/// Runs the scanner while `read` takes its output on another thread.
+fn read_scanner<T: Send + 'static>(
+    config: &Config,
+    mut command: Command,
+    wsl: &wsl::Roots,
+    limit: u64,
+    read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
+    cancelled: impl Fn() -> bool,
+) -> Result<T, &'static str> {
     if cancelled() {
         return Err("The scanner stopped before returning a report.");
     }
@@ -1425,9 +1540,9 @@ fn run_scanner(
     let mut job = ChildJob::attach(child.as_raw_handle());
     let stdout = child.stdout.take().expect("scanner output is piped");
     let read_report = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(REPORT_LIMIT + 1).read_to_end(&mut bytes)?;
-        Ok::<_, std::io::Error>(bytes)
+        let mut report = stdout.take(limit + 1);
+        let value = read(&mut report);
+        (value, report.limit() == 0)
     });
     let start = Instant::now();
     let result = loop {
@@ -1451,16 +1566,13 @@ fn run_scanner(
         // A wrapper's own children can hold the pipe open and block the join.
         drop(job.take());
     }
-    let bytes = read_report.join();
-    result?;
-    let bytes = bytes
-        .ok()
-        .and_then(Result::ok)
-        .ok_or("Could not read the scanner output.")?;
-    if bytes.len() as u64 > REPORT_LIMIT {
-        return Err("The scanner report is too large for this prototype.");
+    let (value, too_large) = read_report.join().map_err(|_| UNREADABLE_OUTPUT)?;
+    if too_large {
+        // The scanner fails too once nothing reads the rest of its report.
+        return Err("The scanner's report is too large to read.");
     }
-    Ok(bytes)
+    result?;
+    Ok(value)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2018,6 +2130,7 @@ impl Collector {
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_shared_titles = None;
                 let mut titles = TitleCache::default();
+                let mut project_roots = ProjectRoots::new(&config);
                 let mut home = HomeSessions::default();
                 let mut next_home = None;
                 let mut turns_request = None;
@@ -2387,20 +2500,28 @@ impl Collector {
                                 store,
                                 &mut titles,
                                 &agents,
+                                &mut project_roots,
                                 cancelled,
                             )
                             .map(DetailReport::Sessions),
-                            DetailView::Projects(range) => {
-                                scan_projects(&config, calendar, range, cancelled)
-                                    .map(Box::new)
-                                    .map(DetailReport::Projects)
-                            }
+                            DetailView::Projects(range) => scan_projects(
+                                &config,
+                                calendar,
+                                range,
+                                &mut titles,
+                                &agents,
+                                &mut project_roots,
+                                cancelled,
+                            )
+                            .map(Box::new)
+                            .map(DetailReport::Projects),
                             DetailView::DashboardWork(range) => dashboard_work::scan(
                                 &config,
                                 calendar,
                                 range,
                                 &mut titles,
                                 &agents,
+                                &mut project_roots,
                                 cancelled,
                             )
                             .map(Box::new)
@@ -3169,6 +3290,114 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(10));
     }
 
+    /// Runs a session scan with a scanner that saves its arguments and prints `report`.
+    fn scan_generated_sessions(
+        root: &std::path::Path,
+        report: &[u8],
+    ) -> Result<SessionIndex, &'static str> {
+        let mut config = Config::fixture(root);
+        config.scanner = root.join("scanner.cmd");
+        std::fs::write(
+            &config.scanner,
+            "@echo %*>\"%~dp0args\"\r\n@type \"%~dp0report\"\r\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("report"), report).unwrap();
+        let calendar = Calendar {
+            day: NaiveDate::from_ymd_opt(2027, 1, 6).unwrap(),
+            zone: "America/Chicago".into(),
+        };
+        scan_sessions(
+            &config,
+            &calendar,
+            &Store::new(root, "generated", &calendar.zone),
+            &mut TitleCache::default(),
+            &agent_sources::AgentRoots::default(),
+            &mut ProjectRoots::new(&config),
+            || false,
+        )
+    }
+
+    #[test]
+    fn a_session_scan_asks_for_every_range_and_reads_a_large_report() {
+        let window = |tokens: u64| {
+            json!({"groupBy": SESSION_WORKSPACE_GROUP, "entries": [{
+                "client": "codex", "sessionId": "one", "model": "example", "input": tokens,
+                "output": 0, "cacheRead": 0, "cacheWrite": 0, "messageCount": 1
+            }]})
+        };
+        let mut batch = json!({"schemaVersion": 1, "windows": {
+            "all": window(64), "today": window(1), "yesterday": window(2), "week": window(4),
+            "last7": window(8), "month": window(16), "last30": window(32),
+        }});
+        let root = tempfile::tempdir().unwrap();
+        let mut report = batch.to_string().into_bytes();
+        // More than one report may hold, as with thousands of sessions in seven ranges.
+        report.resize(REPORT_LIMIT as usize + 4096, b' ');
+        let index = scan_generated_sessions(root.path(), &report).unwrap();
+        let day = NaiveDate::from_ymd_opt(2027, 1, 6).unwrap();
+        for (range, tokens) in [
+            (SessionRange::AllDates, 64),
+            (SessionRange::Today, 1),
+            (SessionRange::Yesterday, 2),
+            (SessionRange::ThisWeek, 4),
+            (SessionRange::Last7Days, 8),
+            (SessionRange::ThisMonth, 16),
+            (SessionRange::Last30Days, 32),
+        ] {
+            assert_eq!(index.period(range, day).total.tokens, tokens);
+        }
+        let arguments = std::fs::read_to_string(root.path().join("args")).unwrap();
+        let windows: Vec<_> = arguments
+            .split_whitespace()
+            .map(|argument| argument.trim_matches('"'))
+            .skip_while(|argument| *argument != "--window")
+            .take_while(|argument| *argument != "--client")
+            .filter(|argument| *argument != "--window")
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                "today:2027-01-06:2027-01-06",
+                "month:2027-01-01:2027-01-06",
+                "yesterday:2027-01-05:2027-01-05",
+                "week:2027-01-03:2027-01-06",
+                "last7:2026-12-31:2027-01-06",
+                "last30:2026-12-08:2027-01-06",
+                "all::",
+            ]
+        );
+
+        batch["windows"].as_object_mut().unwrap().remove("week");
+        let result = scan_generated_sessions(root.path(), batch.to_string().as_bytes());
+        assert_eq!(
+            result.err(),
+            Some("The scanner did not return every session range.")
+        );
+    }
+
+    #[test]
+    fn an_oversized_report_is_named_before_the_scanner_failure_it_causes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("scanner.cmd");
+        std::fs::write(&config.scanner, "@echo 0123456789\r\n@exit /b 1\r\n").unwrap();
+        let read = |limit| {
+            let command = Command::new(&config.scanner);
+            read_scanner(
+                &config,
+                command,
+                &wsl::Roots::default(),
+                limit,
+                read_bytes,
+                || false,
+            )
+            .err()
+        };
+        assert_eq!(read(8), Some("The scanner's report is too large to read."));
+        assert_eq!(read(64), Some("The scanner could not finish this report."));
+    }
+
     #[test]
     fn steady_writes_delay_a_due_scan_only_for_a_bounded_time() {
         let start = Instant::now();
@@ -3928,6 +4157,59 @@ mod tests {
     }
 
     #[test]
+    fn keeps_what_the_scanner_says_about_each_session() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let row = |id: &str| json!({"client":"codex","sessionId":id,"model":"a","input":1,"output":0,"cacheRead":0,"cacheWrite":0});
+        let timed = |ms: u64| {
+            let mut row = row("child");
+            row["output"] = json!(30);
+            row["performance"] =
+                json!({"timedTokens":70,"timedOutputTokens":30,"totalDurationMs":ms});
+            row
+        };
+        let data = json!({
+            "groupBy": SESSION_GROUP,
+            "entries": [timed(500), timed(1500), row("own-parent")],
+            "sessions": [
+                {"client":"codex","sessionId":"child","firstActiveMs":40,"lastActiveMs":42,
+                 "title":"  Explore parser ","parentSessionId":"root"},
+                {"client":"codex","sessionId":"own-parent","firstActiveMs":7,"lastActiveMs":0,
+                 "title":"  ","parentSessionId":"own-parent"},
+            ],
+        });
+        let usage = parse_report(data.to_string().as_bytes(), day, false)
+            .unwrap()
+            .snapshot;
+        let session = |id: &str| usage.sessions.iter().find(|row| row.id == id).unwrap();
+        let child = session("child");
+        assert_eq!(child.seen_ms(), Some(42));
+        assert_eq!(child.metadata.started_ms, Some(40));
+        assert_eq!(child.metadata.title.as_deref(), Some("Explore parser"));
+        assert_eq!(child.metadata.parent.as_deref(), Some("root"));
+        assert_eq!(child.metadata.timed.timed_output_tokens, 60);
+        assert_eq!(child.metadata.timed.total_duration_ms, 2000);
+        assert_eq!(HomeSession::new(child).title, child.metadata.title);
+        let own_parent = session("own-parent");
+        assert_eq!(own_parent.seen_ms(), Some(7));
+        assert_eq!(own_parent.metadata.title, None);
+        assert_eq!(own_parent.metadata.parent, None);
+        assert!(!serde_json::to_string(&usage).unwrap().contains("parser"));
+    }
+
+    fn report_folders(report: &Report) -> Projects {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::fixture(dir.path());
+        Projects::read(
+            report,
+            &config,
+            &agent_sources::AgentRoots::default(),
+            &mut TitleCache::default(),
+            &mut ProjectRoots::new(&config),
+            &|| false,
+        )
+    }
+
+    #[test]
     fn joins_workspace_rows_for_each_session_and_skips_unknown_workspace_labels() {
         let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
         let data = br#"{
@@ -3936,11 +4218,13 @@ mod tests {
             {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one","workspaceLabel":"C:/one","input":20,"output":1,"messageCount":1,"cacheRead":0,"cacheWrite":0},
             {"client":"codex","sessionId":"same","model":"a","workspaceKey":"two","workspaceLabel":"two","input":40,"output":2,"messageCount":2,"cacheRead":0,"cacheWrite":0},
             {"client":"claude","sessionId":"same","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"messageCount":1,"cacheRead":0,"cacheWrite":0}
-          ]
+          ],
+          "workspaces":[{"workspaceKey":"C:/one","path":"C:/one"},{"workspaceKey":"two","path":"C:/two"}]
         }"#;
         assert!(parse_report(data, day, false).is_err());
         let report = serde_json::from_slice(data).unwrap();
-        let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP, None).unwrap();
+        let folders = report_folders(&report);
+        let usage = read_usage(report, day, Some(&folders), None).unwrap();
         assert_eq!(usage.sessions.len(), 2);
         assert_eq!(usage.sessions[0].models["a"].total(), 63);
         assert_eq!(usage.sessions[0].recorded_calls, Some(3));
@@ -3960,7 +4244,7 @@ mod tests {
             let mut data: serde_json::Value = serde_json::from_slice(data).unwrap();
             data["entries"][1]["messageCount"] = unavailable;
             let report = serde_json::from_value(data).unwrap();
-            let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP, None).unwrap();
+            let usage = read_usage(report, day, Some(&folders), None).unwrap();
             assert_eq!(usage.sessions[0].recorded_calls, None);
             assert_eq!(usage.sessions[0].total(), 63);
             assert_eq!(usage.sessions[1].recorded_calls, Some(1));
@@ -3978,14 +4262,12 @@ mod tests {
             {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/two/work","workspaceLabel":"work","input":40,"output":2,"cacheRead":0,"cacheWrite":0,"cost":0.42},
             {"client":"claude","sessionId":"same","model":"c","workspaceKey":"C:/one/work","workspaceLabel":"work","input":50,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0.50},
             {"client":"claude","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0,"cost":0}
-          ]
+          ],
+          "workspaces":[{"workspaceKey":"C:/one/work","path":"C:/one/work"},{"workspaceKey":"C:/two/work","path":"C:/two/work"}]
         }"#;
-        let report = read_projects(
-            &serde_json::from_slice(data).unwrap(),
-            day,
-            ProjectRange::Last7,
-        )
-        .unwrap();
+        let report = serde_json::from_slice(data).unwrap();
+        let report =
+            read_projects(&report, &report_folders(&report), day, ProjectRange::Last7).unwrap();
         assert_eq!(report.rows.len(), 3);
         assert_eq!(report.totals, crate::usage::core_counts(72, 123));
         assert_eq!(report.headline.tokens, 195);
@@ -4037,14 +4319,12 @@ mod tests {
             {"client":"lmstudio","model":"local","workspaceKey":"fixture","input":7,"output":0,"cacheRead":0,"cacheWrite":0},
             {"client":"codex","model":"example","workspaceKey":"fixture","input":17,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0},
             {"client":"claude","model":"example","workspaceKey":null,"input":13,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0.13}
-          ]
+          ],
+          "workspaces":[{"workspaceKey":"fixture","path":"C:/fixture"}]
         }"#;
-        let report = read_projects(
-            &serde_json::from_slice(data).unwrap(),
-            day,
-            ProjectRange::Today,
-        )
-        .unwrap();
+        let report = serde_json::from_slice(data).unwrap();
+        let report =
+            read_projects(&report, &report_folders(&report), day, ProjectRange::Today).unwrap();
 
         assert_eq!(report.headline.tokens, 48);
         assert_eq!(report.headline.unpriced_tokens, 24);

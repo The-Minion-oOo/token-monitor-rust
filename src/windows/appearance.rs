@@ -87,6 +87,11 @@ impl Palette {
         theme::hex(if self.dark { 0xb7ead4 } else { 0x0c7a50 })
     }
 
+    /// The yellow of a mild warning, dark enough to read on a light window.
+    pub(super) fn caution(self) -> Color32 {
+        theme::hex(if self.dark { 0xf1d973 } else { 0x856500 })
+    }
+
     pub(super) fn panel_fill(self, alpha: u8) -> Color32 {
         with_alpha(self.panel, alpha)
     }

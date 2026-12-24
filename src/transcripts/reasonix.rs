@@ -280,12 +280,23 @@ pub(crate) fn append_sessions(
                 },
                 native_total: total,
                 recorded_calls: None,
+                metadata: Default::default(),
             };
             if latest
                 .get(&id)
                 .is_none_or(|(existing, _)| last_active_ms > existing.last_active_ms)
             {
-                latest.insert(id, (session, super::SessionSource { title, transcript }));
+                latest.insert(
+                    id,
+                    (
+                        session,
+                        super::SessionSource {
+                            title,
+                            transcript,
+                            ..Default::default()
+                        },
+                    ),
+                );
             }
         }
     }

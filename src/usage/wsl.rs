@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::{self, ErrorKind, Read};
@@ -13,6 +14,7 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::w;
 
+use super::claude_activity::local_directory;
 use super::{CREATE_NO_WINDOW, Tool};
 use crate::history::Claim;
 use crate::transcripts::ordinary;
@@ -161,6 +163,10 @@ pub(super) struct Roots {
 }
 
 impl Roots {
+    pub(super) fn has_copies(&self) -> bool {
+        !self.copies.is_empty()
+    }
+
     pub(super) fn scan_paths(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
         let minimax = self
             .minimax
@@ -545,7 +551,7 @@ fn safe_ancestors(path: &Path) -> bool {
     true
 }
 
-fn distribution_name(path: &Path) -> Option<&str> {
+pub(super) fn distribution_name(path: &Path) -> Option<&str> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
     };
@@ -561,14 +567,44 @@ fn distribution_name(path: &Path) -> Option<&str> {
         .flatten()
 }
 
-pub(crate) fn path_is_available(path: &Path) -> bool {
-    distribution_name(path).is_none_or(|requested| {
-        running_distros().is_ok_and(|names| {
-            names
+/// The running distributions, listed once when a WSL path first needs them. Opening a path in a
+/// stopped distribution would start it.
+#[derive(Default)]
+pub(crate) struct RunningDistributions(OnceCell<Vec<String>>);
+
+impl RunningDistributions {
+    pub(crate) fn reaches(&self, path: &Path) -> bool {
+        distribution_name(path).is_none_or(|requested| {
+            self.0
+                .get_or_init(|| running_distros().unwrap_or_default())
                 .iter()
                 .any(|current| current.eq_ignore_ascii_case(requested))
         })
-    })
+    }
+
+    /// Whether a folder is on this PC, so opening it can't wait for a network share.
+    pub(super) fn holds(&self, folder: &Path) -> bool {
+        if distribution_name(folder).is_some() {
+            self.reaches(folder)
+        } else {
+            local_directory(folder) == Some(true)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(names: &[&str]) -> Self {
+        Self(
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+                .into(),
+        )
+    }
+}
+
+pub(crate) fn path_is_available(path: &Path) -> bool {
+    RunningDistributions::default().reaches(path)
 }
 
 fn child_directories<I: Iterator<Item = io::Result<DirEntry>>>(

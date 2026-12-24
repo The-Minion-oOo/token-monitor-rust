@@ -22,6 +22,8 @@ const ARCHIVE_PREFIX: &str = "history-v1-";
 const LOCK_FILE: &str = "write.lock";
 const TODAY_FILE: &str = "today.json";
 const STAGING_FILE: &str = "pending.tmp";
+/// The folders of deleted worktrees and the projects they belong to.
+pub(crate) const PROJECT_ROOTS_FILE: &str = "project-roots.json";
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RETAIN_DAYS: u64 = 400;
 const RETAINED_SESSIONS_LIMIT: usize = 50_000;
@@ -520,14 +522,17 @@ fn lock(dir: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-/// Deletes the saved days of every source set and time zone under `root`. Copies of damaged
-/// days and files this app did not write stay. The caller stops its own writer first.
+/// Deletes the saved days of every source set and time zone under `root`, and every copy of the
+/// project links. Copies of damaged days and files this app did not write stay. The caller stops its own writer first.
 /// Returns the first error after trying every file.
 pub fn clear(root: &Path) -> io::Result<()> {
     if !root.try_exists()? {
         return Ok(());
     }
     for_each_entry(root, |folder| {
+        if is_project_roots(&folder.file_name()) && folder.file_type()?.is_file() {
+            return fs::remove_file(folder.path());
+        }
         if !is_archive(&folder.file_name()) || !folder.file_type()?.is_dir() {
             return Ok(());
         }
@@ -555,6 +560,16 @@ fn for_each_entry(
         }
     }
     result
+}
+
+fn is_project_roots(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        name == PROJECT_ROOTS_FILE
+            || name
+                .strip_prefix("project-roots.unreadable-")
+                .and_then(|name| name.strip_suffix(".json"))
+                .is_some_and(|number| number.parse::<u32>().is_ok())
+    })
 }
 
 fn is_archive(name: &OsStr) -> bool {
@@ -1296,6 +1311,7 @@ mod tests {
                     local_cost: Default::default(),
                     native_total: None,
                     recorded_calls: None,
+                    metadata: Default::default(),
                 });
             }
         }
@@ -1712,8 +1728,14 @@ mod tests {
             .unwrap();
         assert!(made.status.success() && link.is_dir());
         fs::write(folder.join(STAGING_FILE), "{").unwrap();
+        let links = ["project-roots.json", "project-roots.unreadable-2.json"];
+        let links = links.map(|name| temp.0.join(name));
+        for path in &links {
+            fs::write(path, "[]").unwrap();
+        }
         let kept = [
             temp.0.join("collection.json"),
+            temp.0.join("project-roots.notes.json"),
             folder.join("2026-07-03.unreadable-1.json"),
             folder.join("2026-7-4.json"),
             folder.join("notes.txt"),
@@ -1727,6 +1749,7 @@ mod tests {
         for path in &kept {
             assert!(path.is_file(), "{}", path.display());
         }
+        assert!(!links.iter().any(|path| path.exists()));
         assert!(!folder.join(STAGING_FILE).exists() && !folder.join(TODAY_FILE).exists());
         for store in &mut stores {
             assert!(store.history(day).days.is_empty());

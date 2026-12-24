@@ -1,12 +1,12 @@
 # Windows session titles and turn details
 
-Open **Home → Sessions** and type part of a Codex or Claude Code session title. The search field also accepts project, model, ID, and local date. Open a result and expand a prompt to see its recorded replies. Logs without a captured prompt start in the **(session start)** group. Use **Newest** to change prompt order, or open **Session totals** for the full usage breakdown. Select the title at the top to return to the results.
+Open **Home → Sessions** and type part of a Codex or Claude Code session title. The search field also accepts project, model, ID, and local date. Words can be in any order, and a session is also found by the titles of the subagents it started. When nothing matches, **Clear search** brings the list back. Open a result and expand a prompt to see its recorded replies. Logs without a captured prompt start in the **(session start)** group. Use **Newest** to change prompt order, or open **Session totals** for the full usage breakdown. Select the title at the top to return to the results.
 
 A live Claude Code row can open its local transcript before the first recorded reply. A prompt-only transcript shows its saved title and an empty detail. The open detail updates when the matching file appears. [Matched captures](WINDOWS_MATCHED_PARITY.md#claude-code-transcripts-before-usage)
 
-Each reply keeps its token total and price on the right. Narrow replies move the token breakdown to a separate line. [Matched reply captures](WINDOWS_MATCHED_PARITY.md#windows-session-reply-token-and-price-layout) · [Current Windows detail layout](WINDOWS_MATCHED_PARITY.md#windows-session-detail-spacing)
+Each reply keeps its token total and price on the right. OpenCode, Pi, OMP, and Senpi use the cost recorded with each reply. For other tools, and when Pi, OMP, or Senpi recorded none, each reply shows its share of the session’s estimated cost, by tokens. A Claude Code session’s total also covers the subagents it started. That part, and any reply the app can’t read, is on one line above the replies as **Subagents and other usage**, so the line and the replies add up to the session’s row for the selected range. A split price is marked **partial** when some of the session’s tokens have no price. Reasonix reports one cost for the whole session, so its replies show none. The tools a reply used have their own line, which also takes the price when the window is narrow. The session’s latest model and time are at the top, and pointing at a reply shows its own. [Matched reply captures](WINDOWS_MATCHED_PARITY.md#windows-session-reply-token-and-price-layout) · [Current Windows detail layout](WINDOWS_MATCHED_PARITY.md#windows-session-detail-spacing)
 
-Open **This device · Session totals** for the selected date range and the all-dates token categories. Partial and missing usage messages stay visible above the replies. [Matched captures](WINDOWS_MATCHED_PARITY.md#windows-session-totals-disclosure)
+Open **Session totals** for the selected date range and the all-dates token categories. Partial and missing usage messages stay visible above the replies. [Matched captures](WINDOWS_MATCHED_PARITY.md#windows-session-totals-disclosure)
 
 ![Archived Codex session showing its prompt groups and the expanded first reply.](assets/windows-final-codex-replies.jpg)
 
@@ -36,6 +36,8 @@ foreach ($engine in 'electron', 'rust') {
     if ($LASTEXITCODE -ne 0) { throw "$engine session details replay failed" }
 }
 ```
+
+Javis v0.108.0 splits a session’s whole cost across the replies it shows, so the replies of a Claude Code session that started subagents also carry the subagents’ cost. Rust keeps that part on its own line.
 
 ## Large Windows replay
 

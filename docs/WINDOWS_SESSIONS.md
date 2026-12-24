@@ -4,9 +4,13 @@ The verification and benchmarks below come from the first session history releas
 
 Choose **Home → Sessions** or **Session history** from the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Use **Newest** to switch to **Most tokens**. Open **Search sessions** next to the period cost. With the field focused, Escape clears a query and Escape on an empty field returns focus to the search button.
 
-Open a result to see its ID, projects, models, and token breakdown. Press Escape from details to return to the list. If the session still matches the filters, keyboard focus returns to its row. The date filter uses the session’s last activity. The token breakdown covers the whole session.
+Open a result to see its ID, projects, models, and token breakdown. Press Escape from details to return to the list. If the session still matches the filters, keyboard focus returns to its row. Each date range lists the sessions used in it, with only the tokens, calls, and cost from that range. Reasonix sessions follow their last activity and keep their whole total. After midnight the ranges stay on the previous day until the next scan finishes. The token breakdown covers the whole session.
 
-Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. A scan uses the collector’s existing 30-second and 24 MiB report limits. When a refresh fails, the last successful results stay visible with an error.
+A mark on the tool’s icon shows a session that is running or waiting for you. Rows give the latest model, the number of other models, and the reasoning effort, followed by the time, calls, cache hits, and output speed. Point at the model for the tokens of each one. A session without a title uses its project’s name and shows its ID on a line below. While a Codex or Claude Code session is active, a meter shows how much of its context window is used. It changes color when 30% is left and again at 10%. **Cache 5m** means Claude’s prompt cache lasts about five more minutes. Claude Code doesn’t save its window size, so the meter uses the usual size for the model.
+
+Subagents share a row with the session that started them. Codex’s automatic reviews and Grok Bot activity have a row each. Open such a row to see its sessions. Choosing a tool adds its subtotal, share, and cost above the list.
+
+Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. One scan covers every date range. It stops after 30 seconds, or when the report passes 280 MiB. When a refresh fails, the last successful results stay visible with an error.
 
 ![Sessions list with token totals and recorded activity for two generated sessions.](assets/windows-matched/sessions-rows-rust-light-wide.jpg)
 

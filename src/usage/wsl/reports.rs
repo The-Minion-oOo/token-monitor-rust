@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::snapshots::Snapshot;
 use super::{COPY_INTERVAL, Roots, merge::merge};
-use crate::usage::{Config, run_scanner};
+use crate::usage::{Config, read_bytes, read_scanner};
 
 /// A failed scan that took this long isn't tried again until the next copy.
 const SLOW: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
@@ -98,6 +98,7 @@ impl Copy {
         config: &Config,
         arguments: &[OsString],
         prices: &[PriceFile],
+        limit: u64,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Option<Value>, &'static str> {
         let today = Local::now().date_naive();
@@ -123,12 +124,13 @@ impl Copy {
                 .args(arguments)
                 .args(["--client", &self.snapshot.clients(), "--home"])
                 .arg(self.snapshot.path());
-            let scanned = run_scanner(config, command, &Roots::default(), cancelled);
+            let roots = Roots::default();
+            let scanned = read_scanner(config, command, &roots, limit, read_bytes, cancelled);
             if cancelled() {
                 return Err("The scanner stopped before returning a report.");
             }
             let mut saved = self.reports.lock();
-            if let Ok(json) = scanned
+            if let Ok(Ok(json)) = scanned
                 && let Ok(value) = serde_json::from_slice(&json)
             {
                 saved.retry_at = None;
@@ -166,6 +168,7 @@ pub(in crate::usage) fn add_copies(
     arguments: &[OsString],
     wsl: &Roots,
     report: Vec<u8>,
+    limit: u64,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     if wsl.copies.is_empty() {
@@ -174,7 +177,7 @@ pub(in crate::usage) fn add_copies(
     let prices = price_files(&config.cache);
     let mut merged = None;
     for copy in &wsl.copies {
-        let Some(copied) = copy.report(config, arguments, &prices, cancelled)? else {
+        let Some(copied) = copy.report(config, arguments, &prices, limit, cancelled)? else {
             continue;
         };
         if merged.is_none() {
