@@ -98,7 +98,7 @@ fn read_record(path: &Path) -> Option<Record> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn process_start_ms(pid: u32) -> Option<i64> {
+pub(super) fn process_start_ms(pid: u32) -> Option<i64> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         return None;

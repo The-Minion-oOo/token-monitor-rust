@@ -462,6 +462,10 @@ impl HomeSessions {
         now_ms: i64,
         cancelled: impl Fn() -> bool,
     ) -> BTreeMap<String, ClaudeProcessSession> {
+        if !config.tracks(Tool::Claude) {
+            self.lease_poll_at = None;
+            return BTreeMap::new();
+        }
         let lease_deadline = Instant::now() + LEASE_BUDGET;
         let registry = claude_activity::read(&config.claude_home, &config.home, now_ms, || {
             cancelled() || Instant::now() >= lease_deadline
@@ -627,6 +631,32 @@ mod tests {
 
         row.lease = Some(claude_activity::Lease::new(State::Running, now_ms));
         assert!(!row.finished(now), "a running process is not finished");
+    }
+
+    #[test]
+    fn an_untracked_claude_code_is_neither_shown_nor_polled() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        let registry = config.claude_home.join("sessions");
+        std::fs::create_dir_all(&registry).unwrap();
+        let pid = std::process::id();
+        let started = claude_activity::process_start_ms(pid).unwrap();
+        let started = DateTime::<Utc>::from_timestamp_millis(started).unwrap();
+        let record = serde_json::json!({
+            "pid": pid, "pidDomain": "win32", "sessionId": "fixture", "status": "busy",
+            "entrypoint": "cli", "procStart": started.format("%a %d %b %Y %H:%M:%S").to_string(),
+        });
+        std::fs::write(registry.join(format!("{pid}.json")), record.to_string()).unwrap();
+        let mut home = HomeSessions::default();
+        let mut running = |config: &Config| {
+            let shown = home
+                .update(config, Utc::now(), 5, || false)
+                .unwrap_or_default();
+            (shown.claude.len(), home.retry_at().is_some())
+        };
+        assert_eq!(running(&config), (1, true));
+        config.untracked.insert(Tool::Claude);
+        assert_eq!(running(&config), (0, false));
     }
 
     #[test]
