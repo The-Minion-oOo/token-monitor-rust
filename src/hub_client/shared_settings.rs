@@ -45,7 +45,7 @@ async fn execute(
         .map_err(|_| "Could not reach the Hub to check the shared setting.")?;
     let status = reply.status();
     match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Ok(SettingsOutcome::Denied),
+        StatusCode::UNAUTHORIZED => return Ok(SettingsOutcome::Denied),
         StatusCode::NOT_FOUND => return Ok(SettingsOutcome::Unsupported),
         StatusCode::BAD_REQUEST if !writing => return Ok(SettingsOutcome::Unsupported),
         _ => (),

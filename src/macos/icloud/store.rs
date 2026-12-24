@@ -195,6 +195,7 @@ impl Store {
         let mut files = 0;
         let mut delayed = false;
         let mut seen = BTreeSet::new();
+        let mut present = BTreeSet::new();
         for entry in Dir::read_from(&folder)? {
             if active().is_none() {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -203,9 +204,18 @@ impl Store {
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
+            // iCloud Drive renames a file that it keeps only online.
+            if let Some(writer) = name
+                .strip_prefix('.')
+                .and_then(|name| writer_from_name(name.strip_suffix(".icloud")?))
+            {
+                present.insert(writer);
+                continue;
+            }
             let Some(writer) = writer_from_name(name) else {
                 continue;
             };
+            present.insert(writer);
             files += 1;
             if files > MAX_DOCUMENTS {
                 return Err(io::Error::other("The sync folder has too many records."));
@@ -222,6 +232,15 @@ impl Store {
                 _ => delayed = true,
             }
         }
+        // A Mac whose file was deleted no longer counts. A recent one may still be in transfer.
+        let known = self.cache.records.len();
+        let device = self.device.id;
+        self.cache.records.retain(|id, record| {
+            *id == device
+                || present.contains(id)
+                || now.signed_duration_since(record.updated_at) < STALE
+        });
+        self.cache_dirty |= self.cache.records.len() != known;
         delayed |= self
             .cache
             .records
@@ -452,6 +471,46 @@ mod tests {
         summary.add(&usage, now);
         summary.add(&usage, month);
         assert_eq!(summary.periods.map(|period| period.tokens), [1, 4, 9]);
+    }
+
+    #[test]
+    fn a_deleted_record_stops_counting_once_it_is_stale() {
+        let work = tempfile::tempdir().unwrap();
+        let shared = work.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        let folder = Folder::select(&shared).unwrap();
+        let now = Utc::now();
+        let open = |name: &str| {
+            let profile = work.path().join(name);
+            fs::create_dir_all(&profile).unwrap();
+            Store::open(&profile, folder.clone()).unwrap()
+        };
+        let usage = |tokens| Usage {
+            expires: [None, None],
+            totals: [tokens; 3].map(|n| Totals::new(n, 0.0, 0)),
+        };
+        let active = || Some(());
+        let mut retired = open("retired");
+        retired.sync(Some(&usage(5)), now, active).unwrap();
+        let mut current = open("current");
+        let mut sync = |now| {
+            let summary = current.sync(Some(&usage(2)), now, active).unwrap();
+            (summary.devices, summary.periods[2].tokens)
+        };
+        assert_eq!(sync(now), (2, 7));
+
+        let sync_folder = shared.join("Token Monitor Rust/sync-v1");
+        let name = format!("device-{}.json", retired.device.id.simple());
+        let offloaded = sync_folder.join(format!(".{name}.icloud"));
+        let later = now + STALE;
+        assert_eq!(sync(later), (2, 7), "an idle Mac still counts");
+        fs::rename(sync_folder.join(&name), &offloaded).unwrap();
+        assert_eq!(sync(later), (2, 7), "a file kept online still counts");
+        fs::remove_file(offloaded).unwrap();
+        assert_eq!(sync(now), (2, 7), "a recent file may be in transfer");
+        assert_eq!(sync(later), (1, 2));
+        let saved = open("current").cache.records;
+        assert!(!saved.contains_key(&retired.device.id));
     }
 
     #[test]

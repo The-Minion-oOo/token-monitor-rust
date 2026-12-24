@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
-pub(crate) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ACK_BYTES: usize = 16 * 1024;
 const MIN_BACKOFF: Duration = Duration::from_millis(750);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
@@ -19,7 +19,7 @@ const MAX_REJECTED_BACKOFF: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct Upload {
+pub(super) struct Upload {
     pub device: Arc<str>,
     pub bytes: Bytes,
     pub daily_bytes: Option<Bytes>,
@@ -29,13 +29,13 @@ pub(crate) struct Upload {
 }
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct TitleOffer {
+pub(super) struct TitleOffer {
     pub owner: Arc<str>,
     pub plans: SessionUploads,
 }
 
 #[derive(Default, PartialEq, Eq)]
-pub(crate) enum SessionPages {
+pub(super) enum SessionPages {
     #[default]
     Disabled,
     Preparing,
@@ -382,7 +382,7 @@ async fn deliver(
             }
             Err(UploadStatus::Rejected)
         }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(UploadStatus::Unauthorized),
+        StatusCode::UNAUTHORIZED => Err(UploadStatus::Unauthorized),
         status if retryable(status) => Err(UploadStatus::Waiting),
         _ => Err(UploadStatus::Rejected),
     }
@@ -570,10 +570,10 @@ async fn send_pages(
                 Ok(ack) if ack["complete"] == false => (),
                 _ => return Pages::Failed(UploadStatus::SessionWaiting),
             },
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Pages::Failed(UploadStatus::Unauthorized);
+            StatusCode::UNAUTHORIZED => return Pages::Failed(UploadStatus::Unauthorized),
+            status if retryable(status) || status == StatusCode::FORBIDDEN => {
+                return Pages::Failed(UploadStatus::SessionWaiting);
             }
-            status if retryable(status) => return Pages::Failed(UploadStatus::SessionWaiting),
             StatusCode::BAD_REQUEST
             | StatusCode::NOT_FOUND
             | StatusCode::METHOD_NOT_ALLOWED
@@ -783,6 +783,68 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), "summary");
         assert_eq!(received.try_recv().unwrap(), "plain");
         assert!(received.try_recv().is_err());
+        worker.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_refuses_an_upload_does_not_end_sharing() {
+        use axum::routing::put;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // The first upload and the first page meet a proxy that answers for the Hub.
+        let [first, first_page] = [(); 2].map(|()| Arc::new(AtomicBool::new(true)));
+        let answer = |first: Arc<AtomicBool>, body: Value| async move {
+            if first.swap(false, Ordering::Relaxed) {
+                StatusCode::FORBIDDEN.into_response()
+            } else {
+                Json(body).into_response()
+            }
+        };
+        let ack = json!({"ok": true, "deviceId": "generated-sender", "fixedRanges": 1});
+        let router = Router::new()
+            .route(
+                "/api/ingest",
+                post(move || answer(first.clone(), ack.clone())),
+            )
+            .route(
+                "/api/fixed-ranges",
+                put(move || answer(first_page.clone(), json!({"complete": true}))),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "generated-secret",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut offer = Arc::into_inner(upload(1).unwrap()).unwrap();
+        offer.session_pages = SessionPages::Ready(SessionUploads {
+            named: Some(RangeUpload {
+                revision: "named".into(),
+                bodies: vec![Bytes::from_static(b"{}")],
+            }),
+            daily: None,
+            omitted: [0, 0],
+        });
+        let (_send, requests) = watch::channel(Some(Arc::new(offer)));
+        let (report, mut status) = watch::channel(UploadStatus::Idle);
+        let worker = tokio::spawn(async move {
+            let client = Client::builder().no_proxy().build().unwrap();
+            run(&client, &endpoint, requests, report, &|| ()).await;
+        });
+        for expected in [
+            UploadStatus::Rejected,
+            UploadStatus::SessionWaiting,
+            UploadStatus::SessionShared,
+        ] {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                status.wait_for(|status| *status == expected),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
         worker.abort();
         server.abort();
     }

@@ -218,13 +218,25 @@ impl Scan {
     }
 }
 
+/// Sending a scan again is cheap. A failed scan has to read all the logs again.
+fn next_retry(last: Duration, scanned: bool, interval: Duration) -> Duration {
+    let longest = if scanned {
+        Duration::from_secs(30)
+    } else {
+        interval
+    };
+    (last * 2).min(longest)
+}
+
+const FIRST_RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+
 async fn share(
     mut collect: impl AsyncFnMut() -> io::Result<Value>,
     mut send: impl AsyncFnMut(&Value) -> io::Result<()>,
     once: bool,
     interval: Duration,
 ) -> io::Result<()> {
-    let mut retry = Duration::from_secs(1);
+    let mut retry = FIRST_RETRY;
     let mut waiting: Option<Scan> = None;
     loop {
         let result: io::Result<Scan> = async {
@@ -236,6 +248,8 @@ async fn share(
                 None => {
                     let day = Local::now().date_naive();
                     let body = collect().await?;
+                    // The wait after failed scans says nothing about sending.
+                    retry = FIRST_RETRY;
                     let at = Instant::now();
                     Scan { body, day, at }
                 }
@@ -258,7 +272,7 @@ async fn share(
                 if once {
                     return Ok(());
                 }
-                retry = Duration::from_secs(1);
+                retry = FIRST_RETRY;
                 interval.saturating_sub(scan.at.elapsed()).max(retry)
             }
             Err(error) if once || error.kind() == io::ErrorKind::PermissionDenied => {
@@ -267,7 +281,7 @@ async fn share(
             Err(error) => {
                 eprintln!("{error} Retrying.");
                 let delay = retry;
-                retry = (retry * 2).min(Duration::from_secs(30));
+                retry = next_retry(retry, waiting.is_some(), interval);
                 delay.min(interval)
             }
         };
@@ -299,7 +313,7 @@ async fn upload(
         .await
         .map_err(|_| rejected())?;
     match response.status() {
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => Err(io::Error::new(
+        reqwest::StatusCode::UNAUTHORIZED => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "The Hub rejected the agent secret.",
         )),
@@ -380,6 +394,66 @@ mod tests {
         assert!(scan.is_current(interval, at, today));
         assert!(!scan.is_current(interval, at + interval, today));
         assert!(!scan.is_current(interval, at, today.succ_opt().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn only_a_wrong_secret_ends_the_agent() {
+        use axum::{Router, http::StatusCode, routing::post};
+        for (status, kind) in [
+            (StatusCode::FORBIDDEN, io::ErrorKind::Other),
+            (StatusCode::UNAUTHORIZED, io::ErrorKind::PermissionDenied),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let router = Router::new().route("/api/ingest", post(move || async move { status }));
+            let server = tokio::spawn(async move { axum::serve(listener, router).await });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+            let result = upload(&client, &endpoint, "generated", &Value::Null).await;
+            assert_eq!(result.unwrap_err().kind(), kind);
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn a_scan_that_keeps_failing_waits_for_the_interval() {
+        let interval = Duration::from_secs(300);
+        let longest = |scanned| {
+            (0..20).fold(Duration::from_secs(1), |last, _| {
+                next_retry(last, scanned, interval)
+            })
+        };
+        assert_eq!(longest(true), Duration::from_secs(30));
+        assert_eq!(longest(false), interval);
+    }
+
+    #[tokio::test]
+    async fn a_finished_scan_is_sent_again_soon_after_many_failed_ones() {
+        let mut scans = 0;
+        let mut sent = Vec::new();
+        let result = share(
+            async || {
+                scans += 1;
+                if scans > 5 {
+                    Ok(Value::Null)
+                } else {
+                    Err(io::Error::other("generated scan failure"))
+                }
+            },
+            async |_| {
+                sent.push(Instant::now());
+                Err(match sent.len() {
+                    1 => io::Error::other("generated Hub failure"),
+                    _ => io::ErrorKind::PermissionDenied.into(),
+                })
+            },
+            false,
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!((scans, sent.len()), (6, 2));
+        assert!(sent[1] - sent[0] < FIRST_RETRY * 16);
     }
 
     #[test]

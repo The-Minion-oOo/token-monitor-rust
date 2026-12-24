@@ -530,24 +530,23 @@ pub(super) async fn get(
     Query(query): Query<ReadQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let latest = state.latest.borrow();
-    if !authorized(&headers, &latest.secret) {
+    if !authorized(&headers, &state.latest.borrow().secret) {
         return unauthorized();
     }
-    let Some(id) = query.device_id.as_deref().filter(|id| !id.is_empty()) else {
+    let Some(id) = query.device_id.clone().filter(|id| !id.is_empty()) else {
         return reply(
             StatusCode::BAD_REQUEST,
             json!({"error":"deviceId_required"}),
         );
     };
-    let uploads = state
-        .uploads
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    match uploads.fixed_ranges().get(id, &query) {
-        Ok(value) => reply(StatusCode::OK, value),
-        Err(error) => error.response(),
-    }
+    state
+        .read_uploads(headers, move |uploads| {
+            match uploads.fixed_ranges().get(&id, &query) {
+                Ok(value) => reply(StatusCode::OK, value),
+                Err(error) => error.response(),
+            }
+        })
+        .await
 }
 
 pub(super) async fn put(
@@ -589,14 +588,10 @@ pub(super) async fn put(
         };
         let mut response = unauthorized();
         let mut pending = None;
-        state.latest.send_if_modified(|latest| {
+        state.change(|latest, uploads| {
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
-            let mut uploads = state
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
             let Some(observation) = uploads.fixed_observation(&id) else {
                 response = Fault::Conflict.response();
                 return false;
@@ -612,7 +607,7 @@ pub(super) async fn put(
             {
                 Ok(Admission::Ready(complete)) => {
                     response = reply(StatusCode::OK, json!({"complete":complete}));
-                    complete && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+                    complete && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
                 }
                 Ok(Admission::Daily(snapshot)) => {
                     pending = Some(snapshot);
@@ -626,14 +621,10 @@ pub(super) async fn put(
         });
         if let Some(snapshot) = pending {
             let projection = daily::prepare(&snapshot);
-            state.latest.send_if_modified(|latest| {
+            state.change(|latest, uploads| {
                 if !Arc::ptr_eq(&latest.secret, &credential) {
                     return false;
                 }
-                let mut uploads = state
-                    .uploads
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
                 if uploads.fixed_observation(&id).as_ref() != Some(&snapshot.observed)
                     || snapshot
                         .title_generation
@@ -650,7 +641,7 @@ pub(super) async fn put(
                 ) {
                     Ok(()) => {
                         response = reply(StatusCode::OK, json!({"complete":true}));
-                        latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+                        latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
                     }
                     Err(error) => {
                         response = error.response();

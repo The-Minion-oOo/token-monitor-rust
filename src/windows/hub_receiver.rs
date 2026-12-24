@@ -10,7 +10,7 @@ mod title_sharing;
 
 use crate::hub::LOCAL_DEVICE_ID;
 use crate::hub_client::{
-    Connection, Endpoint, NamedRange, ProjectRange, State, Status, Upload, UploadStatus,
+    Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
 };
 use account_sync::AccountSync;
 pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
@@ -102,14 +102,34 @@ pub(super) struct Receiver {
     title_sharing: Sharing,
     outbound: Option<(u64, u64, [bool; 2])>,
     uploaded: Option<Uploaded>,
-    /// How long a new connection can wait for the scans of its first upload.
-    first_upload_by: Option<Instant>,
+    /// How long the Hub can keep its totals while the scans for new ones are missing.
+    totals_due: Option<Instant>,
     outbound_connection: uuid::Uuid,
     own_hub: Option<SocketAddr>,
 }
 
-/// The wait stays short so that a failing scan can't stop uploads.
-const FIRST_UPLOAD_WAIT: Duration = Duration::from_secs(30);
+/// Three scans add to the summary and each can run for 30 seconds. The wait ends after
+/// that, so that a failing scan can't stop uploads.
+const TOTALS_WAIT: Duration = Duration::from_secs(90);
+
+/// What the scans have added to a usage summary so far.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Summary {
+    Complete,
+    /// This Month and All Time are there, but another scan is missing.
+    Partial,
+    TodayOnly,
+}
+
+impl Summary {
+    pub(super) fn new(complete: bool, month: bool, all_time: bool) -> Self {
+        match (complete, month && all_time) {
+            (true, _) => Self::Complete,
+            (false, true) => Self::Partial,
+            (false, false) => Self::TodayOnly,
+        }
+    }
+}
 
 /// The last usage summary sent, with its connection and sharing choices.
 #[derive(Clone, Copy)]
@@ -159,7 +179,7 @@ impl Receiver {
             title_sharing: Sharing::default(),
             outbound: None,
             uploaded: None,
-            first_upload_by: None,
+            totals_due: None,
             outbound_connection: uuid::Uuid::nil(),
             own_hub: None,
         };
@@ -308,7 +328,7 @@ impl Receiver {
         self.outbound = None;
         self.uploaded = None;
         // What is still shared replaces the old summary without a wait.
-        self.first_upload_by = Some(Instant::now());
+        self.totals_due = Some(Instant::now());
         if let Some(connection) = &self.connection {
             connection.offer_usage(None);
         }
@@ -331,15 +351,15 @@ impl Receiver {
         self.title_sharing.owner(&self.profiles, self.active?)
     }
 
-    /// `complete` is false while a scan that adds to the summary is missing.
     pub(super) fn offer_usage(
         &mut self,
         version: Option<u64>,
-        complete: bool,
+        summary: Summary,
         own_hub: Option<SocketAddr>,
-        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Upload>,
+        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Offer>,
     ) {
         self.own_hub = own_hub;
+        let complete = summary == Summary::Complete;
         let titled = self.title_owner(own_hub).is_some();
         let due = self.upload_due();
         let Some(connection) = &self.connection else {
@@ -369,30 +389,30 @@ impl Receiver {
         if next == self.outbound || waits {
             return;
         }
-        // After a restart the Hub can still hold a complete summary, so the
-        // missing scans get a moment before an incomplete one replaces it.
+        // The Hub can hold a complete summary from before a restart, a price change
+        // or a new source, so the missing scans get a moment before an incomplete
+        // one replaces it.
         let now = Instant::now();
         let held = scope.is_some_and(|(_, id)| {
             let devices = self.state.snapshot.as_ref().map(|state| &state.devices);
             devices.is_some_and(|devices| devices.iter().any(|device| device.id == id))
         });
-        if held && !complete && self.uploaded.is_none() {
-            let until = self.first_upload_by.unwrap_or(now + FIRST_UPLOAD_WAIT);
+        let replaces_totals = self.uploaded.map_or(!complete, |last| {
+            last.complete && summary == Summary::TodayOnly
+        });
+        if held && replaces_totals {
+            let until = self.totals_due.unwrap_or(now + TOTALS_WAIT);
             if now < until {
-                self.first_upload_by = Some(until);
+                self.totals_due = Some(until);
                 return;
             }
         }
-        let upload = scope
-            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection))
-            .map(Arc::new);
+        let offer = scope
+            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection));
         // A pause in local readings keeps the slot unless the Hub never got the
         // summary.
-        let undelivered = matches!(
-            connection.upload_status(),
-            UploadStatus::Sending | UploadStatus::Waiting | UploadStatus::Rejected
-        );
-        self.uploaded = upload
+        let undelivered = connection.upload_waits();
+        self.uploaded = offer
             .as_ref()
             .zip(next)
             .map(|(_, (_, epoch, choices))| Uploaded {
@@ -402,8 +422,11 @@ impl Receiver {
                 complete,
             })
             .or(self.uploaded.filter(|_| next.is_none() && !undelivered));
-        connection.offer_usage(upload);
+        connection.offer_usage(offer);
         self.outbound = next;
+        if complete {
+            self.totals_due = None;
+        }
     }
 
     pub(super) fn upload_interval(&self) -> Duration {
@@ -414,6 +437,13 @@ impl Receiver {
         self.uploaded
             .map(|last| last.at + self.upload_interval())
             .filter(|due| *due > Instant::now())
+    }
+
+    /// When the next summary can go out: at the chosen frequency, or once the wait for missing
+    /// totals ends.
+    fn next_offer(&self, now: Instant) -> Option<Instant> {
+        let totals = self.totals_due.filter(|due| *due > now);
+        self.upload_due().into_iter().chain(totals).min()
     }
 
     pub(super) fn remove_remote(&mut self, device: String) {
@@ -436,8 +466,7 @@ impl Receiver {
 
     pub(super) fn poll(&mut self, ctx: &Context, sessions_visible: bool, benchmark: bool) {
         let now = Instant::now();
-        let first = self.first_upload_by.filter(|due| *due > now);
-        if let Some(due) = self.upload_due().or(first) {
+        if let Some(due) = self.next_offer(now) {
             ctx.request_repaint_after(due.saturating_duration_since(now));
         }
         let mut lost_title_owner = None;
@@ -722,7 +751,7 @@ impl Receiver {
         self.projects = ProjectsView::default();
         self.outbound = None;
         self.uploaded = None;
-        self.first_upload_by = None;
+        self.totals_due = None;
         self.confirm_titles = false;
         self.sessions.new_connection();
         self.shared = SharedSettingsView::default();
@@ -840,7 +869,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
         let worker = std::thread::spawn(move || {
-            for status in ["404 Not Found", "401 Unauthorized"] {
+            for status in ["403 Forbidden", "401 Unauthorized"] {
                 let (mut socket, _) = server.accept().unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {

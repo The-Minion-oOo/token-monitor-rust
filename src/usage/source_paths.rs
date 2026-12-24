@@ -1,4 +1,5 @@
 use super::Tool;
+use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
 use std::env;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
@@ -127,6 +128,7 @@ pub(super) fn watch_roots(home: &Path, catpaw: bool) -> Vec<PathBuf> {
     roots.extend(desktop_roots(home, &xdg));
     roots.extend(regional_roots(home, catpaw));
     roots.extend(cli_archive_roots(home, &xdg));
+    roots.extend(claude_desktop_roots(home));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
@@ -291,6 +293,7 @@ pub(super) fn extra_cli_roots(home: &Path) -> Vec<PathBuf> {
         );
     }
     roots.extend(prime_roots(home));
+    roots.extend(cc_mirror_projects(home).map(|(_, projects)| projects));
     let mut roots = roots
         .into_iter()
         .filter_map(|path| std::path::absolute(path).ok())
@@ -617,6 +620,18 @@ pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
                 .iter()
                 .any(|part| part.eq_ignore_ascii_case("Tencent-Cloud.coding-copilot"));
     }
+    if CLAUDE_DESKTOP_SESSIONS
+        .iter()
+        .any(|name| root.ends_with(Path::new("Claude").join(name)))
+    {
+        let mut parts = relative
+            .iter()
+            .skip_while(|part| *part != ".claude")
+            .skip(1);
+        return parts
+            .next()
+            .is_some_and(|part| part == "projects" || part == "transcripts");
+    }
     if root.ends_with("catpaw-moon") || root.ends_with("catpaw-overseas") {
         return relative.components().count() == 1
             && relative
@@ -675,4 +690,80 @@ pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::{RecursiveMode, Watcher};
+    use std::fs;
+
+    #[test]
+    fn cc_mirror_transcripts_are_watched_through_links() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let elsewhere = home.join("elsewhere");
+        let logs = elsewhere.join("config/projects/generated");
+        let own = home.join(".cc-mirror/own");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&own).unwrap();
+        fs::write(elsewhere.join("variant.json"), "{}").unwrap();
+        fs::write(own.join("variant.json"), r#"{"configDir": "~/named"}"#).unwrap();
+        let link = home.join(".cc-mirror").join("linked");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &elsewhere])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+
+        let roots = extra_cli_roots(home);
+        let watched = |path: &Path| roots.iter().any(|root| relevant_change(root, path));
+        assert!(watched(&home.join("named/projects/p/session.jsonl")));
+        assert!(!watched(&own.join("node_modules/package.json")));
+        assert!(!watched(&link.join("config/history.jsonl")));
+
+        let linked = link.join("config").join("projects");
+        assert!(roots.contains(&linked), "{roots:?}");
+        let (send, events) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(send).unwrap();
+        watcher.watch(&linked, RecursiveMode::Recursive).unwrap();
+        fs::write(logs.join("session.jsonl"), "{}\n").unwrap();
+        let event = events.recv_timeout(std::time::Duration::from_secs(60));
+        assert!(
+            event
+                .unwrap()
+                .unwrap()
+                .paths
+                .iter()
+                .any(|path| watched(path))
+        );
+    }
+
+    #[test]
+    fn claude_desktop_changes_count_only_where_the_scanner_reads() {
+        let home = Path::new("C:/generated");
+        let roots = watch_roots(home, false);
+        let relevant = |path: &str| {
+            let path = home.join("AppData/Roaming/Claude").join(path);
+            roots.iter().any(|root| relevant_change(root, &path))
+        };
+        for path in [
+            "local-agent-mode-sessions/a/b/.claude/projects/p/session.jsonl",
+            "claude-code-sessions/a/.claude/transcripts/session.jsonl",
+            "IndexedDB/https_claude.ai_0.indexeddb.leveldb/000003.log",
+            "IndexedDB/https_claude.ai_0.indexeddb.blob/1/00/1",
+        ] {
+            assert!(relevant(path), "{path}");
+        }
+        for path in [
+            "claude-code-sessions/a/b/local_1.json",
+            "claude-code-sessions/a/.claude/settings.json",
+            "IndexedDB/another-site.indexeddb.leveldb/000003.log",
+            "Preferences",
+            "logs/main.log",
+        ] {
+            assert!(!relevant(path), "{path}");
+        }
+    }
 }

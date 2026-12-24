@@ -443,7 +443,8 @@ impl eframe::App for Desktop {
         self.pending_report |= self.plugins.poll(ctx);
         for result in self.collector.updates.try_iter() {
             match result {
-                Ok(reports) => {
+                Ok(None) => continue,
+                Ok(Some(reports)) => {
                     self.reports = Some(reports);
                     self.error = None;
                     self.generation += 1;

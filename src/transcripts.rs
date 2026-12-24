@@ -157,16 +157,26 @@ pub struct Catalog {
     pub more_titles: bool,
 }
 
+/// A log can be locked for a moment, for example by a virus scan or a backup. After this many
+/// failed reads it waits for the next regular scan.
+const READ_ATTEMPTS: u8 = 3;
+
 #[derive(Default)]
 struct ClaudeTitle {
     next: u64,
     done: bool,
+    failures: u8,
     custom: Option<String>,
     generated: Option<String>,
     setup: Setup,
 }
 
 impl ClaudeTitle {
+    /// Whether another read soon can still find something.
+    fn pending(&self) -> bool {
+        !self.done && self.failures < READ_ATTEMPTS
+    }
+
     fn fill(&self, source: &mut SessionSource) {
         source.title = self.custom.clone().or_else(|| self.generated.clone());
         source.setup = self.setup.clone();
@@ -208,6 +218,7 @@ struct CodexTitles {
     stamp: Option<(Option<SystemTime>, u64)>,
     next: u64,
     done: bool,
+    failures: u8,
     names: BTreeMap<String, String>,
 }
 
@@ -294,7 +305,7 @@ impl ClaudeActivityCatalog {
                 let found = self
                     .titles
                     .claude_title(transcript, &mut search_deadline, &stopped);
-                if found.done || found.custom.is_some() || found.generated.is_some() {
+                if !found.pending() || found.custom.is_some() || found.generated.is_some() {
                     found.fill(source);
                 }
             } else {
@@ -508,7 +519,7 @@ impl TitleCache {
                 let transcript = transcript.clone();
                 let found = self.claude_title(&transcript, &mut title_deadline, cancelled);
                 found.fill(&mut source);
-                catalog.more_titles |= !found.done;
+                catalog.more_titles |= found.pending();
             }
             sources.insert(key, source);
         }
@@ -604,7 +615,7 @@ impl TitleCache {
                                 let found =
                                     self.claude_title(&transcript, &mut title_deadline, cancelled);
                                 found.fill(source);
-                                catalog.more_titles |= !found.done;
+                                catalog.more_titles |= found.pending();
                             }
                             source.transcript = Some(transcript);
                             remaining -= 1;
@@ -703,51 +714,73 @@ impl TitleCache {
             .entry(source.path.clone())
             .or_insert_with(|| (source.clone(), ClaudeTitle::default()));
         if stamp != source {
+            // Claude only appends, so the part already read stays valid.
+            if source.len > stamp.len {
+                state.done = false;
+                state.failures = 0;
+            } else {
+                *state = ClaudeTitle::default();
+            }
             *stamp = source.clone();
-            *state = ClaudeTitle::default();
         }
         if state.done {
             return state;
         }
         let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
         if Instant::now() < deadline {
-            if let Ok(file) = source.open() {
-                let mut last_reply = Vec::new();
-                let result = for_lines(file, state.next, &cancelled, |line| {
-                    if Instant::now() >= deadline {
-                        return false;
-                    }
-                    // Skip ordinary message records without parsing their content.
-                    let kind = claude_line(line);
-                    if kind == ClaudeLine::Reply {
-                        last_reply.clear();
-                        last_reply.extend_from_slice(line);
-                    } else if kind == ClaudeLine::Title
-                        && let Ok(value) = serde_json::from_slice::<Value>(line)
-                    {
-                        let slot = match value["type"].as_str() {
-                            Some("custom-title") => Some((&mut state.custom, "customTitle")),
-                            Some("ai-title") => Some((&mut state.generated, "aiTitle")),
-                            _ => None,
-                        };
-                        if let Some((slot, key)) = slot
-                            && let Some(title) = value[key].as_str().and_then(clean_title)
-                        {
-                            *slot = Some(title);
+            // The last reply can be cut off, so the one before it is kept as well.
+            let mut replies = [Vec::new(), Vec::new()];
+            // A stop is not an error here, so the next call continues at this line.
+            let result = source.open().and_then(|file| {
+                for_lines(
+                    file,
+                    state.next,
+                    || false,
+                    |line| {
+                        if Instant::now() >= deadline || cancelled() {
+                            return false;
                         }
-                    }
-                    true
-                });
-                if let Ok(scan) = result {
-                    state.next = scan.next;
-                    state.done = scan.done;
-                    if let Ok(reply) = serde_json::from_slice(&last_reply) {
-                        state.setup = claude_setup(&reply);
-                    }
-                }
-            } else {
-                state.done = true;
+                        // Skip ordinary message records without parsing their content.
+                        let kind = claude_line(line);
+                        if kind == ClaudeLine::Reply {
+                            replies.swap(0, 1);
+                            replies[0].clear();
+                            replies[0].extend_from_slice(line);
+                        } else if kind == ClaudeLine::Title
+                            && let Ok(value) = serde_json::from_slice::<Value>(line)
+                        {
+                            let slot = match value["type"].as_str() {
+                                Some("custom-title") => Some((&mut state.custom, "customTitle")),
+                                Some("ai-title") => Some((&mut state.generated, "aiTitle")),
+                                _ => None,
+                            };
+                            if let Some((slot, key)) = slot
+                                && let Some(title) = value[key].as_str().and_then(clean_title)
+                            {
+                                *slot = Some(title);
+                            }
+                        }
+                        true
+                    },
+                )
+            });
+            let mut whole = replies
+                .iter()
+                .filter_map(|line| serde_json::from_slice(line).ok());
+            if let Some(reply) = whole.next() {
+                state.setup = claude_setup(&reply);
             }
+            state.done = match result {
+                Ok(scan) => {
+                    state.next = scan.next;
+                    state.failures = 0;
+                    scan.done
+                }
+                Err(_) => {
+                    state.failures = state.failures.saturating_add(1);
+                    false
+                }
+            };
         }
         state
     }
@@ -837,9 +870,8 @@ impl CodexTitles {
             return false;
         }
         let path = home.join("session_index.jsonl");
-        if let Ok(file) = open_local(&path)
-            && let Ok(meta) = file.metadata()
-        {
+        let opened = open_local(&path).and_then(|file| Ok((file.metadata()?, file)));
+        if let Ok((meta, file)) = opened {
             let stamp = Some((meta.modified().ok(), meta.len()));
             if self.stamp != stamp {
                 *self = Self {
@@ -849,28 +881,44 @@ impl CodexTitles {
             }
             if !self.done {
                 let deadline = Instant::now() + Duration::from_secs(2);
-                let scan = for_lines(file, self.next, &cancelled, |line| {
-                    if Instant::now() >= deadline {
-                        return false;
+                let scan = for_lines(
+                    file,
+                    self.next,
+                    || false,
+                    |line| {
+                        if Instant::now() >= deadline || cancelled() {
+                            return false;
+                        }
+                        if let Ok(value) = serde_json::from_slice::<Value>(line)
+                            && let Some(id) = value["id"].as_str()
+                            && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
+                        {
+                            self.names.insert(id.to_owned(), title);
+                        }
+                        true
+                    },
+                );
+                self.done = match scan {
+                    Ok(scan) => {
+                        self.next = scan.next;
+                        self.failures = 0;
+                        scan.done
                     }
-                    if let Ok(value) = serde_json::from_slice::<Value>(line)
-                        && let Some(id) = value["id"].as_str()
-                        && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
-                    {
-                        self.names.insert(id.to_owned(), title);
+                    Err(_) => {
+                        self.failures = self.failures.saturating_add(1);
+                        false
                     }
-                    true
-                });
-                if let Ok(scan) = scan {
-                    self.next = scan.next;
-                    self.done = scan.done;
-                }
+                };
             }
-        } else {
+        } else if opened.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
             *self = Self {
                 done: true,
                 ..Self::default()
             };
+        } else {
+            // The names already read stay valid while the index cannot be opened.
+            self.done = false;
+            self.failures = self.failures.saturating_add(1);
         }
         for (id, thread) in &mut ids {
             thread.title = self.names.get(id).cloned();
@@ -962,7 +1010,7 @@ impl CodexTitles {
                 .filter(|thread| !thread.live)
                 .and_then(|thread| thread.title.clone());
         }
-        !self.done
+        !self.done && self.failures < READ_ATTEMPTS
     }
 }
 
@@ -1944,6 +1992,105 @@ mod tests {
     }
 
     #[test]
+    fn a_home_lookup_gets_through_long_files_that_keep_growing() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let ids: Vec<_> = (0..3).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let write = |path: PathBuf, title: Value| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let lines = "{\"type\":\"generated\"}\n".repeat(200);
+            fs::write(path, format!("{lines}{title}\n")).unwrap();
+        };
+        let claude = config.claude_home.join("projects/generated");
+        for id in &ids[..2] {
+            let title = json!({"type":"ai-title","aiTitle":format!("Title {id}")});
+            write(claude.join(format!("{id}.jsonl")), title);
+        }
+        write(
+            config.codex_home.join("session_index.jsonl"),
+            json!({"id":ids[2],"thread_name":format!("Title {}", ids[2])}),
+        );
+        let keys = [Tool::Claude, Tool::Claude, Tool::Codex];
+        let keys: Vec<_> = keys.into_iter().zip(ids.iter().cloned()).collect();
+        let mut titles = TitleCache::default();
+        let mut named = 0;
+        // Each pass stops within one file, and one session is written to in between.
+        for _ in 0..20 {
+            let checks = std::cell::Cell::new(0);
+            let catalog = titles.scan_home(&config, keys.iter().cloned(), || {
+                checks.set(checks.get() + 1);
+                checks.get() > 60
+            });
+            named = keys
+                .iter()
+                .filter(|key| catalog.sources[key].title == Some(format!("Title {}", key.1)))
+                .count();
+            let path = claude.join(format!("{}.jsonl", ids[0]));
+            let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+            log.write_all(b"{\"type\":\"generated\"}\n").unwrap();
+        }
+        assert_eq!(named, 3);
+    }
+
+    #[test]
+    fn titles_in_a_file_that_is_locked_for_a_moment_are_read_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        let claude = config
+            .claude_home
+            .join(format!("projects/generated/{id}.jsonl"));
+        let codex = config.codex_home.join("session_index.jsonl");
+        let write = |path: &Path, line: Value| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{line}\n")).unwrap();
+        };
+        write(&claude, json!({"type":"ai-title","aiTitle":"Generated"}));
+        write(&codex, json!({"id":id,"thread_name":"Generated"}));
+        // The first lock lets nobody open the file. The second one fails only the reads.
+        for (tool, path, share) in [
+            (Tool::Claude, &claude, false),
+            (Tool::Claude, &claude, true),
+            (Tool::Codex, &codex, false),
+            (Tool::Codex, &codex, true),
+        ] {
+            let key = (tool, id.clone());
+            let read = |titles: &mut TitleCache| {
+                let catalog = titles.scan_home(&config, [key.clone()].into_iter(), || false);
+                let named = catalog.sources[&key].title.as_deref() == Some("Generated");
+                (named, catalog.more_titles)
+            };
+            let lock = || {
+                let mut options = OpenOptions::new();
+                options.read(true).write(true);
+                if !share {
+                    options.share_mode(0);
+                }
+                let file = options.open(path).unwrap();
+                if share {
+                    file.lock().unwrap();
+                }
+                file
+            };
+            let mut titles = TitleCache::default();
+            let locked = lock();
+            assert_eq!(read(&mut titles), (false, true));
+            drop(locked);
+            assert_eq!(read(&mut titles), (true, false));
+
+            // A file that stays locked asks for a few attempts and is read with a later scan.
+            let mut titles = TitleCache::default();
+            let locked = lock();
+            let pending = [0; 4].map(|_| read(&mut titles).1);
+            assert_eq!(pending, [true, true, false, false]);
+            drop(locked);
+            assert_eq!(read(&mut titles), (true, false));
+        }
+    }
+
+    #[test]
     fn retained_codex_titles_skip_live_and_ambiguous_id_matches() {
         let home = tempfile::tempdir().unwrap();
         let live_id = "4f5aea05-a01b-49b0-8d13-42f88c390af1";
@@ -2051,6 +2198,35 @@ mod tests {
         assert_eq!(source.title.as_deref(), Some("Generated name"));
         assert_eq!(source.setup.model.as_deref(), Some("claude-opus-4-7"));
         assert_eq!(source.setup.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn a_reply_that_is_still_being_written_keeps_the_settings_of_the_one_before() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.claude_home.join("projects").join("generated");
+        fs::create_dir_all(&folder).unwrap();
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let path = folder.join(format!("{id}.jsonl"));
+        let key = (Tool::Claude, id.to_owned());
+        let reply = |model: &str, effort: &str| {
+            let message = json!({"role":"assistant","model":model});
+            json!({"type":"assistant","effort":effort,"message":message}).to_string() + "\n"
+        };
+        let first = reply("claude-opus-4-7", "medium");
+        let second = reply("claude-sonnet-5", "high");
+        let mut cache = TitleCache::default();
+        let mut settings = |text: String| {
+            fs::write(&path, text).unwrap();
+            let catalog = cache.scan_home(&config, [key.clone()].into_iter(), || false);
+            let setup = catalog.sources[&key].setup.clone();
+            (setup.model.unwrap(), setup.effort.unwrap())
+        };
+        let cut = &second[..second.len() - 12];
+        let before = settings(first.clone() + cut);
+        assert_eq!(before, ("claude-opus-4-7".into(), "medium".into()));
+        let after = settings(first + &second);
+        assert_eq!(after, ("claude-sonnet-5".into(), "high".into()));
     }
 
     #[test]

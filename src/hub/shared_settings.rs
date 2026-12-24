@@ -543,7 +543,7 @@ pub(super) async fn put(
             return Fault::BadRequest("Use baseRevision and value.").response();
         };
         let mut result = None;
-        state.latest.send_if_modified(|latest| {
+        state.change(|latest, uploads| {
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
@@ -551,11 +551,7 @@ pub(super) async fn put(
             if !result.as_ref().is_some_and(Result::is_ok) {
                 return false;
             }
-            let uploads = state
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+            latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
         });
         match result {
             Some(Ok(document)) => reply(StatusCode::OK, document.response(false)),

@@ -146,7 +146,8 @@ impl<'a> Scanner<'a> {
         })
     }
 
-    pub(crate) async fn reports(&self) -> io::Result<[ModelReport; 3]> {
+    /// Reads the usage of Today, This Month and All Time, and whether prices were available.
+    pub(crate) async fn reports(&self) -> io::Result<([ModelReport; 3], bool)> {
         let day = Local::now().date_naive();
         let first = day.with_day(1).expect("every month has a first day");
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
@@ -197,11 +198,12 @@ impl<'a> Scanner<'a> {
             }
             Ok(models)
         };
-        Ok([
+        let reports = [
             report_for("today", Some(day..=day))?,
             report_for("month", Some(first..=day))?,
             report_for("allTime", None)?,
-        ])
+        ];
+        Ok((reports, graph.is_some()))
     }
 
     pub(super) async fn collect(
@@ -210,7 +212,7 @@ impl<'a> Scanner<'a> {
         name: &str,
         interval: Duration,
     ) -> io::Result<Value> {
-        let reports = self.reports().await?;
+        let (reports, _) = self.reports().await?;
         let day = reports[0].day;
         let mut periods = Map::new();
         for (key, models) in ["today", "month", "allTime"].into_iter().zip(reports) {

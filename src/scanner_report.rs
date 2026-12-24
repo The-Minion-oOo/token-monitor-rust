@@ -1,6 +1,112 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+use std::path::{Path, PathBuf};
+
+/// How long to wait after a number of failures in a row. The wait doubles up to 64 times
+/// the first one, because a report in an unknown format fails the same way every time.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn retry_after(first: std::time::Duration, failures: u32) -> std::time::Duration {
+    first * (1 << failures.saturating_sub(1).min(6))
+}
+
+/// The folders with the logs that Codex and Claude write.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn transcript_roots(codex_home: &Path, claude_home: &Path) -> [(Tool, PathBuf); 4] {
+    [
+        (Tool::Codex, codex_home.join("sessions")),
+        (Tool::Codex, codex_home.join("archived_sessions")),
+        (Tool::Claude, claude_home.join("projects")),
+        (Tool::Claude, claude_home.join("transcripts")),
+    ]
+}
+
+/// The scanner looks for Claude Desktop in these folders of the home on every system.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn claude_desktop_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
+    [
+        "Library/Application Support/Claude",
+        "AppData/Roaming/Claude",
+        ".config/Claude",
+    ]
+    .into_iter()
+    .flat_map(move |app| {
+        CLAUDE_DESKTOP_SESSIONS
+            .into_iter()
+            .chain([
+                "IndexedDB/https_claude.ai_0.indexeddb.leveldb",
+                "IndexedDB/https_claude.ai_0.indexeddb.blob",
+            ])
+            .map(move |name| home.join(app).join(name))
+    })
+}
+
+/// Below these, the scanner reads only the `projects` and `transcripts` of a `.claude` folder.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) const CLAUDE_DESKTOP_SESSIONS: [&str; 2] =
+    ["local-agent-mode-sessions", "claude-code-sessions"];
+
+/// The settings file of every cc-mirror variant and the transcripts folder it names, which can be
+/// anywhere. Variants can be links. Only the settings are opened.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn cc_mirror_projects(home: &Path) -> impl Iterator<Item = (PathBuf, PathBuf)> {
+    use std::{fs, io::Read};
+    const VARIANTS: usize = 64;
+    const SETTINGS_BYTES: u64 = 64 * 1024;
+
+    let variants = fs::read_dir(home.join(".cc-mirror"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    variants.take(VARIANTS).filter_map(move |entry| {
+        let variant = entry.path();
+        let settings = variant.join("variant.json");
+        // A pipe or a device could block the read.
+        let known = fs::metadata(&settings).is_ok_and(|meta| meta.is_file());
+        let mut text = Vec::new();
+        let open = known.then(|| fs::File::open(&settings))?.ok()?;
+        open.take(SETTINGS_BYTES).read_to_end(&mut text).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
+        let named = value["configDir"].as_str().unwrap_or_default().trim();
+        let config = match named.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if named.is_empty() => variant.join("config"),
+            None => variant.join(named),
+        };
+        Some((settings, config.join("projects")))
+    })
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]

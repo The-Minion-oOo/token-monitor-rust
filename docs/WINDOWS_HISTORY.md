@@ -22,7 +22,7 @@ flowchart LR
     Check -->|No| Full["Mark it unpriced and run a full scan"]
 ```
 
-Usage from a model without a verified price stays in the unpriced count until a full scan checks it. If the readings can't be reconciled, the app runs a full scan. Activity can start these scans at most every 30 seconds. Message counts and active time in the Dashboard also come from the full scan.
+Usage from a model without a verified price stays in the unpriced count until a full scan checks it. If the readings can't be reconciled, the app runs a full scan. Activity can start these scans at most every 30 seconds. Message counts and active time in the Dashboard also come from the full scan. A scan that keeps failing waits twice as long each time, up to 32 minutes. New activity or **Refresh** still updates Today at once.
 
 ![Cost, This Month and All Time were present in 38 of 142 readings before this change and in all 143 readings after it.](assets/windows-live-totals.svg)
 

@@ -452,18 +452,14 @@ fn commit_reply(
     options: ReplyOptions,
     commit: impl FnOnce(&mut Uploads, &titles::Store) -> Result<(Value, bool), Fault>,
 ) -> Result<Value, Fault> {
-    // Rotate and commit both take the credential lock before the upload lock.
-    // The identity check also rejects A → B → A during a buffered request.
+    // Rotations and commits run one after the other. The identity check also
+    // rejects A → B → A during a buffered request.
     let mut result = Err(Fault::Unauthorized);
-    state.latest.send_if_modified(|latest| {
+    state.change(|latest, uploads| {
         if !Arc::ptr_eq(&latest.secret, credential) {
             return false;
         }
-        let mut uploads = state
-            .uploads
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (mut ack, refresh) = match commit(&mut uploads, &latest.titles) {
+        let (mut ack, refresh) = match commit(uploads, &latest.titles) {
             Ok(committed) => committed,
             Err(error) => {
                 result = Err(error);
@@ -481,7 +477,7 @@ fn commit_reply(
                 ack["fixedRangeRevision"] = json!(revision);
             }
         }
-        let changed = refresh && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+        let changed = refresh && latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
         if !options.minimal
             && let Some(frame) = latest.current()
         {

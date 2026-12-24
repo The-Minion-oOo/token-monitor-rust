@@ -345,21 +345,20 @@ pub(super) async fn get_pages(
     headers: HeaderMap,
     Query(mut query): Query<PageQuery>,
 ) -> Response {
-    let latest = state.latest.borrow();
-    if !authorized(&headers, &latest.secret) {
+    if !authorized(&headers, &state.latest.borrow().secret) {
         return unauthorized();
     }
     let Some(id) = query.device_id.take().filter(|id| !id.is_empty()) else {
         return missing_device();
     };
-    let uploads = state
-        .uploads
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    match uploads.project_pages(&id, query) {
-        Ok(out) => reply(StatusCode::OK, out),
-        Err(fault) => fault.response(),
-    }
+    state
+        .read_uploads(headers, move |uploads| {
+            match uploads.project_pages(&id, query) {
+                Ok(out) => reply(StatusCode::OK, out),
+                Err(fault) => fault.response(),
+            }
+        })
+        .await
 }
 
 pub(super) async fn put_page(
@@ -400,19 +399,15 @@ pub(super) async fn put_page(
             return Fault::BadPage.response();
         };
         let mut outcome = None;
-        state.latest.send_if_modified(|latest| {
+        state.change(|latest, uploads| {
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
-            let mut uploads = state
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
             outcome = Some(uploads.accept_project_page(&id, payload));
             outcome
                 .as_ref()
                 .is_some_and(|value| value.as_ref().is_ok_and(|(_, changed)| *changed))
-                && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
         });
         match outcome {
             None => unauthorized(),

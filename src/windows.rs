@@ -2265,10 +2265,10 @@ struct TrayApp {
     hub_stale: bool,
     collection_error: Option<&'static str>,
     hub_usage_version: u64,
-    hub_session_days: Option<(NaiveDate, Result<Vec<SessionDay>, SessionDayError>)>,
+    hub_session_days: Option<(NaiveDate, crate::hub_client::PriorDays)>,
     hub_title_owner: Option<Arc<str>>,
     hub_title_epoch: u64,
-    hub_title_names: Option<crate::transcripts::SharedCodexTitles>,
+    hub_title_names: Option<Arc<crate::transcripts::SharedCodexTitles>>,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
     live_models: Option<Box<ModelReport>>,
@@ -3250,20 +3250,18 @@ impl TrayApp {
             && !self.snapshot_saved
         {
             hub.set_collection_interval(self.collection_settings.interval());
-            hub.publish(
+            let usage = crate::hub::LocalUsage::new(
                 snapshot,
-                observed,
                 self.history.as_ref(),
                 self.lifetime.as_ref(),
                 self.recent_models.as_ref(),
-                self.hub_stale,
             );
+            hub.publish(usage, observed, self.hub_stale);
         }
     }
 
     fn share_hub_usage(&mut self) {
-        use crate::hub::fixed_ranges::outbound::{BuildError, SessionUploads};
-        use crate::hub_client::{SessionPages, TitleOffer};
+        use crate::hub_client::{Offer, SessionSource, Sessions};
 
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         let sharing_sessions = !self.quitting && self.hub_receiver.shares_sessions(own_hub);
@@ -3304,9 +3302,11 @@ impl TrayApp {
             && freshness.lifetime
             && sessions_ready
             && titles_ready;
+        let summary =
+            hub_receiver::Summary::new(complete, self.history_reconciled, self.lifetime.is_some());
         self.hub_receiver.offer_usage(
             observed.map(|_| self.hub_usage_version),
-            complete,
+            summary,
             own_hub,
             |id, share_sessions, connection| {
                 let (snapshot, stamp) = observed?;
@@ -3314,7 +3314,7 @@ impl TrayApp {
                     return None;
                 }
                 let interval = self.collection_settings.interval().max(upload_interval);
-                let mut summary = crate::hub_wire::sender_device(
+                let summary = crate::hub_wire::sender_device(
                     id,
                     snapshot,
                     // The report builder checks these against Today. All Time can lag
@@ -3325,106 +3325,30 @@ impl TrayApp {
                     stamp,
                     interval,
                 );
-                let day_end = summary["periodWindows"]["today"]["endsAt"]
-                    .as_str()?
-                    .parse::<DateTime<Utc>>()
-                    .ok()?;
-                let expiration = chrono::TimeDelta::from_std(interval * 3).ok()?;
-                let expires = day_end.min(stamp.checked_add_signed(expiration)?);
-                let mut session_pages = SessionPages::Disabled;
-                let mut titles = None;
-                if share_sessions {
-                    session_pages = SessionPages::Preparing;
-                    if let Some((_, prior)) = self
-                        .hub_session_days
-                        .as_ref()
-                        .filter(|(day, _)| freshness.history && *day == snapshot.day)
-                        && let Some(observed_at) = summary["updatedAt"].as_str()
-                    {
-                        session_pages = match prior {
-                            Ok(prior) => {
-                                let mut room = crate::history::MAX_SHARED_SESSIONS;
-                                match SessionDay::today(snapshot, &mut room)
-                                    .ok_or(BuildError::TooLarge)
-                                    .and_then(|today| {
-                                        let plain = SessionUploads::prepare(
-                                            id,
-                                            observed_at,
-                                            &today,
-                                            prior,
-                                            connection,
-                                            None,
-                                        )?;
-                                        if let Some((owner, names)) =
-                                            self.hub_title_owner.as_ref().zip(
-                                                self.hub_title_names
-                                                    .as_ref()
-                                                    .filter(|names| !names.is_empty()),
-                                            )
-                                            && let Ok(plans) = SessionUploads::prepare(
-                                                id,
-                                                observed_at,
-                                                &today,
-                                                prior,
-                                                connection,
-                                                Some(names),
-                                            )
-                                        {
-                                            titles = Some(TitleOffer {
-                                                owner: owner.clone(),
-                                                plans,
-                                            });
-                                        }
-                                        Ok(plain)
-                                    }) {
-                                    Ok(ranges) => SessionPages::Ready(ranges),
-                                    Err(BuildError::Unavailable) => SessionPages::Preparing,
-                                    Err(BuildError::TooLarge) => SessionPages::TooLarge,
-                                }
-                            }
-                            Err(SessionDayError::TooLarge) => SessionPages::TooLarge,
-                            Err(SessionDayError::Unavailable) => SessionPages::Preparing,
-                        };
+                let days = self
+                    .hub_session_days
+                    .as_ref()
+                    .filter(|(day, _)| freshness.history && *day == snapshot.day);
+                let sessions = match days {
+                    _ if !share_sessions => Sessions::Disabled,
+                    Some((_, Ok(prior))) => {
+                        let mut room = crate::history::MAX_SHARED_SESSIONS;
+                        SessionDay::today(snapshot, &mut room).map_or(Sessions::TooLarge, |today| {
+                            Sessions::Ready(Box::new(SessionSource {
+                                today,
+                                prior: prior.clone(),
+                                connection,
+                                titles: self
+                                    .hub_title_owner
+                                    .clone()
+                                    .zip(self.hub_title_names.clone()),
+                            }))
+                        })
                     }
-                }
-                let bytes = serde_json::to_vec(&summary).ok()?;
-                let mut daily_bytes = None;
-                if let SessionPages::Ready(ranges) = &mut session_pages
-                    && ranges.daily.is_some()
-                {
-                    for (period, count) in ["today", "month"].into_iter().zip(ranges.omitted) {
-                        if count > 0 && summary["periods"][period].is_object() {
-                            summary["sessionDetailsOmitted"][period] = count.into();
-                        }
-                    }
-                    if summary.get("sessionDetailsOmitted").is_some() {
-                        let annotated = serde_json::to_vec(&summary).ok()?;
-                        if annotated.len() <= crate::hub_client::MAX_UPLOAD_BYTES {
-                            daily_bytes = Some(annotated.into());
-                        } else {
-                            ranges.daily = None;
-                            if let Some(offer) = &mut titles {
-                                offer.plans.daily = None;
-                                if offer.plans.named.is_none() {
-                                    titles = None;
-                                }
-                            }
-                            if ranges.named.is_none() {
-                                session_pages = SessionPages::TooLarge;
-                            }
-                        }
-                    }
-                }
-                (bytes.len() <= crate::hub_client::MAX_UPLOAD_BYTES).then(|| {
-                    crate::hub_client::Upload {
-                        device: id.into(),
-                        bytes: bytes.into(),
-                        daily_bytes,
-                        expires,
-                        session_pages,
-                        titles,
-                    }
-                })
+                    Some((_, Err(SessionDayError::TooLarge))) => Sessions::TooLarge,
+                    Some((_, Err(SessionDayError::Unavailable))) | None => Sessions::Preparing,
+                };
+                Offer::new(id, summary, stamp, interval, sessions)
             },
         );
     }
@@ -3923,10 +3847,11 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Update::HubSessionDays(day, rows) => {
-                    self.hub_session_days = Some((day, rows));
+                    self.hub_session_days = Some((day, rows.map(Arc::new)));
                     publish_hub = true;
                 }
                 Update::HubTitles(epoch, names) => {
+                    let names = names.map(Arc::new);
                     if self.hub_title_owner.is_some()
                         && epoch == self.hub_title_epoch
                         && self.hub_title_names != names
