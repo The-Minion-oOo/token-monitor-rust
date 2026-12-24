@@ -28,9 +28,12 @@ fn log_rank(name: &str) -> Option<u64> {
     }
 }
 
+/// The first bytes of a zstd file.
+pub(super) const ZSTD: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
 pub(super) fn reader(file: File) -> io::Result<Box<dyn Read>> {
     let mut file = BufReader::new(file);
-    if file.fill_buf()?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+    if file.fill_buf()?.starts_with(&ZSTD) {
         let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
         decoder.window_log_max(27)?;
         Ok(Box::new(decoder))

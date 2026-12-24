@@ -1602,7 +1602,7 @@ mod tests {
             let rows = [(Tool::Zed, Some("one"), tokens)];
             snapshot(&format!("2026-12-0{day}"), &rows[..usize::from(tokens > 0)])
         };
-        let mut pass = |store: &mut Store, today: (u32, u64)| {
+        let pass = |store: &mut Store, today: (u32, u64)| {
             store.record(&day(today.0, today.1)).unwrap();
             let before = day(today.0 - 1, 0);
             store.drop_moved(std::slice::from_ref(&before)).unwrap();
