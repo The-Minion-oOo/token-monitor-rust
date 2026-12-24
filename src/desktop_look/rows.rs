@@ -190,16 +190,38 @@ fn caption(ui: &Ui, title: &str, color: Color32) -> RichText {
 
 /// The rounded frame of a card without a title.
 pub(crate) fn frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    frame_with(ui, [10, 8, 12], add)
+    frame_with(ui, [10, 8, 12], LINE, add).inner
+}
+
+/// An outline around the [`row`]s of a form.
+pub(crate) fn sheet<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    sheet_with(ui, LINE, add).inner
+}
+
+/// A [`sheet`] whose outline is as strong as `line`.
+pub(crate) fn sheet_with<R>(
+    ui: &mut Ui,
+    line: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    frame_with(ui, [10, 3, 3], line, add)
 }
 
 /// A card with more room around it.
 pub(crate) fn wide_frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    frame_with(ui, [12, 10, 14], add)
+    frame_with(ui, [12, 10, 14], LINE, add).inner
 }
 
+/// The outline of a card.
+const LINE: f32 = 0.14;
+
 /// `margins` are the sides, the top and the bottom.
-fn frame_with<R>(ui: &mut Ui, margins: [i8; 3], add: impl FnOnce(&mut Ui) -> R) -> R {
+fn frame_with<R>(
+    ui: &mut Ui,
+    margins: [i8; 3],
+    line: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
     let look = Look::of(ui);
     let [side, top, bottom] = margins;
     let margin = Margin {
@@ -212,14 +234,13 @@ fn frame_with<R>(ui: &mut Ui, margins: [i8; 3], add: impl FnOnce(&mut Ui) -> R) 
     ui.data_mut(|data| data.insert_temp(divider_id(), false));
     let result = egui::Frame::new()
         .fill(look.surface(0.22))
-        .stroke(Stroke::new(1.0, look.line(0.14)))
+        .stroke(Stroke::new(1.0, look.line(line)))
         .corner_radius(12)
         .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner;
+        });
     ui.data_mut(|data| data.insert_temp(divider_id(), outer.unwrap_or(false)));
     ui.add_space(6.0);
     result
@@ -479,14 +500,59 @@ pub(crate) fn text_button(
     label: &str,
     color: Color32,
 ) -> Response {
-    let label = phrase(ui, label);
     let font = TextStyle::Body.resolve(ui.style());
+    labeled_button(ui, icon, side, label, font, color, None)
+}
+
+/// A button with an outline, an icon and text. It is filled in `accent`, if there is one.
+pub(crate) fn outlined_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    font: egui::FontId,
+    accent: Option<Color32>,
+) -> Response {
+    let look = Look::of(ui);
+    let (fill, line) = match accent {
+        Some(accent) => (look.tint(accent, 0.14), look.tint(accent, 0.5)),
+        None => (Color32::TRANSPARENT, look.line(0.18)),
+    };
+    labeled_button(
+        ui,
+        icon,
+        Side::Left,
+        label,
+        font,
+        look.text,
+        Some((fill, line)),
+    )
+}
+
+fn labeled_button(
+    ui: &mut Ui,
+    icon: Icon,
+    side: Side,
+    label: &str,
+    font: egui::FontId,
+    color: Color32,
+    frame: Option<(Color32, Color32)>,
+) -> Response {
+    let label = phrase(ui, label);
     let text = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let size = vec2(text.size().x + 28.0, ui.spacing().interact_size.y);
+    // An outline needs room around what it holds.
+    let inset = if frame.is_some() { 5.0 } else { 0.0 };
+    let size = vec2(
+        text.size().x + 28.0 + 2.0 * inset,
+        ui.spacing().interact_size.y,
+    );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let look = Look::of(ui);
     let painter = ui.painter();
+    if let Some((fill, line)) = frame {
+        let line = Stroke::new(1.0, line);
+        painter.rect(rect, 8, fill, line, StrokeKind::Inside);
+    }
     if response.hovered() {
         painter.rect_filled(rect, 6, look.overlay(0.07));
     }
@@ -496,7 +562,7 @@ pub(crate) fn text_button(
     }
     let color = if response.hovered() { look.text } else { color };
     let (mark, start) = match side {
-        Side::Left => (rect.left() + 11.0, rect.left() + 22.0),
+        Side::Left => (rect.left() + inset + 11.0, rect.left() + inset + 22.0),
         Side::Right => (rect.right() - 11.0, rect.left() + 6.0),
     };
     let mark = Rect::from_center_size(egui::pos2(mark, rect.center().y), vec2(12.0, 12.0));
@@ -662,6 +728,25 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     placed_segments(ui, size, value, options).0
+}
+
+/// A [`row`] that ends in [`segments`].
+pub(crate) fn segments_row<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let options: Vec<_> = options
+        .iter()
+        .map(|(value, name)| (*value, phrase(ui, name)))
+        .collect();
+    let width = segments_width(ui, 11.0, options.iter().map(|(_, name)| *name));
+    let mut chosen = false;
+    row(ui, label, None, width, |ui, _| {
+        chosen = segments(ui, 11.0, value, &options);
+    });
+    chosen
 }
 
 /// Like [`segments`], and also returns where the strip is.
@@ -1107,7 +1192,7 @@ pub(crate) fn fold_card(
     open: Option<bool>,
     add: impl FnOnce(&mut Ui),
 ) -> Fold {
-    frame_with(ui, [10, 3, 3], |ui| {
+    frame_with(ui, [10, 3, 3], LINE, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let text = caption(ui, title, Look::of(ui).muted);
         fold(ui, title, text, detail, open, 24.0, |ui| {
@@ -1116,6 +1201,7 @@ pub(crate) fn fold_card(
             ui.add_space(5.0);
         })
     })
+    .inner
 }
 
 /// A foldable group inside a card, below a hairline.

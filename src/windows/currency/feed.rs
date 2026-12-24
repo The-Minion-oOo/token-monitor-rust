@@ -60,11 +60,8 @@ mod tests {
             .map(|currency| (currency.code.to_ascii_lowercase(), currency.initial_rate))
             .collect();
         let mut data = json!({"date": "2026-12-12", "usd": usd});
-        assert!(
-            parse(&serde_json::to_vec(&data).unwrap())
-                .unwrap()
-                .is_complete()
-        );
+        let cache = parse(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(cache.rates.len(), CURRENCIES.len());
         data["usd"]["cad"] = json!(0);
         assert!(parse(&serde_json::to_vec(&data).unwrap()).is_err());
     }

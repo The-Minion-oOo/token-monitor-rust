@@ -71,7 +71,7 @@ def check(exe, scanner, javis, root):
     def collect(process, restart):
         events = RenderEvents(process)
 
-        def get(command, name='topups', predicate=lambda _: True):
+        def get(command, name='billing', predicate=lambda _: True):
             started = time.perf_counter()
             send_command(process, command)
             deadline = started + 15
@@ -83,16 +83,34 @@ def check(exe, scanner, javis, root):
                 if isinstance(item, Exception):
                     raise item
                 at, payload = item
+                if payload['event'] == 'billing':
+                    payload = {**payload, **payload['report']}
                 if at >= started and payload['event'] == name and predicate(payload):
                     return {**payload, 'elapsed_ms': round((at-started)*1000, 1)}
             raise AssertionError(f'Expected {name} event after {command}')
 
-        def add(tool, account, amount, when, currency='USD', kind='topUp', index='new'):
-            payload = dict(tool=tool, account=account, amount=amount, day=str(when),
-                           currency=currency, kind=kind)
-            result = get(f'save-top-up {index} ' + json.dumps(payload))
+        def save(record):
+            result = get('save-billing ' + json.dumps(record))
             assert result['error'] is None, result
             return result
+
+        def ledger(id, provider, currency, top_ups, balances):
+            return dict(
+                id=id, provider=provider, kind='topup', bindingMode='none', currency=currency,
+                topUps=[dict(id=f'top_{number}', date=str(day), amountMinor=amount)
+                        for number, (day, amount) in enumerate(top_ups, 1)],
+                balances=[dict(date=str(day), amountMinor=amount) for day, amount in balances])
+
+        def row(result, id):
+            found = next(row for row in result['records'] if row['id'] == id)
+            return [found[key] for key in ('topped_up', 'topped_up_this_month', 'balance')]
+
+        def service(result, name):
+            return next(row for row in result['services'] if row['service'] == name)
+
+        def priced(result):
+            usage = [service(result, name)['usage'] for name in ('codex', 'claude')]
+            return all(cost is not None and not cost['partial'] for cost in usage)
 
         def latest(predicate):
             deadline = time.perf_counter() + 40
@@ -105,32 +123,27 @@ def check(exe, scanner, javis, root):
 
         if restart:
             result = get('top-ups ' + str(today))
-            codex = next(row for row in result['accounts'] if row['tool'] == 'codex')
-            assert codex['summary'] == {'total': 12000, 'month': 2000, 'balance': [str(today), 0]}
+            assert row(result, 'ledger') == [12000, 2000, 0]
             observations['ledger after restart'] = result
         else:
-            plan = dict(tool='codex', account='Personal', name='', currency='USD', price='40',
-                        interval='month', count=1, first_charge=str(today), auto_renew=True,
-                        custom_date='')
-            get('save-subscription new ' + json.dumps(plan), 'subscriptions')
-            add('codex', 'Personal', '100', previous)
-            add('codex', 'Personal', '20', today)
-            add('codex', 'Personal', '18', today, kind='balance')
-            add('codex', 'Personal', '0', today, kind='balance')
-            add('claude', 'Work', '1000', today, currency='HKD')
-            add('claude', 'Work', '100', today, kind='balance')
-            ready = latest(lambda row: all(expense['multiple'] is not None for expense in row['expenses']))
-            codex = next(row for row in ready['accounts'] if row['tool'] == 'codex')
+            terms = dict(amountMinor=4000, currency='USD', interval='month', intervalCount=1,
+                         startDate=str(today), autoRenew=True)
+            save(dict(id='plan', provider='codex', kind='subscription', bindingMode='none',
+                      periods=[dict(terms, id='per_1')], **terms))
+            save(ledger('ledger', 'codex', 'USD', [(today, 2000), (previous, 10000)],
+                        [(today, 1800), (today, 0)]))
+            save(ledger('hong-kong', 'claude', 'HKD', [(today, 100000)], []))
+            save(ledger('observed', 'claude', 'USD', [], [(today, 10000)]))
+            ready = latest(priced)
             check_ref = reference(javis, today, 0.00124, credits_payload)
-            assert codex['summary'] == {'total': check_ref['totalMinor'],
-                                        'month': check_ref['monthMinor'], 'balance': [str(today), 0]}
-            codex_value, claude_value = ready['expenses']
-            assert math.isclose(codex_value['api_cost_usd'], 0.00124, abs_tol=1e-12)
-            assert math.isclose(codex_value['multiple'], check_ref['multiple'], abs_tol=1e-12)
-            assert math.isclose(codex_value['monthly_plans_usd'] + codex_value['month_topups_usd'],
-                                check_ref['paid'], abs_tol=1e-12)
-            assert math.isclose(claude_value['month_topups_usd'], 1000/7.8, abs_tol=1e-12)
-            assert len([row for row in ready['accounts'] if row['tool'] == 'claude']) == 2
+            assert row(ready, 'ledger') == [check_ref['totalMinor'], check_ref['monthMinor'], 0]
+            codex_value = service(ready, 'codex')
+            assert math.isclose(codex_value['usage']['usd'], 0.00124, abs_tol=1e-12)
+            assert math.isclose(codex_value['monthly_usd'], check_ref['paid'], abs_tol=1e-12)
+            assert math.isclose(codex_value['usage']['usd'] / codex_value['monthly_usd'],
+                                check_ref['multiple'], abs_tol=1e-12)
+            assert math.isclose(service(ready, 'claude')['monthly_usd'], 1000/7.8, abs_tol=1e-12)
+            assert len([row for row in ready['records'] if row['service'] == 'claude']) == 2
             observations['this month'] = ready
             observations['pinned Javis reference'] = check_ref
 
@@ -145,17 +158,17 @@ def check(exe, scanner, javis, root):
                     time.sleep(0.1)
             try:
                 send_command(process, 'refresh')
-                failed_scan = latest(lambda row: all(expense['api_cost_usd'] is None for expense in row['expenses']))
-                assert all(expense['multiple'] is None for expense in failed_scan['expenses'])
+                failed_scan = latest(lambda result: result['month_worth'] is None)
+                assert all(row['usage'] is None for row in failed_scan['services'])
                 observations['failed scan hides previous estimates'] = failed_scan
             finally:
                 offline.replace(scanner_copy)
             send_command(process, 'refresh')
-            latest(lambda row: all(expense['multiple'] is not None for expense in row['expenses']))
+            latest(priced)
 
             following_month = get('top-ups ' + str(following))
-            assert all(row['summary']['month'] == 0 for row in following_month['accounts'])
-            assert all(row['multiple'] is None for row in following_month['expenses'])
+            assert all(row['topped_up_this_month'] == 0 for row in following_month['records'])
+            assert following_month['month_worth'] is None and following_month['year_worth'] is None
             observations['next month'] = following_month
 
             mock_reply(credits_payload)
@@ -172,16 +185,16 @@ def check(exe, scanner, javis, root):
             observations['invalid credits are omitted'] = invalid
 
             # Add one unpriced Claude record within the same month. Wait for the
-            # renderer to use the new complete month, then require a Codex-only ratio.
+            # renderer to use the new complete month, then require that only Claude is marked.
             unknown = str(uuid.uuid4())
             stamp = datetime.now().astimezone()
-            row = claude_turn(stamp, unknown, 1)
-            row['message']['model'] = 'fixture-unknown-model-with-no-rates'
-            json_lines(root / 'home/.claude/projects/benchmark' / f'{unknown}.jsonl', [row])
+            turn = claude_turn(stamp, unknown, 1)
+            turn['message']['model'] = 'fixture-unknown-model-with-no-rates'
+            json_lines(root / 'home/.claude/projects/benchmark' / f'{unknown}.jsonl', [turn])
             send_command(process, 'refresh')
-            partial = latest(lambda row: row['expenses'][0]['multiple'] is not None
-                             and row['expenses'][1]['api_cost_usd'] is None)
-            assert partial['expenses'][1]['multiple'] is None
+            partial = latest(lambda result: (service(result, 'claude')['usage'] or {}).get('partial'))
+            assert not service(partial, 'codex')['usage']['partial']
+            assert partial['month_worth']['usage']['partial']
             observations['incomplete pricing'] = partial
 
         send_command(process, 'quit')

@@ -562,14 +562,17 @@ impl SessionView {
                 self.filtered_day = None;
                 ui.ctx().request_repaint();
             }
-        } else if !query.is_empty() || count == 0 {
-            let label = if query.is_empty() {
-                "No sessions in this date range.".to_owned()
-            } else {
-                let count = desktop_locale::language(ui).count(count);
-                fill(ui, "Results: {count}", &[("count", &count)])
-            };
+        } else if count == 0 {
+            let label = "No sessions in this date range.";
             ui.small(RichText::new(label).color(palette.secondary));
+        } else if !query.is_empty() {
+            // The list shows this itself, so only a screen reader hears the number.
+            let count = desktop_locale::language(ui).count(count);
+            let label = fill(ui, "Results: {count}", &[("count", &count)]);
+            let at = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
+            let id = ui.make_persistent_id("results");
+            ui.interact(at, id, egui::Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         }
         let salt = "session-results";
         let mut list = egui::ScrollArea::vertical()
@@ -897,7 +900,7 @@ impl SessionView {
         if is_conversation_uuid(id) {
             session_id_line(ui, id, Palette::workspace(ui));
         }
-        ui.small("This device");
+        ui.small(phrase(ui, "This device"));
         let process = self.live_claude_detail(now_ms);
         if let Some(process) = process
             && let Some(expiry) = process.expires_after(now_ms)
@@ -977,7 +980,7 @@ impl SessionView {
             session_id_line(ui, &id, palette);
         }
         ui.horizontal(|ui| {
-            ui.small(RichText::new("This device").color(palette.secondary));
+            ui.small(RichText::new(phrase(ui, "This device")).color(palette.secondary));
             if row.is_retained() {
                 return;
             }

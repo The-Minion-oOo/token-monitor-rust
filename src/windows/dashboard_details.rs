@@ -192,6 +192,7 @@ impl View {
             title,
             subtitle: &subtitle,
             tall: false,
+            form: false,
         };
         let back = self
             .back

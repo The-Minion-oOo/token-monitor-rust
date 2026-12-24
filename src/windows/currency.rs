@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
 
 // Display symbols and approximate initial rates for the pinned reference release.
-const CURRENCIES: [Currency; 14] = [
+const CURRENCIES: [Currency; 15] = [
     Currency::new("USD", "$", 1.0, 2),
     Currency::new("AUD", "A$", 1.44, 2),
     Currency::new("BRL", "R$", 5.51, 2),
@@ -30,6 +30,7 @@ const CURRENCIES: [Currency; 14] = [
     Currency::new("JPY", "JP¥", 158.0, 0),
     Currency::new("KRW", "₩", 1380.0, 0),
     Currency::new("SGD", "S$", 1.28, 2),
+    Currency::new("TRY", "₺", 51.03, 2),
     Currency::new("TWD", "NT$", 31.5, 2),
 ];
 
@@ -51,12 +52,14 @@ impl Currency {
         }
     }
 
-    fn find(code: &str) -> Self {
+    fn known(code: &str) -> Option<Self> {
         CURRENCIES
-            .iter()
-            .copied()
+            .into_iter()
             .find(|currency| currency.code == code)
-            .unwrap_or(CURRENCIES[0])
+    }
+
+    fn find(code: &str) -> Self {
+        Self::known(code).unwrap_or(CURRENCIES[0])
     }
 }
 
@@ -65,20 +68,32 @@ pub(super) fn codes() -> impl Iterator<Item = &'static str> {
 }
 
 pub(super) fn price_digits(code: &str) -> Option<u32> {
-    CURRENCIES
-        .iter()
-        .find(|currency| currency.code == code)
-        .map(|currency| currency.digits)
+    Currency::known(code).map(|currency| currency.digits)
 }
 
 pub(super) fn recorded_price(code: &str, hundredths: u64) -> String {
-    let currency = Currency::find(code);
+    // A code only a newer version knows stands without a symbol.
+    let (symbol, digits) =
+        Currency::known(code).map_or(("", 2), |currency| (currency.symbol, currency.digits));
     let whole = hundredths / 100;
     let fraction = hundredths % 100;
-    if currency.digits == 0 && fraction == 0 {
-        format!("{}{whole} {code}", currency.symbol)
+    if digits == 0 && fraction == 0 {
+        format!("{symbol}{whole} {code}")
     } else {
-        format!("{}{whole}.{fraction:02} {code}", currency.symbol)
+        format!("{symbol}{whole}.{fraction:02} {code}")
+    }
+}
+
+/// A recorded price as people say it, such as "$20", "$12.40" or "HK$1,389".
+pub(super) fn spoken_price(language: Language, code: &str, hundredths: u64) -> String {
+    let whole = language.count(hundredths / 100);
+    let fraction = match hundredths % 100 {
+        0 => String::new(),
+        fraction => language.decimal(format!(".{fraction:02}")),
+    };
+    match Currency::known(code) {
+        Some(currency) => format!("{}{whole}{fraction}", currency.symbol),
+        None => format!("{code} {whole}{fraction}"),
     }
 }
 
@@ -94,12 +109,6 @@ struct RateCache {
 }
 
 impl RateCache {
-    fn is_complete(&self) -> bool {
-        CURRENCIES
-            .iter()
-            .all(|spec| self.rates.get(spec.code).copied().is_some_and(valid_rate))
-    }
-
     fn fresh(&self, now: DateTime<Utc>) -> bool {
         let age = now - self.fetched_at;
         self.date == now.date_naive()
@@ -155,6 +164,12 @@ impl Display {
             result.push_str(" (partial)");
         }
         result
+    }
+
+    /// A total for a headline: whole units with grouped thousands.
+    pub(super) fn whole_cost(self, language: Language, usd: f64) -> String {
+        let units = fixed(usd * self.rate, 0);
+        format!("{}{}", self.currency.symbol, language.count(units))
     }
 
     pub(super) fn dashboard_cost(self, language: Language, usd: f64) -> String {
@@ -260,11 +275,22 @@ fn fixed(value: f64, digits: u32) -> String {
 pub(super) struct BillingRates {
     display: Display,
     rates: [f64; CURRENCIES.len()],
+    initial: [bool; CURRENCIES.len()],
 }
 
 impl BillingRates {
     pub(super) fn display(self) -> Display {
         self.display
+    }
+
+    /// Whether showing an amount in this currency takes a rate that comes with the app.
+    pub(super) fn estimated(self, code: &str) -> bool {
+        code != self.display.currency.code
+            && (self.display.source == Source::Initial
+                || CURRENCIES
+                    .iter()
+                    .zip(self.initial)
+                    .any(|(currency, initial)| initial && currency.code == code))
     }
 
     pub(super) fn recorded_usd(self, hundredths: u64, code: &str) -> Option<f64> {
@@ -313,7 +339,10 @@ impl Settings {
         saved.overrides.retain(|code, rate| {
             Currency::find(code).code == code && code != "USD" && valid_rate(*rate)
         });
-        saved.cache = saved.cache.filter(RateCache::is_complete);
+        // Rates saved before a currency was added stay in use. The new one starts at its own.
+        saved.cache = saved
+            .cache
+            .filter(|cache| cache.rates.values().copied().all(valid_rate));
         self.input = saved
             .overrides
             .get(draft.code)
@@ -332,6 +361,8 @@ impl Settings {
         BillingRates {
             display: self.display(),
             rates: CURRENCIES.map(|currency| self.display_for(currency.code).rate),
+            initial: CURRENCIES
+                .map(|currency| self.display_for(currency.code).source == Source::Initial),
         }
     }
 
@@ -674,6 +705,11 @@ mod tests {
         assert!(settings.automatic());
         assert_eq!(settings.display().cost(3.0, 400, 0), "€2.25");
         assert_eq!(Settings::open(&root).display().cost(3.0, 400, 0), "€2.25");
+        settings.saved.cache.as_mut().unwrap().rates.remove("TRY");
+        profile_json::write(&settings.path, &settings.saved).unwrap();
+        let older = Settings::open(&root);
+        assert_eq!(older.display().cost(3.0, 400, 0), "€2.25");
+        assert_eq!(older.display_for("TRY").rate, 51.03);
         fs::remove_file(settings.path).unwrap();
         fs::remove_dir(root).unwrap();
     }

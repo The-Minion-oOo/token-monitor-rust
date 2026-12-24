@@ -3,15 +3,19 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum RenewalMove {
-    #[default]
+pub(in crate::windows) enum RenewalMove {
     OneOff,
+    #[default]
     Reanchor,
 }
 
 impl RenewalMove {
-    pub(super) fn is_one_off(&self) -> bool {
-        *self == Self::OneOff
+    pub(super) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(super) fn one_off() -> Self {
+        Self::OneOff
     }
 }
 
@@ -90,7 +94,7 @@ impl Schedule {
         self,
         start: NaiveDate,
         end: NaiveDate,
-    ) -> impl Iterator<Item = NaiveDate> {
+    ) -> impl Iterator<Item = NaiveDate> + use<> {
         (self.first_index(start)..)
             .map_while(move |index| self.charge(index).filter(|&day| day <= end))
     }

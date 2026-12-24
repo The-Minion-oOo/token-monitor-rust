@@ -71,16 +71,14 @@ pub(super) fn verified_today(graph: &Graph, models: &ModelReport) -> Option<Mode
         .flat_map(|day| day.clients.iter().map(|entry| (day.date, entry)))
     {
         let tool = entry.client.tool;
-        let tokens = entry.tokens.counts(tool).ok()?;
+        let usage = entry.usage().ok()?;
         let label = shared_model_label(tool.model_label(&entry.model_id));
-        totals.entry((tool, label)).or_default().add(tokens).ok()?;
+        totals
+            .entry((tool, label))
+            .or_default()
+            .add(usage.tokens)
+            .ok()?;
         if date == models.day {
-            let cost = entry.known_cost();
-            let usage = ModelUsage {
-                tokens,
-                cost_usd: cost.unwrap_or(0.0),
-                unpriced_tokens: cost.map_or(tokens.total(), |_| 0),
-            };
             add_row(&mut today, tool, &entry.model_id, usage)?;
         }
     }
@@ -331,6 +329,9 @@ impl LifetimeOverview {
                 .count();
             self.active_dates = dates.into();
         }
+        if let Some(year) = &mut self.year {
+            year.set(day, &today.tools);
+        }
         let (usd, _) = today.pricing_totals();
         if usd > 0.0 {
             self.activity_prices.insert(
@@ -534,6 +535,7 @@ mod tests {
             current_streak: 0,
             favorite_model: None,
             activity_prices: BTreeMap::new(),
+            year: Some(YearUsage::new(BTreeMap::new())),
         };
         let live = models(&[("gpt-5.4", usage(400, 4.0, 0))]);
         let mut verified = models(&[]);
@@ -546,6 +548,8 @@ mod tests {
         assert_eq!(overview.current_streak, 3);
         assert_eq!(overview.active_dates.len(), 4);
         assert_eq!(overview.activity_prices[&day()].usd, 4.0);
+        let year = overview.year.unwrap().days;
+        assert_eq!(year[&day()][&Tool::Codex].cost_usd, 4.0);
         assert_eq!(verified.pricing_totals(), (4.0, 0));
     }
 

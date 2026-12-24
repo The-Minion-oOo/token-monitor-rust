@@ -1,64 +1,183 @@
 {
-  "exe_sha256": "5d5282793fec8d88aab959b7db30c93ef2bbc857a2f88d7a44df493482bdf9e2",
+  "exe_sha256": "25ba672190b664337f3c6eb0cc9a60194346d96c0aaf3db2fbc450cb158d0526",
   "observations": {
     "this month": {
-      "event": "topups",
-      "accounts": [
-        {
-          "tool": "codex",
-          "account": "Personal",
-          "currency": "USD",
-          "summary": {
-            "total": 12000,
-            "month": 2000,
-            "balance": [
-              "2026-12-13",
-              0
-            ]
-          }
-        },
-        {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "HKD",
-          "summary": {
-            "total": 100000,
-            "month": 100000,
+      "event": "billing",
+      "report": {
+        "records": [
+          {
+            "id": "plan",
+            "service": "codex",
+            "account": "",
+            "status": "active",
+            "price": "$40.00 USD",
+            "next_renewal": "2026-12-23",
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
             "balance": null
+          },
+          {
+            "id": "ledger",
+            "service": "codex",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 12000,
+            "topped_up_this_month": 2000,
+            "balance": 0
+          },
+          {
+            "id": "hong-kong",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "HK$0.00 HKD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 100000,
+            "topped_up_this_month": 100000,
+            "balance": null
+          },
+          {
+            "id": "observed",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
+            "balance": 10000
+          }
+        ],
+        "services": [
+          {
+            "service": "claude",
+            "monthly_usd": 128.2051282051282,
+            "usage": {
+              "usd": 0.0035199999999999997,
+              "partial": false
+            }
+          },
+          {
+            "service": "codex",
+            "monthly_usd": 60.0,
+            "usage": {
+              "usd": 0.0012400000000000002,
+              "partial": false
+            }
+          }
+        ],
+        "monthly_usd": 188.2051282051282,
+        "paid_this_year_usd": 288.2051282051282,
+        "paid_usd": 288.2051282051282,
+        "month_worth": {
+          "paid": 188.2051282051282,
+          "usage": {
+            "usd": 0.00476,
+            "partial": false
+          }
+        },
+        "year_worth": {
+          "paid": 288.2051282051282,
+          "usage": {
+            "usd": 0.003,
+            "partial": false
+          }
+        },
+        "error": null
+      },
+      "records": [
+        {
+          "id": "plan",
+          "service": "codex",
+          "account": "",
+          "status": "active",
+          "price": "$40.00 USD",
+          "next_renewal": "2026-12-23",
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": null
+        },
+        {
+          "id": "ledger",
+          "service": "codex",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 12000,
+          "topped_up_this_month": 2000,
+          "balance": 0
+        },
+        {
+          "id": "hong-kong",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "HK$0.00 HKD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 100000,
+          "topped_up_this_month": 100000,
+          "balance": null
+        },
+        {
+          "id": "observed",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": 10000
+        }
+      ],
+      "services": [
+        {
+          "service": "claude",
+          "monthly_usd": 128.2051282051282,
+          "usage": {
+            "usd": 0.0035199999999999997,
+            "partial": false
           }
         },
         {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "USD",
-          "summary": {
-            "total": 0,
-            "month": 0,
-            "balance": [
-              "2026-12-13",
-              10000
-            ]
+          "service": "codex",
+          "monthly_usd": 60.0,
+          "usage": {
+            "usd": 0.0012400000000000002,
+            "partial": false
           }
         }
       ],
-      "expenses": [
-        {
-          "tool": "codex",
-          "monthly_plans_usd": 40.0,
-          "month_topups_usd": 20.0,
-          "api_cost_usd": 0.0012400000000000002,
-          "multiple": 2.066666666666667e-05
-        },
-        {
-          "tool": "claude",
-          "monthly_plans_usd": 0.0,
-          "month_topups_usd": 128.2051282051282,
-          "api_cost_usd": 0.0035199999999999997,
-          "multiple": 2.7456e-05
+      "monthly_usd": 188.2051282051282,
+      "paid_this_year_usd": 288.2051282051282,
+      "paid_usd": 288.2051282051282,
+      "month_worth": {
+        "paid": 188.2051282051282,
+        "usage": {
+          "usd": 0.00476,
+          "partial": false
         }
-      ],
+      },
+      "year_worth": {
+        "paid": 288.2051282051282,
+        "usage": {
+          "usd": 0.003,
+          "partial": false
+        }
+      },
       "error": null,
-      "elapsed_ms": 0.3
+      "elapsed_ms": 0.5
     },
     "pinned Javis reference": {
       "totalMinor": 12000,
@@ -83,122 +202,288 @@
       }
     },
     "failed scan hides previous estimates": {
-      "event": "topups",
-      "accounts": [
-        {
-          "tool": "codex",
-          "account": "Personal",
-          "currency": "USD",
-          "summary": {
-            "total": 12000,
-            "month": 2000,
-            "balance": [
-              "2026-12-13",
-              0
-            ]
-          }
-        },
-        {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "HKD",
-          "summary": {
-            "total": 100000,
-            "month": 100000,
+      "event": "billing",
+      "report": {
+        "records": [
+          {
+            "id": "plan",
+            "service": "codex",
+            "account": "",
+            "status": "active",
+            "price": "$40.00 USD",
+            "next_renewal": "2026-12-23",
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
             "balance": null
+          },
+          {
+            "id": "ledger",
+            "service": "codex",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 12000,
+            "topped_up_this_month": 2000,
+            "balance": 0
+          },
+          {
+            "id": "hong-kong",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "HK$0.00 HKD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 100000,
+            "topped_up_this_month": 100000,
+            "balance": null
+          },
+          {
+            "id": "observed",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
+            "balance": 10000
           }
+        ],
+        "services": [
+          {
+            "service": "claude",
+            "monthly_usd": 128.2051282051282,
+            "usage": null
+          },
+          {
+            "service": "codex",
+            "monthly_usd": 60.0,
+            "usage": null
+          }
+        ],
+        "monthly_usd": 188.2051282051282,
+        "paid_this_year_usd": 288.2051282051282,
+        "paid_usd": 288.2051282051282,
+        "month_worth": null,
+        "year_worth": null,
+        "error": null
+      },
+      "records": [
+        {
+          "id": "plan",
+          "service": "codex",
+          "account": "",
+          "status": "active",
+          "price": "$40.00 USD",
+          "next_renewal": "2026-12-23",
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": null
         },
         {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "USD",
-          "summary": {
-            "total": 0,
-            "month": 0,
-            "balance": [
-              "2026-12-13",
-              10000
-            ]
-          }
-        }
-      ],
-      "expenses": [
-        {
-          "tool": "codex",
-          "monthly_plans_usd": 40.0,
-          "month_topups_usd": 20.0,
-          "api_cost_usd": null,
-          "multiple": null
+          "id": "ledger",
+          "service": "codex",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 12000,
+          "topped_up_this_month": 2000,
+          "balance": 0
         },
         {
-          "tool": "claude",
-          "monthly_plans_usd": 0.0,
-          "month_topups_usd": 128.2051282051282,
-          "api_cost_usd": null,
-          "multiple": null
+          "id": "hong-kong",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "HK$0.00 HKD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 100000,
+          "topped_up_this_month": 100000,
+          "balance": null
+        },
+        {
+          "id": "observed",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": 10000
         }
       ],
+      "services": [
+        {
+          "service": "claude",
+          "monthly_usd": 128.2051282051282,
+          "usage": null
+        },
+        {
+          "service": "codex",
+          "monthly_usd": 60.0,
+          "usage": null
+        }
+      ],
+      "monthly_usd": 188.2051282051282,
+      "paid_this_year_usd": 288.2051282051282,
+      "paid_usd": 288.2051282051282,
+      "month_worth": null,
+      "year_worth": null,
       "error": null,
-      "elapsed_ms": 0.3
+      "elapsed_ms": 0.6
     },
     "next month": {
-      "event": "topups",
-      "accounts": [
-        {
-          "tool": "codex",
-          "account": "Personal",
-          "currency": "USD",
-          "summary": {
-            "total": 12000,
-            "month": 0,
-            "balance": [
-              "2026-12-13",
-              0
-            ]
-          }
-        },
-        {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "HKD",
-          "summary": {
-            "total": 100000,
-            "month": 0,
+      "event": "billing",
+      "report": {
+        "records": [
+          {
+            "id": "plan",
+            "service": "codex",
+            "account": "",
+            "status": "active",
+            "price": "$40.00 USD",
+            "next_renewal": "2027-01-23",
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
             "balance": null
+          },
+          {
+            "id": "ledger",
+            "service": "codex",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 12000,
+            "topped_up_this_month": 0,
+            "balance": 0
+          },
+          {
+            "id": "hong-kong",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "HK$0.00 HKD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 100000,
+            "topped_up_this_month": 0,
+            "balance": null
+          },
+          {
+            "id": "observed",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
+            "balance": 10000
           }
+        ],
+        "services": [
+          {
+            "service": "codex",
+            "monthly_usd": 40.0,
+            "usage": null
+          },
+          {
+            "service": "claude",
+            "monthly_usd": 0.0,
+            "usage": null
+          }
+        ],
+        "monthly_usd": 40.0,
+        "paid_this_year_usd": 0.0,
+        "paid_usd": 288.2051282051282,
+        "month_worth": null,
+        "year_worth": null,
+        "error": null
+      },
+      "records": [
+        {
+          "id": "plan",
+          "service": "codex",
+          "account": "",
+          "status": "active",
+          "price": "$40.00 USD",
+          "next_renewal": "2027-01-23",
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": null
         },
         {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "USD",
-          "summary": {
-            "total": 0,
-            "month": 0,
-            "balance": [
-              "2026-12-13",
-              10000
-            ]
-          }
-        }
-      ],
-      "expenses": [
-        {
-          "tool": "codex",
-          "monthly_plans_usd": 40.0,
-          "month_topups_usd": 0.0,
-          "api_cost_usd": null,
-          "multiple": null
+          "id": "ledger",
+          "service": "codex",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 12000,
+          "topped_up_this_month": 0,
+          "balance": 0
         },
         {
-          "tool": "claude",
-          "monthly_plans_usd": 0.0,
-          "month_topups_usd": 0.0,
-          "api_cost_usd": null,
-          "multiple": null
+          "id": "hong-kong",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "HK$0.00 HKD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 100000,
+          "topped_up_this_month": 0,
+          "balance": null
+        },
+        {
+          "id": "observed",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": 10000
         }
       ],
+      "services": [
+        {
+          "service": "codex",
+          "monthly_usd": 40.0,
+          "usage": null
+        },
+        {
+          "service": "claude",
+          "monthly_usd": 0.0,
+          "usage": null
+        }
+      ],
+      "monthly_usd": 40.0,
+      "paid_this_year_usd": 0.0,
+      "paid_usd": 288.2051282051282,
+      "month_worth": null,
+      "year_worth": null,
       "error": null,
-      "elapsed_ms": 0.3
+      "elapsed_ms": 18.7
     },
     "reported credits": {
       "event": "codexlimits",
@@ -208,7 +493,7 @@
         "12.5 credits"
       ],
       "history_samples": 0,
-      "elapsed_ms": 57.9
+      "elapsed_ms": 1739.9
     },
     "unlimited credits": {
       "event": "codexlimits",
@@ -218,132 +503,334 @@
         "Unlimited"
       ],
       "history_samples": 0,
-      "elapsed_ms": 33.9
+      "elapsed_ms": 52.6
     },
     "invalid credits are omitted": {
       "event": "codexlimits",
       "status": "empty",
       "rows": [],
       "history_samples": 0,
-      "elapsed_ms": 40.2
+      "elapsed_ms": 60.7
     },
     "incomplete pricing": {
-      "event": "topups",
-      "accounts": [
-        {
-          "tool": "codex",
-          "account": "Personal",
-          "currency": "USD",
-          "summary": {
-            "total": 12000,
-            "month": 2000,
-            "balance": [
-              "2026-12-13",
-              0
-            ]
-          }
-        },
-        {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "HKD",
-          "summary": {
-            "total": 100000,
-            "month": 100000,
+      "event": "billing",
+      "report": {
+        "records": [
+          {
+            "id": "plan",
+            "service": "codex",
+            "account": "",
+            "status": "active",
+            "price": "$40.00 USD",
+            "next_renewal": "2026-12-23",
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
             "balance": null
+          },
+          {
+            "id": "ledger",
+            "service": "codex",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 12000,
+            "topped_up_this_month": 2000,
+            "balance": 0
+          },
+          {
+            "id": "hong-kong",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "HK$0.00 HKD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 100000,
+            "topped_up_this_month": 100000,
+            "balance": null
+          },
+          {
+            "id": "observed",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
+            "balance": 10000
+          }
+        ],
+        "services": [
+          {
+            "service": "claude",
+            "monthly_usd": 128.2051282051282,
+            "usage": {
+              "usd": 0.0035199999999999997,
+              "partial": true
+            }
+          },
+          {
+            "service": "codex",
+            "monthly_usd": 60.0,
+            "usage": {
+              "usd": 0.0012400000000000002,
+              "partial": false
+            }
+          }
+        ],
+        "monthly_usd": 188.2051282051282,
+        "paid_this_year_usd": 288.2051282051282,
+        "paid_usd": 288.2051282051282,
+        "month_worth": {
+          "paid": 188.2051282051282,
+          "usage": {
+            "usd": 0.00476,
+            "partial": true
+          }
+        },
+        "year_worth": {
+          "paid": 288.2051282051282,
+          "usage": {
+            "usd": 0.003,
+            "partial": true
+          }
+        },
+        "error": null
+      },
+      "records": [
+        {
+          "id": "plan",
+          "service": "codex",
+          "account": "",
+          "status": "active",
+          "price": "$40.00 USD",
+          "next_renewal": "2026-12-23",
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": null
+        },
+        {
+          "id": "ledger",
+          "service": "codex",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 12000,
+          "topped_up_this_month": 2000,
+          "balance": 0
+        },
+        {
+          "id": "hong-kong",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "HK$0.00 HKD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 100000,
+          "topped_up_this_month": 100000,
+          "balance": null
+        },
+        {
+          "id": "observed",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": 10000
+        }
+      ],
+      "services": [
+        {
+          "service": "claude",
+          "monthly_usd": 128.2051282051282,
+          "usage": {
+            "usd": 0.0035199999999999997,
+            "partial": true
           }
         },
         {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "USD",
-          "summary": {
-            "total": 0,
-            "month": 0,
-            "balance": [
-              "2026-12-13",
-              10000
-            ]
+          "service": "codex",
+          "monthly_usd": 60.0,
+          "usage": {
+            "usd": 0.0012400000000000002,
+            "partial": false
           }
         }
       ],
-      "expenses": [
-        {
-          "tool": "codex",
-          "monthly_plans_usd": 40.0,
-          "month_topups_usd": 20.0,
-          "api_cost_usd": 0.0012400000000000002,
-          "multiple": 2.066666666666667e-05
-        },
-        {
-          "tool": "claude",
-          "monthly_plans_usd": 0.0,
-          "month_topups_usd": 128.2051282051282,
-          "api_cost_usd": null,
-          "multiple": null
+      "monthly_usd": 188.2051282051282,
+      "paid_this_year_usd": 288.2051282051282,
+      "paid_usd": 288.2051282051282,
+      "month_worth": {
+        "paid": 188.2051282051282,
+        "usage": {
+          "usd": 0.00476,
+          "partial": true
         }
-      ],
+      },
+      "year_worth": {
+        "paid": 288.2051282051282,
+        "usage": {
+          "usd": 0.003,
+          "partial": true
+        }
+      },
       "error": null,
-      "elapsed_ms": 0.3
+      "elapsed_ms": 0.7
     },
     "ledger after restart": {
-      "event": "topups",
-      "accounts": [
-        {
-          "tool": "codex",
-          "account": "Personal",
-          "currency": "USD",
-          "summary": {
-            "total": 12000,
-            "month": 2000,
-            "balance": [
-              "2026-12-13",
-              0
-            ]
-          }
-        },
-        {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "HKD",
-          "summary": {
-            "total": 100000,
-            "month": 100000,
+      "event": "billing",
+      "report": {
+        "records": [
+          {
+            "id": "plan",
+            "service": "codex",
+            "account": "",
+            "status": "active",
+            "price": "$40.00 USD",
+            "next_renewal": "2026-12-23",
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
             "balance": null
+          },
+          {
+            "id": "ledger",
+            "service": "codex",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 12000,
+            "topped_up_this_month": 2000,
+            "balance": 0
+          },
+          {
+            "id": "hong-kong",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "HK$0.00 HKD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 100000,
+            "topped_up_this_month": 100000,
+            "balance": null
+          },
+          {
+            "id": "observed",
+            "service": "claude",
+            "account": "",
+            "status": "topup",
+            "price": "$0.00 USD",
+            "next_renewal": null,
+            "ends": null,
+            "topped_up": 0,
+            "topped_up_this_month": 0,
+            "balance": 10000
           }
+        ],
+        "services": [
+          {
+            "service": "claude",
+            "monthly_usd": 128.2051282051282,
+            "usage": null
+          },
+          {
+            "service": "codex",
+            "monthly_usd": 60.0,
+            "usage": null
+          }
+        ],
+        "monthly_usd": 188.2051282051282,
+        "paid_this_year_usd": 288.2051282051282,
+        "paid_usd": 288.2051282051282,
+        "month_worth": null,
+        "year_worth": null,
+        "error": null
+      },
+      "records": [
+        {
+          "id": "plan",
+          "service": "codex",
+          "account": "",
+          "status": "active",
+          "price": "$40.00 USD",
+          "next_renewal": "2026-12-23",
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": null
         },
         {
-          "tool": "claude",
-          "account": "Work",
-          "currency": "USD",
-          "summary": {
-            "total": 0,
-            "month": 0,
-            "balance": [
-              "2026-12-13",
-              10000
-            ]
-          }
-        }
-      ],
-      "expenses": [
-        {
-          "tool": "codex",
-          "monthly_plans_usd": 40.0,
-          "month_topups_usd": 20.0,
-          "api_cost_usd": null,
-          "multiple": null
+          "id": "ledger",
+          "service": "codex",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 12000,
+          "topped_up_this_month": 2000,
+          "balance": 0
         },
         {
-          "tool": "claude",
-          "monthly_plans_usd": 0.0,
-          "month_topups_usd": 128.2051282051282,
-          "api_cost_usd": null,
-          "multiple": null
+          "id": "hong-kong",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "HK$0.00 HKD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 100000,
+          "topped_up_this_month": 100000,
+          "balance": null
+        },
+        {
+          "id": "observed",
+          "service": "claude",
+          "account": "",
+          "status": "topup",
+          "price": "$0.00 USD",
+          "next_renewal": null,
+          "ends": null,
+          "topped_up": 0,
+          "topped_up_this_month": 0,
+          "balance": 10000
         }
       ],
+      "services": [
+        {
+          "service": "claude",
+          "monthly_usd": 128.2051282051282,
+          "usage": null
+        },
+        {
+          "service": "codex",
+          "monthly_usd": 60.0,
+          "usage": null
+        }
+      ],
+      "monthly_usd": 188.2051282051282,
+      "paid_this_year_usd": 288.2051282051282,
+      "paid_usd": 288.2051282051282,
+      "month_worth": null,
+      "year_worth": null,
       "error": null,
-      "elapsed_ms": 211.1
+      "elapsed_ms": 432.6
     }
   }
 }

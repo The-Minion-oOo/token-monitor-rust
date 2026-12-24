@@ -15,10 +15,17 @@ from windows_activity import run_app
 from windows_baseline import RenderEvents, roots_and_settings, send_command
 
 
-def draft(tool, account, price, start, **changes):
-    return dict(tool=tool, account=account, price=price, first_charge=start,
-                **(dict(name='', currency='USD', interval='month', count=1,
-                        auto_renew=True, custom_date='') | changes))
+def record(id, provider, amount, start, **changes):
+    """One plan in the format the desktop apps share, with amounts in hundredths."""
+    terms = dict(planName='', amountMinor=amount, currency='USD', interval='month',
+                 intervalCount=1, startDate=start, endDate=None, autoRenew=True,
+                 nextRenewalOverride=None) | changes
+    return dict(id=id, provider=provider, kind='subscription', bindingMode='none',
+                periods=[dict(terms, id='per_1')], **terms)
+
+
+def changed(record, **changes):
+    return dict(record, **changes, periods=[dict(record['periods'][0], **changes)])
 
 
 def reference(javis, plans, day):
@@ -36,33 +43,33 @@ const dates = parsed.map(plan => ({
 }));
 console.log(JSON.stringify({ dates, monthly_usd: api.monthlyTotalUsd(parsed, currency, day) }));
 """
-    records = [{
-        'id': plan['account'],
-        'provider': plan['tool'],
-        'amountMinor': int(Decimal(plan['price']) * 100),
-        'currency': plan['currency'],
-        'interval': plan['interval'],
-        'intervalCount': plan['count'],
-        'startDate': plan['first_charge'],
-        'autoRenew': plan['auto_renew'],
-        'nextRenewalOverride': plan['custom_date'] if plan['auto_renew'] else '',
-        'endDate': plan['custom_date'] if not plan['auto_renew'] else '',
-    } for plan in plans]
     result = subprocess.run(['node', '-e', node, str(javis)], encoding='utf-8',
-                            input=json.dumps({'plans': records, 'day': day}),
+                            input=json.dumps({'plans': plans, 'day': day}),
                             capture_output=True, check=True, timeout=10)
     return json.loads(result.stdout)
 
 
 def check(exe, scanner, javis, root):
     _, env = roots_and_settings(root)
-    profile = Path(env['TOKSCALE_CONFIG_DIR']).with_name('usage') / 'subscriptions.json'
+    saved = Path(env['TOKSCALE_CONFIG_DIR']).with_name('usage')
+    profile = saved / 'billing.json'
+    saved.mkdir(parents=True, exist_ok=True)
+    # Written by a version that kept plans and top-ups in two files.
+    older = {
+        'subscriptions.json': [dict(
+            tool='codex', account='Personal', name='', currency='USD', hundredths=2000,
+            interval='month', count=1, first_charge='2025-01-31', auto_renew=True,
+            custom_date=None)],
+        'top-ups.json': [],
+    }
+    older = {name: json.dumps(rows).encode('utf-8') for name, rows in older.items()}
+    for name, data in older.items():
+        (saved / name).write_bytes(data)
     plans = [
-        draft('codex', 'Personal', '20.00', '2025-01-31'),
-        draft('claude', 'Annual', '240.00', '2024-02-29', interval='year'),
-        draft('claude', 'Quarterly', '900.00', '2025-01-15', currency='HKD', count=3),
-        draft('codex', 'Ended in April', '30.00', '2026-01-31', auto_renew=False,
-              custom_date='2026-04-30'),
+        record('imported', 'codex', 2000, '2025-01-31'),
+        record('annual', 'claude', 24000, '2024-02-29', interval='year'),
+        record('quarterly', 'claude', 90000, '2025-01-15', currency='HKD', intervalCount=3),
+        record('ended', 'codex', 3000, '2026-01-31', autoRenew=False, endDate='2026-04-30'),
     ]
     expected_prices = ['$20.00 USD', '$240.00 USD', 'HK$900.00 HKD', '$30.00 USD']
     observations = []
@@ -82,71 +89,78 @@ def check(exe, scanner, javis, root):
                 if isinstance(item, Exception):
                     raise item
                 at, payload = item
-                if at >= started and payload['event'] == 'subscriptions':
-                    return {**payload, 'elapsed_ms': round((at-started)*1000, 1)}
-            raise AssertionError(f'No subscriptions event for {command.split()[0]}')
+                if at >= started and payload['event'] == 'billing':
+                    return {**payload['report'], 'elapsed_ms': round((at-started)*1000, 1)}
+            raise AssertionError(f'No billing event for {command.split()[0]}')
 
         def date_case(case, day):
             observed = get('subscriptions ' + day)
             mapped = reference(javis, plans, day)
             assert observed['error'] is None, observed
-            rows = observed['rows']
+            rows = observed['records']
             assert [row['price'] for row in rows] == expected_prices, rows
-            assert [row['account'] for row in rows] == [plan['account'] for plan in plans]
+            assert [row['id'] for row in rows] == [plan['id'] for plan in plans]
             dates = [{key: row[key] for key in ('next_renewal', 'ends')} for row in rows]
             assert dates == mapped['dates'], (case, dates, mapped['dates'])
             assert math.isclose(observed['monthly_usd'], mapped['monthly_usd'], abs_tol=1e-10)
             observations.append({'scenario': case, 'date': day, 'windows': observed,
                                  'reference': mapped})
 
+        def save(plan):
+            return get('save-billing ' + json.dumps(plan))
+
         if restart:
+            plans[0]['id'] = json.loads(profile.read_bytes())['subscriptions'][0]['id']
             date_case('saved plan price, renewal and end date after restart', '2026-04-30')
         else:
-            get('subscriptions 2026-02-28')
-            for item in plans:
-                response = get('save-subscription new ' + json.dumps(item))
+            imported = get('subscriptions 2026-02-28')
+            assert [row['price'] for row in imported['records']] == expected_prices[:1], imported
+            assert not profile.exists(), 'Reading the older files must not write a new one'
+            plans[0]['id'] = imported['records'][0]['id']
+            observations.append({'scenario': 'older files are read', 'windows': imported})
+            for plan in plans[1:]:
+                response = save(plan)
                 assert response['error'] is None, response
             date_case('February month end and leap-year annual anchor', '2026-02-28')
             date_case('original day after the short month', '2026-03-01')
-            plans[0]['custom_date'] = '2026-03-03'
-            plans[1]['price'] = '239.99'
+            plans[0] = changed(plans[0], nextRenewalOverride='2026-03-03')
+            plans[1] = changed(plans[1], amountMinor=23999)
             expected_prices[1] = '$239.99 USD'
-            for index in (0, 1):
-                response = get(f'save-subscription {index} ' + json.dumps(plans[index]))
+            for plan in plans[:2]:
+                response = save(plan)
                 assert response['error'] is None, response
-            date_case('one-off renewal override', '2026-03-01')
-            date_case('expired override returns to original day', '2026-03-04')
+            date_case('moved renewal', '2026-03-01')
+            date_case('later renewals follow the moved date', '2026-03-04')
             date_case('quarterly charge due today', '2026-04-15')
             date_case('end boundary excludes cancelled plan from monthly total', '2026-04-30')
             date_case('leap day restored when available', '2028-02-01')
-            for name, invalid in (
-                ('duplicate provider and account', plans[0]),
-                ('invalid date', {**plans[0], 'account': 'Bad date', 'first_charge': '2026-02-30'}),
-                ('fractional zero-decimal currency', {**plans[0], 'account': 'Bad price',
-                                                      'currency': 'JPY', 'price': '3000.01'}),
-            ):
-                response = get('save-subscription new ' + json.dumps(invalid))
-                assert response['error'] is not None, response
-                assert [row['price'] for row in response['rows']] == expected_prices
-                observations.append({'scenario': name, 'windows': response})
             original = profile.read_bytes()
-            newer = json.loads(original)
-            newer[0]['hundredths'] = 5500
-            replacement = json.dumps(newer).encode('utf-8')
-            with_extra_field = json.loads(original)
-            with_extra_field[0]['note'] = 'generated field from a newer version'
+            for name, invalid in (
+                ('invalid date', changed(plans[0], id='bad', startDate='2026-02-30')),
+                ('negative price', changed(plans[0], id='bad', amountMinor=-1)),
+            ):
+                response = save(invalid)
+                assert response['error'] is not None, response
+                assert [row['price'] for row in response['records']] == expected_prices
+                assert profile.read_bytes() == original
+                observations.append({'scenario': name, 'windows': response})
+            replaced = json.loads(original)
+            replaced['subscriptions'][3]['note'] = 'Changed by another app'
+            newer = dict(json.loads(original), version=99)
             for name, on_disk in (
-                ('externally changed file stays intact', replacement),
+                ('externally changed file stays intact', json.dumps(replaced).encode('utf-8')),
+                ('file from a newer version stays intact', json.dumps(newer).encode('utf-8')),
                 ('unreadable file stays intact', b'invalid subscription data'),
-                ('unknown saved field stays intact', json.dumps(with_extra_field).encode('utf-8')),
             ):
                 profile.write_bytes(on_disk)
-                response = get('save-subscription 0 ' + json.dumps({**plans[0], 'price': '61.00'}))
+                response = save(changed(plans[0], amountMinor=6100))
                 assert response['error'] is not None, response
-                assert [row['price'] for row in response['rows']] == expected_prices
+                assert [row['price'] for row in response['records']] == expected_prices
                 assert profile.read_bytes() == on_disk
                 observations.append({'scenario': name, 'windows': response})
             profile.write_bytes(original)
+        for name, data in older.items():
+            assert (saved / name).read_bytes() == data, f'{name} changed'
         send_command(process, 'quit')
         assert process.wait(timeout=10) == 0
 

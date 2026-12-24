@@ -1,31 +1,49 @@
-# Subscription plans and renewals on Windows
+# Subscriptions on Windows
 
-Open **Settings → Subscriptions** to add, edit, and delete plans in the section itself, or use **Home → Subscriptions** for the full page. Add a Codex or Claude Code plan, enter an account, and save the price in its billing currency. The account name keeps plans for different accounts separate in this list.
+The **Subscriptions** tab of the Dashboard and **Home → Subscriptions** show what each AI service costs and what its usage would have cost at API prices. **Settings → Subscriptions** lists the same records in small cards that can be edited or deleted there.
 
-The section header shows how many plans and top-up accounts are active and what they cost this month. **Total** adds this month’s top-ups to the monthly share of each active plan.
+## Services
 
-Enter the date you were first charged under **First charge**. It is the billing anchor. Plans can recur every 1–24 months or years. A date under **Next charge** replaces the nearest renewal, including a renewal later than the moved date. Turn on **Use this date for later renewals** to anchor future charges to the moved date. Saved one-off moves keep their original billing anchor for later renewals. On a January 31 plan in a short year, a saved move to February 25 replaces February 28 and the next charge is March 31.
+Each service has a card with its accounts, records, the total paid to date and its monthly cost. A bar compares that cost with the service’s usage this month, as in “Pays $20 · usage worth $50” and 2.5×. The usage amount is the one the Dashboard shows for the same tools and month. When some models have no price, the amount says “(partial)” and the multiple starts with ≥.
 
-The separate Dashboard’s **Subscriptions** tab shows charges, top-ups, and upcoming coverage ends on the payment calendar. Select a marked date to see its entries. Select the date again to return to the upcoming list.
+Every record has a row with its price, its next charge or end date, and a ring for the days left in the cycle. For top-ups the ring shows how much of the last recorded balance is left. Ended records fold away under their count. The filters are **All**, **Active**, **Top-ups**, **Unbound** and **Ended**, and a filter without records is hidden. Sort by cost, next charge or name.
 
-The spend chart has six-month, twelve-month and All ranges. **Cashflow** shows recorded top-ups and charges already paid. **Amortized** shows the monthly equivalent of plans that covered any part of the month, plus top-ups.
+The figures above the services are the monthly spend, the amounts paid this year and to date, and this year’s usage at API prices with its multiple. Usage from before a service’s first payment is left out of the year. When an amount is converted with a rate that comes with the app rather than a downloaded one or your own, the total says so.
 
-When **Auto-renews** is off, enter the date coverage ends under **Valid until**. With the end date blank, coverage ends after the first billing period. An ended plan still appears in the list. The monthly equivalent includes active plans and uses the existing display currency rates. Each row keeps its original billing price and currency.
+## Adding and editing
 
-Use **Edit** to update a plan. In Settings, **Delete** asks for a second click within four seconds and ignores a double-click. An open form keeps what you typed when you hide the window or choose Settings again. The tray icon opens the window at that form instead of Home. Closing the section or going to another page closes the form. On the full page, **Remove** asks for confirmation with the provider and account. If the saved file changes while you edit, the app keeps the draft and asks you to reload the saved plans before trying again.
+**Add subscription** opens a list of services in the Dashboard’s drawer. Select a record to see its plan, next charge and history there, and **Edit** to change it. A click outside the drawer closes it, except while a form is open. Leaving a form with changes asks **Discard changes?** first, and closing the Dashboard keeps the form for the next time. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.
 
-Use **Top-ups** for individual payments, observed balances and the monthly usage value comparison. [Top-ups and usage value](WINDOWS_TOP_UPS.md)
+A plan has a price in its billing currency, a cycle of 1–24 months or years and the date of its first charge. Type a date or choose **Pick a date** for a small calendar. A date under **Next charge** moves that renewal, and later renewals follow the moved date. Clear it to go back to the automatic date. Moves saved as one-off by an earlier version still change only that renewal. On a January 31 plan in a short year, a saved one-off move to February 25 replaces February 28 and the next charge is March 31.
 
-## Windows replay
+**Switch plan** ends the current plan today and starts a new one. **Add an earlier plan** records what came before. **Remove this plan** takes a switch back and restores the earlier renewal date. **Stop renewing** keeps the plan until the next charge would have been due, and **Resume** undoes that.
 
-I checked the same generated plans with Javis v0.108.0 and the Rust Windows build. Monthly, quarterly and annual dates agreed, including the end of February, leap day, a temporary date override and a cancelled plan’s coverage boundary. The replay reopened the app and found the edited USD price and the original HKD price. It also rejected a duplicate, an invalid date, a fractional JPY charge, and writes over externally changed or unreadable plan files.
+A record can be bound to an account or carry a name of its own. The list has the account Codex is signed in to and accounts from other saved records. One account holds one plan and one top-up ledger.
 
-| Scenario | Verified result |
-| --- | --- |
-| Monthly plan starting January 31 | February 28, 2026, then March 31 |
-| Annual plan starting February 29 | February 29, 2028, when leap day returns |
-| Cancelled plan on its end date | Drops out of the monthly equivalent |
-| Saved annual plan after restart | $239.99 USD |
-| Saved quarterly plan after restart | HK$900.00 HKD |
+Delete asks for a second click within four seconds and ignores a double-click. If the list changes elsewhere while a form is open, the form keeps what was typed and says why it was not saved.
 
-[Javis renewal rules](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/subscriptionDisplay.js) · [Replay script](../benchmarks/windows_subscriptions.py) · [Raw results](../benchmarks/windows_subscriptions_results.json)
+Use **Top-ups** for single payments and balances. [Top-ups and usage value](WINDOWS_TOP_UPS.md)
+
+## Chart and calendar
+
+**Monthly avg** spreads each plan over its cycle, and **Billed** shows charges on the day they were made. Both include top-ups. The chart covers six months, twelve months or everything, and a dot marks a month in which a plan changed. The calendar marks charges, top-ups and end dates with the service’s tile. Select a day to list its entries, or select it again to return to the upcoming renewals.
+
+## Currencies
+
+Amounts are stored as whole hundredths in their own currency. Totals convert each amount with the app’s display rates before adding it. If a record uses a currency the app has no rate for, the totals it belongs to read “Unavailable”.
+
+## Saved files
+
+Plans and top-ups are kept in `billing.json`, in the document format Javis v0.109.0 shares through a Hub. Fields this version doesn’t know, such as a custom icon, are saved again unchanged.
+
+Earlier versions kept them in `subscriptions.json` and `top-ups.json`. The app reads those files until the first change is saved, and never edits or deletes them. A new file is read back after it is written, and is taken away again if it doesn’t match.
+
+If a file is damaged or comes from a newer version, the app leaves it as it is and refuses to save until it can be read. When only one of the two older files is damaged, the records in the other are still shown.
+
+## Checks
+
+I ran generated plans, plan switches and top-ups through the rules of Javis v0.109.0 and this app. Their renewals, end dates, cycles, charges, monthly history and totals were the same.
+
+I also replayed a release build with generated records against the rules of Javis v0.109.0. It covered reading the older files, short months, leap years, moved renewals, end dates, invalid records, files changed or damaged by something else, and a restart. The dates and monthly totals matched in every case. [Replay script](../benchmarks/windows_subscriptions.py) · [Raw results](../benchmarks/windows_subscriptions_results.json)
+
+[Javis renewal rules](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/subscriptionDisplay.js)

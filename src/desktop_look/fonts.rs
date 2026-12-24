@@ -133,9 +133,24 @@ fn load(folder: &Path, face: &Face) -> Option<FontData> {
     Some(data)
 }
 
-/// `translations` holds the glyphs of a language no other font covers.
-pub(crate) fn definitions(translations: Option<&'static [u8]>) -> FontDefinitions {
-    definitions_in(&folder().unwrap_or_default(), translations)
+/// Changes the fonts to those for `translations`, the glyphs of a language no other font covers.
+pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>) {
+    let sans = has(ctx, SANS);
+    let mut fonts = definitions_in(&folder().unwrap_or_default(), translations);
+    if sans {
+        add_sans(&mut fonts, &folder().unwrap_or_default());
+    }
+    ctx.set_fonts(fonts);
+}
+
+/// Loads the Dashboard's text, which no other window needs.
+pub(crate) fn install_sans(ctx: &Context) {
+    if !has(ctx, SANS) {
+        // The faces already in use are shared, not read again.
+        let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+        add_sans(&mut fonts, &folder().unwrap_or_default());
+        ctx.set_fonts(fonts);
+    }
 }
 
 fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDefinitions {
@@ -157,7 +172,7 @@ fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDef
     fonts
         .families
         .insert(FontFamily::Proportional, shared.clone());
-    for (name, faces) in FACES {
+    for (name, faces) in FACES.into_iter().filter(|(name, _)| *name != SANS) {
         let Some(data) = faces.iter().find_map(|face| load(folder, face)) else {
             continue;
         };
@@ -176,10 +191,25 @@ fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDef
     fonts
 }
 
-fn named(ctx: &Context, name: &str) -> FontFamily {
+fn add_sans(fonts: &mut FontDefinitions, folder: &Path) {
+    let faces = FACES.into_iter().find(|(name, _)| *name == SANS);
+    let faces = faces.map_or(&[][..], |(_, faces)| faces);
+    if let Some(data) = faces.iter().find_map(|face| load(folder, face)) {
+        fonts.font_data.insert(SANS.into(), Arc::new(data));
+        let mut family = fonts.families[&FontFamily::Proportional].clone();
+        family.insert(0, SANS.into());
+        fonts.families.insert(FontFamily::Name(SANS.into()), family);
+    }
+}
+
+fn has(ctx: &Context, name: &str) -> bool {
     let family = FontFamily::Name(name.into());
-    if ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
-        family
+    ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family))
+}
+
+fn named(ctx: &Context, name: &str) -> FontFamily {
+    if has(ctx, name) {
+        FontFamily::Name(name.into())
     } else {
         FontFamily::Proportional
     }
@@ -293,7 +323,15 @@ mod tests {
     #[test]
     fn only_a_window_with_the_sans_style_changes_its_faces() {
         let ctx = Context::default();
-        ctx.set_fonts(definitions(None));
+        install(&ctx, None);
+        assert!(!has(&ctx, SANS));
+        install_sans(&ctx);
+        // Another language keeps it.
+        let installed = has(&ctx, SANS);
+        install(&ctx, Some(include_bytes!("../desktop_locale/fonts/kr.otf")));
+        assert_eq!(has(&ctx, SANS), installed);
+        #[cfg(windows)]
+        assert!(installed);
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
             assert_eq!(font(ui, 12.0), FontId::proportional(12.0));
             assert_eq!(bold_font(ui, 12.0).family, named(ui, BOLD));
@@ -310,8 +348,11 @@ mod tests {
     /// Every symbol in the interface needs a glyph, whichever of the fonts are installed.
     #[test]
     fn interface_symbols_have_glyphs() {
-        for fonts in [definitions(None), {
-            let mut fonts = definitions(None);
+        let folder = folder().unwrap_or_default();
+        let mut all = definitions_in(&folder, None);
+        add_sans(&mut all, &folder);
+        for fonts in [all.clone(), {
+            let mut fonts = all;
             for family in fonts.families.values_mut() {
                 family.retain(|name| !FACES.iter().any(|(face, _)| name == face));
             }

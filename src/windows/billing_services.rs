@@ -1,0 +1,336 @@
+//! The services a subscription can be recorded for, and the accounts it can be bound to.
+
+use super::appearance::Palette;
+use super::subscriptions::{Binding, Record};
+use super::theme;
+use crate::desktop_locale::{self, Language};
+use crate::desktop_look::{Look, bold_font};
+use crate::usage::{ByTool, Tool};
+use eframe::egui::{self, Color32, Ui};
+
+pub(super) const CUSTOM: &str = "custom";
+
+/// Id and name of every service with account limits, in the order Settings lists them.
+pub(super) const SERVICES: [(&str, &str); 35] = [
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("cursor", "Cursor"),
+    ("antigravity", "Antigravity"),
+    ("cline", "Cline"),
+    ("factory", "Factory Droid"),
+    ("kimi", "Kimi"),
+    ("grok", "Grok"),
+    ("copilot", "GitHub Copilot"),
+    ("zed", "Zed"),
+    ("commandcode", "Command Code"),
+    ("mimo", "Xiaomi MiMo"),
+    ("muse", "Muse"),
+    ("zai", "Z.ai / GLM"),
+    ("zaiteam", "GLM Team"),
+    ("kiro", "Kiro"),
+    ("workbuddy", "WorkBuddy"),
+    ("qoder", "Qoder"),
+    ("deepseek", "DeepSeek"),
+    ("devin", "Devin"),
+    ("minimax", "Minimax"),
+    ("mistral", "Mistral"),
+    ("typesafe", "TypeSafe"),
+    ("openrouter", "OpenRouter"),
+    ("volcengine", "Volcengine"),
+    ("ollama", "Ollama"),
+    ("trae", "Trae CN"),
+    ("alibaba", "Alibaba Cloud"),
+    ("stepfun", "StepFun"),
+    ("notion", "Notion AI"),
+    ("manus", "Manus"),
+    ("hark", "Hark"),
+    ("opendesign", "OpenDesign"),
+    ("thirdparty", "Third-party APIs"),
+];
+
+pub(super) const CUSTOM_COLORS: [u32; 8] = [
+    0x6366f1, 0x10b981, 0xf59e0b, 0xf43f5e, 0x8b5cf6, 0x06b6d4, 0xf97316, 0x64748b,
+];
+
+pub(super) fn index(id: &str) -> Option<usize> {
+    SERVICES.iter().position(|(service, _)| *service == id)
+}
+
+/// The service that bills a tool's usage.
+pub(super) fn for_tool(tool: Tool) -> Option<usize> {
+    index(match tool {
+        Tool::Droid => "factory",
+        Tool::Zcode => "zai",
+        Tool::QoderCn => "qoder",
+        Tool::Dsh => "deepseek",
+        Tool::Mcode => "minimax",
+        _ => tool.id(),
+    })
+}
+
+/// Adds up a value for each tool by the service that bills it.
+pub(super) fn by_service<T: Copy + Default>(
+    values: ByTool<T>,
+    add: impl Fn(&mut T, T),
+) -> [T; SERVICES.len()] {
+    let mut totals = [T::default(); SERVICES.len()];
+    for tool in Tool::ALL {
+        if let Some(service) = for_tool(tool) {
+            add(&mut totals[service], values[tool.index()]);
+        }
+    }
+    totals
+}
+
+pub(super) fn name(record: &Record) -> &str {
+    if record.is_custom() {
+        match record.custom_name.trim() {
+            "" => "Custom service",
+            name => name,
+        }
+    } else {
+        index(&record.provider).map_or(record.provider.as_str(), |index| SERVICES[index].1)
+    }
+}
+
+/// The [`name`] to show. Only the stand-in for a missing one is translated.
+pub(super) fn shown(language: Language, record: &Record) -> &str {
+    if record.is_custom() && record.custom_name.trim().is_empty() {
+        language.phrase("Custom service")
+    } else {
+        name(record)
+    }
+}
+
+fn automatic(seed: &str) -> Color32 {
+    let hash = seed.encode_utf16().fold(0_u32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(unit.into())
+    });
+    theme::hex(CUSTOM_COLORS[hash as usize % CUSTOM_COLORS.len()])
+}
+
+pub(super) fn color(record: &Record, palette: Palette) -> Color32 {
+    if record.is_custom() {
+        let seed = [&record.custom_name, &record.id]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .map_or(CUSTOM, String::as_str);
+        theme::parse_hex(&record.custom_color).unwrap_or_else(|| automatic(seed))
+    } else {
+        service_color(&record.provider, palette)
+    }
+}
+
+pub(super) fn service_color(id: &str, palette: Palette) -> Color32 {
+    match id {
+        "factory" => palette.vendor("droid"),
+        _ if index(id).is_some() => palette.vendor(id),
+        _ => automatic(id),
+    }
+}
+
+/// The colour a service fills shapes with. One as black or white as the text uses softer ink.
+pub(super) fn fill(ui: &Ui, color: Color32) -> Color32 {
+    let text = Palette::workspace(ui).text;
+    let gray = color.r().abs_diff(color.b()) < 8 && color.r().abs_diff(color.g()) < 8;
+    if gray && (color.intensity() - text.intensity()).abs() < 0.2 {
+        Look::of(ui).overlay(0.5)
+    } else {
+        color
+    }
+}
+
+/// A tile with the service's first letter, where its icon goes later.
+pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, name: &str, color: Color32) {
+    let look = Look::of(ui);
+    let size = rect.height();
+    let (color, radius) = (fill(ui, color), size * 0.28);
+    let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, look.sunken);
+    let inside = egui::StrokeKind::Inside;
+    painter.rect(rect, radius, color.gamma_multiply(0.24), line, inside);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        name.chars().next().unwrap_or('+').to_uppercase(),
+        bold_font(ui, size * 0.46),
+        look.text,
+    );
+}
+
+/// An account this PC can name for a service.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Account {
+    pub service: String,
+    pub binding: Binding,
+}
+
+impl Account {
+    pub(super) fn label(&self, ui: &Ui) -> String {
+        label(desktop_locale::language(ui), &self.binding)
+    }
+}
+
+/// The name of a bound account, or the start of its key.
+pub(super) fn label(language: Language, binding: &Binding) -> String {
+    [&binding.profile_name, &binding.account_email]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            let key = binding.account_key.trim_start_matches("sha256:");
+            match key.chars().take(8).collect::<String>() {
+                key if key.is_empty() => key,
+                key => language.fill("Account {number}", &[("number", &key)]),
+            }
+        })
+}
+
+/// Finds the account a record belongs to. Exact keys win. An email or a unique profile name heals a
+/// key that changed, and a service with one account leaves nothing to choose.
+pub(super) fn matched<'a>(record: &Record, accounts: &'a [Account]) -> Option<&'a Account> {
+    if !record.bound() {
+        return None;
+    }
+    let known: Vec<_> = accounts
+        .iter()
+        .filter(|account| account.service == record.provider)
+        .collect();
+    let binding = &record.binding;
+    let find = |same: &dyn Fn(&Binding) -> bool| {
+        known.iter().copied().find(|account| same(&account.binding))
+    };
+    let (devin, antigravity) = (record.provider == "devin", record.provider == "antigravity");
+    if !binding.account_key.is_empty() {
+        let same = find(&|account| account.account_key == binding.account_key);
+        if same.is_some() || record.provider == "workbuddy" {
+            return same;
+        }
+    }
+    let email = &binding.account_email;
+    if !email.is_empty()
+        && !devin
+        && let Some(same) = find(&|account| account.account_email.eq_ignore_ascii_case(email))
+    {
+        return Some(same);
+    }
+    if antigravity && !(binding.account_key.is_empty() && email.is_empty()) {
+        return None;
+    }
+    if !binding.profile_name.is_empty() {
+        let mut named = known
+            .iter()
+            .filter(|account| account.binding.profile_name == binding.profile_name);
+        if let (Some(&only), None) = (named.next(), named.next()) {
+            return Some(only);
+        }
+        if devin || antigravity {
+            return None;
+        }
+    }
+    match known[..] {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
+/// Whether the service has several accounts and none of them is this record's.
+pub(super) fn needs_account(record: &Record, accounts: &[Account]) -> bool {
+    record.bound()
+        && accounts
+            .iter()
+            .filter(|account| account.service == record.provider)
+            .nth(1)
+            .is_some()
+        && matched(record, accounts).is_none()
+}
+
+/// The accounts a record can be bound to: the ones in use, then any that only a saved record names.
+pub(super) fn choices(records: &[Record], accounts: &[Account]) -> Vec<Account> {
+    let mut choices = accounts.to_vec();
+    for record in records.iter().filter(|record| record.bound()) {
+        if !record.binding.is_empty()
+            && matched(record, accounts).is_none()
+            && !choices.iter().any(|account| {
+                account.service == record.provider && account.binding == record.binding
+            })
+        {
+            choices.push(Account {
+                service: record.provider.clone(),
+                binding: record.binding.clone(),
+            });
+        }
+    }
+    choices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::subscriptions::tests::{period, record, shared};
+    use super::*;
+    use serde_json::json;
+
+    fn account(service: &str, key: &str, email: &str, name: &str) -> Account {
+        Account {
+            service: service.into(),
+            binding: Binding {
+                account_key: key.into(),
+                account_email: email.into(),
+                profile_name: name.into(),
+                ..Binding::default()
+            },
+        }
+    }
+
+    fn bound(service: &str, key: &str, email: &str, name: &str) -> Record {
+        let mut value = shared("a", service, json!([period("per_1", "2026-01-01", 100)]));
+        value["bindingMode"] = json!("account");
+        value["binding"] = json!({"profileName": name, "accountKey": key, "accountEmail": email});
+        record(value)
+    }
+
+    #[test]
+    fn services_are_the_ones_other_devices_know() {
+        let shared = crate::hub::shared_settings::PROVIDERS;
+        assert_eq!(SERVICES.map(|(id, _)| id)[..], shared[..]);
+        assert_eq!(for_tool(Tool::Droid), index("factory"));
+        assert_eq!(for_tool(Tool::Gemini), None);
+    }
+
+    #[test]
+    fn a_record_finds_its_account_by_key_then_email_then_name() {
+        let accounts = [
+            account("codex", "one", "a@example.com", "Home"),
+            account("codex", "two", "b@example.com", "Work"),
+            account("claude", "three", "", ""),
+        ];
+        let found = |record: &Record| matched(record, &accounts).map(|a| &*a.binding.account_key);
+        assert_eq!(
+            found(&bound("codex", "two", "a@example.com", "")),
+            Some("two")
+        );
+        assert_eq!(
+            found(&bound("codex", "old", "A@example.com", "")),
+            Some("one")
+        );
+        assert_eq!(found(&bound("codex", "old", "", "Work")), Some("two"));
+        let lost = bound("codex", "old", "", "");
+        assert_eq!(found(&lost), None);
+        assert!(needs_account(&lost, &accounts));
+        // The only account of a service leaves nothing to choose.
+        let only = bound("claude", "old", "", "");
+        assert_eq!(found(&only), Some("three"));
+        assert!(!needs_account(&only, &accounts));
+        assert_eq!(choices(&[lost, only], &accounts).len(), 4);
+
+        // These services reuse emails or names, so a key that changed is not guessed at.
+        let workbuddy = [account("workbuddy", "new", "a@example.com", "")];
+        let old = bound("workbuddy", "old", "a@example.com", "");
+        assert_eq!(matched(&old, &workbuddy), None);
+        let devin = [account("devin", "new", "a@example.com", "Two")];
+        let old = bound("devin", "old", "a@example.com", "One");
+        assert_eq!(matched(&old, &devin), None);
+    }
+}

@@ -22,6 +22,7 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. The search, sort, tool filter, and rows now follow Javis. [Current captures](#windows-sessions-details) |
 | Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
 | Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. The Javis tool and provider lists are still missing. [Current captures](#windows-settings-look) |
+| Dashboard Subscriptions | [Window capture](assets/windows-matched/dashboard-subscriptions-javis.jpg) | [Window capture](assets/windows-matched/dashboard-subscriptions-rust.jpg) | Both show the same spend, history, calendar, renewals, and services. [Differences](#windows-dashboard-subscriptions) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
 | Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
 | Dashboard session drawer, Day | [Window capture](assets/windows-matched/dashboard-drawer-javis.jpg) | [Window capture](assets/windows-matched/dashboard-drawer-rust.jpg) | Both show the same tokens, cost, context, and token shares. [Differences](#windows-dashboard-drawer) |
@@ -1585,6 +1586,27 @@ These parts are still different:
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
 
 **Open Codex limits** and **Open Claude Code limits** go to each page. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
+
+## Windows Dashboard Subscriptions
+
+Subscriptions shows the monthly spend, its history, the billing calendar, and a card for every service. Records are edited in the drawer. [How Subscriptions works](WINDOWS_SUBSCRIPTIONS.md)
+
+I used the same generated plans, top-ups, and usage in both apps, in Dark at 100% scaling and 1180 pixels wide. Javis ran v0.109.0. Both show $216 a month, $1,463 paid this year, $200 charged in December, and eight records in six active services and one ended one.
+
+| View | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Subscriptions | ![Javis Dashboard Subscriptions](assets/windows-matched/dashboard-subscriptions-javis.jpg) | ![Rust Dashboard Subscriptions](assets/windows-matched/dashboard-subscriptions-rust.jpg) |
+| Editing a plan | ![Javis subscription form in the drawer](assets/windows-matched/dashboard-subscription-form-javis.jpg) | ![Rust subscription form in the drawer](assets/windows-matched/dashboard-subscription-form-rust.jpg) |
+
+These parts are still different:
+
+- Rust shows a service’s first letter where Javis has its logo.
+- Rust adds **(partial)** and **≥** when some usage has no price, and writes **<0.1×** where Javis rounds to 0.0×.
+- The page behind the drawer isn’t blurred, and dates in the form are written as year, month, and day.
+- **Change** appears beside the account only when there is another account to choose.
+- The bars of the history stack their services in the order of the legend. Javis puts top-ups on top.
+- Rust asks **Discard changes?** before it closes a changed form.
+- The selected tab of a switch has no outline.
 
 ## Windows Subscriptions settings
 

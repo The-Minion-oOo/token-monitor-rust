@@ -53,6 +53,8 @@ pub(super) struct Head<'a> {
     pub(super) subtitle: &'a str,
     /// Reaches the bottom of the window, however short its contents are.
     pub tall: bool,
+    /// Holds a form, which a click on the page behind must not throw away.
+    pub form: bool,
 }
 
 pub(super) struct Shown<T> {
@@ -100,6 +102,19 @@ impl Drawer {
         head: Head<'_>,
         contents: impl FnOnce(&mut Ui) -> T,
     ) -> Shown<T> {
+        self.panel(ui, head, |drawer, ui, height| {
+            drawer.body(ui, height, contents)
+        })
+    }
+
+    /// Draws the drawer around contents that call [`Drawer::body`] themselves, to put something
+    /// under it. They get the height that is left for both.
+    pub(super) fn panel<T>(
+        &mut self,
+        ui: &Ui,
+        head: Head<'_>,
+        contents: impl FnOnce(&mut Self, &mut Ui, f32) -> T,
+    ) -> Shown<T> {
         let id = ui.make_persistent_id("dashboard-drawer");
         let view = ui.ctx().content_rect();
         let palette = Palette::workspace(ui);
@@ -133,32 +148,11 @@ impl Drawer {
                 let below = ui.cursor().top();
                 ui.painter()
                     .hline(ui.max_rect().x_range(), below, (1.0, line(ui)));
-                let mut scroll = egui::ScrollArea::vertical()
-                    .id_salt("dashboard-drawer-body")
-                    .max_height((view.height() - 62.0 - (below - top)).max(60.0));
-                if let Some(offset) = self.restore_scroll.take() {
-                    scroll = scroll.vertical_scroll_offset(offset);
-                }
-                let output = scroll.show(ui, |ui| {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 18,
-                            right: 18,
-                            top: 16,
-                            bottom: 18,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            contents(ui)
-                        })
-                        .inner
-                });
-                self.scroll = output.state.clamped_offset().y;
-                output.inner
+                contents(self, ui, view.height() - 62.0 - (below - top))
             });
         // A click that only closes a menu of the contents keeps the drawer open.
-        let menu = modal.any_popup_open && modal.backdrop_response.clicked();
-        let closed = modal.should_close() && !menu;
+        let kept = (modal.any_popup_open || head.form) && modal.backdrop_response.clicked();
+        let closed = modal.should_close() && !kept;
         if closed {
             // The focus marks a control and opens its details, so after a click it stays away.
             if ui.input(|input| input.pointer.any_click()) {
@@ -170,6 +164,37 @@ impl Drawer {
             contents: modal.inner,
             closed,
         }
+    }
+
+    /// The contents of the drawer in a scroll area that is at most `height` tall.
+    pub(super) fn body<T>(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        contents: impl FnOnce(&mut Ui) -> T,
+    ) -> T {
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("dashboard-drawer-body")
+            .max_height(height.max(60.0));
+        if let Some(offset) = self.restore_scroll.take() {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        let output = scroll.show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 18,
+                    right: 18,
+                    top: 16,
+                    bottom: 18,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    contents(ui)
+                })
+                .inner
+        });
+        self.scroll = output.state.clamped_offset().y;
+        output.inner
     }
 
     fn head(&mut self, ui: &mut Ui, head: &Head<'_>, tallest: f32, palette: Palette) {
@@ -252,6 +277,12 @@ pub(super) fn click_row(
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     row_background(ui, &row, 9.0);
     row.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Whether a [`click_row`] is worth wording and drawing. Out of view only a screen reader reaches
+/// it, and a long list of them would cost every frame too much.
+pub(super) fn row_shown(ui: &Ui, row: &egui::Response) -> bool {
+    ui.is_rect_visible(row.rect) || ui.ctx().has_accesskit_node(row.id)
 }
 
 /// Text on one line that is cut off at `width`. Returns where it was drawn.
@@ -633,8 +664,20 @@ mod tests {
         let mut drawer = Drawer::default();
         let mut text = "19.99".to_owned();
         let field = egui::Id::unique("price");
-        let mut draw = |rows: usize, first: bool, close: bool| {
+        let mut draw = |rows: usize, first: bool, close: bool, outside: Option<bool>| {
+            let form = outside == Some(true);
+            let mut events = Vec::new();
+            for pressed in [true, false].into_iter().filter(|_| outside.is_some()) {
+                events.push(egui::Event::PointerMoved(pos2(20.0, 300.0)));
+                events.push(egui::Event::PointerButton {
+                    pos: pos2(20.0, 300.0),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
             let input = egui::RawInput {
+                events,
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 600.0))),
                 ..Default::default()
             };
@@ -649,6 +692,7 @@ mod tests {
                     title: "Example plan",
                     subtitle: "",
                     tall: false,
+                    form,
                 };
                 let result = drawer.show(ui, head, |ui| {
                     let edit = ui.add(egui::TextEdit::singleline(&mut text).id(field));
@@ -672,11 +716,19 @@ mod tests {
                 ctx.memory(|memory| memory.focused()),
             )
         };
-        draw(1, true, false);
-        assert_eq!(draw(1, false, false), (true, false, Some(field)));
-        draw(15, false, false);
-        assert!(draw(15, false, false).0, "longer contents stay cut off");
-        assert!(draw(1, false, true).1);
+        draw(1, true, false, None);
+        assert_eq!(draw(1, false, false, None), (true, false, Some(field)));
+        draw(15, false, false, None);
+        assert!(
+            draw(15, false, false, None).0,
+            "longer contents stay cut off"
+        );
+        assert!(draw(1, false, true, None).1);
+        assert!(draw(1, false, false, Some(false)).1);
+        assert!(
+            !draw(1, false, false, Some(true)).1,
+            "a click outside closed a form"
+        );
     }
 
     #[test]
@@ -721,6 +773,7 @@ mod tests {
                             title: "Example plan",
                             subtitle: "",
                             tall: false,
+                            form: false,
                         };
                         open = !drawer.show(ui, head, |_| ()).closed;
                     } else {
