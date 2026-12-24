@@ -282,14 +282,20 @@ fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
         )],
     );
     let quota = old.quota.as_mut().unwrap();
-    quota.checked = Utc::now() - TimeDelta::minutes(7);
-    let accounts = accounts(vec![old], |_, _| (None, None));
+    quota.checked = Utc::now() - TimeDelta::seconds(7 * 60 + 40);
+    let mut accounts = accounts(vec![old], |_, _| (None, None));
     screen.frame(Vec::new(), |ui| {
         page(ui, &accounts);
     });
-    for text in ["Stale · 7m ago", "—", "Reset now"] {
+    for text in ["Stale · 8m ago", "—", "Reset now"] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
+    let quota = accounts[0].quota.as_mut().unwrap();
+    quota.checked = Utc::now() - TimeDelta::minutes(100);
+    screen.frame(Vec::new(), |ui| {
+        page(ui, &accounts);
+    });
+    assert!(screen.text.contains("Stale · 2h ago"), "{}", screen.text);
     assert!(!screen.text.contains('%'));
 }
 

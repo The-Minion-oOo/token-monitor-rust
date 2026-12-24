@@ -226,17 +226,6 @@ fn next_countdown(remaining: TimeDelta) -> Duration {
     Duration::from_millis(millis % step + 100)
 }
 
-/// How long ago something happened, such as `5m ago`.
-pub(super) fn ago(ui: &Ui, since: TimeDelta) -> String {
-    let minutes = since.num_seconds().max(0) + 15;
-    match minutes / 60 {
-        0 => phrase(ui, "just now").into(),
-        minutes @ 1..60 => fill(ui, "{minutes}m ago", &[("minutes", &minutes)]),
-        minutes @ 60..1440 => fill(ui, "{hours}h ago", &[("hours", &(minutes / 60))]),
-        minutes => fill(ui, "{days}d ago", &[("days", &(minutes / 1440))]),
-    }
-}
-
 /// Draws the countdowns again within a minute, while something shows them.
 fn follow_the_clock(ui: &Ui, accounts: &[Account]) {
     if accounts.iter().any(|account| account.quota.is_some()) {
@@ -431,7 +420,7 @@ fn note_of(ui: &Ui, account: &Account) -> String {
 /// When the reading was taken. Returns the place for the refresh button after it.
 fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect {
     let now = Utc::now();
-    let time = ago(ui, now - quota.checked);
+    let time = language(ui).age(quota.checked, now);
     let stale = account.status != Status::Ready || now >= quota.expires();
     let mut text = if stale {
         format!("{} · {time}", phrase(ui, "Stale"))
