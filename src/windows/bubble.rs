@@ -786,13 +786,14 @@ mod tests {
         for leaving in [false, true] {
             let ctx = composition::tests::typing();
             assert!(bubble.typing.wait(&ctx));
+            bubble.typing.end_in(std::time::Duration::from_secs(600));
             bubble.saved.items.as_mut().unwrap().pop();
             update(&mut bubble);
             assert_ne!(written(), bubble.saved.items);
             if leaving {
                 bubble.flush();
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(550));
+                bubble.typing.end_in(std::time::Duration::ZERO);
                 update(&mut bubble);
             }
             assert_eq!(written(), bubble.saved.items);

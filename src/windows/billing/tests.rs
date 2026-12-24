@@ -11,6 +11,15 @@ fn rates(directory: &Path) -> currency::BillingRates {
     currency::Settings::open(directory).billing_rates()
 }
 
+const TODAY: &str = "2026-12-16";
+
+/// Whatever day it is, the page shows `TODAY`.
+fn open(directory: &Path) -> Billing {
+    let mut billing = Billing::open(directory);
+    billing.replay_day = Some(day(TODAY));
+    billing
+}
+
 fn save_shared(directory: &Path, records: Value) {
     let document = json!({"version": 2, "updatedAt": "", "subscriptions": records});
     fs::write(directory.join("billing.json"), document.to_string()).unwrap();
@@ -427,7 +436,7 @@ fn an_unknown_currency_is_kept_and_leaves_totals_unavailable() {
 #[test]
 fn the_page_is_worked_out_once_and_then_rests() {
     let root = tempfile::tempdir().unwrap();
-    let today = Local::now().date_naive();
+    let today = day(TODAY);
     save_shared(
         root.path(),
         json!([
@@ -435,7 +444,7 @@ fn the_page_is_worked_out_once_and_then_rests() {
             plan("b", "claude", "2020-01-02", 2000)
         ]),
     );
-    let mut billing = Billing::open(root.path());
+    let mut billing = open(root.path());
     let frame = billing.frame(today, rates(root.path()), None, None);
     let mut view = DashboardView::default();
     let ctx = Context::default();
@@ -483,8 +492,8 @@ fn the_page_is_worked_out_once_and_then_rests() {
 fn a_service_card_opens_the_drawer_and_the_drawer_saves() {
     let root = tempfile::tempdir().unwrap();
     save_shared(root.path(), json!([plan("a", "codex", "2020-01-01", 2000)]));
-    let mut billing = Billing::open(root.path());
-    let frame = billing.frame(Local::now().date_naive(), rates(root.path()), None, None);
+    let mut billing = open(root.path());
+    let frame = billing.frame(day(TODAY), rates(root.path()), None, None);
     let mut view = DashboardView::default();
     let mut click = |billing: &mut Billing, name: &str| {
         draw(Some(name), |ui| {
@@ -507,10 +516,7 @@ fn a_service_card_opens_the_drawer_and_the_drawer_saves() {
     assert!(billing.editor.is_none());
     let stopped = &Billing::open(root.path()).document.subscriptions[0];
     assert_ne!(*stopped, shown);
-    assert_eq!(
-        stopped.status(Local::now().date_naive()),
-        Status::Cancelling
-    );
+    assert_eq!(stopped.status(day(TODAY)), Status::Cancelling);
     click(&mut billing, "Add subscription");
     assert_eq!(billing.editor.as_ref().unwrap().step(), Step::Picker);
     click(&mut billing, "Close");
@@ -526,7 +532,7 @@ fn editing(directory: &Path, step: Step, typed: bool) -> Billing {
             plan("b", "claude", "2020-01-01", 2000)
         ]),
     );
-    let mut billing = Billing::open(directory);
+    let mut billing = open(directory);
     let editor = Editor::edit(&billing.records()[0], step, billing.today());
     billing.start(&Context::default(), editor);
     if typed {
@@ -541,7 +547,7 @@ fn editing(directory: &Path, step: Step, typed: bool) -> Billing {
 
 fn idle_frame(directory: &Path) -> Frame {
     Frame {
-        day: Local::now().date_naive(),
+        day: day(TODAY),
         rates: rates(directory),
         month: None,
         year: None,
@@ -772,7 +778,7 @@ fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
     assert!(!show(&mut billing));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 
-    let today = Local::now().date_naive();
+    let today = day(TODAY);
     let older = |account: &str, renews: bool| {
         json!({
             "tool": "codex", "account": account, "name": "", "currency": "USD",
@@ -788,7 +794,7 @@ fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
     for (name, value) in [("subscriptions.json", &plans), ("top-ups.json", &ledger)] {
         fs::write(root.path().join(name), value.to_string()).unwrap();
     }
-    let mut billing = Billing::open(root.path());
+    let mut billing = open(root.path());
     assert_eq!(
         billing.settings_summary(rates, Language::English),
         "2 · $25.00 / mo"
@@ -871,7 +877,7 @@ fn emails_are_masked_wherever_the_page_shows_them() {
             period("per_1", "2020-01-01", 2000),
             period(
                 "per_2",
-                &(Local::now().date_naive() - chrono::Days::new(40)).to_string(),
+                &(day(TODAY) - chrono::Days::new(40)).to_string(),
                 2000
             )
         ]);
@@ -885,7 +891,7 @@ fn emails_are_masked_wherever_the_page_shows_them() {
         records.push(value);
     }
     save_shared(root.path(), json!(records));
-    let mut billing = Billing::open(root.path());
+    let mut billing = open(root.path());
     let frame = idle_frame(root.path());
     let mut view = DashboardView::default();
     let ctx = Context::default();

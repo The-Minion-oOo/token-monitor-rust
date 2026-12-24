@@ -346,7 +346,7 @@ impl Billing {
     /// Takes the overview out for drawing, worked out again only when something in it changed.
     fn overview(&mut self, ctx: &Context, frame: Frame) -> (Key, Overview) {
         let today = self.today();
-        if frame.day != Local::now().date_naive() {
+        if frame.day != today && self.replay_day.is_none() {
             // The day changed since this frame was published.
             ctx.request_repaint_of(ViewportId::ROOT);
         }

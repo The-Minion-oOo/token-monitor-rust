@@ -104,11 +104,17 @@ pub(super) mod tests {
     use crate::windows::limit_readings::{Provider, tests::quota};
     use chrono::TimeZone;
 
+    /// Some places skip the hour after midnight when their clocks change.
+    fn day_start(day: chrono::NaiveDate) -> DateTime<Utc> {
+        let hours = (0..3).filter_map(|hour| day.and_hms_opt(hour, 0, 0));
+        let mut starts = hours.filter_map(|hour| Local.from_local_datetime(&hour).earliest());
+        starts.next().unwrap().with_timezone(&Utc)
+    }
+
     /// A weekly window that used 12 % yesterday and 6 % today.
     pub(in crate::windows) fn weekly(now: DateTime<Utc>) -> Quota {
         let reset = Some(now + TimeDelta::days(3));
-        let noon = Local.from_local_datetime(&now.with_timezone(&Local).date_naive().into());
-        let midnight = noon.earliest().unwrap().with_timezone(&Utc);
+        let midnight = day_start(now.with_timezone(&Local).date_naive());
         let at = |minutes: i64| midnight + TimeDelta::minutes(minutes);
         let mut quota = quota(Provider::CODEX, vec![Window::timed(10_080, 41.0, reset)]);
         quota.checked = now;

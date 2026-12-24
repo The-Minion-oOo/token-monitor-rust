@@ -942,7 +942,9 @@ mod standalone_tests {
         ));
         let latest = watch::Sender::new(latest);
         next_age_check(latest.clone(), Arc::default()).await;
-        assert_eq!(latest.borrow().frame.as_ref().unwrap().day, today);
+        // A day can start while this runs.
+        let day = latest.borrow().frame.as_ref().unwrap().day;
+        assert!((today..=Local::now().date_naive()).contains(&day));
     }
 
     #[test]

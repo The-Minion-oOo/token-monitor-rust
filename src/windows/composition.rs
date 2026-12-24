@@ -511,6 +511,13 @@ impl Typing {
         typing
     }
 
+    /// The pause ends in this time, so a test doesn't have to wait.
+    #[cfg(test)]
+    pub(super) fn end_in(&mut self, wait: Duration) {
+        assert!(self.0.is_some());
+        self.0 = Some(Instant::now() + wait);
+    }
+
     /// Whether the text still has to be written. Asks only once.
     pub(super) fn take(&mut self) -> bool {
         self.0.take().is_some()

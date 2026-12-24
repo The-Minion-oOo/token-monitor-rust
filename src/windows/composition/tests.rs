@@ -562,9 +562,13 @@ fn typed_text_is_written_after_a_pause() {
     let idle = egui::Context::default();
     assert!(!pending.wait(&idle) && !pending.due(&idle) && !pending.take());
     let ctx = typing();
+    let before = Instant::now();
     assert!(pending.wait(&ctx));
+    let pause = Duration::from_millis(500);
+    assert!((before + pause..=Instant::now() + pause).contains(&pending.0.unwrap()));
+    pending.end_in(Duration::from_secs(600));
     assert!(!pending.due(&ctx));
-    std::thread::sleep(Duration::from_millis(550));
+    pending.end_in(Duration::ZERO);
     assert!(pending.due(&ctx));
     assert!(!pending.due(&ctx));
 }

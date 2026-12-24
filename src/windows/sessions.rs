@@ -3164,11 +3164,12 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(root.path()).display();
-        let today = Local::now().date_naive();
+        let now = Local::now();
+        let today = now.date_naive();
         let session = Session {
             tool: Tool::Claude,
             id: "generated".into(),
-            last_active_ms: Some(Local::now().timestamp_millis()),
+            last_active_ms: Some(now.timestamp_millis()),
             tokens: Tokens {
                 input: 130,
                 output: 60,
@@ -3594,10 +3595,16 @@ mod tests {
         output.textures_delta.clear();
     }
 
+    /// The sessions and the pages of a test agree on it, also when a day starts meanwhile.
+    fn today() -> NaiveDate {
+        static TODAY: std::sync::OnceLock<NaiveDate> = std::sync::OnceLock::new();
+        *TODAY.get_or_init(|| Local::now().date_naive())
+    }
+
     /// A session at noon today, or as many days before.
     fn sample(tool: Tool, id: &str, days: u64, models: &[(&str, u64)]) -> Session {
         use chrono::TimeZone;
-        let day = Local::now().date_naive() - chrono::Days::new(days);
+        let day = today() - chrono::Days::new(days);
         let noon = day.and_hms_opt(12, 0, 0).unwrap();
         let noon = Local.from_local_datetime(&noon).single().unwrap();
         let count = |input| Tokens {
@@ -3659,10 +3666,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let today = Local::now().date_naive();
             let mut output = self.ctx.run_ui(input, |ui| {
                 self.view
-                    .results_ui(ui, today, &self.models, self.currency, &self.recent);
+                    .results_ui(ui, today(), &self.models, self.currency, &self.recent);
             });
             output.textures_delta.clear();
             output
@@ -3857,7 +3863,7 @@ mod tests {
                 "{label} in {texts:?}"
             );
         }
-        let day = Local::now().date_naive() - chrono::Days::new(3);
+        let day = today() - chrono::Days::new(3);
         let date = day.format("%m/%d 12:00").to_string();
         assert!(
             texts.iter().any(|text| text.starts_with(&date)),
