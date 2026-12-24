@@ -96,7 +96,8 @@ fn head(ui: &Ui) -> (f32, [FontId; 2]) {
 }
 
 /// Shows a row and, when it is the open one, `detail` below it. A press opens the row and closes
-/// the last one. Rows without details stay closed.
+/// the last one. A row without details, such as while prices are missing, can't be opened but
+/// keeps its place and the keyboard focus.
 pub(super) fn show(
     ui: &mut Ui,
     row: &Row<'_>,
@@ -113,29 +114,29 @@ pub(super) fn show(
     let mut expanded = detail.is_some() && open.as_deref() == Some(row.key);
     let language = desktop_locale::language(ui);
     let mode = Mode::read(ui);
+    let press = ui.interact(rect, id, Sense::click());
+    press.widget_info(|| {
+        let value = mode.localized_count(row.tokens, language);
+        let cost = price(currency, language, row.cost);
+        let name = format!("{} · {value} · {cost}", row.name);
+        egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, detail.is_some(), name)
+    });
+    if press.gained_focus() {
+        press.scroll_to_me(None);
+    }
+    if press.has_focus() {
+        let ring = egui::Stroke::new(1.0, look.accent);
+        let around = rect.expand2(vec2(0.0, 3.0));
+        ui.painter()
+            .rect_stroke(around, 5, ring, egui::StrokeKind::Inside);
+    }
     if detail.is_some() {
-        let press = ui.interact(rect, id, Sense::click());
-        press.widget_info(|| {
-            let value = mode.localized_count(row.tokens, language);
-            let cost = price(currency, language, row.cost);
-            let name = format!("{} · {value} · {cost}", row.name);
-            egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, name)
-        });
         if press.clicked() {
             expanded = !expanded;
             *open = expanded.then(|| row.key.to_owned());
         }
         ui.ctx()
             .accesskit_node_builder(press.id, |node| node.set_expanded(expanded));
-        if press.gained_focus() {
-            press.scroll_to_me(None);
-        }
-        if press.has_focus() {
-            let ring = egui::Stroke::new(1.0, look.accent);
-            let around = rect.expand2(vec2(0.0, 3.0));
-            ui.painter()
-                .rect_stroke(around, 5, ring, egui::StrokeKind::Inside);
-        }
         press.on_hover_cursor(CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
@@ -610,6 +611,52 @@ pub(super) mod tests {
         let (texts, open) = draw(Vec::new());
         assert_eq!(open, None);
         assert_eq!(count(&texts, "Output"), 0);
+    }
+
+    #[test]
+    fn a_row_keeps_its_focus_while_its_details_are_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let ctx = Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut open = None;
+        let mut draw = |events, priced: bool| {
+            let (texts, _) = frame(&ctx, events, |ui| {
+                let row = Row {
+                    key: "a",
+                    style: &|| (Mark::Tool(Tool::Codex), Color32::RED),
+                    name: "Codex",
+                    hint: None,
+                    tokens: 300,
+                    cost: None,
+                    length: 1.0,
+                };
+                let detail = |ui: &mut Ui| categories(ui, 300, TOKENS);
+                show(ui, &row, currency, &mut open, priced.then_some(detail));
+            });
+            let shown = texts.iter().any(|(text, _)| text == "Output");
+            (texts, shown, ctx.memory(|memory| memory.focused()))
+        };
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![key(egui::Key::Tab)], true);
+        draw(vec![key(egui::Key::Enter)], true);
+        let (_, shown, focused) = draw(Vec::new(), true);
+        assert!(shown && focused.is_some());
+        // Neither the keyboard nor a press changes a row that can't open.
+        for _ in 0..3 {
+            let (texts, shown, still) = draw(vec![key(egui::Key::Enter)], false);
+            assert_eq!((shown, still), (false, focused));
+            draw(press(&texts, "Codex"), false);
+        }
+        draw(Vec::new(), true);
+        let (_, shown, still) = draw(Vec::new(), true);
+        assert_eq!((shown, still), (true, focused));
     }
 
     #[test]
