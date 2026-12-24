@@ -248,8 +248,7 @@ fn path_env(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn options() -> io::Result<Options> {
-    let mut args = env::args_os().skip(1);
+fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Options> {
     let mut scanner = None;
     let mut profile = None;
     let mut benchmark = false;
@@ -361,6 +360,16 @@ fn options() -> io::Result<Options> {
         .map(|path| PathBuf::from(path.trim()))
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.clone());
+    // A benchmark prints names and takes commands, so it never opens a person's own data.
+    let state = profile.is_none().then_some(app_data.as_path());
+    let folders = [codex_home.as_path(), &claude_home];
+    if benchmark && crate::usage::personal([&home, &scanner_home], folders, state) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--benchmark needs a generated profile. Point USERPROFILE, HOME, CODEX_HOME, \
+             CLAUDE_CONFIG_DIR and LOCALAPPDATA to its folders.",
+        ));
+    }
     let cursor_cache = std::path::absolute(
         scanner_config
             .clone()
@@ -440,7 +449,8 @@ fn options() -> io::Result<Options> {
 }
 
 pub fn run() -> eframe::Result {
-    let mut options = options().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let mut options = options(env::args_os().skip(1))
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     if options.claude_statusline {
         return codex_limits::claude::record(
             &options.config.claude_home,
@@ -5031,6 +5041,21 @@ fn history_date(language: Language, date: NaiveDate) -> String {
 mod tests {
     use super::*;
     use crate::usage::core_counts;
+
+    #[test]
+    fn a_benchmark_refuses_a_persons_own_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().to_str().unwrap();
+        let start = |args: &[&str]| options(args.iter().map(Into::into));
+        // This reads the environment of the test, which can have a generated profile itself.
+        let home = path_env("USERPROFILE").unwrap();
+        let personal = crate::usage::personal([&home; 2], [root.path(); 2], None);
+        assert!(start(&[]).is_ok() && start(&["--profile", profile]).is_ok());
+        for args in [&["--benchmark"][..], &["--benchmark", "--profile", profile]] {
+            assert!(!personal || start(args).is_err_and(|e| e.to_string().contains("generated")));
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn limits_as_the_first_view_ask_nothing_until_a_person_opens_them() {
