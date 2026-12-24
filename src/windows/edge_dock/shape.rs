@@ -88,15 +88,19 @@ pub(super) fn cut(
             if !(0..height).contains(&top) {
                 continue;
             }
-            for x in start.floor().max(0.0) as i32..(end.ceil() as i32).min(area.width) {
+            let (start, end) = (start.max(0.0), end.min(area.width as f32));
+            let [start, end] = match edge {
+                Edge::Right => [start, end],
+                Edge::Left => [area.width as f32 - end, area.width as f32 - start],
+            };
+            let start = (area.x as f32 + start).max(0.0);
+            let end = (area.x as f32 + end).min(width as f32);
+            let row = &mut cover[(top * width) as usize..][..width as usize];
+            let first = start as usize;
+            let covered = row.iter_mut().enumerate().take(end.ceil() as usize);
+            for (x, cover) in covered.skip(first) {
                 let part = (x as f32 + 1.0).min(end) - (x as f32).max(start);
-                let x = match edge {
-                    Edge::Right => area.x + x,
-                    Edge::Left => area.x + area.width - 1 - x,
-                };
-                if (0..width).contains(&x) {
-                    cover[(top * width + x) as usize] += part.max(0.0) / SAMPLES as f32;
-                }
+                *cover += part.max(0.0) / SAMPLES as f32;
             }
         }
     };
@@ -131,7 +135,22 @@ pub(super) fn cut(
     let [red, green, blue, strength] = line.to_srgba_unmultiplied();
     for (index, pixel) in pixels.iter_mut().enumerate() {
         let alpha = cover[index].min(1.0);
+        // Most pixels are far from the outline. These two ways only save time.
+        if alpha == 0.0 {
+            *pixel = [0; 4];
+            continue;
+        }
         let (x, y) = (index as i32 % width, index as i32 / width);
+        let row = width as usize;
+        if (1..width - 1).contains(&x)
+            && (1..height - 1).contains(&y)
+            && [index, index - 1, index + 1, index - row, index + row]
+                .iter()
+                .all(|&index| cover[index] >= 1.0)
+        {
+            pixel[3] = 255;
+            continue;
+        }
         let near = |x: i32, y: i32| {
             // Nothing outlines the side at the screen edge.
             if x == [-1, width][usize::from(edge == Edge::Right)] {

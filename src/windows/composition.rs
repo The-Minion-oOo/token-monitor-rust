@@ -627,7 +627,7 @@ pub(super) fn provider_mark(ui: &Ui, provider: Provider) -> Option<ordered_rows:
     let draw: Draw = |parts, size, look| match parts {
         [Part::Icon(Mark::Tool(provider))] => {
             let mark = marks::Mark::Provider(provider.entry().id);
-            Some(draw::logo(mark, size, look.palette))
+            Some(draw::logo(mark, size, look.palette).as_ref().clone())
         }
         _ => None,
     };

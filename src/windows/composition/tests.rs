@@ -12,6 +12,7 @@ use crate::windows::{
     surface_facts::tests::{with_facts, with_partial_facts},
 };
 use egui::Color32;
+use std::rc::Rc;
 
 /// Reads the generated facts, with other quotas when given.
 pub(in crate::windows) fn resolved(
@@ -674,6 +675,31 @@ fn a_logo_is_measured_once() {
     assert!((1.0..1.5).contains(&side), "{side}");
     // Without its lines it couldn't be measured again.
     assert_eq!(draw::side((name, ""), look), side);
+}
+
+#[test]
+fn a_logo_is_drawn_once_for_each_size_and_color() {
+    let look = look(true);
+    let (name, svg) = marks::Mark::Tray("cursor").logo(24.0).unwrap();
+    let drawn = draw::shape((name, svg), 24, look);
+    // Without its lines it couldn't be drawn again.
+    assert!(Rc::ptr_eq(&drawn, &draw::shape((name, ""), 24, look)));
+    let ink = Color32::RED;
+    let red = draw::shape((name, svg), 24, Look { ink, ..look });
+    assert_ne!(red.pixels, drawn.pixels);
+    assert_eq!(draw::shape((name, svg), 30, look).width, 30);
+}
+
+#[test]
+fn an_arc_starts_at_the_top_and_goes_clockwise() {
+    let arc = |share| {
+        let mut picture = draw::Picture::new(40, 40);
+        picture.arc([20.0; 2], 15.0, share, 4.0, (Color32::WHITE, 1.0));
+        [[30, 9], [30, 30], [9, 30], [9, 9]].map(|[x, y]| picture.pixels[y * 40 + x][3] > 200)
+    };
+    assert_eq!(arc(0.25), [true, false, false, false]);
+    assert_eq!(arc(0.75), [true, true, true, false]);
+    assert_eq!(arc(1.0), [true; 4]);
 }
 
 #[test]
