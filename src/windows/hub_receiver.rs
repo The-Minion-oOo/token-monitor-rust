@@ -853,6 +853,32 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn a_start_with_titles_off_sends_none() {
+        use crate::windows::{Options, TrayApp};
+        for hidden in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = crate::usage::Config::fixture(root.path());
+            let state = config.state_root();
+            std::fs::create_dir_all(&state).unwrap();
+            let saved = serde_json::json!({ "showTitles": !hidden });
+            std::fs::write(state.join("session-display.json"), saved.to_string()).unwrap();
+            let options = Options {
+                config,
+                benchmark: true,
+                claude_statusline: false,
+                claude_history_profile: None,
+                tray_start: false,
+                hub: None,
+                isolated_profile: true,
+                new_profile: true,
+                scanner_override: None,
+            };
+            let app = TrayApp::new(Context::default(), options, None).unwrap();
+            assert_eq!(app.hub_receiver.titles_hidden, hidden);
+        }
+    }
+
+    #[test]
     fn a_proxy_change_reopens_only_a_hub_outside_the_local_network() {
         let root = tempfile::tempdir().unwrap();
         let ctx = Context::default();

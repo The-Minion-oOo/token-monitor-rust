@@ -5231,6 +5231,12 @@ mod tests {
         // days and a session from five hours ago.
         let limits = r#"{"codex":false,"claude":true}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
+        // Home with every section.
+        let layout = serde_json::json!({
+            "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),
+            "toolsPosition": 1, "defaultRange": "today",
+        });
+        std::fs::write(state.join("home-layout.json"), layout.to_string()).unwrap();
         let paid = serde_json::json!({"version": 2, "updatedAt": "", "subscriptions": [
             subscriptions::tests::shared("a", "codex", serde_json::json!([
                 subscriptions::tests::period("per_1", "2020-01-01", 2000)
@@ -5250,6 +5256,7 @@ mod tests {
             scanner_override: None,
         };
         assert_eq!(options.config.state_root(), state);
+        assert_eq!(home::Settings::open(&state).sections().count(), 8);
         let now = Utc::now();
         let reset = now + chrono::TimeDelta::minutes(3 * 24 * 60 + 25);
         let quota = serde_json::json!({
