@@ -1220,16 +1220,6 @@ fn scan_history(
     first: NaiveDate,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Snapshot>, &'static str> {
-    scan_history_with_extra(config, calendar, first, None, cancelled).map(|(days, _)| days)
-}
-
-fn scan_history_with_extra(
-    config: &Config,
-    calendar: &Calendar,
-    first: NaiveDate,
-    extra: Option<NaiveDate>,
-    cancelled: impl Fn() -> bool,
-) -> Result<(Vec<Snapshot>, Option<Snapshot>), &'static str> {
     let dates: Vec<_> = first
         .iter_days()
         .take_while(|day| *day < calendar.day)
@@ -1237,26 +1227,17 @@ fn scan_history_with_extra(
     let arguments = dates
         .iter()
         .enumerate()
-        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")])
-        .chain(
-            extra
-                .into_iter()
-                .flat_map(|day| ["--window".to_owned(), format!("extra:{day}:{day}")]),
-        );
+        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
     let bytes = run_report(config, &calendar.zone, SESSION_GROUP, arguments, cancelled)?;
     let mut batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned an unreadable history report.")?;
     if batch.schema_version != 1 {
         return Err("The scanner did not return all history dates.");
     }
-    let optional = extra.and_then(|day| {
-        let report = batch.windows.remove("extra")?;
-        read_usage(report, day, None, None).ok()
-    });
     if batch.windows.len() != dates.len() {
         return Err("The scanner did not return all history dates.");
     }
-    let days = dates
+    dates
         .into_iter()
         .enumerate()
         .map(|(i, day)| {
@@ -1266,8 +1247,7 @@ fn scan_history_with_extra(
                 .ok_or("A history date is missing from the report.")?;
             read_usage(report, day, None, None)
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((days, optional))
+        .collect()
 }
 
 fn run_report(
@@ -2815,16 +2795,7 @@ impl Collector {
                         let cancelled = || background_cancelled(history_overdue);
                         let first = history::window_start(calendar.day);
                         let collect_sessions = share_days.load(Ordering::Relaxed);
-                        let extra = collect_sessions
-                            .then(|| calendar.day.checked_sub_days(chrono::Days::new(30)))
-                            .flatten()
-                            .filter(|extra| *extra < first);
-                        let mut history =
-                            scan_history_with_extra(&config, calendar, first, extra, cancelled);
-                        if history.is_err() && extra.is_some() && !cancelled() {
-                            history =
-                                scan_history_with_extra(&config, calendar, first, None, cancelled);
-                        }
+                        let history = scan_history(&config, calendar, first, cancelled);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -2838,7 +2809,7 @@ impl Collector {
                             history_scanned = Some(Instant::now());
                             let mut complete = false;
                             match history {
-                                Ok((days, extra)) => {
+                                Ok(days) => {
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
                                     let mut saved = true;
@@ -2876,12 +2847,6 @@ impl Collector {
                                     if cancelled() {
                                         next_history = Some(Instant::now() + HISTORY_QUIET);
                                         continue;
-                                    }
-                                    if let (Some(Ok(rows)), Some(extra)) = (&mut shared, extra)
-                                        && let Some(extra) =
-                                            store.extra_session_day(&extra, &mut room)
-                                    {
-                                        rows.push(extra);
                                     }
                                     send(Update::History {
                                         history: store.history(calendar.day),

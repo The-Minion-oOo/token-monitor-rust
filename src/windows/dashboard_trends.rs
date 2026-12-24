@@ -116,7 +116,7 @@ mod tests {
     use crate::history::DailyTotal;
 
     #[test]
-    fn the_day_before_thirty_days_comes_from_the_retained_history() {
+    fn the_recent_history_has_the_day_before_the_last_thirty() {
         let day = |date: &str| date.parse::<NaiveDate>().unwrap();
         let today = day("2026-12-24");
         let row = |date, tokens| DailyTotal::new(day(date), crate::usage::core_counts(tokens, 0));
@@ -124,8 +124,16 @@ mod tests {
             through: today,
             days: days.into(),
         };
-        // What `window_start` reads for the short ranges.
-        assert_eq!(crate::history::window_start(today), day("2026-11-25"));
+        // The collector reads from `window_start`, and the oldest day needs the one before it.
+        for today in [
+            today,
+            day("2026-12-31"),
+            day("2026-12-01"),
+            day("2027-03-01"),
+        ] {
+            let oldest = chart_days(Period::Last30, today, None, None)[0].date;
+            assert!(crate::history::window_start(today) < oldest, "{today}");
+        }
         let recent = history(vec![row("2026-11-25", 40)]);
         let retained = history(vec![row("2026-11-24", 30), row("2026-11-25", 41)]);
         let total = |date, retained, extended| {
@@ -396,8 +404,7 @@ impl PartialEq for Frame {
     }
 }
 
-/// The day before a range. The recent history starts with the longest short range, so that day
-/// often comes from the retained one, which the longer ranges read anyway.
+/// The day before a range, first from the history that its own days come from.
 fn day_before(
     date: NaiveDate,
     recent: Option<&History>,
