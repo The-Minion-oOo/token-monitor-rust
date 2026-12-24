@@ -2199,6 +2199,15 @@ impl SessionView {
     }
 }
 
+/// What the costs in the Subscriptions section were worked out from.
+#[derive(PartialEq)]
+struct HomeBillingKey {
+    usage: u64,
+    records: u64,
+    day: NaiveDate,
+    rates: currency::BillingRates,
+}
+
 struct TrayApp {
     tray: tray::Surface,
     edge_dock: edge_dock::Dock,
@@ -2260,6 +2269,9 @@ struct TrayApp {
     support_report: support_report::Panel,
     workspace_views: workspace_views::Settings,
     devices: devices::View,
+    /// Moves on with every change to this computer's usage or its prices.
+    usage_revision: u64,
+    home_billing: Option<(HomeBillingKey, billing::Frame)>,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
     /// Whether a person went to the Limits page, which can also be the first view.
@@ -2501,6 +2513,8 @@ impl TrayApp {
             release_check: release_check::Settings::open(&state_root, options.benchmark),
             support_report: support_report::Panel::default(),
             devices: devices::View::default(),
+            usage_revision: 0,
+            home_billing: None,
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing,
             page: Page::Usage,
@@ -2593,6 +2607,33 @@ impl TrayApp {
             }
             _ => (),
         }
+    }
+
+    /// What Subscriptions on Home needs, unless there is no record. It is worked out again only
+    /// when something in it changed.
+    fn home_billing_frame(&mut self) -> Option<billing::Frame> {
+        let records = {
+            let mut billing = self.billing.lock().expect("Billing");
+            if billing.is_empty() {
+                return None;
+            }
+            billing.set_codex_account(self.codex_limits.verified_presentation_key(Utc::now()));
+            billing.revision()
+        };
+        let key = HomeBillingKey {
+            usage: self.usage_revision,
+            records,
+            day: Local::now().date_naive(),
+            rates: self.currency.billing_rates(),
+        };
+        if let Some((held, frame)) = &self.home_billing
+            && *held == key
+        {
+            return Some(*frame);
+        }
+        let frame = self.billing_frame();
+        self.home_billing = Some((key, frame));
+        Some(frame)
     }
 
     fn billing_frame(&self) -> billing::Frame {
@@ -3490,9 +3531,11 @@ impl TrayApp {
             self.read_devices(ui.ctx());
         }
         // Without a record, the section takes no room.
-        let mut billing = (self.home_settings.shows(home::Section::Subscriptions)
-            && !self.billing.lock().expect("Billing").is_empty())
-        .then(|| self.billing_frame());
+        let mut billing = self
+            .home_settings
+            .shows(home::Section::Subscriptions)
+            .then(|| self.home_billing_frame())
+            .flatten();
         if let Some(hub) = &self.hub {
             ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
         }
@@ -3716,6 +3759,7 @@ impl TrayApp {
     }
 
     fn refresh_model_costs(&mut self) {
+        self.usage_revision += 1;
         self.invalidate_surfaces();
         self.collector.reprice();
         self.live_models = None;
@@ -3740,6 +3784,7 @@ impl TrayApp {
     }
 
     fn reset_collection(&mut self) {
+        self.usage_revision += 1;
         self.invalidate_surfaces();
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
@@ -3973,6 +4018,7 @@ impl eframe::App for TrayApp {
         let mut publish_hub = false;
         while let Ok(update) = self.collector.updates.try_recv() {
             updated = true;
+            self.usage_revision += 1;
             match update {
                 Update::SourceIdle => {
                     if self.hub_observed_at.is_some() && !self.hub_stale {
@@ -5430,6 +5476,12 @@ mod tests {
         }
         assert_eq!(app.home_sessions.len(), 1);
         assert!(app.surface_readings.0.iter().any(|quota| quota.until > now));
+        // The costs in the Subscriptions section are kept until the usage or a record changes.
+        let costs = app.home_billing_frame().unwrap();
+        app.home_billing.as_mut().unwrap().1.day = NaiveDate::MIN;
+        assert!(app.home_billing_frame().unwrap().day == NaiveDate::MIN);
+        app.usage_revision += 1;
+        assert!(app.home_billing_frame().unwrap() == costs);
 
         app.dashboard_window.close(&ctx, true);
         app.set_visible(&ctx, false);
