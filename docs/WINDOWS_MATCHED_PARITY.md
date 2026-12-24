@@ -1760,15 +1760,15 @@ Home has every section that Javis v0.109.0 has: **Limits**, **Tools**, **Models*
 - Tools, Models, Sessions and Devices each have their own row count, from 1 to 50. The heading and rows open the matching view.
 - **Subscriptions** shows the next charges and plan ends, and takes no space until there is a record.
 - **Main → Sessions view** and **Main → Home** have the compact or detailed session display, the session titles switch, and used or remaining context. [Home settings](WINDOWS_HOME.md)
-- Headings, rows and the space between sections have the same height as in Javis, so every section after Limits ends at the same place.
-- With no session running, I counted no frames in 100 seconds, with every section shown and with every section hidden.
+- Headings, rows and the space between sections have the same height as in Javis. The Limits rows start 2 px lower in Rust, and every section after them stays 2 or 3 px lower.
+- With no session running, I counted no frames in 100 seconds, with every section shown and with every section hidden. With the window hidden there were none in 60 seconds.
 
 These parts are still different:
 
 - Rust writes **Claude Code** where Javis writes **Claude**, and shows the number of unpriced tokens beside the cost.
 - Turning session titles off in Rust also stops sending them to a Hub. Javis has a separate choice for that. Titles that a Hub already has stay there until they are removed on the Hub.
 
-Limits is still loading in the Javis captures because both apps ran without a network. Rust read the limits from the generated Codex sessions.
+Both apps ran without a network and show the same generated limits. Rust read them from the generated Codex sessions, and Javis from a stand-in for the Codex command.
 
 ## Windows Devices, Trends and Status views
 
