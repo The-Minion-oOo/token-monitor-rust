@@ -61,6 +61,7 @@ try {
     $licenses = New-Item -Type Directory (Join-Path $stage 'licenses')
     Copy-Item -LiteralPath $artifact.executable -Destination (Join-Path $stage 'token-monitor-rust.exe')
     Copy-Item -LiteralPath 'docs/WINDOWS_PORTABLE.md' -Destination (Join-Path $stage 'README.md')
+    Copy-Item -LiteralPath 'LICENSE' -Destination $stage
 
     $scanner = Join-Path $stage 'tokscale.exe'
     Invoke-WebRequest "https://github.com/Javis603/tokscale/releases/download/$scannerTag/tokscale-win32-x64.exe" -OutFile $scanner

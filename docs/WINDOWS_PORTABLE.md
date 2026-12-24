@@ -23,3 +23,7 @@ Compare the SHA-256 printed by PowerShell with the value in the `.zip.sha256` fi
 ```powershell
 Get-FileHash .\token-monitor-rust-*-windows-x64.zip -Algorithm SHA256
 ```
+
+## License
+
+Token Monitor Rust is licensed under the GNU Affero General Public License, version 3 only. `LICENSE` in the ZIP has the full text, and `THIRD-PARTY-NOTICES.txt` has the licenses of the libraries, fonts, and icons in it. `tokscale.exe` is a separate program with its own license in `licenses`. [Source code](https://github.com/The-Minion-oOo/token-monitor-rust)
