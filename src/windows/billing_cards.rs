@@ -400,10 +400,10 @@ pub(super) fn list(ui: &mut Ui, data: Data<'_>, view: &mut View) -> Option<Press
         .zip(counts)
         .filter(|((filter, _), count)| *filter == Filter::All || *count > 0)
         .map(|((filter, name), count)| {
-            let name = phrase(ui, name);
+            let language = desktop_locale::language(ui);
             let name = match filter {
-                Filter::All => name.to_owned(),
-                _ => format!("{name} {count}"),
+                Filter::All => language.text(Text::DashboardAttributionAll).to_owned(),
+                _ => format!("{} {count}", language.phrase(name)),
             };
             (filter, name)
         })
