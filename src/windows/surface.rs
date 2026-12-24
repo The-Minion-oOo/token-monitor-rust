@@ -288,6 +288,10 @@ pub(super) struct Canvas {
 
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Option<Self> {
+        // The slices below take their length from these. Windows allows a negative height.
+        if width <= 0 || height <= 0 {
+            return None;
+        }
         let info = bitmap_info(width, height);
         let mut pixels = null_mut();
         unsafe {
@@ -612,6 +616,15 @@ pub(super) mod tests {
         };
         [GR_GDIOBJECTS, GR_USEROBJECTS]
             .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) })
+    }
+
+    #[test]
+    fn a_picture_needs_a_size() {
+        for (width, height) in [(0, 4), (4, 0), (-4, 4), (4, -4), (-4, -4)] {
+            assert!(Canvas::new(width, height).is_none(), "{width} by {height}");
+        }
+        let mut canvas = Canvas::new(3, 2).unwrap();
+        assert_eq!((canvas.pixels_mut().len(), canvas.pixels().len()), (6, 24));
     }
 
     /// A second screen at 200 %, and a first one at 100 %.
