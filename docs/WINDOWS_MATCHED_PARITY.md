@@ -378,7 +378,7 @@ Models uses the same rows as Tools, with the logo of the model's vendor. The sea
 | --- | --- |
 | ![Javis Models with an open row in Light mode](assets/windows-matched/logos-models-javis.jpg) | ![Rust Models with an open row in Light mode](assets/windows-matched/logos-models-rust.jpg) |
 
-Home, Sessions, the Dashboard, Subscriptions, Devices, Status, the tool list, and the Hub’s sessions use the same logos. Where I found no clear terms for using a logo, as for Factory Droid and Zed, Rust shows the first letter. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
+Home, Limits, Sessions, the Dashboard, Subscriptions, Devices, Status, the tool and provider lists, the Edge Dock, the tray icon, the bubble, and the Hub’s sessions use the same logos. Where I found no clear terms for using a logo, as for Factory Droid and Zed, Rust shows the first letter. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
 
 The date-control comparison and native keyboard checks remain open.
 
@@ -1394,7 +1394,9 @@ I used the same generated usage and the same six items in both apps, in Dark at 
 
 These parts are still different:
 
-- Rust shows a provider’s first letter where Javis has its logo.
+- Rust draws the app icon where Javis draws **Σ**.
+- MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign always show one.
+- Kimi’s white K turns black on a light taskbar. The bubble’s logos have no glow around them.
 - The icon has no room to mark a partial cost, so Rust shows **--** there. Javis shows the priced amount.
 - Rust leaves a little more space between the items.
 - Rust keeps the rows of the tooltip and the menu under **Tooltip and menu**, and notes that one to three items work best in the tray.
@@ -1636,7 +1638,7 @@ I used the same generated usage and limits in both apps, in Dark at 460 × 1000 
 
 These parts are still different:
 
-- Most providers have a dot instead of their logo.
+- Zed, Factory Droid, TypeSafe, Hark, and OpenDesign show a letter instead of their logo. Xiaomi MiMo does too, because its logo can’t be read at this size.
 - Rust leaves out the Claude plan here, because the readings from the Claude Code status line don't name it.
 
 Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
