@@ -12,7 +12,7 @@ mod tests;
 
 use super::{
     AccountIdentity, AccountProvider, Error, http,
-    readings::{Amount, Reading, Snapshot, identify, meter, number},
+    readings::{Amount, Reading, Snapshot, balance, identify, meter, number, shown, usd},
     valid_key,
 };
 
@@ -506,14 +506,7 @@ impl Request {
                         .and_then(|value| scaled(value, custom.divisor))
                 };
                 let remaining = amount(&custom.field).ok_or(Error::Invalid)?;
-                let mut balance = meter(
-                    "Available balance",
-                    Amount::Balance {
-                        currency: custom.currency.clone(),
-                        total: remaining.to_string(),
-                    },
-                    None,
-                );
+                let mut row = balance("Available balance", &custom.currency, remaining);
                 let total = custom
                     .total
                     .as_deref()
@@ -528,14 +521,14 @@ impl Request {
                     .as_deref()
                     .and_then(amount)
                     .or_else(|| total.map(|total| total - remaining));
-                balance.detail = match (used, total) {
+                row.detail = match (used.map(shown), total.map(shown)) {
                     (Some(used), Some(total)) => {
                         Some(format!("{used} of {total} {} used", custom.currency))
                     }
                     (Some(used), None) => Some(format!("{used} {} used", custom.currency)),
                     _ => None,
                 };
-                vec![balance]
+                vec![row]
             }
         };
         Ok(result)
@@ -559,19 +552,14 @@ fn quota_row(
     let total = remaining
         .and_then(|value| scaled(value, divisor))
         .ok_or(Error::Invalid)?;
-    let text = total.to_string();
-    let amount = if unit.is_some() {
-        Amount::Balance {
-            currency: "USD".into(),
-            total: text,
-        }
+    let mut row = if unit.is_some() {
+        usd(label, total)
     } else {
-        Amount::QuotaUnits(text)
+        meter(label, Amount::QuotaUnits(shown(total).to_string()), None)
     };
-    let mut row = meter(label, amount, None);
     if let Some(used) = used.and_then(|value| scaled(value, divisor)) {
         let unit_label = if unit.is_some() { "USD" } else { "quota units" };
-        row.detail = Some(format!("{used} {unit_label} used"));
+        row.detail = Some(format!("{} {unit_label} used", shown(used)));
     }
     Ok(row)
 }

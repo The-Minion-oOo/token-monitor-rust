@@ -1,7 +1,9 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
-use super::{Amount, Reading, epoch_ms, identify, iso, meter, money, number, percentage, usd};
+use super::{
+    Amount, Reading, epoch_ms, identify, iso, meter, money, number, percentage, shown, usd,
+};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::tool_limits::Error;
 
@@ -53,6 +55,7 @@ pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error>
                     nonnegative(&body[key]["totalQuota"]),
                 )
             {
+                let (used, total) = (shown(used), shown(total));
                 row.detail = Some(format!("{used} of {total} quota units used"));
             }
             rows.push(row);
@@ -344,10 +347,9 @@ fn ark_plan(item: &Value, name: &'static str) -> Result<Vec<Reading>, Error> {
                 Some(value) => value.as_f64().filter(|&n| n >= 0.0).ok_or(Error::Invalid)?,
                 None => return Err(Error::Invalid),
             };
-            (
-                (used / total * 100.0).min(100.0),
-                Some(format!("{used} of {total} quota units used")),
-            )
+            let percent = (used / total * 100.0).min(100.0);
+            let (used, total) = (shown(used), shown(total));
+            (percent, Some(format!("{used} of {total} quota units used")))
         };
         let mut reading = meter(format!("{name} · {title}"), Amount::Used(percent), reset);
         reading.detail = detail;

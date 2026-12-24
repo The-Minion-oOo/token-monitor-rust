@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Error, workspace_id};
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, shown, usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -65,6 +65,7 @@ fn quota(
         Amount::Used((used / limit * 100.0).min(100.0)),
         reset,
     );
+    let (used, limit) = (shown(used), shown(limit));
     row.detail = Some(format!("{used} of {limit} {units} used"));
     Ok(row)
 }
@@ -322,6 +323,7 @@ pub(super) fn qoder_credits(body: &Value, team: bool) -> Result<Vec<Reading>, Er
     let reset = field(payload, &["nextResetAt", "next_reset_at"]);
     let reset = time(reset).or_else(|| number(reset).and_then(epoch_seconds_or_millis));
     let mut row = quota(label, used, limit, reset, "credits")?;
+    let [used, limit, remaining] = [used, limit, remaining].map(shown);
     row.detail = Some(format!(
         "{used} of {limit} credits used · {remaining} remaining"
     ));
@@ -573,13 +575,6 @@ pub(super) fn trae_browser(body: &Value) -> Result<Vec<Reading>, Error> {
     let used = count("consumed_amount")?;
     let limit = count("total_amount")?;
     let remaining = (limit - used).max(0.0);
-    let decimals = |value: f64| {
-        value
-            .to_string()
-            .split_once('.')
-            .map_or(0, |(_, fraction)| fraction.len().max(2))
-    };
-    let precision = decimals(used).max(decimals(limit));
     let mut row = if limit > 0.0 {
         meter(
             "Credits",
@@ -589,8 +584,9 @@ pub(super) fn trae_browser(body: &Value) -> Result<Vec<Reading>, Error> {
     } else {
         meter("Credits remaining", Amount::QuotaUnits("0".into()), None)
     };
+    let [used, limit, remaining] = [used, limit, remaining].map(shown);
     row.detail = Some(format!(
-        "{used:.precision$} of {limit:.precision$} credits used · {remaining:.precision$} remaining"
+        "{used} of {limit} credits used · {remaining} remaining"
     ));
     Ok(vec![row])
 }

@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::{Amount, Error, Reading, field, meter, plan_name, time};
 use crate::windows::currency::written;
-use crate::windows::tool_limits::readings::{balance, money};
+use crate::windows::tool_limits::readings::{balance, money, shown};
 
 /// The console's answer without its envelope.
 pub(in crate::windows::tool_limits::web) fn mimo_body(mut body: Value) -> Result<Value, Error> {
@@ -110,7 +110,7 @@ pub(in crate::windows::tool_limits::web) fn mimo_console(
             let share = Amount::Used((share * 100.0).clamp(0.0, 100.0));
             let mut row = meter("Token Plan", share, end);
             row.detail = used.map(|used| {
-                let left = (limit - used).max(0.0);
+                let [used, limit, left] = [used, limit, (limit - used).max(0.0)].map(shown);
                 format!("{used} of {limit} credits used · {left} remaining")
             });
             rows.push(row);

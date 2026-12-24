@@ -33,7 +33,7 @@ fn trae_browser_uses_a_fresh_exchange_and_the_dashboard_summary() {
         (
             "current",
             "sessionid=fixture-one",
-            "2455.51 of 15800.00 credits used · 13344.49 remaining",
+            "2455.51 of 15800 credits used · 13344.49 remaining",
         ),
         (
             "overage",
@@ -43,7 +43,7 @@ fn trae_browser_uses_a_fresh_exchange_and_the_dashboard_summary() {
         (
             "zero",
             "sessionid=fixture-zero",
-            "7.50 of 0.00 credits used · 0.00 remaining",
+            "7.5 of 0 credits used · 0 remaining",
         ),
     ] {
         let mut calls = 0;
@@ -144,14 +144,6 @@ fn trae_browser_honors_rejected_sessions_and_cancellation_between_calls() {
             &json!({"is_credits_billing":false,"usage_summary":{"total_amount":10,"consumed_amount":2}})
         ),
         Err(Error::Unavailable)
-    );
-    let tiny = parsers::trae_browser(
-        &json!({"is_credits_billing":true,"usage_summary":{"total_amount":0.002,"consumed_amount":0.001}})
-    ).unwrap();
-    assert_eq!(tiny[0].amount, Amount::Used(50.0));
-    assert_eq!(
-        tiny[0].detail.as_deref(),
-        Some("0.001 of 0.002 credits used · 0.001 remaining")
     );
 }
 
@@ -948,6 +940,33 @@ fn workbuddy_fixture() -> Value {
         "../../../../benchmarks/workbuddy_quota_fixture.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn sums_of_fractions_are_written_with_two_decimals() {
+    let sum = 0.1 + 0.2;
+    let detail = |rows: Result<Vec<Reading>, Error>| rows.unwrap()[0].detail.clone().unwrap();
+    let weekly = json!({"weekly":{"used":sum,"cap":600}});
+    let body = json!({"credits":{"monthlyCredits":3,"windowLimits":weekly}});
+    assert_eq!(detail(parsers::command_code(&body)), "0.3 of 600 USD used");
+    let body = json!({"totalQuota":{"quotaSummary":{"usedValue":sum,"limitValue":1}}});
+    assert_eq!(
+        detail(parsers::qoder_credits(&body, false)),
+        "0.3 of 1 credits used · 0.7 remaining"
+    );
+    let usage = json!({"total_amount":1,"consumed_amount":sum});
+    let body = json!({"is_credits_billing":true,"usage_summary":usage});
+    assert_eq!(
+        detail(parsers::trae_browser(&body)),
+        "0.3 of 1 credits used · 0.7 remaining"
+    );
+    let packages = [0.1, 0.2]
+        .map(|size| json!({"CycleCapacitySizePrecise":size,"CycleCapacityRemainPrecise":0}));
+    let body = json!({"data":{"Accounts":packages}});
+    assert_eq!(
+        detail(parsers::workbuddy(&body, 100, false)),
+        "0.3 of 0.3 credits used · 0 remaining"
+    );
 }
 
 #[test]
@@ -1803,17 +1822,16 @@ fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
         ),
         Err(Error::Unavailable)
     );
-    let overage = json!({"perBillMonth":{"percentage":1.2}});
-    assert_eq!(
-        parse(
-            Source::AlibabaCoding,
-            &serde_json::to_vec(&overage).unwrap(),
-            observed
-        )
+    let overage =
+        json!({"perBillMonth":{"percentage":1.2,"usedQuota":0.1 + 0.2,"totalQuota":0.25}});
+    let overage = serde_json::to_vec(&overage).unwrap();
+    let rows = parse(Source::AlibabaCoding, &overage, observed)
         .unwrap()
-        .rows[0]
-            .amount,
-        Amount::Used(100.0)
+        .rows;
+    assert_eq!(rows[0].amount, Amount::Used(100.0));
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some("0.3 of 0.25 quota units used")
     );
 }
 
