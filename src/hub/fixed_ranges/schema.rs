@@ -21,16 +21,6 @@ pub(crate) enum Range {
 impl Range {
     pub(crate) const ALL: [Self; 4] = RANGE_ORDER;
 
-    #[cfg(windows)]
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Yesterday => "Yesterday",
-            Self::Week => "This Week",
-            Self::Last7 => "Last 7 Days",
-            Self::Last30 => "Last 30 Days",
-        }
-    }
-
     pub(super) fn window(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         let (start, end) = match self {
             Self::Yesterday => (1, 1),

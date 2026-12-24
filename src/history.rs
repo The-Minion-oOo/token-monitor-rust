@@ -1245,33 +1245,41 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let key = (Tool::Codex, "fixture".to_owned());
         let mut index = crate::session_history::SessionIndex::new(Vec::new(), Default::default());
+        let row = |id: &str| RetainedSession {
+            tool: key.0,
+            id: id.to_owned(),
+            samples: vec![(day, 140)],
+        };
         index.add_retained(
             RetainedSessions {
-                rows: vec![RetainedSession {
-                    tool: key.0,
-                    id: key.1.clone(),
-                    samples: vec![(day, 140)],
-                }],
+                rows: vec![row(&key.1), row("untitled")],
                 limited: false,
             },
             BTreeMap::from([(
-                key,
+                key.clone(),
                 crate::transcripts::SessionSource {
                     title: Some("Warehouse count audit".to_owned()),
                     ..Default::default()
                 },
             )]),
         );
-        assert_eq!(
-            index.search(
-                "codex warehouse archived",
-                None,
-                crate::session_history::SessionRange::AllDates,
-                day,
-                &BTreeMap::new(),
-            ),
-            [0]
-        );
+        let find = |words: &str| {
+            let range = crate::session_history::SessionRange::AllDates;
+            index.search(words, None, range, day, &BTreeMap::new())
+        };
+        assert_eq!(find("codex warehouse archived"), [0]);
+        // The words for both are found in every language, and the name that stands in for a title.
+        for archived in [
+            "archived",
+            "archivada",
+            "已归档",
+            "보관됨",
+            "アーカイブ済み",
+        ] {
+            assert_eq!(find(archived), [0, 1], "{archived}");
+        }
+        assert_eq!(find("retained codex session"), [1]);
+        assert_eq!(find("Sesión conservada de Codex"), [1]);
     }
 
     fn snapshot(day: &str, rows: &[(Tool, Option<&str>, u64)]) -> Snapshot {
