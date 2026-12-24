@@ -773,6 +773,7 @@ mod tests {
                             title: "Example plan",
                             subtitle: "",
                             tall: false,
+                            form: false,
                         };
                         open = !drawer.show(ui, head, |_| ()).closed;
                     } else {
