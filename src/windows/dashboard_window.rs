@@ -170,6 +170,7 @@ pub(super) struct Preferences {
     pub(super) show_velocity: bool,
     pub(super) show_limits: bool,
     pub(super) highlight_low_limits: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     pub(super) preferred_limit_provider: Option<Provider>,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     pub(super) activity_stage: Stage,
@@ -1945,6 +1946,13 @@ mod tests {
         assert!(!window.activity_frame_needed(today));
         window.accept(2, Err("Read failed"));
         assert!(window.activity_frame_needed(today));
+    }
+
+    #[test]
+    fn a_first_provider_from_a_newer_version_keeps_the_other_preferences() {
+        let saved = r#"{"show_velocity":false,"preferred_limit_provider":"later"}"#;
+        let saved: Preferences = serde_json::from_str(saved).unwrap();
+        assert!(!saved.show_velocity && saved.preferred_limit_provider.is_none());
     }
 
     #[test]

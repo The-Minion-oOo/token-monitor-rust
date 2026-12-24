@@ -50,6 +50,7 @@ struct Layout {
     detail_size: Option<Size>,
     detail_custom_scale: u8,
     warn_colors: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     quota_history: QuotaHistory,
     /// The three rows of a dock whose items were never edited.
     #[serde(deserialize_with = "read_order")]
@@ -900,6 +901,7 @@ mod tests {
             "triggerRange": "corner",
             "size": "huge",
             "detailSize": "huge",
+            "quotaHistory": "always",
             "items": [{"type": "weather"}, {"type": "cacheHit"}, {"type": "limits", "provider": "later"}]
         }))
         .unwrap();
