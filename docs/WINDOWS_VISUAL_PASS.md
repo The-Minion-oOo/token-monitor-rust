@@ -17,7 +17,7 @@ Both Home views showed 490 tokens and $0.0042 in the visual fixture. Both apps s
 
 [Home in light mode](assets/windows-home-light.jpg) · [Trends by tool](assets/windows-trends.jpg) · [Trends by model](assets/windows-model-trends.jpg) · [Projects](assets/windows-projects.jpg) · [Activity](assets/windows-activity-calendar.jpg) · [Compact Home with a live token rate](assets/windows-live-rate.jpg)
 
-The goal is to match the reference UI on Windows. There are still visible differences after this pass. Rust keeps its native title bar, opens Codex limits from the Home menu, and has dedicated Projects and Activity tabs. The [parity checklist](PARITY_CHECKLIST.md#windows-visual-pass) tracks the final comparison.
+The goal is to match the reference UI on Windows. There are still visible differences after this pass. Rust keeps its native title bar, opens Codex limits from the Home menu, and has dedicated Projects and Activity tabs. The [parity checklist](PARITY_CHECKLIST.md#windows-visual-parity-open) tracks the final comparison.
 
 ## Large Windows replay
 

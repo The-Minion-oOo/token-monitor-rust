@@ -1365,7 +1365,7 @@ Right Arrow switched through Edge Dock and Floating bubble, End opened Tray, and
 | Initial Main Window tab | ![Rust Main Window with the four surface tabs](assets/windows-matched/window-main-tab-rust.jpg) | [Javis Main Window](assets/windows-matched/window-main-tab-javis.jpg) |
 | Tray tab | [Rust Tray](assets/windows-matched/window-tray-tab-rust.jpg) | [Javis Tray](assets/windows-matched/window-tray-tab-javis.jpg) |
 
-Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-parity-open)
 
 ### Remaining Window controls
 
