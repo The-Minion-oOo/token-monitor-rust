@@ -1724,6 +1724,11 @@ fn a_session_claimed_on_this_computer_is_looked_up_once() {
     assert_eq!(record(claims("two"), &|| ()), [130, 250, 250]);
     // "two" ran in another OpenCode session, which has no usage on these days.
     assert_eq!(record(claims("one two"), &|| ()), [130, 150, 150]);
+    // Its distribution stopped after the scan, and is asked again once it runs.
+    let mut stopped = claims("one");
+    let without = RunningDistributions::without(folder.path());
+    assert!(stopped.find_in(&["one"], &["o"], &without).is_empty());
+    assert_eq!(stopped.find(&["one"], &["o"]).len(), 1);
     // The second day uses the first answer.
     let empty = || {
         source.run("DELETE FROM session_message");
