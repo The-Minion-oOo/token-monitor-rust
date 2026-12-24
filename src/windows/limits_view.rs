@@ -314,12 +314,12 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let same = |a: &Account, b: &Account| a.entry().id == b.entry().id;
-            for own in accounts.chunk_by(same) {
+            for (index, own) in accounts.chunk_by(same).enumerate() {
                 let id = own[0].entry().id;
                 let block = ui.push_id(id, |ui| {
-                    ui.add_space(10.0);
+                    ui.add_space(if index == 0 { 0.0 } else { 10.0 });
                     let button = provider(ui, own);
-                    ui.add_space(13.0);
+                    ui.add_space(14.0);
                     button
                 });
                 let look = Look::of(ui);
@@ -390,7 +390,7 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
         };
         let place = updated(ui, account, quota, &meta);
         button = button.or(Some(place));
-        ui.add_space(5.0);
+        ui.add_space(8.5);
         windows(ui, account, if several { 8.0 } else { 10.0 });
         let resets = account.details().and_then(|account| account.reset_credits);
         if let Some(resets) = resets.filter(|&resets| resets > 0) {
@@ -490,7 +490,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             ui.add_space(10.0);
         }
         let resets = row.iter().any(|window| window.reset.is_some());
-        let rect = line(ui, if resets { 38.0 } else { 24.0 });
+        let rect = line(ui, if resets { 41.0 } else { 25.0 });
         let width = (rect.width() - gap * (row.len() - 1) as f32) / row.len() as f32;
         for (index, window) in row.iter().enumerate() {
             let left = rect.left() + (width + gap) * index as f32;
@@ -535,7 +535,7 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
         0.0,
         [(&title, &small, look.muted), (&value, &small, look.text)],
     );
-    let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 3.0), vec2(rect.width(), 6.0));
+    let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let painter = ui.painter();
     painter.rect_filled(bar, 3, look.tint(color, 0.16));
     let share = match window.used {
