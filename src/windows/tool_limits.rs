@@ -625,7 +625,7 @@ impl Credential {
     /// Tells one sign-in from the next without keeping it.
     fn fingerprint(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        for part in [&self.key, &self.workspace] {
+        for part in [&self.key, &self.workspace, &self.team.organization] {
             hash.update((part.len() as u64).to_le_bytes());
             hash.update(part);
         }
@@ -676,15 +676,14 @@ struct Team {
     project: String,
 }
 
+fn valid_id(id: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(plain)
+}
+
 impl Team {
     fn valid(&self) -> bool {
-        [&self.organization, &self.project].into_iter().all(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        })
+        valid_id(&self.organization) && valid_id(&self.project)
     }
 
     fn ui(&mut self, ui: &mut Ui) {
@@ -1130,6 +1129,9 @@ fn check_api_with(
                 ("bigmodel-organization", team.organization.as_str()),
                 ("bigmodel-project", team.project.as_str()),
             ]);
+        }
+        if source == Source::OpenCode && !team.organization.is_empty() {
+            headers.push(("x-opencode-org-id", team.organization.as_str()));
         }
         if route == FACTORY_IDENTITY {
             headers.extend([

@@ -2,8 +2,9 @@
 //! turned on without saving a credential. Files are only read. An app that renews its
 //! own token does so itself, and an expired or sealed one is left alone.
 
-use super::{Credential, Error, MAX_KEY_LENGTH, Source, Team, web};
+use super::{Credential, Error, MAX_KEY_LENGTH, Source, Team, valid_id, web};
 use crate::desktop_import::read_local_file;
+use crate::transcripts::opencode_credentials;
 use crate::usage::local_directory;
 use chrono::Utc;
 use serde_json::Value;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 
 const FILE_LIMIT: u64 = 1024 * 1024;
+const OPENCODE: &str = "https://opencode.ai";
 
 /// The variables the desktop app reads, in its order.
 fn variables(source: Source) -> &'static [&'static str] {
@@ -68,7 +70,7 @@ fn read_with(source: Source, environment: &Environment) -> Result<Credential, Er
     }
     let home = || set("USERPROFILE").map(PathBuf::from).ok_or(Error::NoSignIn);
     let (key, workspace) = match source {
-        Source::OpenCode => (opencode(&set, home)?, String::new()),
+        Source::OpenCode => return usable(source, opencode(&set, home)?),
         Source::Cline => (cline(&cline_file(&set, home)?)?, String::new()),
         Source::Factory => (factory(&home()?.join(".factory/.env"))?, String::new()),
         Source::Web(web) => workbuddy(web, &set, home)?,
@@ -166,29 +168,89 @@ fn clean(value: &str) -> &str {
     bare.unwrap_or(value).trim()
 }
 
+/// The Go key, or the Console sign-in that OpenCode 2.x can use in its place.
 fn opencode(
     set: &dyn Fn(&str) -> Option<String>,
     home: impl FnOnce() -> Result<PathBuf, Error>,
-) -> Result<String, Error> {
-    // OpenCode uses this in place of its file, not beside it.
-    let given = set("OPENCODE_AUTH_CONTENT").map(Zeroizing::new);
-    let given = given.and_then(|given| document(given.as_bytes()).ok());
-    let (auth, checked) = match given {
-        Some(given) => (given, false),
-        None => {
-            let data = match set("XDG_DATA_HOME") {
-                Some(data) => PathBuf::from(data),
-                None => home()?.join(".local/share"),
-            };
-            (document(&file(&data.join("opencode/auth.json"))?)?, true)
+) -> Result<Credential, Error> {
+    let key = |auth: &Document, checked: bool| {
+        let entry = &auth.0["opencode-go"];
+        let kind = text(&entry["type"]);
+        if kind != "api" && (checked || !kind.is_empty()) {
+            return Err(Error::NoSignIn);
         }
+        Ok(Credential::new(text(&entry["key"]).into(), String::new()))
     };
-    let entry = &auth.0["opencode-go"];
-    let kind = text(&entry["type"]);
-    if kind != "api" && (checked || !kind.is_empty()) {
+    // OpenCode uses this in place of what it saved, not beside it.
+    let given = set("OPENCODE_AUTH_CONTENT").map(Zeroizing::new);
+    if let Some(given) = given.and_then(|given| document(given.as_bytes()).ok()) {
+        return key(&given, false);
+    }
+    let data = match set("XDG_DATA_HOME") {
+        Some(data) => PathBuf::from(data),
+        None => home()?.join(".local/share"),
+    };
+    let data = data.join("opencode");
+    match opencode_database(set, &data) {
+        Some(saved) => saved,
+        None => key(&document(&file(&data.join("auth.json"))?)?, true),
+    }
+}
+
+/// `None` without a 2.x database. One without a sign-in for Go is still the answer: the
+/// older file can belong to another account.
+fn opencode_database(
+    set: &dyn Fn(&str) -> Option<String>,
+    data: &Path,
+) -> Option<Result<Credential, Error>> {
+    let path = match set("OPENCODE_DB") {
+        Some(memory) if memory == ":memory:" => return Some(Err(Error::NoSignIn)),
+        Some(path) => data.join(path),
+        // The store of a development build counts only when there is no other.
+        None => ["opencode.db", "opencode-local.db"]
+            .map(|name| data.join(name))
+            .into_iter()
+            .find(|path| path.symlink_metadata().is_ok())?,
+    };
+    let plain = path.symlink_metadata().is_ok_and(|file| file.is_file());
+    if !plain || path.parent().and_then(local_directory) != Some(true) {
+        return None;
+    }
+    let saved = opencode_credentials(&path, ["opencode-go", "opencode"])?;
+    let [go, console] = saved.map(|value| document(value?.as_bytes()).ok());
+    if let Some(go) = go
+        && matches!(text(&go.0["type"]), "api" | "key")
+        && !text(&go.0["key"]).is_empty()
+    {
+        let key = text(&go.0["key"]).into();
+        return Some(Ok(Credential::new(key, String::new())));
+    }
+    Some(
+        console
+            .ok_or(Error::NoSignIn)
+            .and_then(|own| console_sign_in(&own.0)),
+    )
+}
+
+/// The Console sign-in names the organization whose Go plan it uses.
+fn console_sign_in(saved: &Value) -> Result<Credential, Error> {
+    let about = &saved["metadata"];
+    let organization = about["orgID"].as_str().unwrap_or_default();
+    let site = about.get("server").map_or(OPENCODE, text);
+    let own = site
+        .strip_prefix(OPENCODE)
+        .is_some_and(|rest| rest.is_empty() || rest == "/");
+    if saved["type"] != "oauth" || !own || !valid_id(organization) {
         return Err(Error::NoSignIn);
     }
-    Ok(text(&entry["key"]).into())
+    let expires = super::readings::number(&saved["expires"]).filter(|at| *at != 0.0);
+    if expires.is_some_and(|at| at <= Utc::now().timestamp_millis() as f64) {
+        return Err(Error::Unauthorized);
+    }
+    let access = saved["access"].as_str().unwrap_or_default();
+    let mut credential = Credential::new(access.into(), String::new());
+    credential.team.organization = organization.into();
+    Ok(credential)
 }
 
 fn cline_file(

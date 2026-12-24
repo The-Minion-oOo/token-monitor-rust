@@ -188,6 +188,77 @@ fn opencode_uses_only_its_own_go_key() {
 }
 
 #[test]
+fn opencode_2_keeps_its_go_key_in_its_database() {
+    let mut computer = Computer::new();
+    let data = ".local/share/opencode";
+    let older = json!({"opencode-go": {"type": "api", "key": "fixture-older"}});
+    computer.write(&format!("{data}/auth.json"), older);
+    let table = "CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER)";
+    let database = |name: &str, statements: &[String]| {
+        let path = computer.home.path().join(data).join(name);
+        let _ = fs::remove_file(&path);
+        let statements: Vec<_> = statements.iter().map(String::as_str).collect();
+        crate::transcripts::write_fixture(&path, &statements);
+    };
+    let row = |id: u8, service: &str, value: Value, active: &str| {
+        format!("INSERT INTO credential VALUES ('{id}', '{service}', '{value}', {active}, {id})")
+    };
+    let key = |key: &str| json!({"type": "key", "key": key});
+    let read = |computer: &Computer| computer.key(Source::OpenCode);
+
+    // A 1.x database has no sign-ins, so the file still counts.
+    database("opencode.db", &["CREATE TABLE session (id TEXT)".into()]);
+    assert_eq!(read(&computer).unwrap(), "fixture-older");
+    let rows = [
+        table.into(),
+        row(1, "opencode-go", key("fixture-chosen"), "1"),
+        row(2, "opencode-go", key("fixture-imported"), "NULL"),
+        row(3, "opencode-go", key("fixture-off"), "0"),
+        row(4, "anthropic", key("fixture-other"), "1"),
+    ];
+    database("opencode-local.db", &[table.into(), rows[4].clone()]);
+    database("opencode.db", &rows);
+    assert_eq!(read(&computer).unwrap(), "fixture-chosen");
+    database(
+        "opencode.db",
+        &[table.into(), rows[3].clone(), rows[4].clone()],
+    );
+    assert_eq!(read(&computer), Err(Error::NoSignIn));
+
+    let console = |server: &str, expires: i64| {
+        let about = json!({"orgID": "org_1", "accountID": "a", "server": server});
+        let saved = json!({"type": "oauth", "access": "fixture-access", "refresh": "fixture-refresh", "expires": expires, "metadata": about});
+        database(
+            "opencode.db",
+            &[table.into(), row(5, "opencode", saved, "1")],
+        );
+        let set = |name: &str| computer.variables.get(name).cloned();
+        let read = read_with(Source::OpenCode, &set)?;
+        Ok((read.key.clone(), read.team.organization.clone()))
+    };
+    let later = Utc::now().timestamp_millis() + 60_000;
+    let expected = Ok(("fixture-access".into(), "org_1".into()));
+    assert_eq!(console("https://opencode.ai", later), expected);
+    assert_eq!(console("https://opencode.ai", 0), expected);
+    assert_eq!(console("https://opencode.ai", 1), Err(Error::Unauthorized));
+    assert_eq!(
+        console("https://opencode.ai.example", later),
+        Err(Error::NoSignIn)
+    );
+
+    computer
+        .variables
+        .insert("OPENCODE_DB", "opencode-local.db".into());
+    assert_eq!(read(&computer), Err(Error::NoSignIn));
+    computer.variables.insert("OPENCODE_DB", ":memory:".into());
+    assert_eq!(read(&computer), Err(Error::NoSignIn));
+    computer
+        .variables
+        .insert("OPENCODE_DB", "missing.db".into());
+    assert_eq!(read(&computer).unwrap(), "fixture-older");
+}
+
+#[test]
 fn cline_and_factory_read_their_own_files() {
     let computer = Computer::new();
     let file = ".cline/data/settings/providers.json";

@@ -325,6 +325,31 @@ fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
 }
 
 #[test]
+fn a_console_sign_in_names_its_organization_to_opencode() {
+    let usage = serde_json::to_vec(&fixture()["opencode"]).unwrap();
+    for organization in ["", "org_1"] {
+        let team = Team {
+            organization: organization.into(),
+            ..Team::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let named = [("x-opencode-org-id", organization)];
+        check_api_with(
+            Source::OpenCode,
+            "fixture",
+            &team,
+            &cancel,
+            |host, _, headers| {
+                assert_eq!(host, "opencode.ai");
+                assert_eq!(headers[2..], named[..usize::from(!organization.is_empty())]);
+                Ok(usage.clone())
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn factory_labels_require_a_verified_profile_and_survive_key_rotation() {
     let quota = serde_json::to_vec(&fixture()["factory"]).unwrap();
     let account = |key: &str, profile: Result<Vec<u8>, u32>| {

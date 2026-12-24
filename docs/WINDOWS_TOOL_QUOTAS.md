@@ -49,7 +49,7 @@ The other tools need a saved credential or a sign-in that is already on this com
 
 | Tool | What is read on this computer without a saved credential |
 | --- | --- |
-| OpenCode Go | `TOKEN_MONITOR_OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, or the Go key in OpenCode’s `auth.json` |
+| OpenCode Go | `TOKEN_MONITOR_OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, the Go key or Console sign-in in OpenCode 2.x’s `opencode.db` (or the file `OPENCODE_DB` names), or the Go key in `auth.json` |
 | Cline | `CLINE_API_KEY`, `CLINEPASS_API_KEY`, or the sign-in in Cline’s `providers.json` |
 | Factory Droid | `FACTORY_API_KEY`, also from `~/.factory/.env` |
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |

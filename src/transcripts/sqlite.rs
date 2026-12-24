@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::ptr::{self, NonNull};
+use zeroize::Zeroizing;
 
 const READ_ONLY: c_int = 0x01;
 const ROW: c_int = 100;
@@ -252,6 +253,33 @@ pub(crate) fn claude_sessions_of(
     (sessions, complete)
 }
 
+/// The sign-ins OpenCode 2.x selected for these services, as it saved them. `None` for a
+/// file that isn't its 2.x database.
+pub(crate) fn opencode_credentials<const N: usize>(
+    path: &Path,
+    services: [&str; N],
+) -> Option<[Option<Zeroizing<String>>; N]> {
+    let db = Database::open(path)?;
+    let mut found = false;
+    db.prepare(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+        .scan("credential", |_| {
+            found = true;
+            false
+        });
+    // OpenCode can also choose an imported sign-in that isn't marked active yet.
+    let query = c"SELECT value FROM credential WHERE integration_id = ?1 AND (active = 1 OR active IS NULL) ORDER BY active DESC, time_created DESC, id DESC LIMIT 1";
+    found.then(|| {
+        services.map(|service| {
+            let mut value = None;
+            db.prepare(query)?.scan(service, |row| {
+                value = row.text(0).map(|text| Zeroizing::new(text.to_owned()));
+                false
+            });
+            value
+        })
+    })
+}
+
 fn add_claude_sessions(row: &Statement, sessions: &mut BTreeSet<ClaudeSession>) -> bool {
     let (Some(data), Some(opencode)) = (row.text(0), row.text(1)) else {
         return false;
@@ -302,7 +330,7 @@ fn native_sessions(value: &Value, found: &mut impl FnMut(&str)) {
 }
 
 #[cfg(test)]
-pub(super) fn write_fixture(path: &Path, statements: &[&str]) {
+pub(crate) fn write_fixture(path: &Path, statements: &[&str]) {
     const CREATE: c_int = 0x02 | 0x04;
     let filename = CString::new(path.to_str().unwrap()).unwrap();
     let mut db = ptr::null_mut();
