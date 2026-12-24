@@ -2503,8 +2503,19 @@ impl Collector {
                             background_interrupted()
                                 || show_home.load(Ordering::Relaxed) != home_rows
                         };
-                        let preview =
-                            home.update(&config, Utc::now(), usize::from(home_rows), cancelled);
+                        let projects = |sessions| {
+                            Projects::of_sessions(
+                                sessions,
+                                &config,
+                                &agents,
+                                &mut titles,
+                                &mut project_roots,
+                                &wsl::RunningDistributions::default(),
+                                &cancelled,
+                            )
+                        };
+                        let limit = usize::from(home_rows);
+                        let preview = home.update(&config, Utc::now(), limit, projects, cancelled);
                         if !cancelled()
                             && Calendar::read().as_ref().ok() == Some(&*calendar)
                             && let Some(rows) = preview

@@ -1,7 +1,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::project_roots::Project;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::session_activity::{Context, Live, Reading, Setup, State};
 use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
@@ -72,6 +74,8 @@ pub(crate) struct HomeSession {
     pub model: Option<String>,
     pub model_count: usize,
     pub title: Option<String>,
+    /// The name of its project, read for a session without a title.
+    pub project: Option<String>,
     pub(crate) setup: Setup,
     live: Live,
     lease: Option<claude_activity::Lease>,
@@ -90,6 +94,7 @@ impl HomeSession {
             model,
             model_count,
             title: session.metadata.title.clone(),
+            project: None,
             setup: Setup::default(),
             live: Live::default(),
             lease: None,
@@ -283,6 +288,7 @@ impl HomeSessions {
         config: &Config,
         now: DateTime<Utc>,
         limit: usize,
+        projects: impl FnOnce(BTreeSet<Key>) -> BTreeMap<Key, Arc<Project>>,
         cancelled: impl Fn() -> bool,
     ) -> Option<SessionPreviews> {
         let now_ms = now.timestamp_millis();
@@ -401,6 +407,11 @@ impl HomeSessions {
                 // The Sessions list takes the model and effort that were just read.
                 || self.readings.contains_key(&row.key)
         });
+        let untitled = rows.iter().filter(|row| row.title.is_none());
+        let found = projects(untitled.map(|row| row.key.clone()).collect());
+        for row in &mut rows {
+            row.project = found.get(&row.key).map(|project| project.label.clone());
+        }
         let preview = SessionPreviews {
             recorded: rows,
             claude,
@@ -518,6 +529,7 @@ impl HomeSessions {
 mod tests {
     use super::*;
     use crate::usage::Tokens;
+    use crate::usage::project_roots::{ProjectRoots, Projects};
 
     #[test]
     fn activity_expires_and_rejects_future_session_dates() {
@@ -529,6 +541,7 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
+            project: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Waiting,
@@ -557,6 +570,7 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
+            project: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Running,
@@ -594,6 +608,7 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
+            project: None,
             setup: Setup::default(),
             live: Live {
                 finished: true,
@@ -650,7 +665,7 @@ mod tests {
         let mut home = HomeSessions::default();
         let mut running = |config: &Config| {
             let shown = home
-                .update(config, Utc::now(), 5, || false)
+                .update(config, Utc::now(), 5, |_| BTreeMap::new(), || false)
                 .unwrap_or_default();
             (shown.claude.len(), home.retry_at().is_some())
         };
@@ -660,11 +675,13 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_session_past_the_row_limit_keeps_the_effort_read_from_its_transcript() {
+    fn a_quiet_session_past_the_row_limit_keeps_what_was_read_from_its_transcript() {
         let root = tempfile::tempdir().unwrap();
         let config = Config::fixture(root.path());
         let folder = config.codex_home.join("sessions/2026/12/14");
         std::fs::create_dir_all(&folder).unwrap();
+        let project = root.path().join("harbor-web");
+        std::fs::create_dir(&project).unwrap();
         let now = Utc::now();
         let session = |number: i64, minutes| {
             let id =
@@ -676,7 +693,7 @@ mod tests {
             let lines = [
                 line(
                     "turn_context",
-                    serde_json::json!({"model": "gpt-5.4", "effort": "high"}),
+                    serde_json::json!({"model": "gpt-5.4", "effort": "high", "cwd": project}),
                 ),
                 line("event_msg", serde_json::json!({"type": "task_complete"})),
             ];
@@ -704,13 +721,31 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![session(1, 1), session(2, 28), session(3, 61)],
         });
-        let shown = home.update(&config, now, 1, || false).unwrap().recorded;
-        let efforts: Vec<_> = shown
+        let mut titles = TitleCache::default();
+        let mut roots = ProjectRoots::new(&config);
+        let projects = |sessions| {
+            let (agents, running) = Default::default();
+            Projects::of_sessions(
+                sessions,
+                &config,
+                &agents,
+                &mut titles,
+                &mut roots,
+                &running,
+                &|| false,
+            )
+        };
+        let shown = home.update(&config, now, 1, projects, || false);
+        let shown = shown.unwrap().recorded;
+        let read: Vec<_> = shown
             .iter()
-            .map(|row| (row.state(now), row.setup.effort.as_deref()))
+            .map(|row| {
+                let effort = row.setup.effort.as_deref();
+                (row.state(now), effort, row.project.as_deref())
+            })
             .collect();
         // The third was last used too long ago for its transcript to be read.
-        assert_eq!(efforts, [(State::Idle, Some("high")); 2]);
+        assert_eq!(read, [(State::Idle, Some("high"), Some("harbor-web")); 2]);
     }
 
     #[test]

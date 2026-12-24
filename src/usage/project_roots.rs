@@ -233,19 +233,35 @@ impl Projects {
                 unknown.insert(key);
             }
         }
+        let found = Self::of_sessions(unknown, config, agents, titles, roots, &running, cancelled);
+        projects.sessions.extend(found);
+        projects
+    }
+
+    /// The projects of sessions, from the folders their transcripts recorded.
+    pub(super) fn of_sessions(
+        sessions: BTreeSet<(Tool, String)>,
+        config: &Config,
+        agents: &AgentRoots,
+        titles: &mut TitleCache,
+        roots: &mut ProjectRoots,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) -> BTreeMap<(Tool, String), Arc<Project>> {
+        roots.load();
         let folders = titles.working_folders(
             config,
-            unknown,
+            sessions,
             || session_source_roots(config, agents, cancelled),
-            &running,
+            running,
             cancelled,
         );
-        for (key, folder) in folders {
-            if let Some(project) = roots.project(&folder, &running) {
-                projects.sessions.insert(key, project);
-            }
-        }
-        projects
+        let found = folders
+            .into_iter()
+            .filter_map(|(key, folder)| Some((key, roots.project(&folder, running)?)))
+            .collect();
+        roots.save();
+        found
     }
 
     fn workspace(&self, key: Option<&str>) -> Option<&Arc<Project>> {
