@@ -28,6 +28,12 @@ pub const QUOTA_ALERTS: [Reviewed; 2] = [
     },
 ];
 
+/// The reviewed Model Intelligence packages, oldest first.
+pub const MODEL_INTELLIGENCE: [Reviewed; 1] = [Reviewed {
+    version: "0.1.0",
+    digest: "91889217db1b892324907215a8d35c171d5ca58c8832f9bd0fb133800352aa08",
+}];
+
 /// A package revision whose behavior the app draws natively.
 pub struct Reviewed {
     pub version: &'static str,

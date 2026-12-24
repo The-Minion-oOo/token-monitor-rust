@@ -2,7 +2,7 @@ use super::{
     Action, BenchmarkEvent, Pane, Period, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, desktop_locale, emit_benchmark,
 };
-use crate::desktop_look::{Look, rows};
+use crate::desktop_look::{Look, icons, paint, rows};
 use eframe::egui::{self, Align, Layout, Rect, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 
@@ -16,6 +16,14 @@ const STRIP_GAP: f32 = 2.0;
 const STRIP_INSET: f32 = 3.0;
 const BRAND_SIZE: f32 = 14.0;
 const MIN_DATE_SLOT: f32 = 46.0;
+const PLUGIN_TAB_MAX: f32 = 150.0;
+const MORE_WIDTH: f32 = 28.0;
+
+struct Tab<'a> {
+    value: Pane,
+    label: &'a str,
+    width: f32,
+}
 
 struct Header {
     brand: Rect,
@@ -36,7 +44,37 @@ pub(in crate::windows) struct LayoutEvidence {
     ranges: usize,
 }
 
+/// Which plugin tabs fit in `room`. The selected one gets its place first, and the rest go into
+/// a menu whose button takes `more`.
+fn fitting(widths: &[f32], selected: Option<usize>, room: f32, more: f32) -> Vec<bool> {
+    let mut left = room;
+    if widths.iter().sum::<f32>() > room {
+        left -= more;
+    }
+    let selected = selected.filter(|&index| widths[index] <= left);
+    left -= selected.map_or(0.0, |index| widths[index]);
+    let tabs = widths.iter().enumerate();
+    tabs.map(|(index, &width)| {
+        let fits = selected == Some(index) || width <= left;
+        if fits && selected != Some(index) {
+            left -= width;
+        }
+        fits
+    })
+    .collect()
+}
+
 impl Header {
+    /// The left and right edge of the header, and the room between the brand and the actions.
+    fn edges(viewport: Rect, brand_width: f32) -> (f32, f32, f32) {
+        let gutter = (22.0 + (viewport.width() - 1380.0).max(0.0) * 0.5)
+            .min((viewport.width() - ACTIONS_WIDTH).max(0.0) * 0.5);
+        let left = viewport.left() + gutter;
+        let right = viewport.right() - gutter;
+        let center = right - left - brand_width - ACTIONS_WIDTH - 2.0 * GROUP_GAP;
+        (left, right, center.max(0.0))
+    }
+
     fn arrange(
         viewport: Rect,
         top: f32,
@@ -44,11 +82,7 @@ impl Header {
         dates_width: f32,
         panes_width: f32,
     ) -> Self {
-        let gutter = (22.0 + (viewport.width() - 1380.0).max(0.0) * 0.5)
-            .min((viewport.width() - ACTIONS_WIDTH).max(0.0) * 0.5);
-        let left = viewport.left() + gutter;
-        let right = viewport.right() - gutter;
-        let max_center = (right - left - brand_width - ACTIONS_WIDTH - 2.0 * GROUP_GAP).max(0.0);
+        let (left, right, max_center) = Self::edges(viewport, brand_width);
         let min_dates = dates_width.min(MIN_DATE_SLOT).min(max_center / 3.0);
         let reserve = if min_dates > 0.0 {
             min_dates + GROUP_GAP
@@ -82,11 +116,19 @@ pub(super) fn draw(
 ) -> bool {
     let rendered_pane = *pane;
     let language = desktop_locale::language(ui);
-    let tabs = [
-        (Pane::Overview, language.text(Text::Overview)),
-        (Pane::Trends, language.text(Text::Trends)),
-        (Pane::Subscriptions, language.text(Text::Subscriptions)),
+    let tab = |value, label| Tab {
+        value,
+        label,
+        width: rows::segment_width(ui, LABEL, label) + 4.0,
+    };
+    let mut tabs = vec![
+        tab(Pane::Overview, language.text(Text::Overview)),
+        tab(Pane::Trends, language.text(Text::Trends)),
+        tab(Pane::Subscriptions, language.text(Text::Subscriptions)),
     ];
+    let pages = content.pages.iter();
+    let pages = pages.map(|&page| tab(Pane::Plugin(page), language.phrase(page.title())));
+    let pages: Vec<_> = pages.collect();
     let date_widths: [f32; dashboard_dates::ORDER.len()] = std::array::from_fn(|index| {
         content.range_buttons.get(index).map_or(0.0, |&range| {
             rows::segment_width(ui, LABEL, dashboard_dates::label(range, language)).max(30.0)
@@ -100,9 +142,6 @@ pub(super) fn draw(
     } else {
         0.0
     };
-    let pane_sizes = tabs.map(|(_, label)| rows::segment_width(ui, LABEL, label) + 4.0);
-    let total_tab_gaps = (tabs.len() - 1) as f32 * STRIP_GAP + 2.0 * STRIP_INSET;
-    let pane_width = pane_sizes.iter().sum::<f32>() + total_tab_gaps;
     let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
     let device_label = (rendered_pane != Pane::Subscriptions)
         .then(|| content.devices.label(language))
@@ -121,18 +160,39 @@ pub(super) fn draw(
             .clamp(60.0, 240.0)
             .min((ui.available_width() - 350.0).max(60.0))
     });
-    let bounds = Header::arrange(
-        ui.ctx().viewport_rect(),
-        row.top(),
-        BRAND_SIZE
-            + if device_width > 0.0 {
-                GROUP_GAP + device_width
-            } else {
-                0.0
-            },
-        date_width,
-        pane_width,
-    );
+    let brand_width = BRAND_SIZE
+        + if device_width > 0.0 {
+            GROUP_GAP + device_width
+        } else {
+            0.0
+        };
+    let viewport = ui.ctx().viewport_rect();
+    let mut hidden = Vec::new();
+    if !pages.is_empty() {
+        // The date strip scrolls, so it keeps at most half of the room.
+        let (_, _, room) = Header::edges(viewport, brand_width);
+        let room = room - date_width.min(room / 2.0) - GROUP_GAP;
+        let built_in: f32 = tabs.iter().map(|tab| tab.width + STRIP_GAP).sum();
+        let room = room - built_in - 2.0 * STRIP_INSET;
+        let widths: Vec<_> = pages
+            .iter()
+            .map(|tab| tab.width.min(PLUGIN_TAB_MAX) + STRIP_GAP)
+            .collect();
+        let selected = pages.iter().position(|tab| tab.value == *pane);
+        let fits = fitting(&widths, selected, room, MORE_WIDTH + STRIP_GAP);
+        for (mut tab, fits) in pages.into_iter().zip(fits) {
+            tab.width = tab.width.min(PLUGIN_TAB_MAX);
+            if fits { &mut tabs } else { &mut hidden }.push(tab);
+        }
+    }
+    let more_width = if hidden.is_empty() {
+        0.0
+    } else {
+        MORE_WIDTH + STRIP_GAP
+    };
+    let fixed_width = (tabs.len() - 1) as f32 * STRIP_GAP + 2.0 * STRIP_INSET + more_width;
+    let pane_width = tabs.iter().map(|tab| tab.width).sum::<f32>() + fixed_width;
+    let bounds = Header::arrange(viewport, row.top(), brand_width, date_width, pane_width);
     let mut left = scope(ui, "brand", bounds.brand);
     left.spacing_mut().item_spacing.x = GROUP_GAP;
     let (mark, response) =
@@ -197,14 +257,16 @@ pub(super) fn draw(
     rows::segment_strip(ui, bounds.panes);
     let mut navigation = scope(ui, "panes", bounds.panes.shrink2(vec2(STRIP_INSET, 0.0)));
     navigation.spacing_mut().item_spacing.x = STRIP_GAP;
-    let scale =
-        ((bounds.panes.width() - total_tab_gaps) / (pane_width - total_tab_gaps)).clamp(0.0, 1.0);
-    for ((value, title), size) in tabs.into_iter().zip(pane_sizes) {
-        let width = size * scale;
-        let selected = *pane == value;
-        if rows::segment_button(&mut navigation, LABEL, title, selected, width).clicked() {
-            *pane = value;
+    let scale = ((bounds.panes.width() - fixed_width) / (pane_width - fixed_width)).clamp(0.0, 1.0);
+    for tab in tabs {
+        let width = tab.width * scale;
+        let selected = *pane == tab.value;
+        if rows::segment_button(&mut navigation, LABEL, tab.label, selected, width).clicked() {
+            *pane = tab.value;
         }
+    }
+    if !hidden.is_empty() {
+        more_tabs(&mut navigation, pane, &hidden);
     }
     let mut actions = scope(ui, "actions", bounds.actions);
     actions.spacing_mut().item_spacing.x = ACTION_GAP;
@@ -229,7 +291,6 @@ pub(super) fn draw(
         send(Action::CloseDashboardWindow);
     }
     let ctx = ui.ctx();
-    let viewport = ctx.viewport_rect();
     let caption = if content.settings_popup.is_open() || device_menu_open {
         None
     } else {
@@ -280,6 +341,30 @@ fn scope(ui: &mut Ui, label: &'static str, bounds: Rect) -> Ui {
     );
     child.set_clip_rect(child.clip_rect().intersect(bounds));
     child
+}
+
+/// The button at the end of the tabs with a menu of those that don't fit.
+fn more_tabs(ui: &mut Ui, pane: &mut Pane, hidden: &[Tab<'_>]) {
+    let selected = hidden.iter().any(|tab| tab.value == *pane);
+    let button = rows::segment_button(ui, LABEL, "", selected, MORE_WIDTH);
+    let label = desktop_locale::phrase(ui, "More options");
+    let role = egui::Role::Button;
+    button.widget_info(|| egui::WidgetInfo::selected(role, true, selected, label));
+    let look = Look::of(ui);
+    let mark = Rect::from_center_size(button.rect.center(), vec2(12.0, 12.0));
+    paint(ui.painter(), icons::MORE, mark, look.text);
+    egui::Popup::menu(&button).show(|ui| {
+        for tab in hidden {
+            let color = if tab.value == *pane {
+                look.accent
+            } else {
+                look.text
+            };
+            if ui.button(RichText::new(tab.label).color(color)).clicked() {
+                *pane = tab.value;
+            }
+        }
+    });
 }
 
 enum Icon {
@@ -367,5 +452,52 @@ mod tests {
         assert_eq!(bounds.dates.width(), MIN_DATE_SLOT);
         assert!(bounds.panes.width() < 233.0);
         assert!(bounds.panes.right() + GROUP_GAP <= bounds.actions.left());
+    }
+
+    #[test]
+    fn plugin_tabs_that_do_not_fit_move_into_the_menu_after_the_selected_one_has_its_place() {
+        let widths = [100.0, 60.0, 80.0];
+        assert_eq!(fitting(&widths, None, 240.0, 30.0), [true, true, true]);
+        assert_eq!(fitting(&widths, None, 239.0, 30.0), [true, true, false]);
+        assert_eq!(fitting(&widths, Some(2), 239.0, 30.0), [true, false, true]);
+        assert_eq!(fitting(&widths, Some(0), 100.0, 30.0), [false, true, false]);
+        assert_eq!(fitting(&widths, None, -20.0, 30.0), [false; 3]);
+    }
+
+    #[test]
+    fn a_plugin_tab_appears_with_its_plugin_and_ends_in_the_overview() {
+        use crate::desktop_plugins::DashboardPage;
+        use std::collections::BTreeSet;
+        let ctx = egui::Context::default();
+        crate::desktop_look::install(&ctx, None, &[]);
+        crate::desktop_look::install_sans(&ctx);
+        let labels = |content: &mut WindowContent, width: f32| {
+            ctx.enable_accesskit();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 500.0))),
+                ..Default::default()
+            };
+            let mut pane = content.pane;
+            let mut period = content.period;
+            let mut output = ctx.run_ui(input, |ui| {
+                draw(ui, content, &mut pane, &mut period, &|_| (), false);
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels = tree.nodes.iter();
+            labels
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .collect::<BTreeSet<_>>()
+        };
+        let preferences = super::super::Preferences::default();
+        let mut content = WindowContent::new(preferences, Period::Today, vec![Period::Today]);
+        assert!(!labels(&mut content, 1180.0).contains("Model Intelligence"));
+        content.pages = vec![DashboardPage::ModelIntelligence];
+        let wide = labels(&mut content, 1180.0);
+        assert!(wide.contains("Model Intelligence") && !wide.contains("More options"));
+        let narrow = labels(&mut content, 420.0);
+        assert!(!narrow.contains("Model Intelligence") && narrow.contains("More options"));
+        content.pages.clear();
+        assert!(!labels(&mut content, 420.0).contains("More options"));
     }
 }

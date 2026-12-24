@@ -3087,6 +3087,8 @@ impl TrayApp {
         );
         self.dashboard_window
             .sync_home_activity_metric(ctx, self.home_settings.heatmap_metric());
+        self.dashboard_window
+            .sync_pages(ctx, self.plugins.dashboard_pages());
     }
 
     fn open_dashboard_window(&mut self, ctx: &Context) {

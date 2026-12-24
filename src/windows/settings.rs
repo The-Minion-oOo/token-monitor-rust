@@ -129,6 +129,7 @@ impl TrayApp {
             .expect("Billing")
             .settings_summary(self.currency.billing_rates(), language);
         let sync = self.sync_summary(language);
+        let plugins = self.plugins.summary(language);
         let sections = [
             (
                 Section::General,
@@ -165,7 +166,7 @@ impl TrayApp {
             (
                 Section::Plugins,
                 language.text(Text::Plugins),
-                self.plugins.summary(),
+                plugins.as_str(),
             ),
             (
                 Section::Import,

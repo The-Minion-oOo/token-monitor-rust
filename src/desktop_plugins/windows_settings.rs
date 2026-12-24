@@ -1,16 +1,14 @@
 //! Settings → Plugins on Windows.
 
-use super::{PageAction, Plugins, Preferences};
-use crate::desktop_locale::{fill, phrase};
+use super::{PageAction, Plugin, Plugins, Preferences};
+use crate::desktop_locale::{Language, fill, phrase};
 use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
 use crate::desktop_look::{Look, icons, paint};
-use crate::plugin_package::QUOTA_ALERTS;
 use eframe::egui::{
     self, Align, Button, Color32, Key, Layout, Rect, RichText, Role, Sense, Stroke, TextStyle, Ui,
     WidgetInfo, vec2,
 };
 
-const NAME: &str = "Quota alerts";
 const GUIDE: &str =
     "https://github.com/The-Minion-oOo/token-monitor-rust/blob/main/docs/PLUGIN_COMPATIBILITY.md";
 const TYPES: [&str; 6] = [
@@ -21,11 +19,43 @@ const TYPES: [&str; 6] = [
     "Automation",
     "Limits",
 ];
+const PAGES: usize = 2;
 const AUTOMATION: usize = 4;
+
+impl Plugin {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ModelIntelligence => "Model Intelligence",
+            Self::QuotaAlerts => "Quota alerts",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Self::ModelIntelligence => {
+                "Explore model scores, compare API rates and find the best results within a budget."
+            }
+            Self::QuotaAlerts => {
+                "Desktop alerts when session quota runs low, recovers or becomes full."
+            }
+        }
+    }
+
+    /// Where its type is in [`TYPES`], and the color of that type.
+    fn kind(self, dark: bool) -> (usize, Color32) {
+        let rgb = Color32::from_rgb;
+        match self {
+            Self::ModelIntelligence if dark => (PAGES, rgb(188, 165, 216)),
+            Self::ModelIntelligence => (PAGES, rgb(115, 86, 135)),
+            Self::QuotaAlerts if dark => (AUTOMATION, rgb(139, 202, 185)),
+            Self::QuotaAlerts => (AUTOMATION, rgb(34, 107, 92)),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct View {
-    detail: bool,
+    detail: Option<Plugin>,
     kind: usize,
     /// The open Uninstall panel, and whether it keeps the preferences.
     uninstall: Option<bool>,
@@ -33,24 +63,31 @@ pub(super) struct View {
 
 impl Plugins {
     /// The section summary. A badge beside the title says the plugin API may change.
-    pub(crate) fn summary(&self) -> &'static str {
-        match (self.installed(), self.saved.plugins_enabled, self.running()) {
-            (false, ..) => "",
-            (_, false, _) => "Off",
-            (_, _, true) => "1 of 1 on",
-            (_, _, false) => "0 of 1 on",
+    pub(crate) fn summary(&self, language: Language) -> String {
+        let count = self.list().count();
+        let on = self.list().filter(|plugin| self.running(*plugin)).count();
+        match (count, self.saved.plugins_enabled) {
+            (0, _) => String::new(),
+            (_, false) => language.phrase("Off").into(),
+            _ => language.fill("{on} of {count} on", &[("on", &on), ("count", &count)]),
         }
+    }
+
+    /// The installed plugins.
+    fn list(&self) -> impl Iterator<Item = Plugin> {
+        let plugins = Plugin::ALL.into_iter();
+        plugins.filter(|plugin| self.has(*plugin))
     }
 
     pub(crate) fn windows_settings(&mut self, ui: &mut Ui) -> Option<PageAction> {
         if std::mem::take(&mut self.focus_settings) {
-            self.view.detail = true;
+            self.view.detail = Some(Plugin::QuotaAlerts);
         }
-        let action = if self.view.detail && self.installed() {
-            self.detail_ui(ui);
+        self.view.detail = self.view.detail.filter(|plugin| self.has(*plugin));
+        let action = if let Some(plugin) = self.view.detail {
+            self.detail_ui(ui, plugin);
             None
         } else {
-            self.view.detail = false;
             self.list_ui(ui)
         };
         self.settings_feedback(ui);
@@ -81,10 +118,10 @@ impl Plugins {
                     .accesskit_node_builder(guide.id, |node| node.set_label(name));
             });
         ui.add_space(6.0);
-        let installed = self.installed();
         self.navigation_ui(ui, &mut action);
         self.package_ui(ui);
-        if !installed {
+        let installed: Vec<_> = self.list().collect();
+        if installed.is_empty() {
             if self.valid_settings {
                 note(
                     ui,
@@ -103,11 +140,25 @@ impl Plugins {
         ui.ctx()
             .accesskit_node_builder(menu.response.id, |node| node.set_label(name));
         ui.add_space(14.0);
-        if ![0, AUTOMATION].contains(&self.view.kind) {
+        let kind = self.view.kind;
+        let mut shown = installed;
+        shown.retain(|plugin| [0, plugin.kind(false).0].contains(&kind));
+        if shown.is_empty() {
             note(ui, "No matching plugins.");
-            return action;
         }
-        self.identity_ui(ui);
+        for (index, plugin) in shown.into_iter().enumerate() {
+            if index > 0 {
+                rule(ui);
+            }
+            ui.push_id(plugin.id(), |ui| self.entry_ui(ui, plugin));
+        }
+        action
+    }
+
+    /// One plugin of the list.
+    fn entry_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
+        let look = Look::of(ui);
+        self.identity_ui(ui, plugin);
         ui.horizontal(|ui| {
             let location = RichText::new(phrase(ui, "1 location"))
                 .small()
@@ -117,21 +168,20 @@ impl Plugins {
                 let (icon, side) = (icons::CHEVRON_RIGHT, Side::Right);
                 let open = rows::text_button(ui, icon, side, "Settings", look.muted);
                 if open
-                    .on_hover_text(fill(ui, "Settings for {name}", &[("name", &NAME)]))
+                    .on_hover_text(named(ui, "Settings for {name}", plugin))
                     .clicked()
                 {
-                    self.view.detail = true;
+                    self.view.detail = Some(plugin);
                 }
             });
         });
         ui.add_space(7.0);
-        action
     }
 
     /// The Installed tab, and the actions for every plugin at its right.
     fn navigation_ui(&mut self, ui: &mut Ui, action: &mut Option<PageAction>) {
         let look = Look::of(ui);
-        let installed = u8::from(self.installed());
+        let installed = self.list().count();
         let row = ui.horizontal_wrapped(|ui| {
             let label = format!("{} ({installed})", phrase(ui, "Installed"));
             let tab = ui
@@ -143,10 +193,13 @@ impl Plugins {
                 .rect;
             let (_, name) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
             name.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
-            let count = phrase(ui, ["0 plugins", "1 plugin"][usize::from(installed)]);
+            let count = match installed {
+                1 => phrase(ui, "1 plugin").to_owned(),
+                count => fill(ui, "{count} plugins", &[("count", &count)]),
+            };
             if self.saved.plugins_enabled {
                 let (_, status) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
-                status.widget_info(|| WidgetInfo::labeled(Role::Label, true, count));
+                status.widget_info(|| WidgetInfo::labeled(Role::Label, true, &count));
             } else {
                 note(ui, format!("{count} · {}", phrase(ui, "Paused")));
             }
@@ -178,18 +231,19 @@ impl Plugins {
         ui.add_space(13.0);
     }
 
-    fn identity_ui(&mut self, ui: &mut Ui) {
+    fn identity_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
         let look = Look::of(ui);
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 34.0;
             ui.horizontal(|ui| {
                 let (art, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                paint_icon(ui, art);
+                paint_icon(ui, art, plugin);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().interact_size.y = 16.0;
                     let size = TextStyle::Body.resolve(ui.style()).size * 1.18;
-                    ui.label(rows::heading(ui, NAME).size(size));
+                    let name = phrase(ui, plugin.name());
+                    ui.label(rows::heading(ui, name).size(size));
                     ui.horizontal(|ui| {
                         note(ui, "Javis603");
                         let line = look.line(0.18);
@@ -205,27 +259,23 @@ impl Plugins {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(self.saved.plugins_enabled, |ui| {
-                        let mut enabled = self.enabled();
-                        if rows::switch(ui, "Enable Quota alerts", &mut enabled) {
-                            self.enable(enabled);
+                        let mut enabled = self.enabled(plugin);
+                        let label = named(ui, "Enable {name}", plugin);
+                        if rows::switch(ui, &label, &mut enabled) {
+                            self.enable(plugin, enabled);
                         }
                     });
                 });
             });
         });
         ui.add_space(5.0);
-        let about = "Desktop alerts when session quota runs low, recovers or becomes full.";
-        ui.label(RichText::new(phrase(ui, about)).color(look.muted));
+        ui.label(RichText::new(phrase(ui, plugin.about())).color(look.muted));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let revision = self.installed_revision().unwrap_or_default();
-            note(ui, format!("v{}", QUOTA_ALERTS[revision].version));
-            let kind = if ui.visuals().dark_mode {
-                Color32::from_rgb(139, 202, 185)
-            } else {
-                Color32::from_rgb(34, 107, 92)
-            };
-            ui.label(RichText::new(phrase(ui, "Automation")).small().color(kind));
+            note(ui, format!("v{}", self.installed_version(plugin)));
+            let (kind, color) = plugin.kind(ui.visuals().dark_mode);
+            let kind = phrase(ui, TYPES[kind]);
+            ui.label(RichText::new(kind).small().color(color));
         });
     }
 
@@ -249,10 +299,10 @@ impl Plugins {
         let mut close = false;
         card(ui, "Review package", |ui| {
             self.preview_ui(ui);
-            let ready = self.supported() && !self.installed();
+            let ready = self.supported() && !self.reviewed_installed();
             let newer = self.update_available();
             if !self.supported() {
-                ui.label(phrase(ui, "This package needs a native adapter."));
+                ui.label(phrase(ui, self.refusal()));
             } else if newer {
                 note(
                     ui,
@@ -284,7 +334,7 @@ impl Plugins {
         });
         if let Some(enabled) = install {
             self.add(enabled);
-            close = self.installed();
+            close = self.reviewed_installed();
         }
         if update {
             self.update();
@@ -295,15 +345,17 @@ impl Plugins {
         }
     }
 
-    fn detail_ui(&mut self, ui: &mut Ui) {
+    fn detail_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
         let text = Look::of(ui).text;
         let (icon, side) = (icons::CHEVRON_LEFT, Side::Left);
         let back = rows::text_button(ui, icon, side, "Installed plugins", text).clicked();
         rule(ui);
-        self.identity_ui(ui);
+        self.identity_ui(ui, plugin);
         ui.add_space(6.0);
-        card(ui, "Plugin settings", |ui| self.preferences_ui(ui));
-        self.uninstall_ui(ui);
+        if plugin == Plugin::QuotaAlerts {
+            card(ui, "Plugin settings", |ui| self.preferences_ui(ui));
+        }
+        self.uninstall_ui(ui, plugin);
         if back {
             self.leave_settings();
         }
@@ -311,7 +363,7 @@ impl Plugins {
 
     /// Leaving the panel saves a valid threshold, like leaving its field.
     pub(super) fn close_detail(&mut self) {
-        if self.view.detail
+        if self.view.detail == Some(Plugin::QuotaAlerts)
             && let Ok(value) = self.threshold_draft.trim().parse()
             && (1..=99).contains(&value)
         {
@@ -322,7 +374,7 @@ impl Plugins {
 
     fn preferences_ui(&mut self, ui: &mut Ui) {
         note(ui, "Preferences provided by this plugin.");
-        if !self.running() {
+        if !self.running(Plugin::QuotaAlerts) {
             note(
                 ui,
                 "Saved preferences take effect when the plugin is enabled.",
@@ -353,7 +405,7 @@ impl Plugins {
         if switch_row(ui, "Show alerts in Codex Limits", &mut deliver) {
             self.set_delivery(deliver);
         }
-        if deliver && self.running() {
+        if deliver && self.running(Plugin::QuotaAlerts) {
             note(
                 ui,
                 if next.low_quota || next.recovery {
@@ -373,14 +425,14 @@ impl Plugins {
         }
     }
 
-    fn uninstall_ui(&mut self, ui: &mut Ui) {
+    fn uninstall_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
         let Some(mut keep) = self.view.uninstall else {
             if ui.button(phrase(ui, "Uninstall")).clicked() {
                 self.view.uninstall = Some(true);
             }
             return;
         };
-        ui.strong(phrase(ui, "Uninstall Quota alerts?"));
+        ui.strong(named(ui, "Uninstall {name}?", plugin));
         ui.checkbox(&mut keep, phrase(ui, "Keep saved plugin data"));
         self.view.uninstall = Some(keep);
         ui.horizontal(|ui| {
@@ -388,19 +440,43 @@ impl Plugins {
                 self.view.uninstall = None;
             }
             if ui.button(phrase(ui, "Uninstall")).clicked() {
-                self.uninstall(keep);
+                self.uninstall(plugin, keep);
             }
         });
     }
 }
 
+fn named(ui: &Ui, text: &str, plugin: Plugin) -> String {
+    fill(ui, text, &[("name", &phrase(ui, plugin.name()))])
+}
+
 /// The plugin's own icon on the plate every plugin icon gets.
-fn paint_icon(ui: &Ui, plate: Rect) {
+fn paint_icon(ui: &Ui, plate: Rect, plugin: Plugin) {
     let painter = ui.painter();
     painter.rect_filled(plate, 8, Look::of(ui).overlay(0.06));
     let art = Rect::from_center_size(plate.center(), vec2(26.0, 26.0));
     let unit = art.width() / 64.0;
     let at = |x: f32, y: f32| art.min + vec2(x, y) * unit;
+    if plugin == Plugin::ModelIntelligence {
+        painter.rect_filled(art, 16.0 * unit, Color32::from_rgb(22, 51, 69));
+        let line = [(10.0, 46.0), (25.0, 26.0), (39.0, 32.0), (54.0, 14.0)];
+        let line = line.map(|(x, y)| at(x, y)).to_vec();
+        let stroke = Stroke::new(5.0 * unit, Color32::from_rgb(102, 230, 202));
+        painter.line(line, stroke);
+        let (near, far) = (
+            Color32::from_rgb(230, 255, 251),
+            Color32::from_rgb(129, 159, 253),
+        );
+        for (x, y, radius, color) in [
+            (25.0, 26.0, 5.0, near),
+            (39.0, 32.0, 5.0, near),
+            (25.0, 47.0, 4.0, far),
+            (48.0, 42.0, 4.0, far),
+        ] {
+            painter.circle_filled(at(x, y), radius * unit, color);
+        }
+        return;
+    }
     let dark = Color32::from_rgb(32, 40, 50);
     let tile = Rect::from_min_max(at(2.0, 2.0), at(62.0, 62.0));
     painter.rect_filled(tile, 14.0 * unit, dark);
@@ -414,7 +490,8 @@ fn paint_icon(ui: &Ui, plate: Rect) {
 mod tests {
     use super::*;
     use crate::desktop_look::rows::drawn;
-    use crate::desktop_plugins::load;
+    use crate::desktop_plugins::{DashboardPage, load};
+    use crate::plugin_package::{MODEL_INTELLIGENCE, QUOTA_ALERTS, Report};
     use std::path::Path;
 
     fn installed(profile: &Path) -> Plugins {
@@ -427,7 +504,7 @@ mod tests {
     fn an_empty_section_offers_a_local_package_and_no_plugin_controls() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert_eq!(plugins.summary(), "");
+        assert_eq!(plugins.summary(Language::English), "");
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);
         });
@@ -443,13 +520,13 @@ mod tests {
     fn switches_survive_reopening_and_a_paused_section_locks_the_plugin() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
-        assert_eq!(plugins.summary(), "1 of 1 on");
-        plugins.enable(false);
-        assert_eq!(plugins.summary(), "0 of 1 on");
+        assert_eq!(plugins.summary(Language::English), "1 of 1 on");
+        plugins.enable(Plugin::QuotaAlerts, false);
+        assert_eq!(plugins.summary(Language::English), "0 of 1 on");
 
         let mut plugins = Plugins::open(profile.path(), false);
-        assert!(plugins.installed() && !plugins.running());
-        plugins.view.detail = true;
+        assert!(plugins.installed() && !plugins.running(Plugin::QuotaAlerts));
+        plugins.view.detail = Some(Plugin::QuotaAlerts);
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);
         });
@@ -458,11 +535,11 @@ mod tests {
         assert!(labels["Enable Quota alerts"] && labels["Low-quota alerts"]);
         assert!(!labels["Use defaults"]);
 
-        plugins.enable(true);
+        plugins.enable(Plugin::QuotaAlerts, true);
         plugins.enable_all(false);
         let mut plugins = Plugins::open(profile.path(), false);
-        assert_eq!(plugins.summary(), "Off");
-        assert!(plugins.enabled() && !plugins.running());
+        assert_eq!(plugins.summary(Language::English), "Off");
+        assert!(plugins.enabled(Plugin::QuotaAlerts) && !plugins.running(Plugin::QuotaAlerts));
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);
         });
@@ -470,7 +547,7 @@ mod tests {
         assert!(!labels["Enable Quota alerts"]);
         assert!(labels["Settings"]);
         plugins.enable_all(true);
-        assert!(Plugins::open(profile.path(), false).running());
+        assert!(Plugins::open(profile.path(), false).running(Plugin::QuotaAlerts));
     }
 
     #[test]
@@ -485,13 +562,13 @@ mod tests {
         for keep in [true, false] {
             let mut plugins = installed(profile.path());
             plugins.threshold(Some(22));
-            plugins.view.detail = true;
+            plugins.view.detail = Some(Plugin::QuotaAlerts);
             plugins.view.uninstall = Some(keep);
             let labels = drawn(|ui| {
                 plugins.windows_settings(ui);
             });
             assert!(labels.contains_key("Uninstall Quota alerts?"));
-            plugins.uninstall(keep);
+            plugins.uninstall(Plugin::QuotaAlerts, keep);
             assert!(!plugins.installed() && plugins.view.uninstall.is_none());
             let saved = load(&plugins.settings_path).unwrap();
             assert_eq!(saved.preferences.threshold, if keep { 22 } else { 10 });
@@ -500,7 +577,7 @@ mod tests {
         }
         // Without an alert so far there is nothing to delete.
         let mut plugins = installed(profile.path());
-        plugins.uninstall(false);
+        plugins.uninstall(Plugin::QuotaAlerts, false);
         assert!(plugins.settings_error.is_none());
     }
 
@@ -526,7 +603,7 @@ mod tests {
         };
         // The name and ID match, but the content is not the reviewed plugin.
         let labels = draw(&mut plugins);
-        assert!(labels.contains_key("This package needs a native adapter."));
+        assert!(labels.contains_key("This version of the plugin isn't supported yet."));
         assert!(!labels["Install only"] && !labels["Install and enable"]);
         plugins.add(true);
         assert!(!plugins.installed());
@@ -535,7 +612,7 @@ mod tests {
         let labels = draw(&mut plugins);
         assert!(labels["Install only"] && labels["Install and enable"]);
         plugins.add(false);
-        assert!(plugins.installed() && !plugins.running());
+        assert!(plugins.installed() && !plugins.running(Plugin::QuotaAlerts));
         assert!(!draw(&mut plugins)["Install only"]);
     }
 
@@ -551,7 +628,7 @@ mod tests {
         });
         std::fs::write(profile.path().join("plugins.json"), saved.to_string()).unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert!(plugins.running() && plugins.saved.windows_quota_delivery);
+        assert!(plugins.running(Plugin::QuotaAlerts) && plugins.saved.windows_quota_delivery);
         let draw = |plugins: &mut Plugins| {
             drawn(|ui| {
                 plugins.windows_settings(ui);
@@ -574,7 +651,7 @@ mod tests {
         assert!(labels["Update"] && !labels.contains_key("Install only"));
         plugins.update();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert!(plugins.running() && plugins.saved.windows_quota_delivery);
+        assert!(plugins.running(Plugin::QuotaAlerts) && plugins.saved.windows_quota_delivery);
         assert_eq!(plugins.saved.preferences.threshold, 22);
         assert!(draw(&mut plugins).contains_key("v0.1.1"));
         // The older package doesn't replace the newer one.
@@ -586,10 +663,10 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
         for (draft, saved) in [("35", 35), ("0", 35), ("many", 35)] {
-            plugins.view.detail = true;
+            plugins.view.detail = Some(Plugin::QuotaAlerts);
             plugins.threshold_draft = draft.to_owned();
             plugins.leave_settings();
-            assert!(!plugins.view.detail);
+            assert!(plugins.view.detail.is_none());
             assert_eq!(plugins.threshold_draft, "35");
             let reopened = Plugins::open(profile.path(), false);
             assert_eq!(reopened.saved.preferences.threshold, saved);
@@ -600,13 +677,105 @@ mod tests {
     fn a_filter_hides_plugins_of_another_type() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
-        for (kind, shown) in [(0, true), (1, false), (AUTOMATION, true)] {
+        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.add(true);
+        plugins.clear_preview();
+        for (kind, [alerts, models]) in [
+            (0, [true, true]),
+            (1, [false, false]),
+            (PAGES, [false, true]),
+            (AUTOMATION, [true, false]),
+        ] {
             plugins.view.kind = kind;
             let labels = drawn(|ui| {
                 plugins.windows_settings(ui);
             });
-            assert_eq!(labels.contains_key("Enable Quota alerts"), shown);
-            assert_eq!(labels.contains_key("No matching plugins."), !shown);
+            assert_eq!(labels.contains_key("Enable Quota alerts"), alerts);
+            assert_eq!(labels.contains_key("Enable Model Intelligence"), models);
+            assert_eq!(labels.contains_key("No matching plugins."), kind == 1);
+        }
+    }
+
+    /// A generated package that passes for the one with `digest`.
+    fn package(id: &str, digest: &str) -> Report {
+        let package = serde_json::json!({
+            "format": 2,
+            "manifest": {
+                "tmApi": 1, "id": id, "version": "0.1.0", "name": {"en": "Fixture"},
+                "ui": "ui.mjs", "files": ["ui.mjs"],
+            },
+            "files": {"ui.mjs": "Ly8gZml4dHVyZQ=="},
+        });
+        let mut report = crate::plugin_package::inspect(package.to_string().as_bytes()).unwrap();
+        report.content_digest = digest.into();
+        report
+    }
+
+    #[test]
+    fn a_running_page_plugin_adds_its_page_and_leaves_quota_alerts_alone() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = installed(profile.path());
+        let alerts = plugins.saved.quota_revision;
+        assert_eq!(plugins.dashboard_pages(), []);
+        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.add(true);
+        assert_eq!(plugins.summary(Language::English), "2 of 2 on");
+        assert_eq!(
+            plugins.dashboard_pages(),
+            [DashboardPage::ModelIntelligence]
+        );
+
+        let mut plugins = Plugins::open(profile.path(), false);
+        plugins.enable(Plugin::ModelIntelligence, false);
+        assert_eq!(plugins.summary(Language::English), "1 of 2 on");
+        assert_eq!(plugins.dashboard_pages(), []);
+        plugins.enable(Plugin::ModelIntelligence, true);
+        plugins.enable_all(false);
+        assert_eq!(plugins.dashboard_pages(), []);
+        plugins.enable_all(true);
+        // Pausing concerns both plugins. The other changes keep the readings of Quota alerts.
+        assert_ne!(plugins.saved.quota_revision, alerts);
+        let alerts = plugins.saved.quota_revision;
+        assert!(alerts.is_some());
+        plugins.view.detail = Some(Plugin::ModelIntelligence);
+        plugins.view.uninstall = Some(true);
+        let labels = drawn(|ui| {
+            plugins.windows_settings(ui);
+        });
+        assert!(labels.contains_key("Uninstall Model Intelligence?"));
+        assert!(!labels.contains_key("Low-quota alerts"));
+        plugins.uninstall(Plugin::ModelIntelligence, true);
+        assert_eq!(plugins.dashboard_pages(), []);
+        assert!(plugins.running(Plugin::QuotaAlerts));
+        assert_eq!(plugins.saved.quota_revision, alerts);
+    }
+
+    #[test]
+    fn a_package_that_cannot_be_installed_says_why() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        for (id, reason) in [
+            (
+                "openai-api-credit",
+                "OpenAI API Credits isn't supported yet and can't be installed.",
+            ),
+            (
+                "model-intelligence",
+                "This version of the plugin isn't supported yet.",
+            ),
+            (
+                "someone-elses",
+                "This plugin brings its own code, which Token Monitor Rust doesn't run.",
+            ),
+        ] {
+            plugins.preview = Some(package(id, "generated"));
+            let labels = drawn(|ui| {
+                plugins.windows_settings(ui);
+            });
+            assert!(labels.contains_key(reason), "{id}: {labels:?}");
+            assert!(!labels["Install only"] && !labels["Install and enable"]);
+            plugins.add(true);
+            assert_eq!(plugins.list().count(), 0);
         }
     }
 }
