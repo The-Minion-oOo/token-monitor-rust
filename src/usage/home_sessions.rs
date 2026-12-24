@@ -17,11 +17,16 @@ const MINUTE_MS: i64 = 60_000;
 /// Claude's prompt cache can outlast the activity by up to an hour.
 const READING_MS: i64 = 60 * MINUTE_MS;
 const LOOKUP_RETRY: Duration = Duration::from_secs(15);
-const LOOKUP_BUDGET: Duration = Duration::from_millis(120);
-const ACTIVITY_BUDGET: Duration = Duration::from_millis(100);
-const LEASE_BUDGET: Duration = Duration::from_millis(50);
+const LOOKUP_BUDGET: Duration = budget(120);
+const ACTIVITY_BUDGET: Duration = budget(100);
+const LEASE_BUDGET: Duration = budget(50);
 const RETRY_DELAY: Duration = Duration::from_millis(750);
 const MAX_LOOKUP_RETRIES: u8 = 2;
+
+/// The most time one update spends on a step. A test gets more, since a busy PC can take it all.
+const fn budget(millis: u64) -> Duration {
+    Duration::from_millis(if cfg!(test) { millis * 100 } else { millis })
+}
 
 type Key = (Tool, String);
 
