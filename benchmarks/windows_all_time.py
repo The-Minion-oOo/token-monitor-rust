@@ -22,7 +22,7 @@ import psutil
 from windows_baseline import HTTP, claude_turn, codex_turn, iso, json_lines, port_for_run, roots_and_settings
 
 
-SCANNER_SHA = '050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37'
+SCANNER_SHA = '063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd'
 PRICES = {
     'gpt-5.4': {'input_cost_per_token': 2.5e-6, 'output_cost_per_token': 15e-6},
     'claude-sonnet-4-6': {'input_cost_per_token': 3e-6, 'output_cost_per_token': 15e-6},

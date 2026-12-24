@@ -27,9 +27,9 @@ jobs:
         run: |
           scanner="$RUNNER_TEMP/tokscale-linux-x64"
           curl --fail --location --silent --show-error \
-            https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/tokscale-linux-x64 \
+            https://github.com/Javis603/tokscale/releases/download/token-monitor-8ec6738d/tokscale-linux-x64 \
             --output "$scanner"
-          echo "b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147  $scanner" | sha256sum --check
+          echo "7ac738f38b6c53b9526d99cd44bde37e45e589d017cbb58d62b17205e933f6c0  $scanner" | sha256sum --check
           chmod 0755 "$scanner"
           cargo build --locked --bin token-monitor-agent
           python3 -B benchmarks/headless_agent.py --agent target/debug/token-monitor-agent \
