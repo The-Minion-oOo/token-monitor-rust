@@ -150,7 +150,7 @@ fn every_item_reads_its_own_metric() {
         (Style::DoubleInfo, "64%/3h 00m"),
         (Style::Tokens, "400"),
         (Style::Cost, "--"),
-        (Style::LiveRate, "42.4 tok/s"),
+        (Style::LiveRate, "42 tok/s"),
         (Style::CustomText, "Text"),
         (Style::DoubleCustomText, "Text/Text"),
     ] {
@@ -205,8 +205,8 @@ fn presets_pick_tools_by_what_is_left_in_both_directions() {
     assert_eq!(limits.len(), 5);
     assert_eq!(texts(&limits), ["64%", "78%"]);
     assert_eq!(texts(&read(Drawn::Limits, true, false)), ["36%/22%"]);
-    assert_eq!(texts(&read(Drawn::LiveRate, false, true)), ["42.4 tok/s"]);
-    assert_eq!(texts(&read(Drawn::LiveRate, false, false)), ["42.4/tok/s"]);
+    assert_eq!(texts(&read(Drawn::LiveRate, false, true)), ["42 tok/s"]);
+    assert_eq!(texts(&read(Drawn::LiveRate, false, false)), ["42/tok/s"]);
 
     let one = [quota(
         Provider::CLAUDE,
@@ -241,7 +241,7 @@ fn presets_say_what_they_draw() {
         rows(Drawn::SessionBars, true),
         ["Codex · 5h 36% used · 7d 91% used"]
     );
-    assert_eq!(rows(Drawn::LiveRate, false), ["Live rate · 42.4 tok/s"]);
+    assert_eq!(rows(Drawn::LiveRate, false), ["Live rate · 42 tok/s"]);
     assert!(rows(Drawn::Custom, false).is_empty());
     let empty = resolved(Drawn::Limits, &[], false, false, Some(&[]));
     assert_eq!(empty.rows, ["No recent limit reading"]);

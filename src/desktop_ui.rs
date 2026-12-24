@@ -114,6 +114,22 @@ impl Compact {
             .unwrap_or_else(|| tokens.to_string())
     }
 
+    /// A rate with one decimal under 1, and from there as the tray writes a count.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn rate(self, rate: f64) -> String {
+        if rate <= 0.0 {
+            "0".to_owned()
+        } else if rate < 0.1 {
+            "<0.1".to_owned()
+        } else if rate < 1.0 {
+            let text = format!("{rate:.1}");
+            self.language
+                .decimal(text.trim_end_matches(".0").to_owned())
+        } else {
+            self.tray_count(rate.round() as u128)
+        }
+    }
+
     /// `None` for an amount that is too small for a unit.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn amount(self, amount: f64) -> Option<String> {
@@ -247,5 +263,27 @@ mod tests {
         };
         assert_eq!(japanese.tray_count(20_000_u32), "2万");
         assert!(western.count(u128::MAX).ends_with('B'));
+    }
+
+    #[test]
+    fn a_rate_has_a_decimal_only_under_one() {
+        let rate = |rate, language| {
+            let units = Units::Localized;
+            Compact { units, language }.rate(rate)
+        };
+        for (value, text) in [
+            (0.0, "0"),
+            (0.04, "<0.1"),
+            (0.44, "0.4"),
+            (0.97, "1"),
+            (42.4, "42"),
+            (42.5, "43"),
+            (999.6, "1.0K"),
+            (18_240.0, "18.2K"),
+        ] {
+            assert_eq!(rate(value, Language::English), text, "{value}");
+        }
+        assert_eq!(rate(0.44, Language::Spanish), "0,4");
+        assert_eq!(rate(20_000.0, Language::Japanese), "2万");
     }
 }

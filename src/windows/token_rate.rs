@@ -20,7 +20,7 @@ const CARD: f32 = 280.0;
 const FLASH: f64 = 0.62;
 
 pub(super) fn amount(ui: &Ui, rate: f64) -> String {
-    detail_tokens::Mode::read(ui).rate(rate, desktop_locale::language(ui))
+    detail_tokens::compact(ui.ctx()).rate(rate)
 }
 
 pub(super) fn reading(ui: &Ui, usage: Counters, unit: RateUnit) -> String {
