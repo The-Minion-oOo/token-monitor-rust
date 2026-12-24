@@ -208,6 +208,26 @@ fn thin(samples: &mut Vec<Sample>, now: DateTime<Utc>) {
 
 type Accounts = BTreeMap<String, Vec<Sample>>;
 
+/// The time that ages count from. After a long gap the clock can be far ahead, so what comes
+/// then only counts once it goes on for a day.
+fn clock(accounts: &Accounts, now: DateTime<Utc>) -> DateTime<Utc> {
+    let times = accounts.values().flatten().map(|sample| sample.checked);
+    let mut times: Vec<_> = times.filter(|time| *time < now).chain([now]).collect();
+    times.sort_unstable();
+    let (mut last, mut known) = (times[0], times[0]);
+    let mut since = None;
+    for time in times {
+        if time - last > VISIBLE {
+            since = Some(time);
+        }
+        if since.is_none_or(|since| time - since >= TimeDelta::days(1)) {
+            known = time;
+        }
+        last = time;
+    }
+    known
+}
+
 /// Drops what is older than the history goes back. Returns whether anything was.
 fn expire(accounts: &mut Accounts, now: DateTime<Utc>) -> bool {
     let mut changed = false;
@@ -237,7 +257,8 @@ fn add(
     windows: &[Window],
     now: DateTime<Utc>,
 ) -> (bool, Vec<Sample>) {
-    let mut changed = expire(accounts, now);
+    let clock = clock(accounts, now);
+    let mut changed = expire(accounts, clock);
     let mut samples = accounts.remove(account).unwrap_or_default();
     let present = samples.partition_point(|sample| sample.checked <= now);
     let windows: Vec<_> = windows
@@ -252,7 +273,7 @@ fn add(
             .is_none_or(|sample| sample.checked < checked && sample.windows != windows)
     {
         samples.insert(present, Sample { checked, windows });
-        thin(&mut samples, now);
+        thin(&mut samples, clock);
         changed = true;
     }
     let visible = visible(&samples, now);
@@ -283,7 +304,8 @@ pub(super) fn record(
 /// Drops the readings that are too old. A file that can't be read stays as it is.
 pub(super) fn prune(path: &Path, now: DateTime<Utc>) -> io::Result<()> {
     let mut accounts = read_accounts(path)?;
-    if !expire(&mut accounts, now) {
+    let clock = clock(&accounts, now);
+    if !expire(&mut accounts, clock) {
         return Ok(());
     }
     if accounts.is_empty() {
@@ -371,6 +393,36 @@ pub(in crate::windows) mod tests {
     }
 
     #[test]
+    fn a_clock_far_ahead_drops_nothing_until_a_day_later() {
+        let now = Utc::now();
+        let checked = |minutes| now - TimeDelta::minutes(minutes);
+        // A reading a day for the last 170 days, and more in the last hours.
+        let old = (0..170).map(|index| checked(1440 * index + 300)).rev();
+        let times: Vec<_> = old.chain([90, 80, 70, 60].map(checked)).collect();
+        let samples = times.iter().enumerate();
+        let samples = samples.map(|(index, time)| sample(*time, 300, index as f64 / 5.0, None));
+        let samples: Vec<_> = samples.collect();
+        let mut accounts = Accounts::from([("one".to_owned(), samples.clone())]);
+        let mut read = |checked, used| {
+            let windows = sample(checked, 300, used, None).windows;
+            add(&mut accounts, "one", checked, &windows, checked);
+            accounts["one"].clone()
+        };
+        let years = now + TimeDelta::days(900);
+        for (minutes, count) in [(0, 1), (5, 2), (600, 3)] {
+            let kept = read(years + TimeDelta::minutes(minutes), minutes as f64 / 10.0);
+            assert_eq!(kept[..samples.len()], samples);
+            assert_eq!(kept.len(), samples.len() + count);
+        }
+        // The clock is right again, and everything is still there.
+        let kept = read(now, 99.0);
+        assert_eq!(kept[..samples.len()], samples);
+        // The app was off for that long after all.
+        let kept = read(years + TimeDelta::days(1), 98.0);
+        assert!(kept.iter().all(|sample| sample.checked >= years));
+    }
+
+    #[test]
     fn a_new_account_takes_the_place_of_the_oldest() {
         let now = Utc::now();
         let mut accounts = Accounts::new();
@@ -425,14 +477,17 @@ pub(in crate::windows) mod tests {
                 checked: now - RETENTION - TimeDelta::days(1),
                 windows: sample(now, 99.0).windows,
             };
-            let full: BTreeMap<_, _> = (0..MAX_ACCOUNTS)
+            let yesterday = sample(now - TimeDelta::days(1), 5.0);
+            let full: BTreeMap<_, _> = (1..MAX_ACCOUNTS)
                 .map(|index| (format!("old-{index}"), vec![expired.clone()]))
+                .chain([("recent".into(), vec![yesterday])])
                 .collect();
             profile_json::write(&path, &full)?;
             assert_eq!(record(&path, &first, &sample(later, 18.0), later)?.len(), 1);
             let remaining: BTreeMap<String, Vec<Sample>> =
                 profile_json::read_limited(&path, FILE_LIMIT)?;
-            assert_eq!(remaining.keys().collect::<Vec<_>>(), [&first.key]);
+            assert_eq!(remaining.len(), 2);
+            assert!(remaining.contains_key(&first.key) && remaining.contains_key("recent"));
             let future = later + TimeDelta::hours(1);
             assert_eq!(
                 record(&path, &first, &sample(future, 75.0), future)?.len(),

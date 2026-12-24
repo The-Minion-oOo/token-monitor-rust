@@ -132,9 +132,25 @@ fn a_reading_is_saved_without_names_until_its_account_is_removed() {
     assert!(file.accounts.keys().all(|key| !key.starts_with(&gone)));
     assert!(kept(&other, 1, 71.0).is_empty());
 
-    // Readings that are too old go without a new one.
+    // Readings that are too old go without a new one, but not because of one wrong clock.
+    let before = read();
     archive.prune(now + TimeDelta::days(181)).unwrap();
-    assert!(!path.exists());
+    assert_eq!(read(), before);
+    let (_, mut file) = archive.read().unwrap().unwrap();
+    for sample in file.accounts.values_mut().flatten() {
+        sample.checked -= TimeDelta::days(181);
+    }
+    let last = file.accounts.keys().next().unwrap().clone();
+    let sample = |hours| Sample {
+        checked: now - TimeDelta::hours(hours),
+        windows: Vec::new(),
+    };
+    file.accounts
+        .insert(last.clone(), vec![sample(30), sample(1)]);
+    archive.write(file).unwrap();
+    archive.prune(now).unwrap();
+    let (_, file) = archive.read().unwrap().unwrap();
+    assert_eq!(file.accounts.into_keys().collect::<Vec<_>>(), [last]);
 }
 
 #[test]

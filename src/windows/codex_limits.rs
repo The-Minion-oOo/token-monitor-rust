@@ -1041,7 +1041,8 @@ mod tests {
         let (old, new) = (account("old", 181), account("new", 1));
         let kept = start(&format!("{{{old},{new}}}")).unwrap();
         assert!(kept.contains("new") && !kept.contains("old"));
-        assert_eq!(start(&format!("{{{old}}}")), None);
+        // Without a later reading the clock could just be wrong.
+        assert!(start(&format!("{{{old}}}")).unwrap().contains("old"));
         for text in ["{\"old", r#"{"version":2,"accounts":{}}"#] {
             assert_eq!(start(text).as_deref(), Some(text));
         }

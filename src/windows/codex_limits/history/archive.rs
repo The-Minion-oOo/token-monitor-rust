@@ -1,7 +1,7 @@
 //! The history of the background checks. Its keys can't be guessed without a secret that
 //! only this Windows user can open.
 
-use super::{Accounts, FILE_LIMIT, Sample, add, drop_oldest, expire, hash};
+use super::{Accounts, FILE_LIMIT, Sample, add, clock, drop_oldest, expire, hash};
 use crate::dpapi;
 use crate::windows::codex_limits::rpc;
 use crate::windows::limit_checks::{Job, Origin};
@@ -77,7 +77,8 @@ impl Archive {
             return Ok(());
         };
         let before = file.accounts.len();
-        let mut changed = expire(&mut file.accounts, now);
+        let clock = clock(&file.accounts, now);
+        let mut changed = expire(&mut file.accounts, clock);
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(saved) = saved.as_ref() {
             let owners = saved.iter().map(|id| owner(&secret, *id));
