@@ -435,6 +435,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Check the credential and the fields beside it.", "請檢查憑證和旁邊的欄位。", "请检查凭证和旁边的字段。", "자격 증명과 옆의 항목을 확인하세요.", "認証情報と隣の項目を確認してください。", "Verifique a credencial e os campos ao lado.", "Revisa la credencial y los campos junto a ella."],
     ["Check the folders for Token Monitor settings or a daily archive.", "請確認資料夾中有 Token Monitor 設定或每日封存。", "请确认文件夹中有 Token Monitor 设置或每日存档。", "폴더에 Token Monitor 설정이나 일별 보관 파일이 있는지 확인하세요.", "フォルダーに Token Monitor の設定または日別アーカイブがあるか確認してください。", "Verifique se as pastas contêm configurações do Token Monitor ou um arquivo diário.", "Comprueba que las carpetas contengan ajustes de Token Monitor o un archivo diario."],
     ["Check the saved proxy under Advanced in General settings.", "請檢查一般設定的「進階」中儲存的代理。", "请检查常规设置“高级”中保存的代理。", "일반 설정의 고급에서 저장된 프록시를 확인하세요.", "一般設定の「詳細」で保存したプロキシを確認してください。", "Verifique o proxy salvo em Avançado nas configurações gerais.", "Revisa el proxy guardado en Avanzado, en los ajustes generales."],
+    ["Checked {time}", "{time} 檢查", "{time} 检查", "{time}에 확인됨", "{time}に確認", "Verificado {time}", "Comprobado: {time}"],
     ["Checking for updates…", "正在檢查更新…", "正在检查更新…", "업데이트 확인 중…", "更新を確認中…", "Verificando atualizações…", "Buscando actualizaciones…"],
     ["Checking retained activity…", "正在檢查保留的活動記錄…", "正在检查保留的活动记录…", "보관된 활동을 확인하는 중…", "保存済みのアクティビティを確認中…", "Verificando a atividade guardada…", "Comprobando la actividad guardada…"],
     ["Checking status…", "檢查中...", "检查中...", "상태 확인 중...", "ステータス確認中...", "Verificando o status...", "Comprobando estado..."],

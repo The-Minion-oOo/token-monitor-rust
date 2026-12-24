@@ -365,12 +365,7 @@ impl Status {
             return;
         }
         #[cfg(not(windows))]
-        {
-            let check = egui::Button::new(phrase(ui, "Check now"));
-            if ui.add_enabled(self.pending.is_none(), check).clicked() {
-                self.check(ui.ctx());
-            }
-        }
+        self.check_row(ui);
         if self.report.is_some() {
             ui.ctx().request_repaint_after(AGE_REFRESH);
         }
@@ -383,6 +378,27 @@ impl Status {
                     provider_row(ui, &PROVIDERS[index], self.row(ui, index));
                 }
             });
+    }
+
+    /// Check now and how the last check went. On Windows the window's refresh button shows both.
+    #[cfg(any(test, not(windows)))]
+    fn check_row(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let check = egui::Button::new(phrase(ui, "Check now"));
+            if ui.add_enabled(self.pending.is_none(), check).clicked() {
+                self.check(ui.ctx());
+            }
+            if self.pending.is_some() {
+                ui.spinner();
+                ui.label(phrase(ui, "Checking status…"));
+            } else if self.unavailable {
+                ui.label(phrase(ui, "Status check failed"));
+            } else if let Some(report) = &self.report {
+                let time = report.checked.with_timezone(&chrono::Local);
+                let time = time.format("%Y-%m-%d %H:%M");
+                ui.small(fill(ui, "Checked {time}", &[("time", &time)]));
+            }
+        });
     }
 
     /// What the last check said about a provider.
@@ -791,6 +807,51 @@ mod tests {
                 assert!(link(1).0.contains(phrase("No active issues")));
                 assert!(link(2).0.contains(phrase("Status check failed")));
                 assert!(link(3).0.contains(phrase("Not checked")));
+            }
+        }
+    }
+
+    #[test]
+    fn the_text_beside_check_now_says_how_the_check_went() {
+        let profile = tempfile::tempdir().unwrap();
+        for language in desktop_locale::Language::CHOICES {
+            let ctx = Context::default();
+            ctx.enable_accesskit();
+            desktop_locale::Settings::open(profile.path(), &ctx, true).choose(language, &ctx);
+            let mut status = Status::open(profile.path(), true);
+            let checked = Utc::now();
+            let time = checked.with_timezone(&chrono::Local);
+            let time = time.format("%Y-%m-%d %H:%M").to_string();
+            let checking = language.phrase("Checking status…").to_owned();
+            let failed = language.phrase("Status check failed").to_owned();
+            for (pending, unavailable, said) in [
+                (Some(1), false, checking),
+                (None, true, failed),
+                (
+                    None,
+                    false,
+                    language.phrase("Checked {time}").replace("{time}", &time),
+                ),
+            ] {
+                (status.pending, status.unavailable) = (pending, unavailable);
+                status.report = Some(Report {
+                    revision: 1,
+                    checked,
+                    readings: Default::default(),
+                });
+                let screen_rect = Some(Rect::from_min_size(Default::default(), vec2(320.0, 80.0)));
+                let input = egui::RawInput {
+                    screen_rect,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    status.check_row(ui);
+                    assert!(ui.min_rect().right() <= 320.0);
+                });
+                output.textures_delta.clear();
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                let shown = |node: &egui::accesskit::Node| node.value() == Some(&said);
+                assert!(nodes.iter().any(|(_, node)| shown(node)), "{said}");
             }
         }
     }
