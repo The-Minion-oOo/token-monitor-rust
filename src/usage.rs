@@ -81,6 +81,7 @@ const MODEL_SPACING: Duration = wait_millis(30_000);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVE_THREADS: usize = 4;
 const REPORT_LIMIT: u64 = if cfg!(test) {
     1024 * 1024
 } else {
@@ -1019,13 +1020,11 @@ fn scan_today(
     live_rate: bool,
 ) -> Result<TodayScan, &'static str> {
     let date = calendar.day.to_string();
-    let bytes = run_report(
-        config,
-        &calendar.zone,
-        SESSION_GROUP,
-        ["--since", &date, "--until", &date],
-        || stopping.load(Ordering::Relaxed),
-    )?;
+    let arguments = ["--since", &date, "--until", &date];
+    let mut command = report_command(config, &calendar.zone, SESSION_GROUP, arguments);
+    let processors = thread::available_parallelism().map_or(1, usize::from);
+    limit_threads(&mut command, processors, |name| std::env::var_os(name));
+    let bytes = scan_with_sources(config, command, || stopping.load(Ordering::Relaxed))?;
     parse_report(&bytes, calendar.day, live_rate)
 }
 
@@ -1598,6 +1597,19 @@ impl Output for io::Result<Vec<u8>> {
 impl<T> Output for serde_json::Result<WindowBatch<T>> {
     fn is_complete(&self) -> bool {
         self.is_ok()
+    }
+}
+
+/// Live scans of today run often. With a thread for each processor they aren't faster and use
+/// more processor time.
+fn limit_threads(
+    command: &mut Command,
+    processors: usize,
+    chosen: impl Fn(&str) -> Option<OsString>,
+) {
+    let names = ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"];
+    if processors > LIVE_THREADS && names.iter().all(|name| chosen(name).is_none()) {
+        command.env(names[0], LIVE_THREADS.to_string());
     }
 }
 
@@ -3615,6 +3627,24 @@ mod tests {
         };
         assert_eq!(read(8), Some("The scanner's report is too large to read."));
         assert_eq!(read(64), Some("The scanner could not finish this report."));
+    }
+
+    #[test]
+    fn live_scans_use_few_threads_unless_the_user_chose_a_number() {
+        let threads = |processors, chosen: Option<&str>| {
+            let mut command = Command::new("scanner");
+            limit_threads(&mut command, processors, |name| {
+                (chosen == Some(name)).then(|| "9".into())
+            });
+            let mut set = command.get_envs();
+            set.next()
+                .and_then(|(_, value)| value?.to_str()?.parse().ok())
+        };
+        assert_eq!(threads(5, None), Some(4));
+        assert_eq!(threads(64, None), Some(4));
+        assert_eq!(threads(4, None), None::<u8>);
+        assert_eq!(threads(16, Some("RAYON_NUM_THREADS")), None);
+        assert_eq!(threads(16, Some("RAYON_RS_NUM_CPUS")), None);
     }
 
     #[test]
