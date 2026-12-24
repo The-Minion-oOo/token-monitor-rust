@@ -386,4 +386,4 @@ fn clear_copy(path: &Path, gone: &Record, credential: Option<&Credential>) -> io
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
