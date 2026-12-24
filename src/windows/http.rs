@@ -48,9 +48,13 @@ fn wait(value: &str, now: DateTime<Utc>) -> Option<Duration> {
 /// Servers that asked for a pause. Until it ends nothing is sent to them, whoever asks.
 static PAUSED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
-fn unless_paused<T>(server: String, send: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+fn unless_paused<T>(
+    server: String,
+    clock: impl Fn() -> Instant,
+    send: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
     let lock = || PAUSED.lock().expect("Paused servers");
-    let now = Instant::now();
+    let now = clock();
     {
         let mut paused = lock();
         paused.retain(|(_, until)| *until > now);
@@ -61,7 +65,7 @@ fn unless_paused<T>(server: String, send: impl FnOnce() -> Result<T, Error>) -> 
     }
     let result = send();
     if let Err(Error::Wait(wait)) = result {
-        lock().push((server, Instant::now() + wait));
+        lock().push((server, clock() + wait));
     }
     result
 }
@@ -173,7 +177,7 @@ pub(super) fn request_bounded(
         phase_timeout_ms,
     };
     let server = format!("{}:{port}", host.to_ascii_lowercase());
-    unless_paused(server, || call.send(&super::proxy::policy()))
+    unless_paused(server, Instant::now, || call.send(&super::proxy::policy()))
 }
 
 struct Call<'a> {
@@ -536,24 +540,21 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_to_a_server_that_asked_for_a_pause() {
-        let ask = |server: &str, answer| unless_paused(server.into(), || answer);
-        let short = Error::Wait(Duration::from_millis(200));
-        assert_eq!(ask("paused.test:443", Err(short)), Err(short));
-        let sent = |server: &str| {
+        let start = Instant::now();
+        let ask = |server: &str, after, answer| {
             let mut sent = false;
-            let _ = unless_paused(server.into(), || {
+            let clock = || start + Duration::from_millis(after);
+            let answer = unless_paused(server.into(), clock, || {
                 sent = true;
-                Ok(())
+                answer
             });
-            sent
+            (sent, answer)
         };
-        assert!(!sent("paused.test:443") && sent("other.test:443"));
-        assert!(matches!(
-            ask("paused.test:443", Ok(())),
-            Err(Error::Wait(left)) if left <= Duration::from_millis(200)
-        ));
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(sent("paused.test:443"));
+        let wait = |millis| Err(Error::Wait(Duration::from_millis(millis)));
+        assert_eq!(ask("paused.test:443", 0, wait(1000)), (true, wait(1000)));
+        assert_eq!(ask("other.test:443", 1, Ok(())), (true, Ok(())));
+        assert_eq!(ask("paused.test:443", 990, Ok(())), (false, wait(10)));
+        assert_eq!(ask("paused.test:443", 1000, Ok(())), (true, Ok(())));
     }
 
     #[test]

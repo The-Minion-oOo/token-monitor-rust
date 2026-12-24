@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn an_existing_profile_starts_no_check() {
-        use super::super::limit_checks::Checks;
+        use super::super::limit_checks::{Checks, tests::rest};
         use super::super::limit_credentials::Credentials;
         use super::super::limit_providers::Providers;
         use std::sync::atomic::AtomicUsize;
@@ -1102,7 +1102,7 @@ mod tests {
                 }
                 checks.refresh(None);
                 codex.check_again();
-                thread::sleep(std::time::Duration::from_millis(50));
+                rest(&mut checks);
             }
             let polled = [codex, claude].map(|limits| limits.attempted.is_some());
             (count.load(Ordering::Relaxed) > 0, polled)
