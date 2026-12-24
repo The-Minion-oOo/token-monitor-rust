@@ -8,6 +8,8 @@ use crate::windows::{
     surface::{Canvas, Face, Font, text},
 };
 use eframe::egui::Color32;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 
@@ -383,18 +385,29 @@ fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
         Ok(logo) => logo,
         Err(first) => return letter(first, height, provider.color(look.palette), look),
     };
-    // The room around the shape differs between logos.
-    const MEASURED: i32 = 96;
-    let [left, top, right, bottom] = shape(logo, MEASURED, look).bounds();
     // Claude Code's wide one has the room it needs.
     let share = if id == "claude" { 1.0 } else { share };
-    let side = MEASURED as f32 / (right - left).max(bottom - top).max(1) as f32;
-    let logo = shape(logo, scaled(height, share * side).max(1), look);
+    let logo = shape(logo, scaled(height, share * side(logo, look)).max(1), look);
     let [left, top, right, bottom] = logo.bounds();
     let mut picture = Picture::new(height, height);
     let middle = |start: i32, end: i32| (height - start - end).div_euclid(2);
     picture.put(&logo, middle(left, right), middle(top, bottom));
     picture
+}
+
+/// How much larger than its shape a logo is, since the room around it differs. Each logo is
+/// measured once.
+pub(super) fn side(logo: marks::Logo, look: Look) -> f32 {
+    const MEASURED: i32 = 96;
+    thread_local! {
+        static SIDES: RefCell<HashMap<&'static str, f32>> = RefCell::default();
+    }
+    SIDES.with_borrow_mut(|known| {
+        *known.entry(logo.0).or_insert_with(|| {
+            let [left, top, right, bottom] = shape(logo, MEASURED, look).bounds();
+            MEASURED as f32 / (right - left).max(bottom - top).max(1) as f32
+        })
+    })
 }
 
 /// The logo of a tool or a provider in the color of text, or its first letter.

@@ -632,6 +632,16 @@ fn a_logo_fills_the_tray_and_keeps_its_colors() {
 }
 
 #[test]
+fn a_logo_is_measured_once() {
+    let look = look(true);
+    let (name, svg) = marks::Mark::Tray("cursor").logo(24.0).unwrap();
+    let side = draw::side((name, svg), look);
+    assert!((1.0..1.5).contains(&side), "{side}");
+    // Without its lines it couldn't be measured again.
+    assert_eq!(draw::side((name, ""), look), side);
+}
+
+#[test]
 fn every_provider_has_a_readable_mark_at_the_smallest_tray_size() {
     for light in [false, true] {
         let look = Look::on_taskbar(Palette::for_dark(!light), light);
