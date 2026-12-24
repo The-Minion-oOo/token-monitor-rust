@@ -1,6 +1,6 @@
 //! The limits on Home and on the Dashboard.
 
-use super::{Account, by_remaining, countdown, font, mark, reading, resets_text};
+use super::{Account, by_remaining, countdown, font, mark, next_countdown, reading, resets_text};
 use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::{Look, bold, icons, outlined, paint};
 use crate::windows::appearance::Palette;
@@ -9,6 +9,7 @@ use crate::windows::limit_readings::{Status, Window};
 use crate::windows::limit_settings;
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Ui, vec2};
+use std::time::Duration;
 
 /// Where the text of a row starts, after the mark.
 const INDENT: f32 = 17.0;
@@ -137,6 +138,8 @@ struct Row {
     left: Option<f64>,
     share: f32,
     pace: Option<f32>,
+    /// How long the text of the row stays.
+    lasts: Option<Duration>,
 }
 
 impl Row {
@@ -163,6 +166,7 @@ impl Row {
             left: window.left(),
             share: window.used.map_or(1.0, |used| shown(used) as f32 / 100.0),
             pace,
+            lasts: left.map(next_countdown),
         }
     }
 }
@@ -246,10 +250,11 @@ impl<'a> Panel<'a> {
             .iter()
             .filter_map(|(account, _)| account.quota.as_ref());
         let current = quotas.filter_map(|quota| quota.current(now));
-        if let Some(until) = current.map(|quota| quota.until).min() {
-            let wait = (until - now).to_std().unwrap_or_default();
-            ui.ctx()
-                .request_repaint_after(wait.min(std::time::Duration::from_secs(60)));
+        let ends = current.map(|quota| (quota.until - now).to_std().unwrap_or_default());
+        let rows = self.accounts.iter().flat_map(|(_, rows)| rows);
+        let changes = rows.filter_map(|row| row.lasts);
+        if let Some(wait) = ends.chain(changes).min() {
+            ui.ctx().request_repaint_after(wait);
         }
     }
 

@@ -228,6 +228,17 @@ pub(super) fn countdown(remaining: TimeDelta) -> String {
     }
 }
 
+/// When `countdown` shows something else. egui wakes a little early, so this waits longer.
+fn next_countdown(remaining: TimeDelta) -> Duration {
+    let millis = remaining.num_milliseconds().saturating_add(30_000).max(0) as u64;
+    let step = if millis >= 86_400_000 {
+        3_600_000
+    } else {
+        60_000
+    };
+    Duration::from_millis(millis % step + 100)
+}
+
 /// How long ago something happened, such as `5m ago`.
 pub(super) fn ago(ui: &Ui, since: TimeDelta) -> String {
     let minutes = since.num_seconds().max(0) + 15;

@@ -529,3 +529,18 @@ fn a_meter_shows_its_history_under_the_pointer() {
         assert!(screen.text.contains(text), "{}", screen.text);
     }
 }
+
+#[test]
+fn a_countdown_waits_until_its_text_changes() {
+    for (seconds, longest) in [(5, 61), (4_000, 61), (86_399, 61), (90_000, 3_601)] {
+        let left = TimeDelta::seconds(seconds);
+        let wait = next_countdown(left);
+        assert!(wait <= Duration::from_secs(longest), "{seconds}");
+        let wait = TimeDelta::from_std(wait).unwrap();
+        let just_before = left - wait + TimeDelta::milliseconds(101);
+        assert_eq!(countdown(just_before), countdown(left), "{seconds}");
+        if seconds > 60 {
+            assert_ne!(countdown(left - wait), countdown(left), "{seconds}");
+        }
+    }
+}
