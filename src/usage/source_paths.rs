@@ -423,11 +423,14 @@ fn extra_cli_tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     let vibe = nonblank_path("VIBE_HOME").unwrap_or_else(|| home.join(".vibe"));
     let jcode = nonblank_path("JCODE_HOME").unwrap_or_else(|| home.join(".jcode"));
     let reviews = home.join(".opencodereview/sessions");
+    let raven = nonblank_path("RAVEN_HOME").unwrap_or_else(|| home.join(".raven"));
     let mut roots = vec![
         (Tool::Mistral, vibe.join("logs/session")),
         (Tool::Jcode, jcode.join("sessions")),
         (Tool::Junie, home.join(".junie/sessions")),
         (Tool::OpenCodeReview, reviews),
+        (Tool::Raven, raven.join("telemetry")),
+        (Tool::Augment, home.join(".augment/sessions")),
     ];
     let headless = env_path("TOKSCALE_HEADLESS_DIR").map_or_else(
         || {
@@ -1059,7 +1062,8 @@ mod tests {
         let home = Path::new("C:/generated");
         let mut config = Config::fixture(home);
         config.scanner_home = home.to_owned();
-        let roots = watch_roots(&config);
+        let mut roots = watch_roots(&config);
+        roots.extend(changing_watch_roots(&config));
         let wakes = |path: &str| {
             let path = home.join(path);
             roots.iter().any(|root| relevant_change(root, &path))
@@ -1076,6 +1080,8 @@ mod tests {
             ".t3/userdata/providers/antigravity/one/antigravity-acp/conversations/one.db",
             "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/opencode/opencode.db-wal",
             ".grok/agent-host/sessions/one/usage.json",
+            ".raven/telemetry/usage-2026-12-01.jsonl",
+            ".augment/sessions/one.json",
         ] {
             assert!(wakes(path), "{path}");
         }

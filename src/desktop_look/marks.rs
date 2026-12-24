@@ -50,7 +50,7 @@ logos! {
     "commandcode" "copilot" "cursor" "deepseek" "devin" "doubao" "ernie" "gemini" "gemini-cli"
     "goose" "grok" "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "manus" "meta"
     "minimax" "mistral" "newapi" "notion" "nvidia" "ollama" "openclaw" "opencode" "openrouter"
-    "pi" "qoder" "qwen" "stepfun" "sub2api" "thirdparty" "tray-claude" "tray-codex" "trae" "unsloth" "volcengine" "workbuddy"
+    "pi" "qoder" "qwen" "raven" "stepfun" "sub2api" "thirdparty" "tray-claude" "tray-codex" "trae" "unsloth" "volcengine" "workbuddy"
     "xai" "xiaomi" "zai"
 }
 
@@ -222,8 +222,9 @@ pub(crate) fn pixels((name, svg): Logo, size: u16, ink: Color32, own: bool) -> V
         if let Some(gradient) = &gradient {
             canvas.set_paint(gradient.clone());
         }
-        if lines {
-            let stroke = Stroke::new(2.0)
+        if lines || attribute(element, "fill") == Some("none") {
+            let width = attribute(element, "stroke-width");
+            let stroke = Stroke::new(width.map_or(2.0, |width| width.parse().expect("Logo")))
                 .with_caps(Cap::Round)
                 .with_join(Join::Round);
             canvas.set_stroke(stroke);
@@ -341,6 +342,7 @@ mod tests {
                 "prime-agent",
                 "jcode",
                 "opencodereview",
+                "augment",
             ]
         );
     }

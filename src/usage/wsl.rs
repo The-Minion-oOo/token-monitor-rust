@@ -103,6 +103,8 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Jcode, ".jcode/sessions"),
     (Tool::Junie, ".junie/sessions"),
     (Tool::OpenCodeReview, ".opencodereview/sessions"),
+    (Tool::Raven, ".raven/telemetry"),
+    (Tool::Augment, ".augment/sessions"),
 ];
 
 /// Session folders the scanner reads from a copy. The originals only supply titles.

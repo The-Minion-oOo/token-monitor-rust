@@ -57,7 +57,10 @@ pub(super) fn is_database(path: &Path) -> bool {
 
 /// Whether new records are only added at the end.
 pub(super) fn is_log(path: &Path) -> bool {
-    name(path).contains(".jsonl") || has_extension(path, &["ndjson", "log"]) || hermes_log(path)
+    let compressed = has_extension(path, &["zst", "zstd"]);
+    name(path).contains(".jsonl") && !compressed
+        || has_extension(path, &["ndjson", "log"])
+        || hermes_log(path)
 }
 
 fn json(path: &Path) -> bool {
@@ -66,6 +69,10 @@ fn json(path: &Path) -> bool {
 
 fn jsonl(path: &Path) -> bool {
     has_extension(path, &["jsonl"])
+}
+
+fn claude_log(path: &Path) -> bool {
+    jsonl(path) || name(path).ends_with(".jsonl.zst")
 }
 
 fn channel_database(path: &Path, base: &str) -> bool {
@@ -159,9 +166,15 @@ fn build() -> Vec<Source> {
             name(path) == "sessions.db"
         }));
     }
-    for app in ["antigravity-cli", "antigravity"] {
-        let root = format!(".gemini/{app}/conversations");
-        sources.push(tree(Antigravity, &root, is_database));
+    for app in ["-cli", "-acp", "", "-ide", "-insiders"] {
+        let app = format!(".gemini/antigravity{app}");
+        let databases = format!("{app}/conversations");
+        sources.push(tree(Antigravity, &databases, is_database));
+        // A conversation can have a transcript and no database.
+        let transcripts = format!("{app}/brain/*/.system_generated/logs");
+        sources.push(file(Antigravity, &transcripts, |path| {
+            name(path) == "transcript.jsonl"
+        }));
     }
     for base in [".openclaw", ".clawdbot", ".moltbot", ".moldbot"] {
         sources.push(file(OpenClaw, &format!("{base}/agents/*/agent"), |path| {
@@ -213,7 +226,7 @@ fn build() -> Vec<Source> {
         }
         for store in ["local-agent-mode-sessions", "claude-code-sessions"] {
             sources.push(tree(Claude, &format!("{base}/Claude/{store}"), |path| {
-                jsonl(path) && path.iter().any(|part| part == ".claude")
+                claude_log(path) && path.iter().any(|part| part == ".claude")
             }));
         }
         for store in ["leveldb", "blob"] {
@@ -224,7 +237,7 @@ fn build() -> Vec<Source> {
     for folder in ["projects", "transcripts"] {
         sources.push(Source {
             claude_code: true,
-            ..tree(Claude, &format!(".claude/{folder}"), jsonl)
+            ..tree(Claude, &format!(".claude/{folder}"), claude_log)
         });
     }
     sources.sort_by_key(|source| (source.tool == Claude, source.tool.index()));

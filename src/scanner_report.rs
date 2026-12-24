@@ -158,6 +158,8 @@ pub enum Tool {
     Jcode,
     Junie,
     OpenCodeReview,
+    Raven,
+    Augment,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -175,7 +177,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -221,6 +223,8 @@ impl Tool {
         Self::Jcode,
         Self::Junie,
         Self::OpenCodeReview,
+        Self::Raven,
+        Self::Augment,
     ];
 
     #[cfg(windows)]
@@ -280,6 +284,8 @@ impl Tool {
             Self::Jcode => "jcode",
             Self::Junie => "junie",
             Self::OpenCodeReview => "opencodereview",
+            Self::Raven => "raven",
+            Self::Augment => "augment",
         }
     }
 
@@ -344,6 +350,8 @@ impl Tool {
             Self::Jcode => "Jcode",
             Self::Junie => "Junie",
             Self::OpenCodeReview => "OpenCodeReview",
+            Self::Raven => "Raven",
+            Self::Augment => "Augment Code",
         }
     }
 
@@ -375,6 +383,7 @@ impl Tool {
                 | Self::Mistral
                 | Self::Jcode
                 | Self::Junie
+                | Self::Raven
         )
     }
 
