@@ -68,6 +68,7 @@ mod project_rows;
 mod project_shares;
 use crate::{atomic_file, profile_json};
 pub(crate) mod proxy;
+mod rate_chart;
 mod release_check;
 mod search_field;
 mod secret_clipboard;

@@ -1543,7 +1543,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Unpin {name}", "取消置頂 {name}", "取消置顶 {name}", "{name} 고정 해제", "{name}の固定を解除", "Desafixar {name}", "Desfijar {name}"],
     ["Until the next plan", "接續下一個方案", "接续下一个方案", "다음 플랜까지", "次のプランまで", "Até o próximo plano", "Hasta el siguiente plan"],
     ["Up", "上移", "上移", "위로", "上へ", "Para cima", "Subir"],
-    ["Up to 60 recent {unit} samples from the last 5 minutes, evenly spaced by sample order", "最近 5 分鐘內最多 60 個 {unit} 採樣，按採樣順序等間距排列", "最近 5 分钟内最多 60 个 {unit} 采样，按采样顺序等间距排列", "최근 5분 이내의 {unit} 샘플 최대 60개를 샘플 순서대로 균등 배치", "直近5分以内の {unit} サンプルを最新60件まで採取順に等間隔で表示", "Até 60 amostras recentes de {unit} dos últimos 5 minutos, espaçadas uniformemente por ordem de amostragem", "Hasta 60 muestras recientes de {unit} de los últimos 5 minutos, espaciadas uniformemente por orden de muestreo"],
+    ["Up to 60 recent {unit} samples from the last 5 minutes, plotted by time", "最近 5 分鐘內最多 60 個 {unit} 採樣，按時間排列", "最近 5 分钟内最多 60 个 {unit} 采样，按时间排列", "최근 5분 이내의 {unit} 샘플 최대 60개를 시간에 따라 표시", "直近5分以内の {unit} サンプルを最新60件まで時刻に沿って表示", "Até 60 amostras recentes de {unit} dos últimos 5 minutos, distribuídas por tempo", "Hasta 60 muestras recientes de {unit} de los últimos 5 minutos, distribuidas por tiempo"],
     ["Up to date · Latest {tag}", "已是最新版本 · 最新 {tag}", "已是最新版本 · 最新 {tag}", "최신 상태 · 최신 {tag}", "最新の状態です · 最新 {tag}", "Atualizado · Mais recente {tag}", "Actualizado · Última {tag}"],
     ["Upcoming renewals", "即將續費 / 到期", "即将续费 / 到期", "다가오는 갱신", "今後の更新", "Próximas renovações", "Próximas renovaciones"],
     ["Update API key", "更新 API 金鑰", "更新 API 密钥", "API 키 업데이트", "APIキーを更新", "Atualizar a chave de API", "Actualizar clave de API"],
