@@ -61,6 +61,8 @@ pub(super) struct Uploads {
     projected_bytes: usize,
     project_pages: project_pages::Store,
     fixed_ranges: fixed_ranges::Store,
+    /// The secret that all of this came with, once something has.
+    secret: Option<Arc<[u8]>>,
 }
 
 pub(super) fn slots() -> Arc<Semaphore> {
@@ -68,9 +70,17 @@ pub(super) fn slots() -> Arc<Semaphore> {
 }
 
 impl Uploads {
-    #[cfg(windows)]
-    pub(super) fn clear(&mut self) {
-        *self = Self::default();
+    /// Drops what came with an earlier secret. Returns whether the secret was replaced.
+    pub(super) fn follow(&mut self, secret: &Arc<[u8]>) -> bool {
+        let earlier = self.secret.replace(Arc::clone(secret));
+        let replaced = earlier.is_some_and(|earlier| !Arc::ptr_eq(&earlier, secret));
+        if replaced {
+            *self = Self {
+                secret: self.secret.take(),
+                ..Self::default()
+            };
+        }
+        replaced
     }
 
     pub(super) fn devices(&self) -> Vec<&Device> {
@@ -486,6 +496,10 @@ fn commit_reply(
         result = Ok(ack);
         changed
     });
+    // The window can replace the secret while a commit runs.
+    if !Arc::ptr_eq(&state.latest.borrow().secret, credential) {
+        return Err(Fault::Unauthorized);
+    }
     result
 }
 
