@@ -893,7 +893,6 @@ pub(super) fn combined(
         stats: json!({"devices": [], "projectsIncomplete": true}),
         devices: json!({"devices": []}),
         history: json!({"daily": [], "monthly": []}),
-        subscriptions: json!({"subscriptions": []}),
     });
     let local_periods = local.map(|wire| &wire.stats["periods"]);
     merged.stats["periods"] = aggregate_periods(local_periods, peers.iter().copied(), now);

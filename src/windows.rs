@@ -3512,6 +3512,28 @@ impl TrayApp {
         );
     }
 
+    /// Keeps the subscriptions in step with the connected Hub, or else with the one this app runs.
+    fn sync_subscriptions(&self, ctx: &Context) {
+        let own_hub = self.hub.as_ref().map(|hub| hub.address);
+        let mut billing = self.billing.lock().expect("Billing");
+        if let Some(link) = self.hub_receiver.subscriptions(own_hub) {
+            billing.sync(Some(link), ctx, |exchange| {
+                self.hub_receiver.exchange_subscriptions(exchange)
+            });
+        } else if let Some(hub) = &self.hub {
+            let link = billing::Link::hosted(hub.subscriptions_version());
+            billing.sync(Some(link), ctx, |exchange| {
+                let ctx = ctx.clone();
+                hub.exchange_subscriptions(exchange, move || {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                });
+                true
+            });
+        } else {
+            billing.sync(None, ctx, |_| false);
+        }
+    }
+
     fn report_live_rate(&mut self, reading: Option<live_rate::Reading>) {
         if self.benchmark {
             let (active, speed, burn) = reading.map_or((false, 0.0, 0.0), |reading| {
@@ -4755,6 +4777,7 @@ impl eframe::App for TrayApp {
             );
         }
         self.share_hub_usage();
+        self.sync_subscriptions(ctx);
         if self.quitting && !self.export.in_progress() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {

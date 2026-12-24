@@ -32,6 +32,16 @@ Use **Top-ups** for single payments and balances. [Top-ups and usage value](WIND
 
 Amounts are stored as whole hundredths in their own currency. Totals convert each amount with the app’s display rates before adding it. If a record uses a currency the app has no rate for, the totals it belongs to read “Unavailable”.
 
+## One list on every device
+
+When the app is connected to a Hub, or runs one, all its devices share one list. The first device to connect fills an empty Hub with its own records. If the Hub already has a list, records that are only on this computer or differ are set aside. You can then choose **Add them to the shared list** or **Discard**. They wait separately for each Hub.
+
+A change is saved once the Hub confirms it. If another device changed the list first, the app shows the newer list and keeps what you typed. While the Hub can’t be reached, the last confirmed list stays visible and changes wait until it is back. Balances you note under a top-up stay on this computer because the shared format has no place for them.
+
+A connected Hub comes before the one this app runs. Saving needs a Hub that supports version 2 of the shared list. Javis has it since v0.113.0, and an app from before that can’t change the list on a Rust Hub.
+
+I ran the subscription client of Javis v0.113.0 against the standalone Rust Hub. The stored records, conflicts and later versions were the same as with its own rules. [Client replay](../benchmarks/hub_subscriptions.py)
+
 ## Saved files
 
 Plans and top-ups are kept in `billing.json`, in the document format Javis v0.109.0 shares through a Hub. Fields this version doesn’t know, such as a custom icon, are saved again unchanged.
@@ -39,6 +49,8 @@ Plans and top-ups are kept in `billing.json`, in the document format Javis v0.10
 Earlier versions kept them in `subscriptions.json` and `top-ups.json`. The app reads those files until the first change is saved, and never edits or deletes them. A new file is read back after it is written, and is taken away again if it doesn’t match.
 
 If a file is damaged or comes from a newer version, the app leaves it as it is and refuses to save until it can be read. When only one of the two older files is damaged, the records in the other are still shown.
+
+The copy of a shared list is in `billing.json` too, with the records that were set aside. An answer that doesn’t confirm a whole list never replaces it. A Hub keeps its list in `hub-subscriptions.json`.
 
 ## Checks
 

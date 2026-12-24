@@ -228,7 +228,6 @@ pub fn snapshot(
         stats,
         devices,
         history,
-        subscriptions: json!({ "ok": true, "version": 1, "updatedAt": "", "subscriptions": [] }),
     }
 }
 
@@ -621,8 +620,7 @@ mod tests {
         assert_eq!(wire.stats["historyPreview"]["daily"], wire.history["daily"]);
         assert_eq!(wire.devices["devices"][0]["history"], wire.history);
         assert_eq!(wire.stats["devices"][0]["deviceId"], "rust-desktop");
-        assert_eq!(wire.subscriptions["subscriptions"], json!([]));
-        for payload in [wire.stats, wire.devices, wire.history, wire.subscriptions] {
+        for payload in [wire.stats, wire.devices, wire.history] {
             let body = payload.to_string();
             for private in [
                 "private-session",

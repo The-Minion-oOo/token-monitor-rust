@@ -9,6 +9,7 @@ mod sync_view;
 mod title_sharing;
 
 use crate::hub::LOCAL_DEVICE_ID;
+use crate::hub::subscriptions::Exchange;
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
 };
@@ -31,6 +32,7 @@ pub(super) use sync_view::{AGE_REFRESH, Devices, online, synced};
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::billing::Link;
 use super::{BenchmarkEvent, emit_benchmark};
 
 #[derive(Deserialize)]
@@ -192,6 +194,26 @@ impl Receiver {
             Err(error) => receiver.error = Some(error),
         }
         receiver
+    }
+
+    /// The Hub whose list of subscriptions this app shows. The Hub it runs itself is not one.
+    pub(super) fn subscriptions(&self, own_hub: Option<SocketAddr>) -> Option<Link> {
+        let own = own_hub.zip(self.connection.as_ref());
+        if own.is_some_and(|(address, connection)| connection.sends_to(address)) {
+            return None;
+        }
+        let snapshot = self.state.snapshot.as_ref();
+        Some(Link {
+            hub: self.profiles.subscription_scope(self.active?)?,
+            version: snapshot.and_then(|snapshot| snapshot.subscriptions_version.clone()),
+            online: self.connection.is_some() && self.state.status == Status::Connected,
+            epoch: snapshot.map_or(0, |snapshot| snapshot.connection_epoch),
+        })
+    }
+
+    pub(super) fn exchange_subscriptions(&self, exchange: Exchange) -> bool {
+        let connection = self.connection.as_ref();
+        connection.is_some_and(|connection| connection.exchange_subscriptions(exchange))
     }
 
     pub(super) fn state(&self) -> &State {

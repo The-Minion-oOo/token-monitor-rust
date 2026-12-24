@@ -1,4 +1,4 @@
-use super::{ServerState, authorized, reply, settled, unauthorized, unavailable};
+use super::{LatestSnapshot, ServerState, authorized, reply, settled, unauthorized, unavailable};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request, State};
 use axum::response::Response;
@@ -267,7 +267,7 @@ fn whitespace(ch: char) -> bool {
     (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}'
 }
 
-fn trim(value: &str) -> &str {
+pub(super) fn trim(value: &str) -> &str {
     value.trim_matches(whitespace)
 }
 
@@ -531,10 +531,14 @@ pub(super) async fn get(
     }
 }
 
-pub(super) async fn put(
-    State(state): State<ServerState>,
-    Path(name): Path<String>,
+/// An answer that changes nothing.
+pub(super) struct Refusal(pub Response);
+
+/// Reads a write to what the devices share, and publishes the change it makes.
+pub(super) async fn edit(
+    state: ServerState,
     request: Request,
+    apply: impl FnOnce(&mut LatestSnapshot, &Bytes) -> Result<Response, Refusal> + Send + 'static,
 ) -> Response {
     let credential = {
         let latest = state.latest.borrow();
@@ -542,9 +546,6 @@ pub(super) async fn put(
             return unauthorized();
         }
         Arc::clone(&latest.secret)
-    };
-    let Some(kind) = Kind::from_key(&name) else {
-        return unavailable_kind();
     };
     let Ok(permit) = state.upload_slots.clone().try_acquire_owned() else {
         return reply(
@@ -564,28 +565,43 @@ pub(super) async fn put(
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let Ok(edit) = serde_json::from_slice(&body) else {
-            return Fault::BadRequest("Use baseRevision and value.").response();
-        };
-        let mut result = None;
+        let mut answer = None;
         state.change(|latest, uploads| {
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
-            result = Some(latest.shared_settings.put(kind, edit));
-            if !result.as_ref().is_some_and(Result::is_ok) {
-                return false;
+            match apply(latest, &body) {
+                Ok(saved) => answer = Some(saved),
+                Err(Refusal(refused)) => {
+                    answer = Some(refused);
+                    return false;
+                }
             }
             latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
         });
-        match result {
-            Some(Ok(document)) => reply(StatusCode::OK, document.response(false)),
-            Some(Err(fault)) => fault.response(),
-            None => unauthorized(),
-        }
+        answer.unwrap_or_else(unauthorized)
     })
     .await
     .unwrap_or_else(|_| Fault::SaveFailed.response())
+}
+
+pub(super) async fn put(
+    State(state): State<ServerState>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    let known = Kind::from_key(&name);
+    edit(state, request, move |latest, body| {
+        let kind = known.ok_or_else(|| Refusal(unavailable_kind()))?;
+        let edit = serde_json::from_slice(body)
+            .map_err(|_| Fault::BadRequest("Use baseRevision and value."))
+            .and_then(|edit| latest.shared_settings.put(kind, edit));
+        match edit {
+            Ok(document) => Ok(reply(StatusCode::OK, document.response(false))),
+            Err(fault) => Err(Refusal(fault.response())),
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

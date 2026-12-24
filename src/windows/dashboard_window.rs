@@ -1833,7 +1833,6 @@ mod tests {
                     ]
                 }),
                 history: json!({}),
-                subscriptions: json!({}),
             })
         }
 

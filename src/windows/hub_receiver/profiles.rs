@@ -217,6 +217,15 @@ impl Profiles {
         Some(format!("sha256:{:x}", digest.finalize()))
     }
 
+    /// Names a Hub by its address, so a new name or secret keeps what is shared through it.
+    pub(super) fn subscription_scope(&self, id: u64) -> Option<String> {
+        let profile = self.hubs().iter().find(|profile| profile.id == id)?;
+        let mut digest = Sha256::new();
+        digest.update(b"token-monitor-rust/subscriptions\0");
+        digest.update(profile.address.trim_end_matches('/').as_bytes());
+        Some(format!("sha256:{:x}", digest.finalize()))
+    }
+
     pub fn selected(&self) -> Option<u64> {
         self.file.as_ref().and_then(|file| file.selected)
     }

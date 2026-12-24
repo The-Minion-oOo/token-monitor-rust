@@ -438,6 +438,8 @@ pub(super) struct Editor {
     /// The record as it was opened, or `None` for a new one.
     pub saved: Option<Record>,
     pub error: Option<Problem>,
+    /// Waits for the Hub that saves it.
+    pub busy: bool,
     /// Everything but the plans, which `plans` holds as typed, oldest first.
     record: Record,
     plans: Vec<Plan>,
@@ -490,6 +492,7 @@ impl Editor {
         Self {
             saved,
             error: None,
+            busy: false,
             color: record.custom_color.clone(),
             start: (record.clone(), plans.clone(), entry.clone()),
             leaving: Armed(None),
@@ -566,6 +569,9 @@ impl Editor {
 
     /// Everything but the [`Editor::footer`].
     pub(super) fn ui(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        if self.busy {
+            ui.disable();
+        }
         style(ui);
         let outcome = match self.step {
             Step::Picker => {
@@ -1286,6 +1292,9 @@ impl Editor {
     pub(super) fn footer(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
         let today = data.key.today;
         let mut outcome = None;
+        if self.busy {
+            ui.disable();
+        }
         style(ui);
         let asks = self.asks(CLOSE);
         let cancel = |ui: &mut Ui| {
