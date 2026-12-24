@@ -281,7 +281,10 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
+            // Git answers with the full name of a folder, and TEMP can hold a short one.
+            let temp = std::env::temp_dir().canonicalize().unwrap();
+            let temp = temp.to_str().unwrap().trim_start_matches(r"\\?\");
+            let dir = tempfile::tempdir_in(temp).unwrap();
             let config = Config::fixture(dir.path());
             Self {
                 roots: ProjectRoots::new(&config),
