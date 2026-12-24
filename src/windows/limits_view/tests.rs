@@ -100,6 +100,7 @@ struct Profile {
     credentials: Credentials,
     reports: Reports,
     hub: Receiver,
+    history_closed: bool,
     changes: usize,
 }
 
@@ -113,6 +114,7 @@ impl Profile {
             credentials: Credentials::open(root.path()),
             reports: Reports::default(),
             hub: Receiver::open(root.path(), &Default::default()),
+            history_closed: false,
             changes: 0,
             root,
         }
@@ -125,8 +127,20 @@ impl Profile {
             reports: &mut self.reports,
             hub: &mut self.hub,
             accounts,
+            history_closed: self.history_closed,
         };
         self.changes += usize::from(self.list.ui(ui, &mut parts, |_| ()));
+    }
+}
+
+#[test]
+fn the_settings_say_that_the_history_is_not_saved_now() {
+    let mut profile = Profile::new(&["kimi"]);
+    let mut screen = Screen::new(420.0);
+    for closed in [false, true] {
+        profile.history_closed = closed;
+        screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+        assert_eq!(screen.text.contains(list::HISTORY_CLOSED), closed);
     }
 }
 

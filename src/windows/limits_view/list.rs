@@ -45,7 +45,12 @@ pub(in crate::windows) struct Parts<'a> {
     pub(in crate::windows) reports: &'a mut Reports,
     pub(in crate::windows) hub: &'a mut Receiver,
     pub(in crate::windows) accounts: &'a [Account],
+    /// Windows can't open the limit history.
+    pub(in crate::windows) history_closed: bool,
 }
+
+pub(super) const HISTORY_CLOSED: &str =
+    "Windows could not open the limit history. New readings aren't saved until it can.";
 
 impl List {
     /// Forgets what was typed.
@@ -62,6 +67,9 @@ impl List {
         parts: &mut Parts,
         mut codex: impl FnMut(&mut Ui),
     ) -> bool {
+        if parts.history_closed {
+            note(ui, HISTORY_CLOSED);
+        }
         note(ui, "Drag a provider to reorder the list.");
         let hint = phrase(ui, "Search providers");
         let search = rows::text_edit(&mut self.query)

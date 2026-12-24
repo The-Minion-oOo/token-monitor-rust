@@ -13,6 +13,7 @@ fn archive(path: PathBuf) -> Archive {
     Archive {
         path,
         file: Mutex::default(),
+        closed: AtomicBool::default(),
         saved: Mutex::default(),
     }
 }
@@ -234,8 +235,14 @@ fn a_secret_that_does_not_open_now_keeps_its_history() {
     let closed = fs::read(&path).unwrap();
     assert!(archive.prune(now).is_err() && kept(8, 20.0).is_empty());
     assert_eq!((fs::read(&path).unwrap(), files()), (closed.clone(), 1));
+    assert!(archive.closed());
+    // Without the file there is nothing to open.
+    fs::remove_file(&path).unwrap();
+    assert!(archive.prune(now).is_ok() && !archive.closed());
+    fs::write(&path, &closed).unwrap();
     switch();
     assert_eq!(kept(7, 30.0), [30.0, 10.0]);
+    assert!(!archive.closed());
 
     // Once it has nothing left to show, a new one starts beside it.
     fs::write(&path, &closed).unwrap();
