@@ -94,7 +94,6 @@ impl Mark<'_> {
 }
 
 /// Adds a logo of `size` points in the text color.
-#[cfg(test)]
 pub(crate) fn mark(ui: &mut Ui, mark: Mark<'_>, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     paint(
