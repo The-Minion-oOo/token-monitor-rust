@@ -44,7 +44,7 @@ In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard.
 
 The optional Notch Panel shows running and waiting Codex sessions. Auto uses the camera housing on a supported Mac display and a pill on displays without one.
 
-The optional Edge Dock shows Today’s usage and estimated cost along either edge of the selected display. It can stay expanded, auto-hide, or auto-hide when the active app is fullscreen. It moves to the primary display if the preferred display disconnects.
+The optional Edge Dock shows Today’s usage and estimated cost along either edge of the selected display, or of every display. It can stay expanded, auto-hide, or auto-hide when the active app is fullscreen. It moves to the primary display if the preferred display disconnects.
 
 Use **Menu bar** and **Floating bubble** in Settings to choose an icon, tokens, cost, or both. Each surface can show Today, This Month, or All Time. Drag the bubble to move it and click it to open Home.
 
