@@ -6,7 +6,7 @@ use super::dashboard_drawer::{self as drawer, BarRow, Drawer, Head, Mark};
 use super::dashboard_ribbon::{cache_hit, composition};
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::sessions::{RowLive, model_text};
-use super::{detail_tokens, model_settings};
+use super::{detail_tokens, model_settings, session_settings};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, rows};
 use crate::projects::Project;
@@ -320,7 +320,8 @@ fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, posit
         &[
             (
                 Text::DashboardContext,
-                context.map(|context| format!("{}%", 100 - context.percent_left())),
+                context
+                    .map(|context| format!("{}%", session_settings::context_percent(ui, context))),
             ),
             (Text::DashboardPromptCache, cache),
         ],

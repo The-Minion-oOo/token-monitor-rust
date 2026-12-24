@@ -2,6 +2,7 @@ use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
+use super::session_settings;
 use super::{
     Period, SessionView, detail_tokens, format_tokens, home, motion, overflow_text,
     scroll_offset_for_row,
@@ -1528,7 +1529,11 @@ fn first_row(count: usize, reached: impl Fn(usize) -> bool) -> usize {
 
 /// The ID under a session that has only its project's name, which other sessions can share.
 fn row_id(row: &IndexedSession, grouped: bool) -> Option<Cow<'_, str>> {
-    let named = grouped || row.titled || row.is_retained() || row.session.projects.is_empty();
+    let named = grouped
+        || row.titled
+        || row.title_hidden
+        || row.is_retained()
+        || row.session.projects.is_empty();
     (!named)
         .then(|| session_detail_id(row.session.tool, &row.session.id, None))
         .flatten()
@@ -1804,7 +1809,7 @@ fn row_text(
         .session
         .projects
         .first()
-        .filter(|_| view.group.is_none() && view.page.is_none());
+        .filter(|_| view.group.is_none() && view.page.is_none() && !row.title_hidden);
     let title = if row.titled {
         Some(&row.title)
     } else {
@@ -1900,8 +1905,8 @@ pub(super) fn paint_status(
     if let Some(context) = live.context {
         let left = context.percent_left();
         let tone = context_color(left, palette);
-        let used = 100 - left;
-        let text = layout(format!("{used}%"), tone.unwrap_or(palette.secondary));
+        let shown = session_settings::context_percent(ui, context);
+        let text = layout(format!("{shown}%"), tone.unwrap_or(palette.secondary));
         let widest = layout("100%".to_owned(), palette.secondary).size().x;
         let area = egui::Rect::from_min_max(
             right_top - egui::vec2(METER.x + 4.0 + widest, 0.0),
@@ -1912,7 +1917,7 @@ pub(super) fn paint_status(
             METER,
         );
         let mut fill = meter;
-        fill.set_width(METER.x * f32::from(used) / 100.0);
+        fill.set_width(METER.x * f32::from(shown) / 100.0);
         ui.painter()
             .rect_filled(meter, 1, palette.secondary.gamma_multiply(0.25));
         let bar = match tone {
@@ -2085,12 +2090,7 @@ fn session_row(
         say(&format!("{cache} cache hit"));
     }
     if let Some(context) = live.context {
-        let used = 100 - context.percent_left();
-        say(&fill(
-            ui,
-            "{percent}% of context used",
-            &[("percent", &used)],
-        ));
+        say(&session_settings::context_text(ui, context));
     } else if let Some(minutes) = live.cache_minutes {
         say(&fill(ui, "Cache {minutes}m", &[("minutes", &minutes)]));
     }
@@ -3870,10 +3870,33 @@ mod tests {
             "{texts:?}"
         );
 
+        // The gauge can count what is left instead.
+        session_settings::set(&page.ctx, true, true);
+        let busy = page.name("Sort the shelves");
+        assert!(busy.contains("25% context left"), "{busy}");
+        session_settings::set(&page.ctx, true, false);
+
         page.view.range = SessionRange::Yesterday;
         page.view.invalidate_results();
         page.view.period = None;
         assert!(!page.texts().iter().any(|text| text.contains('%')));
+    }
+
+    #[test]
+    fn without_titles_a_row_names_its_tool_and_model_instead_of_the_project() {
+        let mut session = sample(Tool::Codex, "asked-again", 0, &[("gpt-5.5", 50)]);
+        session.projects = ["harbor-web".into()].into();
+        let mut page = Page::new(vec![session], Default::default());
+        assert!(page.texts().iter().any(|text| text == "harbor-web"));
+        page.view.index.as_mut().unwrap().rows[0].title_hidden = true;
+        let texts = page.texts();
+        assert!(!texts.iter().any(|text| text == "harbor-web"), "{texts:?}");
+        let ids = texts.iter().filter(|text| text.contains("asked-again"));
+        assert_eq!(ids.count(), 1, "{texts:?}");
+        assert!(
+            texts.iter().any(|text| text == "Codex · gpt-5.5"),
+            "{texts:?}"
+        );
     }
 
     #[test]

@@ -100,6 +100,8 @@ pub(super) struct Receiver {
     shared: SharedSettingsView,
     accounts: AccountSync,
     title_sharing: Sharing,
+    /// Titles are off on this computer, so none are sent or shown.
+    titles_hidden: bool,
     outbound: Option<(u64, u64, [bool; 2])>,
     uploaded: Option<Uploaded>,
     /// How long the Hub can keep its totals while the scans for new ones are missing.
@@ -177,6 +179,7 @@ impl Receiver {
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
+            titles_hidden: false,
             outbound: None,
             uploaded: None,
             totals_due: None,
@@ -344,8 +347,12 @@ impl Receiver {
             })
     }
 
+    pub(super) fn hide_titles(&mut self, hidden: bool) {
+        self.titles_hidden = hidden;
+    }
+
     pub(super) fn title_owner(&self, own_hub: Option<SocketAddr>) -> Option<&str> {
-        if !self.shares_sessions(own_hub) {
+        if self.titles_hidden || !self.shares_sessions(own_hub) {
             return None;
         }
         self.title_sharing.owner(&self.profiles, self.active?)

@@ -850,6 +850,8 @@ pub struct Config {
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
+    /// Reports leave out the titles of sessions while this is on.
+    pub(crate) hide_titles: Arc<AtomicBool>,
     pub cadence: Cadence,
     pub trend_interval: Duration,
     pub preserve_deleted: bool,
@@ -860,6 +862,10 @@ impl Config {
         source_paths::roaming_app_data()
             .unwrap_or_else(|| home.join("AppData/Roaming"))
             .join("tokscale")
+    }
+
+    pub(crate) fn hides_titles(&self) -> bool {
+        self.hide_titles.load(Ordering::Relaxed)
     }
 
     pub(crate) fn tracks(&self, tool: Tool) -> bool {
@@ -981,6 +987,7 @@ impl Config {
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
+            hide_titles: Default::default(),
             cadence: Default::default(),
             trend_interval: Duration::from_secs(900),
             preserve_deleted: true,
@@ -1075,7 +1082,7 @@ fn scan_sessions(
         &cancelled,
     );
     let retained = store.retained_sessions(calendar.day, &snapshot.sessions, &cancelled);
-    let retained_titles = titles.scan_detail_titles(
+    let mut retained_titles = titles.scan_detail_titles(
         config,
         &mut catalog,
         retained
@@ -1085,11 +1092,31 @@ fn scan_sessions(
             .map(|row| row.id.as_str()),
         &cancelled,
     );
+    let hidden = config.hides_titles();
+    if hidden {
+        remove_titles(&mut snapshot.sessions, &mut catalog.sources);
+        remove_titles(&mut [], &mut retained_titles);
+    }
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
     index.add_ranges(calendar.day, ranges);
     index.add_retained(retained, retained_titles);
     index.more_titles = catalog.more_titles;
+    if hidden {
+        index
+            .rows
+            .iter_mut()
+            .for_each(|row| row.title_hidden = true);
+    }
     Ok(index)
+}
+
+fn remove_titles(sessions: &mut [Session], sources: &mut transcripts::Sources) {
+    for session in sessions {
+        session.metadata.title = None;
+    }
+    for source in sources.values_mut() {
+        source.title = None;
+    }
 }
 
 fn session_source_roots<'a>(
@@ -3071,6 +3098,11 @@ impl Collector {
         }
     }
 
+    /// Sends the sessions of Home again after `Config::hide_titles` changed.
+    pub(crate) fn titles_changed(&self) {
+        let _ = self.requests.send(Request::HomeSessions);
+    }
+
     /// Keeps message counts and active time current while a Dashboard shows them.
     pub(crate) fn watch_model_counts(&self, watch: ModelWatch) {
         let previous = self.watching_counts.swap(watch as u8, Ordering::Relaxed);
@@ -3454,7 +3486,14 @@ mod tests {
         root: &std::path::Path,
         report: &[u8],
     ) -> Result<SessionIndex, &'static str> {
-        let mut config = Config::fixture(root);
+        scan_sessions_of(root, report, Config::fixture(root))
+    }
+
+    fn scan_sessions_of(
+        root: &std::path::Path,
+        report: &[u8],
+        mut config: Config,
+    ) -> Result<SessionIndex, &'static str> {
         config.scanner = root.join("scanner.cmd");
         std::fs::write(
             &config.scanner,
@@ -3475,6 +3514,43 @@ mod tests {
             &mut ProjectRoots::new(&config),
             || false,
         )
+    }
+
+    #[test]
+    fn a_session_scan_leaves_the_titles_out_while_they_are_off() {
+        let window = json!({"groupBy": SESSION_WORKSPACE_GROUP, "entries": [{
+            "client": "codex", "sessionId": "one",
+            "model": "example", "input": 5, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+            "messageCount": 1
+        }], "sessions": [{
+            "client": "codex", "sessionId": "one", "title": "Rename the harbor"
+        }]});
+        let names = [
+            "all",
+            "today",
+            "yesterday",
+            "week",
+            "last7",
+            "month",
+            "last30",
+        ];
+        let windows: BTreeMap<_, _> = names.into_iter().map(|name| (name, &window)).collect();
+        let report = json!({"schemaVersion": 1, "windows": windows}).to_string();
+        let today = NaiveDate::from_ymd_opt(2027, 1, 6).unwrap();
+        for hidden in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = Config::fixture(root.path());
+            config.hide_titles.store(hidden, Ordering::Relaxed);
+            let index = scan_sessions_of(root.path(), report.as_bytes(), config).unwrap();
+            let [row] = &index.rows[..] else {
+                panic!("one session expected")
+            };
+            assert_eq!([row.titled, row.title_hidden], [!hidden, hidden]);
+            assert_eq!(row.title.contains("harbor"), !hidden, "{}", row.title);
+            let range = SessionRange::AllDates;
+            let found = index.search("harbor", None, range, today, &BTreeMap::new());
+            assert_eq!(found.is_empty(), hidden);
+        }
     }
 
     #[test]

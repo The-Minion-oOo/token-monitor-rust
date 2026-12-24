@@ -1,6 +1,7 @@
 use super::{
     ByTool, Calendar, Config, ProjectRoots, Projects, Session, TitleCache, Tool, agent_sources,
-    empty_tool_counts, project_entries, read_projects, read_usage, session_source_roots,
+    empty_tool_counts, project_entries, read_projects, read_usage, remove_titles,
+    session_source_roots,
 };
 use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_activity::Setup;
@@ -119,7 +120,7 @@ pub(super) fn scan(
     let report = project_entries(config, calendar, range, &cancelled)?;
     let folders = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
     let projects = read_projects(&report, &folders, calendar.day, range)?;
-    let usage = read_usage(report, calendar.day, Some(&folders), None)?;
+    let mut usage = read_usage(report, calendar.day, Some(&folders), None)?;
     let (candidates, rest) = usage
         .sessions
         .split_at(usage.sessions.len().min(TITLE_CANDIDATES));
@@ -136,6 +137,9 @@ pub(super) fn scan(
     titles.scan_detail_titles(config, &mut catalog, std::iter::empty(), &cancelled);
     if cancelled() {
         return Err("Dashboard work check stopped.");
+    }
+    if config.hides_titles() {
+        remove_titles(&mut usage.sessions, &mut catalog.sources);
     }
     Ok(WorkReport::new(
         projects,

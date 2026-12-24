@@ -263,6 +263,8 @@ struct Layout {
     model_rows: u8,
     #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
     session_rows: u8,
+    #[serde(default)]
+    detailed_sessions: bool,
     #[serde(default = "default_device_rows", deserialize_with = "read_device_rows")]
     device_rows: u8,
 }
@@ -408,6 +410,7 @@ impl Default for Layout {
             tool_rows: HOME_DEFAULT_ROWS,
             model_rows: HOME_DEFAULT_ROWS,
             session_rows: HOME_DEFAULT_ROWS,
+            detailed_sessions: false,
             device_rows: default_device_rows(),
         }
     }
@@ -707,6 +710,10 @@ impl Settings {
         self.saved.session_rows
     }
 
+    pub(super) fn detailed_sessions(&self) -> bool {
+        self.saved.detailed_sessions
+    }
+
     pub(super) fn tool_row_count(&self) -> usize {
         usize::from(self.saved.tool_rows)
     }
@@ -788,14 +795,24 @@ impl Settings {
         for (title, rows) in [
             ("Tool rows", &mut self.draft.tool_rows),
             ("Model rows", &mut self.draft.model_rows),
-            ("Session rows", &mut self.draft.session_rows),
             ("Device rows", &mut self.draft.device_rows),
+            ("Session rows", &mut self.draft.session_rows),
         ] {
             row(ui, title, None, 40.0, |ui, title| {
                 ui.add(egui::DragValue::new(rows).range(1..=HOME_MAX_ROWS))
                     .labelled_by(title);
             });
         }
+        note(
+            ui,
+            "Running and waiting sessions are always shown, even beyond this count.",
+        );
+        choices(
+            ui,
+            "Session display",
+            &mut self.draft.detailed_sessions,
+            &[(false, "Compact"), (true, "Detailed")],
+        );
         ui.add_space(6.0);
         note(ui, "Visible sections in display order");
         let labels = self.draft.order.map(Section::label);
@@ -1256,6 +1273,7 @@ mod tests {
         draft.heatmap_metric = Metric::Tokens;
         draft.model_rows = 12;
         draft.session_rows = 32;
+        draft.detailed_sessions = true;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
@@ -1267,6 +1285,7 @@ mod tests {
         assert_eq!(reopened.heatmap_metric(), Metric::Tokens);
         assert_eq!(reopened.model_row_count(), 12);
         assert_eq!(reopened.session_row_count(), 32);
+        assert!(reopened.detailed_sessions());
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
             [

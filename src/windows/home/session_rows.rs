@@ -96,12 +96,14 @@ pub(in crate::windows) fn show(
     processes: &BTreeMap<String, ClaudeProcessSession>,
     aliases: &Aliases,
     limit: usize,
+    // Every session keeps its details, in the order of their last activity.
+    detailed: bool,
 ) -> Option<Open> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let palette = Palette::workspace(ui);
-    let (active, recent): (Vec<_>, Vec<_>) =
-        preview_rows(rows, processes, now, limit).partition(|(_, state)| *state != State::Idle);
+    let (active, recent): (Vec<_>, Vec<_>) = preview_rows(rows, processes, now, limit)
+        .partition(|(_, state)| detailed || *state != State::Idle);
     let running = active
         .iter()
         .filter(|(_, state)| *state == State::Running)
@@ -158,7 +160,7 @@ pub(in crate::windows) fn show(
     }
     for (row, state) in &active {
         let target = match row {
-            PreviewRow::Recorded(row) => session_row(ui, row, now, aliases, palette),
+            PreviewRow::Recorded(row) => session_row(ui, row, now, aliases, palette, detailed),
             PreviewRow::BeforeUsage(id, process) => {
                 unmeasured_row(ui, id, process, *state, palette)
             }
@@ -175,7 +177,7 @@ pub(in crate::windows) fn show(
     }
     for (row, _) in recent {
         if let PreviewRow::Recorded(row) = row
-            && let Some(target) = session_row(ui, row, now, aliases, palette)
+            && let Some(target) = session_row(ui, row, now, aliases, palette, false)
         {
             open = Some(target);
         }
@@ -287,20 +289,22 @@ fn session_row(
     now: DateTime<Utc>,
     aliases: &Aliases,
     palette: Palette,
+    detailed: bool,
 ) -> Option<Open> {
     let state = row.state(now);
     let (tool, id) = &row.key;
     let title = session_name(row);
     let age = ago(row.last_active_ms, now);
-    let color = if state == State::Idle {
-        palette.secondary
-    } else {
+    // Details take a second line.
+    let active = detailed || state != State::Idle;
+    let color = if active {
         palette.text
+    } else {
+        palette.secondary
     };
     let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
     let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
     let height = (font.size + 5.0).max(16.0);
-    let active = state != State::Idle;
     let (bounds, _) = ui.allocate_exact_size(
         egui::vec2(
             ui.available_width(),
@@ -355,8 +359,8 @@ fn session_row(
     );
     if active {
         let model = model_line(row, aliases);
-        // Its mark already says that it just did something.
-        let age = Some(age).filter(|age| age != UNDER_A_MINUTE);
+        // Without details its mark already says that it just did something.
+        let age = Some(age).filter(|age| detailed || age != UNDER_A_MINUTE);
         let age = age.unwrap_or_default();
         let details = match (model.is_empty(), age.is_empty()) {
             (false, false) => format!("{model} · {age}"),
@@ -518,6 +522,7 @@ mod tests {
     }
     use crate::session_activity::{Context, Live, Setup};
     use crate::usage::{Session, Tokens};
+    use crate::windows::session_settings;
 
     #[test]
     fn rows_mark_each_state_and_show_context_or_cache_while_live() {
@@ -569,11 +574,22 @@ mod tests {
         ];
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(320.0);
-            show(ui, &rows, &BTreeMap::new(), &Aliases::default(), 5);
-        });
-        output.textures_delta.clear();
+        let draw = |detailed| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(320.0);
+                show(
+                    ui,
+                    &rows,
+                    &BTreeMap::new(),
+                    &Aliases::default(),
+                    5,
+                    detailed,
+                );
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let output = draw(false);
         let tree = output.platform_output.accesskit_update.unwrap();
         let mut marks: Vec<_> = tree
             .nodes
@@ -583,21 +599,37 @@ mod tests {
             .collect();
         marks.sort_unstable();
         assert_eq!(marks, ["Finished", "Running", "Waiting for you"]);
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|draw| match &draw.shape {
-                egui::epaint::Shape::Text(text) => Some(text.galley.text()),
+        let texts = |shapes: Vec<egui::epaint::ClippedShape>| -> Vec<_> {
+            let texts = shapes.iter().filter_map(|draw| match &draw.shape {
+                egui::epaint::Shape::Text(text) => Some(text.galley.text().to_owned()),
                 _ => None,
-            })
-            .collect();
-        assert!(texts.contains(&"model-b +1 · high"), "{texts:?}");
-        assert!(texts.contains(&"75%"), "{texts:?}");
-        assert!(texts.contains(&"Cache 5m"), "{texts:?}");
+            });
+            texts.collect()
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|shown| shown == text);
+        let just_now = |texts: &[String]| texts.iter().filter(|text| text.contains("<1m")).count();
+        let shown = texts(output.shapes);
+        for text in ["model-b +1 · high", "75%", "Cache 5m", "Recent"] {
+            assert!(has(&shown, text), "{text}: {shown:?}");
+        }
         // Only a row at rest says that it is under a minute old.
-        assert_eq!(texts.iter().filter(|text| text.contains("<1m")).count(), 1);
+        assert_eq!(just_now(&shown), 1, "{shown:?}");
         // The finished row keeps its single line.
-        assert!(!texts.contains(&"10%"), "{texts:?}");
+        assert!(!has(&shown, "10%"), "{shown:?}");
+
+        // With details, every row has them and keeps its place, however new it is.
+        let detailed = texts(draw(true).shapes);
+        assert!(
+            has(&detailed, "10%") && !has(&detailed, "Recent"),
+            "{detailed:?}"
+        );
+        assert_eq!(just_now(&detailed), 3, "{detailed:?}");
+
+        // The gauge can count what is left instead.
+        session_settings::set(&ctx, true, true);
+        let left = texts(draw(true).shapes);
+        assert!(has(&left, "25%") && has(&left, "90%"), "{left:?}");
+        assert!(!has(&left, "75%"), "{left:?}");
     }
 
     fn codex(id: &str, last_active_ms: i64) -> Session {

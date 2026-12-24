@@ -71,6 +71,7 @@ pub(crate) mod proxy;
 mod release_check;
 mod search_field;
 mod secret_clipboard;
+mod session_settings;
 mod sessions;
 mod settings;
 mod shortcuts;
@@ -432,6 +433,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
+            hide_titles: Default::default(),
             cadence: Default::default(),
             trend_interval: std::time::Duration::from_secs(
                 crate::collection::DEFAULT_TREND_MINUTES * 60,
@@ -2213,6 +2215,7 @@ struct TrayApp {
     surface_readings: (Vec<Quota>, Option<live_rate::Reading>, Compact),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
+    session_settings: session_settings::Settings,
     limit_providers: limit_providers::Providers,
     limit_credentials: limit_credentials::Credentials,
     limit_history: Arc<Archive>,
@@ -2372,6 +2375,10 @@ impl TrayApp {
             Arc::clone(&billing),
         );
         let mut limit_settings = limit_settings::Settings::open(&state_root);
+        let hide_titles = Arc::clone(&options.config.hide_titles);
+        let session_settings = session_settings::Settings::open(&state_root, &ctx, hide_titles);
+        let mut hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
+        hub_receiver.hide_titles(session_settings.titles_hidden());
         // A folder from the command line belongs to a test or a comparison.
         let first = options.new_profile && !options.benchmark && !options.isolated_profile;
         let found = first.then(|| limit_providers::found(&options.config));
@@ -2425,7 +2432,6 @@ impl TrayApp {
             let (settings, hub) = android_sync::AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
-        let hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
         let synced = sync_settings::synced(android_sync.as_ref(), hub.as_ref(), &hub_receiver);
         crate::calendar::set_week_start(desktop_locale::week_start(synced));
         let live_rate_enabled = home_settings.show_live_rate();
@@ -2480,6 +2486,7 @@ impl TrayApp {
             hub_receiver,
             synced,
             home_settings,
+            session_settings,
             appearance,
             model_settings,
             currency,
@@ -3500,6 +3507,7 @@ impl TrayApp {
         );
         let snapshot = data.snapshot;
         let session_limit = usize::from(self.home_settings.session_row_count());
+        let titles = !self.session_settings.titles_hidden();
         let saved_sessions: Vec<_> = snapshot
             .filter(|_| self.snapshot_saved && self.home_sessions.is_empty())
             .into_iter()
@@ -3509,6 +3517,10 @@ impl TrayApp {
                     .iter()
                     .take(session_limit)
                     .map(HomeSession::new)
+                    .map(|mut session| {
+                        session.title = session.title.filter(|_| titles);
+                        session
+                    })
             })
             .collect();
         let home_sessions: &[HomeSession] = if saved_sessions.is_empty() {
@@ -3582,6 +3594,7 @@ impl TrayApp {
                                 &self.session_view.claude_processes,
                                 &self.model_settings.aliases,
                                 session_limit,
+                                self.home_settings.detailed_sessions(),
                             );
                         }
                         home::Section::Tools => {
@@ -3774,6 +3787,29 @@ impl TrayApp {
         }
     }
 
+    /// Forgets what was read with the titles or without them, and reads it again.
+    fn session_titles_changed(&mut self) {
+        let hidden = self.session_settings.titles_hidden();
+        self.hub_receiver.hide_titles(hidden);
+        if hidden {
+            let mut shown = crate::usage::SessionPreviews {
+                recorded: self.home_sessions.to_vec(),
+                claude: std::mem::take(&mut self.session_view.claude_processes),
+            };
+            shown.remove_titles();
+            self.home_sessions = shown.recorded.into();
+            self.session_view.reset();
+            self.session_view.claude_processes = shown.claude;
+        } else {
+            self.session_view.index = None;
+        }
+        self.collector.titles_changed();
+        if self.detail_view == Some(DetailView::Sessions) {
+            self.refresh_detail();
+        }
+        self.dashboard_window.refresh_detail(&self.collector);
+    }
+
     fn invalidate_surfaces(&mut self) {
         self.tray.invalidate();
         self.edge_dock.invalidate();
@@ -3936,8 +3972,12 @@ impl eframe::App for TrayApp {
                 }
                 Update::TrayQuota(reading) if self.quota_enabled => self.quota = reading,
                 Update::TrayQuota(_) => (),
-                Update::HomeSessions(day, preview) => {
+                Update::HomeSessions(day, mut preview) => {
                     if day == Local::now().date_naive() {
+                        // This can be from before the titles were turned off.
+                        if self.session_settings.titles_hidden() {
+                            preview.remove_titles();
+                        }
                         self.home_sessions = preview.recorded.into();
                         self.session_view.set_claude_processes(preview.claude);
                     }

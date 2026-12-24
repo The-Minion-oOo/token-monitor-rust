@@ -902,6 +902,11 @@ mod tests {
         assert!(!offered(&mut receiver));
         receiver.share_titles(true);
         wait(&mut receiver, &ctx, |r| r.title_owner(None).is_some());
+        // With titles off, none are sent whatever the Hub may hold.
+        receiver.hide_titles(true);
+        assert!(receiver.title_owner(None).is_none());
+        receiver.hide_titles(false);
+        assert!(receiver.title_owner(None).is_some());
 
         receiver.set_client(false, &ctx);
         assert!(offered(&mut receiver));

@@ -1,6 +1,7 @@
 use super::super::dashboard_drawer::{self as drawer, Mark};
 use super::super::dashboard_work;
 use super::super::home::session_rows::{state_mark, state_name};
+use super::super::session_settings;
 use super::super::sessions::{RowLive, context_color, paint_status};
 use super::graph::{Details, Graph, Key, Node};
 use super::{Data, Palette, detail_tokens};
@@ -81,7 +82,7 @@ pub(super) fn draw(
     let live = session.as_ref().and_then(|session| session.live);
     let used = live
         .and_then(|live| live.context)
-        .map(|context| format!("{}%", 100 - context.percent_left()));
+        .map(|context| format!("{}%", session_settings::context_percent(ui, context)));
     let mut strong = false;
     let mut tools = &[][..];
     let (left, right) = match &node.details {
@@ -459,7 +460,7 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
     );
     if let Some(context) = session.live.and_then(|live| live.context) {
         let left = context.percent_left();
-        let used = 100 - left;
+        let shown = session_settings::context_percent(ui, context);
         let tone = context_color(left, palette);
         sides(
             ui,
@@ -468,14 +469,14 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
                 let size = vec2(ui.available_width(), 3.0);
                 let (track, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let mut fill = track;
-                fill.set_width(track.width() * f32::from(used) / 100.0);
+                fill.set_width(track.width() * f32::from(shown) / 100.0);
                 let look = Look::of(ui);
                 ui.painter().rect_filled(track, 1, look.overlay(0.18));
                 let color = tone.unwrap_or(look.overlay(0.5));
                 ui.painter().rect_filled(fill, 1, color);
             },
             |ui| {
-                ui.label(small(&format!("{used}%")).color(tone.unwrap_or(palette.text)));
+                ui.label(small(&format!("{shown}%")).color(tone.unwrap_or(palette.text)));
             },
         );
     }

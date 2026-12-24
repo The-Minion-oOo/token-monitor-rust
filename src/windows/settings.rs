@@ -319,9 +319,12 @@ impl TrayApp {
             Section::Main => {
                 let had_limits = self.home_settings.show_limits();
                 let models = &mut self.model_settings;
+                let mut titles_changed = false;
                 self.workspace_views.ui(ui, models, |ui, view| {
                     if view == Page::ProviderStatus {
                         self.provider_status.settings(ui);
+                    } else if view == Page::Sessions {
+                        titles_changed = self.session_settings.ui(ui);
                     } else {
                         if let Some(range) = self.home_settings.ui(ui) {
                             self.period = self.home_settings.visible_range(range);
@@ -329,6 +332,9 @@ impl TrayApp {
                         limits_view::list::home_order(ui, &mut self.limit_providers);
                     }
                 });
+                if titles_changed {
+                    self.session_titles_changed();
+                }
                 card(ui, "Stats & currency", |ui| {
                     self.home_settings.date_tab_settings(ui, &mut self.period);
                     self.currency.ui(ui);
