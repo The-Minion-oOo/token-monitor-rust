@@ -753,6 +753,9 @@ mod tests {
                     output.platform_output
                 };
                 frame(None);
+                // Check now comes first where the page has it.
+                #[cfg(not(windows))]
+                frame(Some(Key::Tab));
                 frame(Some(Key::Tab));
                 let output = frame(Some(Key::Enter));
                 let page = PROVIDERS[0].page;
