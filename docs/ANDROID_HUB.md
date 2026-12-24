@@ -6,7 +6,7 @@ The Windows app can share its usage totals with the existing Token Monitor Andro
 
 ## Pair from Windows Settings
 
-1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
+1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 5, select an address and choose **Start sharing** instead. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
 2. Under **Address**, select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Save**.
 3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show** or **Copy secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
 
