@@ -363,13 +363,13 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.clone());
     // A benchmark prints names and takes commands, so it never opens a person's own data.
-    let state = profile.is_none().then_some(app_data.as_path());
-    let folders = [codex_home.as_path(), &claude_home];
-    if benchmark && crate::usage::personal([&home, &scanner_home], folders, state) {
+    let folders = [&home, &scanner_home, &codex_home, &claude_home, &cache];
+    if benchmark && crate::usage::personal(folders.into_iter().chain(&profile)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "--benchmark needs a generated profile. Point USERPROFILE, HOME, CODEX_HOME, \
-             CLAUDE_CONFIG_DIR and LOCALAPPDATA to its folders.",
+            "--benchmark needs a generated profile. Point --profile, USERPROFILE, HOME, \
+             APPDATA, LOCALAPPDATA and the variables of each tool, such as CODEX_HOME, to its \
+             folders.",
         ));
     }
     let cursor_cache = std::path::absolute(
@@ -5178,18 +5178,62 @@ mod tests {
     use crate::usage::core_counts;
 
     #[test]
-    fn a_benchmark_refuses_a_persons_own_profile() {
-        let root = tempfile::tempdir().unwrap();
-        let profile = root.path().to_str().unwrap();
-        let start = |args: &[&str]| options(args.iter().map(Into::into));
-        // This reads the environment of the test, which can have a generated profile itself.
-        let home = path_env("USERPROFILE").unwrap();
-        let personal = crate::usage::personal([&home; 2], [root.path(); 2], None);
-        assert!(start(&[]).is_ok() && start(&["--profile", profile]).is_ok());
-        for args in [&["--benchmark"][..], &["--benchmark", "--profile", profile]] {
-            assert!(!personal || start(args).is_err_and(|e| e.to_string().contains("generated")));
+    fn a_benchmark_refuses_a_persons_own_data() {
+        const PROFILE: &str = "TOKEN_MONITOR_BENCHMARK_FIXTURE";
+        let start = |args: &[&str]| options(args.iter().map(Into::into)).map(drop);
+        if let Some(profile) = path_env(PROFILE) {
+            start(&["--profile", profile.to_str().unwrap()]).unwrap();
+            let args = ["--benchmark", "--profile", profile.to_str().unwrap()];
+            println!("{:?}", start(&args));
+            return;
         }
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        let root = tempfile::tempdir().unwrap();
+        let folder = |id| crate::usage::known_folder(id).unwrap();
+        let own = folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile);
+        let [local, roaming] = ["Local", "Roaming"].map(|name| {
+            // Windows gives these for the app data of the person, once they exist.
+            let generated = root.path().join("USERPROFILE/AppData").join(name);
+            std::fs::create_dir_all(generated).unwrap();
+            own.join("AppData").join(name)
+        });
+        // Every start has the environment of a generated profile, with one variable changed.
+        let refused = |change: Option<(&str, PathBuf)>| {
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            let test = "windows::tests::a_benchmark_refuses_a_persons_own_data";
+            command
+                .args(["--exact", test, "--nocapture"])
+                .env_clear()
+                .env("SystemRoot", env::var_os("SystemRoot").unwrap())
+                .env(PROFILE, root.path().join("profile"));
+            for name in ["USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"] {
+                command.env(name, root.path().join(name));
+            }
+            command.envs(change);
+            let output = command.output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("generated profile")
+        };
+        assert!(!refused(None));
+        assert!(!refused(Some(("CODEX_HOME", root.path().join(".codex")))));
+        let generated = root.path().join("USERPROFILE/AppData/Local");
+        assert!(!refused(Some(("LOCALAPPDATA", generated))));
+        for change in [
+            (PROFILE, local.join("TokenMonitorRust")),
+            ("USERPROFILE", own.clone()),
+            ("HOME", own.clone()),
+            ("CODEX_HOME", own.join(".codex")),
+            ("CLAUDE_CONFIG_DIR", own.join(".claude")),
+            ("APPDATA", roaming.clone()),
+            ("LOCALAPPDATA", local),
+            ("OPENCODE_DB", own.join(".local/share/opencode/opencode.db")),
+            ("HERMES_HOME", own.join(".hermes")),
+            ("TOKSCALE_CONFIG_DIR", roaming.join("tokscale")),
+        ] {
+            assert!(refused(Some(change.clone())), "{change:?}");
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]
