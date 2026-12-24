@@ -16,4 +16,6 @@ Use the same state directory after a restart to keep shared settings and title c
 
 The Hub serves up to 512 connections at a time. It closes a connection that sends nothing for 10 seconds, or one that makes no progress for 75 seconds. Live streams stay open through their 30-second heartbeat. [Connection check](../benchmarks/hub_connections.py)
 
+The Hub’s answer at `/api/health` names its license and links to its source code. If you change the Hub and let other people use it over a network, AGPL 3.0 asks you to offer them your source. Set `repository` in `Cargo.toml` to its address before building.
+
 Use Ctrl+C to stop the foreground process. A Linux service manager can also send SIGTERM. [Startup and restart check](../benchmarks/standalone_hub.py)

@@ -461,7 +461,13 @@ impl TrayApp {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(bold(ui, "Token Monitor Rust").size(12.0));
-                rows::note(ui, concat!("v", env!("CARGO_PKG_VERSION")));
+                let about = concat!(
+                    "v",
+                    env!("CARGO_PKG_VERSION"),
+                    " · ",
+                    env!("CARGO_PKG_LICENSE")
+                );
+                rows::note(ui, about);
             });
         });
         ui.horizontal_wrapped(|ui| {
@@ -475,8 +481,7 @@ impl TrayApp {
                 ),
             ] {
                 if ui.add(rows::link(icon, name)).clicked() {
-                    let url =
-                        "https://github.com/The-Minion-oOo/token-monitor-rust".to_owned() + page;
+                    let url = env!("CARGO_PKG_REPOSITORY").to_owned() + page;
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             }

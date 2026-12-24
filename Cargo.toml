@@ -4,6 +4,8 @@ version = "0.1.0-preview.5"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-only"
+# About and the Hub's health answer link here for the source.
+repository = "https://github.com/The-Minion-oOo/token-monitor-rust"
 default-run = "token-monitor-rust"
 
 [features]
