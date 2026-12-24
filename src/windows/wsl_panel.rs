@@ -120,7 +120,10 @@ impl Panel {
                 Ok(found) => {
                     let unread = found == Err(detection::NOT_READ);
                     self.next = Some(Instant::now() + if unread { RETRY } else { AGE });
-                    self.found = Some(found);
+                    // The collector reads WSL again now and then, and the last list stays.
+                    if !(unread && matches!(self.found, Some(Ok(_)))) {
+                        self.found = Some(found);
+                    }
                     self.check = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -231,11 +234,19 @@ mod tests {
         }
         assert!(!shown.iter().any(|label| label == "Sample"));
 
-        panel.found = Some(Err("WSL didn't answer."));
-        assert!(
-            labels(&mut panel, 292.0)
-                .iter()
-                .any(|label| label == "Status check failed")
-        );
+        let answer = |panel: &mut Panel, found| {
+            let (send, check) = mpsc::channel();
+            send.send(found).unwrap();
+            let stop = Arc::default();
+            panel.check = Some(Check { stop, found: check });
+            labels(panel, 292.0)
+        };
+        let kept = answer(&mut panel, Err(detection::NOT_READ));
+        assert_eq!(kept, shown);
+        let wait = panel.next.unwrap() - Instant::now();
+        assert!(panel.check.is_none() && !wait.is_zero() && wait <= RETRY);
+
+        let failed = answer(&mut panel, Err("WSL didn't answer."));
+        assert!(failed.iter().any(|label| label == "Status check failed"));
     }
 }
