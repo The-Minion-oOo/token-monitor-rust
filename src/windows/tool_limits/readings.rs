@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::{Account, Provider, Quota, Window};
+use crate::windows::limit_readings::{Account, Kind, Provider, Quota, Window};
 
 mod cloud;
 mod coding;
@@ -547,6 +547,16 @@ fn label(value: &Value) -> Option<&str> {
     })
 }
 
+const WEEKLY_BLOCK: &str =
+    "You have hit your weekly limit, the 5-hour limit does not currently apply.";
+
+fn bucket_kind(bucket: &Value) -> Kind {
+    let names = ["window", "id"].map(|key| bucket[key].as_str().unwrap_or_default());
+    let kinds = names.map(|name| Kind::from_name(&name.replace('_', "-")));
+    let known = kinds.into_iter().find(|kind| *kind != Kind::Other);
+    known.unwrap_or(Kind::Other)
+}
+
 fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
     if body["status"] != "SUCCESS"
         || body["num_turns"].as_u64() != Some(0)
@@ -561,13 +571,31 @@ fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
         .as_array()
         .ok_or(Error::Invalid)?;
     let mut rows = Vec::new();
+    let disabled = |bucket: &Value| bucket["disabled"].as_bool() == Some(true);
     for group in groups {
         let name = label(&group["name"]).ok_or(Error::Invalid)?;
-        for bucket in group["buckets"].as_array().ok_or(Error::Invalid)? {
-            if bucket["disabled"].as_bool() == Some(true) {
-                continue;
-            }
-            let Some(remaining) = bucket["remaining_fraction"].as_f64() else {
+        let buckets = group["buckets"].as_array().ok_or(Error::Invalid)?;
+        // While the weekly quota is spent, the service turns the five-hour one off and says so.
+        let spent = buckets.iter().any(|bucket| {
+            bucket_kind(bucket) == Kind::Weekly
+                && !disabled(bucket)
+                && bucket["remaining_fraction"].as_f64() == Some(0.0)
+        });
+        for bucket in buckets {
+            let blocked = spent
+                && disabled(bucket)
+                && bucket_kind(bucket) == Kind::Session
+                && bucket["description"]
+                    .as_str()
+                    .is_some_and(|note| note.starts_with(WEEKLY_BLOCK));
+            let remaining = if blocked {
+                Some(0.0)
+            } else {
+                bucket["remaining_fraction"]
+                    .as_f64()
+                    .filter(|_| !disabled(bucket))
+            };
+            let Some(remaining) = remaining else {
                 continue;
             };
             if rows.len() == 64 {

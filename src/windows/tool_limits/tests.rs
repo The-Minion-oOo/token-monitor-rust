@@ -213,6 +213,26 @@ fn cli_fixtures_keep_usage_windows_and_the_provider_timestamp() {
 }
 
 #[test]
+fn a_blocked_five_hour_quota_stays_with_its_reset() {
+    let mut body = fixture()["antigravity"].clone();
+    let buckets = &mut body["command"]["data"]["groups"][0]["buckets"];
+    buckets[0]["disabled"] = json!(true);
+    let note = "You have hit your weekly limit, the 5-hour limit does not currently apply. More.";
+    buckets[0]["description"] = json!(note);
+    // Only a spent weekly quota blocks it.
+    assert_eq!(used(&parse(Source::Antigravity, &body).unwrap()), [50.0]);
+    let buckets = &mut body["command"]["data"]["groups"][0]["buckets"];
+    buckets[1]["remaining_fraction"] = json!(0);
+    let blocked = parse(Source::Antigravity, &body).unwrap();
+    assert_eq!(used(&blocked), [100.0, 100.0]);
+    let reset = blocked.rows[0].resets_at.unwrap().to_rfc3339();
+    assert_eq!(reset, "2027-01-01T04:00:00+00:00");
+    // A quota that is off for another reason has no reading.
+    body["command"]["data"]["groups"][0]["buckets"][0]["description"] = json!("Not in this plan");
+    assert_eq!(used(&parse(Source::Antigravity, &body).unwrap()), [100.0]);
+}
+
+#[test]
 fn a_value_past_its_limit_reads_as_spent_and_keeps_the_other_windows() {
     let reset = "2026-12-15T00:00:00Z";
     let opencode = json!({"usage":{

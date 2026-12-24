@@ -4,7 +4,7 @@ Open **Limits** from the Windows page menu to see every provider that is turned 
 
 To add a provider, open **Settings → AI Tool Limits**. Turn it on, open its row and choose **Add account**. Paste the key or credential, give the account a name if you like, and select **Save**. The app sends it to the provider’s own host over HTTPS and declines redirects. A saved credential is never shown again. Its menu can rename the account, replace the credential or remove it, and **Remove account** asks first. Drag a provider, or move it with the arrow keys, to change the order.
 
-For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt.
+For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt. When the weekly quota of Antigravity is spent, its 5-hour quota is blocked too. That row shows 0% left with its own reset time.
 
 **Bars show** chooses between what is left and what is used. The Limits page says “left” or “used” beside each percentage, and Home and the Dashboard say it in their heading. Hover over a meter on the Limits page to see what was left over time and how much each of the last 14 days used. [Saved history](WINDOWS_QUOTA_HISTORY.md)
 

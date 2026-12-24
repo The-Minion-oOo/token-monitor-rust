@@ -114,9 +114,9 @@ impl Kind {
     }
 
     /// Most providers name a window without giving its length.
-    fn from_name(name: &str) -> Self {
+    pub(super) fn from_name(name: &str) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
-            "5-hour" | "5h" | "five_hour" | "session" => Self::Session,
+            "5-hour" | "5h" | "five_hour" | "five-hour" | "session" => Self::Session,
             "daily" => Self::Daily,
             "weekly" => Self::Weekly,
             "monthly" => Self::Billing,
