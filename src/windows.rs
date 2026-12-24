@@ -3871,19 +3871,24 @@ impl TrayApp {
     }
 
     /// Whether to read again what the surfaces show. The frames of an animation use what is
-    /// there. The time is for a change that nothing here announces.
-    fn readings_due(&mut self, changed: bool) -> bool {
-        let settings = matches!(self.page, Page::Settings | Page::Limits);
+    /// there. The time is for a change that nothing here announces, so a frame that is too
+    /// early asks for one that isn't.
+    fn readings_due(&mut self, changed: bool, ctx: &Context) -> bool {
+        let settings = matches!(self.page, Page::Settings | Page::Limits) && self.view_visible(ctx);
         let ended = |quota: &Quota| quota.until <= Utc::now();
-        let due = changed
+        let wait = self.readings_at.map_or(Default::default(), |at| {
+            READINGS_AGE.saturating_sub(at.elapsed())
+        });
+        let due = self.limits_read.swap(false, Ordering::Relaxed)
+            || changed
             || settings
-            || self.limits_read.swap(false, Ordering::Relaxed)
-            || self.surface_readings.0.iter().any(ended)
-            || self
-                .readings_at
-                .is_none_or(|at| at.elapsed() >= READINGS_AGE);
+            || wait.is_zero()
+            || self.surface_readings.0.iter().any(ended);
         if due {
             self.readings_at = Some(Instant::now());
+        } else {
+            // egui wakes a little early.
+            ctx.request_repaint_after(wait + std::time::Duration::from_millis(50));
         }
         due
     }
@@ -4788,7 +4793,7 @@ impl eframe::App for TrayApp {
             codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
         let changed = updated || checked || self.claude_quota != claude_quota;
         self.claude_quota = claude_quota;
-        let due = self.readings_due(changed);
+        let due = self.readings_due(changed, ctx);
         if open {
             let now = Utc::now();
             let quota = self.codex_limits.quota_reading(now);
@@ -4905,7 +4910,7 @@ impl eframe::App for TrayApp {
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
-        if self.tray.update(ctx, currency, facts) && self.benchmark {
+        if self.tray.update(ctx, currency, due, facts) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
             });
@@ -5298,27 +5303,38 @@ mod tests {
         app.collector.updates = mpsc::channel().1;
         app.set_page(Page::Usage, &ctx);
         let mut frame = eframe::Frame::_new_kittest();
+        // Whether the frame reads, and whether it asks for one within two seconds.
         let mut read = |app: &mut TrayApp| {
             let before = app.readings_at;
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 eframe::App::logic(app, ui.ctx(), &mut frame);
             });
             output.textures_delta.clear();
-            app.readings_at != before
+            let next = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            (app.readings_at != before, next.as_secs() < 2)
         };
         read(&mut app);
         read(&mut app);
         // A slow PC gets the time to draw the next frame.
         let later = Instant::now() + std::time::Duration::from_secs(600);
         app.readings_at = Some(later);
-        assert!(!read(&mut app) && !read(&mut app));
+        // What changed since is read a second later, although nothing else asks for a frame.
+        assert_eq!([read(&mut app), read(&mut app)], [(false, true); 2]);
         // A check that ended is read in the next frame, and only then.
         app.limits_read.store(true, Ordering::Relaxed);
-        assert!(read(&mut app));
+        assert_eq!(read(&mut app), (true, false));
         app.readings_at = Some(later);
-        assert!(!read(&mut app));
+        assert!(!read(&mut app).0);
         app.readings_at = Instant::now().checked_sub(READINGS_AGE);
-        assert!(read(&mut app));
+        assert_eq!(read(&mut app), (true, false));
+        // The settings show what they change at once, but not in a hidden window.
+        app.set_page(Page::Settings, &ctx);
+        for visible in [true, false] {
+            app.set_visible(&ctx, visible);
+            read(&mut app);
+            app.readings_at = Some(later);
+            assert_eq!(read(&mut app).0, visible);
+        }
     }
 
     #[test]
@@ -5455,6 +5471,10 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         // When the frame asks for the next one.
         let mut draw = |app: &mut TrayApp, focused, waited: f64| {
+            if waited == 0.0 {
+                // Nothing asked for this frame, so it comes long after the last one.
+                app.readings_at = None;
+            }
             time += waited.max(1.0 / 60.0);
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
