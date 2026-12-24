@@ -5241,8 +5241,7 @@ mod tests {
                 today: models(),
                 month: models(),
                 overview: Default::default(),
-                ranges: Vec::new(),
-                dashboard_week: Some(models()),
+                ranges: vec![(SessionRange::ThisWeek, models())],
                 graph_matched: true,
             };
             let updates = [
