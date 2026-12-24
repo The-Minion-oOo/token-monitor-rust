@@ -1,12 +1,12 @@
 use super::{fading_line, jump_mark, section_open, text_column, tool_mark};
 use crate::desktop_locale::phrase;
 use crate::desktop_look::{bold, icons};
-use crate::desktop_ui::compact_tokens;
 use crate::session_activity::State;
 use crate::transcripts::is_conversation_uuid;
 use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use crate::windows::{
     appearance::Palette,
+    detail_tokens,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
     surface::{client_animations_enabled, in_front},
@@ -348,7 +348,7 @@ fn session_row(
         ui,
         top,
         count_left..right,
-        &compact_tokens(row.tokens),
+        &detail_tokens::compact(ui.ctx()).count(row.tokens),
         &font,
         color,
         egui::Align::Max,

@@ -3,9 +3,8 @@ mod native;
 use super::{
     Action, BenchmarkEvent, Period,
     appearance::Palette,
-    compact_tokens,
     composition::{self, Drawn, Part, Reader, Typing},
-    currency, dispatch, emit_benchmark,
+    currency, detail_tokens, dispatch, emit_benchmark,
     limit_readings::Quota,
     limit_settings, profile_json,
     surface::{Rect, px},
@@ -15,6 +14,7 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, surface};
+use crate::desktop_ui::Compact;
 use chrono::Utc;
 use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,7 @@ struct Readout {
     palette: Palette,
     period: Option<Period>,
     tokens: Option<u128>,
+    compact: Compact,
     cost: Option<CostReadout>,
     parts: Vec<Part>,
 }
@@ -272,7 +273,10 @@ impl Readout {
     }
 
     fn text(&self, content: Content) -> String {
-        let tokens = || self.tokens.map_or_else(|| "—".into(), compact_tokens);
+        let tokens = || {
+            let count = |tokens| self.compact.tray_count(tokens);
+            self.tokens.map_or_else(|| "—".into(), count)
+        };
         match content {
             Content::Icon | Content::Tokens | Content::Drawn => tokens(),
             Content::Cost => self.cost_text().unwrap_or_else(|| "—".into()),
@@ -506,6 +510,7 @@ impl Bubble {
                     palette: Palette::active(ctx),
                     period: None,
                     tokens: None,
+                    compact: Compact::default(),
                     cost: None,
                     parts: drawing.parts,
                 };
@@ -540,6 +545,7 @@ impl Bubble {
                     palette: Palette::active(ctx),
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
+                    compact: detail_tokens::compact(ctx),
                     cost,
                     parts: Vec::new(),
                 },
@@ -594,6 +600,7 @@ mod tests {
             palette: Palette::for_dark(false),
             period: Some(Period::Month),
             tokens: Some(660),
+            compact: Compact::default(),
             cost: None,
             parts: Vec::new(),
         };

@@ -344,7 +344,7 @@ impl Panel {
         let ticks = std::array::from_fn(|tick| {
             let value = peak * tick as f64 / 4.0;
             if query.pricing {
-                currency.compact_dashboard_cost(language, value, mode)
+                currency.compact_dashboard_cost(value, mode.compact(language))
             } else {
                 mode.compact_count(value.round() as u128, language)
             }

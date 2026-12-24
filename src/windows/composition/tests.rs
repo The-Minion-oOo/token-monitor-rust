@@ -1,5 +1,7 @@
 use super::*;
+use crate::desktop_locale::Language;
 use crate::desktop_look::rows::drawn;
+use crate::desktop_ui::{Compact, Units};
 use crate::live_rate::Reading;
 use crate::windows::BTreeSet;
 use crate::windows::{
@@ -105,6 +107,35 @@ fn a_partial_cost_is_not_shown_as_complete() {
     };
     with_facts(None, |facts| assert_eq!(cost(facts), "$12.3"));
     with_partial_facts(|facts| assert_eq!(cost(facts), "--"));
+}
+
+#[test]
+fn counts_and_costs_follow_the_chosen_units() {
+    let root = tempfile::tempdir().unwrap();
+    let mut tokens = Item::new(Style::Tokens);
+    tokens.rows[0].period = TokenPeriod::AllTime;
+    let currency = currency::Settings::open(root.path()).display();
+    for (units, count, cost, short) in [
+        (Units::Western, "1.2M", "$1.2K", "$34.6K"),
+        (Units::Localized, "124万", "$1235", "$3.46万"),
+    ] {
+        let compact = Compact {
+            units,
+            language: Language::Japanese,
+        };
+        with_facts(None, |facts| {
+            let reader = Reader {
+                facts: &Facts { compact, ..*facts },
+                currency,
+                show_used: false,
+                now: Utc::now(),
+            };
+            let parts = reader.resolve(Drawn::Custom, &[tokens.clone()], true).parts;
+            assert_eq!(texts(&parts), [count]);
+        });
+        assert_eq!(currency.layout_cost(1_234.5, false, None, compact), cost);
+        assert_eq!(currency.short_cost(34_567.0, compact), short);
+    }
 }
 
 #[test]

@@ -358,8 +358,11 @@ fn language_id() -> egui::Id {
 }
 
 pub(crate) fn language(ui: &Ui) -> Language {
-    ui.ctx()
-        .data(|data| data.get_temp(language_id()))
+    language_of(ui.ctx())
+}
+
+pub(crate) fn language_of(ctx: &Context) -> Language {
+    ctx.data(|data| data.get_temp(language_id()))
         .unwrap_or_default()
 }
 

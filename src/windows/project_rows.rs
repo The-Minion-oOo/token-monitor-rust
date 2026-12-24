@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn row_click_and_compact_count_toggle_are_independent() {
         let context = egui::Context::default();
-        detail_tokens::configure(&context, true, detail_tokens::Units::Western);
+        detail_tokens::configure(&context, true, crate::desktop_ui::Units::Western);
         let mut project = Project::new(Some("example".into()), "Example".into());
         project.tokens.input = 1_400;
         let run = |events| {
@@ -491,7 +491,7 @@ mod tests {
         assert!(selected);
         assert_eq!(after_cost, "1,400");
 
-        detail_tokens::configure(&context, false, detail_tokens::Units::Western);
+        detail_tokens::configure(&context, false, crate::desktop_ui::Units::Western);
         let (_, _, [count, _]) = run(Vec::new());
         assert!(click(count).0);
     }

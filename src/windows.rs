@@ -95,7 +95,7 @@ use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
-use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels};
+use crate::desktop_ui::{Compact, format_tokens, icon_pixels};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
@@ -2198,7 +2198,7 @@ struct TrayApp {
     /// The local Claude Code reading while a dashboard or a desktop surface uses it.
     claude_quota: Option<codex_limits::claude::DashboardQuota>,
     /// The limits and live rate the desktop surfaces last drew.
-    surface_readings: (Vec<Quota>, Option<live_rate::Reading>),
+    surface_readings: (Vec<Quota>, Option<live_rate::Reading>, Compact),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
     limit_providers: limit_providers::Providers,
@@ -2605,7 +2605,7 @@ impl TrayApp {
         }
     }
 
-    fn discord_today(&self) -> Option<crate::discord_presence::Today> {
+    fn discord_today(&self, ctx: &Context) -> Option<crate::discord_presence::Today> {
         let snapshot = self.snapshot.as_ref().filter(|snapshot| {
             !self.snapshot_saved && !self.hub_stale && snapshot.day == Local::now().date_naive()
         })?;
@@ -2628,6 +2628,7 @@ impl TrayApp {
                 .iter()
                 .map(|(&tool, tokens)| (tool, u128::from(tokens.total()))),
             estimate,
+            detail_tokens::compact(ctx),
         )
     }
 
@@ -4644,7 +4645,7 @@ impl eframe::App for TrayApp {
         }
         let currency = self.currency.display();
         let discord_today = (self.discord.enabled() && !self.quitting)
-            .then(|| self.discord_today())
+            .then(|| self.discord_today(ctx))
             .flatten();
         if self.discord.update(ctx, discord_today) && self.benchmark {
             emit_benchmark(BenchmarkEvent::Discord {
@@ -4680,7 +4681,8 @@ impl eframe::App for TrayApp {
                 ),
         );
         let fresh = self.usage_freshness();
-        let readings = (limits, self.live_rate.reading(Instant::now()));
+        let rate = self.live_rate.reading(Instant::now());
+        let readings = (limits, rate, detail_tokens::compact(ctx));
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
         if self.surface_readings != readings {
@@ -4688,7 +4690,7 @@ impl eframe::App for TrayApp {
             self.edge_dock.invalidate();
             self.tray.invalidate();
         }
-        let (quotas, rate) = &self.surface_readings;
+        let (quotas, rate, compact) = &self.surface_readings;
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
@@ -4709,6 +4711,7 @@ impl eframe::App for TrayApp {
             retained_days: &self.retained_history_days,
             quotas,
             rate: *rate,
+            compact: *compact,
         };
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock

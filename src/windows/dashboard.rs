@@ -13,7 +13,6 @@ use super::{
 };
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{bold, bold_font, display, icons, rows};
-use crate::desktop_ui::compact_tokens;
 use crate::hub::history::dashboard::DerivedRange;
 use crate::live_rate::RateUnit;
 use crate::projects::{Project, ProjectReport};
@@ -1322,6 +1321,7 @@ impl Overview {
             .map(|(&tool, counts)| (Reverse(counts.values().sum::<u128>()), tool))
             .collect();
         tools.sort_unstable();
+        let compact = detail_tokens::compact(ui.ctx());
         egui::ScrollArea::vertical()
             .id_salt("overview-flow-tools")
             .max_height(185.0)
@@ -1331,7 +1331,7 @@ impl Overview {
                     if flow_row(
                         ui,
                         tool.name(),
-                        Some(&compact_tokens(tokens)),
+                        Some(&compact.count(tokens)),
                         selected,
                         true,
                     ) {
@@ -1349,12 +1349,13 @@ impl Overview {
             .collect();
         models.sort_unstable();
         stage_label(ui, "MODELS", models.len());
+        let compact = detail_tokens::compact(ui.ctx());
         egui::ScrollArea::vertical()
             .id_salt("overview-flow-models")
             .max_height(185.0)
             .show_rows(ui, 41.0, models.len(), |ui, rows| {
                 for (Reverse(tokens), model) in models[rows].iter().copied() {
-                    flow_row(ui, model, Some(&compact_tokens(tokens)), false, false);
+                    flow_row(ui, model, Some(&compact.count(tokens)), false, false);
                 }
             });
     }
@@ -1398,10 +1399,11 @@ impl Overview {
 
     fn device(&mut self, ui: &mut Ui, total: Option<u128>) {
         stage_label(ui, "DEVICES", 1);
+        let compact = detail_tokens::compact(ui.ctx());
         if flow_row(
             ui,
             "This device",
-            total.map(compact_tokens).as_deref(),
+            total.map(|total| compact.count(total)).as_deref(),
             !self.device_collapsed,
             true,
         ) {
@@ -1414,6 +1416,7 @@ impl Overview {
         let selected = selected_project(projects, self.project.as_deref());
         let selected_key = selected.map(project_key);
         let id = ui.scope_id().with("overview-project-scroll");
+        let compact = detail_tokens::compact(ui.ctx());
         egui::ScrollArea::vertical()
             .id_salt(id)
             .max_height(185.0)
@@ -1423,7 +1426,7 @@ impl Overview {
                     if flow_row(
                         ui,
                         &project.name,
-                        Some(&compact_tokens(project.tokens.total())),
+                        Some(&compact.count(project.tokens.total())),
                         selected_key == Some(key),
                         true,
                     ) {

@@ -2,9 +2,10 @@
 
 use crate::desktop_locale::Language;
 use crate::desktop_look::rows::{choices, note, switch_row};
+use crate::desktop_ui::Compact;
 use crate::usage::{ByTool, Session, Tool};
 use crate::windows::{
-    Period, RangeUsage, compact_tokens,
+    Period, RangeUsage,
     composition::{pick, provider_mark},
     currency, estimated_cost, format_tokens,
     limit_history::Chart,
@@ -150,7 +151,7 @@ impl Item {
                 Period::AllTime => "Total",
                 Period::Today | Period::Yesterday => period.label(),
             },
-            Self::LiveRate { per_minute } => surface_facts::rate(None, per_minute).1,
+            Self::LiveRate { per_minute } => surface_facts::rate_unit(per_minute),
             Self::CacheHit => "Cache",
             Self::Limits { provider, .. } => provider.short_label(),
             Self::Sessions { .. } => self.name(),
@@ -427,7 +428,7 @@ impl Item {
                 let usage = facts.range(period);
                 if let Some(totals) = usage.totals {
                     let total = totals.into_iter().sum::<u128>();
-                    cell.value = compact_tokens(total);
+                    cell.value = facts.compact.tray_count(total);
                     cell.rows
                         .push(format!("{} tokens", format_tokens(total)).into());
                     cell.rows.extend(tool_rows(totals));
@@ -436,15 +437,15 @@ impl Item {
                     cell.rows.push("Usage unavailable".to_owned().into());
                 }
                 if show_cost {
-                    cell.detail = Some(rail_cost(&usage, style));
+                    cell.detail = Some(rail_cost(&usage, style, facts.compact));
                 }
             }
             Self::LiveRate { per_minute } => {
-                cell.value = surface_facts::rate(facts.rate, per_minute).0;
+                cell.value = facts.rate_text(per_minute).0;
                 let row = if let Some(reading) = facts.rate {
                     expiry = Some(reading.expires);
                     let [second, minute] =
-                        [false, true].map(|per_minute| surface_facts::rate(facts.rate, per_minute));
+                        [false, true].map(|per_minute| facts.rate_text(per_minute));
                     cell.rows.push(format!("{} {}", second.0, second.1).into());
                     format!("{} {}", minute.0, minute.1)
                 } else {
@@ -485,7 +486,7 @@ impl Item {
                     Detail::Rate => {
                         let rate = facts.rate.map(|reading| reading.expires);
                         expiry = [expiry, rate].into_iter().flatten().min();
-                        let (value, unit) = surface_facts::rate(facts.rate, false);
+                        let (value, unit) = facts.rate_text(false);
                         Some(format!("{value} {unit}"))
                     }
                 };
@@ -660,12 +661,15 @@ fn cost_row(usage: &RangeUsage<'_>, style: &Style) -> Option<String> {
     })
 }
 
-fn rail_cost(usage: &RangeUsage<'_>, style: &Style) -> String {
+fn rail_cost(usage: &RangeUsage<'_>, style: &Style, compact: Compact) -> String {
     usage
         .pricing
         .map(|report| report.pricing_totals())
         .filter(|(_, unpriced)| *unpriced == 0)
-        .map_or_else(|| "—".into(), |(cost, _)| style.currency.short_cost(cost))
+        .map_or_else(
+            || "—".into(),
+            |(cost, _)| style.currency.short_cost(cost, compact),
+        )
 }
 
 fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> Option<String> {

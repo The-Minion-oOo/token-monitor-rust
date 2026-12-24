@@ -3,7 +3,7 @@ mod worker;
 
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows;
-use crate::desktop_ui::compact_tokens;
+use crate::desktop_ui::Compact;
 use crate::profile_json;
 use crate::scanner_report::Tool;
 use chrono::{Local, NaiveDate};
@@ -26,6 +26,7 @@ pub(super) struct Activity {
 pub(crate) struct Today {
     day: NaiveDate,
     tokens: u128,
+    compact: Compact,
     tool: Option<Tool>,
     estimate: Option<String>,
 }
@@ -36,6 +37,7 @@ impl Today {
         tokens: u128,
         counts: impl Iterator<Item = (Tool, u128)>,
         estimate: Option<String>,
+        compact: Compact,
     ) -> Option<Self> {
         if day != Local::now().date_naive() {
             return None;
@@ -47,6 +49,7 @@ impl Today {
         Some(Self {
             day,
             tokens,
+            compact,
             tool,
             estimate,
         })
@@ -62,14 +65,14 @@ impl Today {
         let (cost, unpriced) = report.pricing_totals();
         let estimate =
             (unpriced == 0 && cost.is_finite() && cost >= 0.0).then(|| format!("${cost:.2} USD"));
-        Self::new(report.day, tokens, counts, estimate)
+        Self::new(report.day, tokens, counts, estimate, Compact::default())
     }
 
     fn activity(&self, include_tool: bool, include_estimate: bool) -> Activity {
         let details = if self.tokens == 0 {
             "No usage today".into()
         } else {
-            let tokens = compact_tokens(self.tokens);
+            let tokens = self.compact.count(self.tokens);
             match self.tool.filter(|_| include_tool) {
                 Some(tool) => format!("{} · {tokens} tokens", tool.name()),
                 None => format!("{tokens} tokens today"),
@@ -365,6 +368,8 @@ impl Drop for Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_locale::Language;
+    use crate::desktop_ui::Units;
 
     #[test]
     fn activity_shares_only_the_selected_local_summary_fields() {
@@ -374,6 +379,7 @@ mod tests {
             350,
             [(Tool::Codex, 140), (Tool::Claude, 210)].into_iter(),
             Some("$0.20 USD".into()),
+            Compact::default(),
         )
         .unwrap();
         assert_eq!(today.activity(false, false).details, "350 tokens today");
@@ -381,9 +387,19 @@ mod tests {
         let expanded = today.activity(true, true);
         assert_eq!(expanded.details, "Claude Code · 350 tokens");
         assert_eq!(expanded.state.as_deref(), Some("Estimated $0.20 USD today"));
-        assert!(Today::new(day.pred_opt().unwrap(), 350, std::iter::empty(), None).is_none());
-        let zero = Today::new(day, 0, std::iter::empty(), None).unwrap();
+        let read = |day, tokens, compact| Today::new(day, tokens, [].into_iter(), None, compact);
+        assert!(read(day.pred_opt().unwrap(), 350, Compact::default()).is_none());
+        let zero = read(day, 0, Compact::default()).unwrap();
         assert_eq!(zero.activity(true, true).details, "No usage today");
+        let japanese = Compact {
+            units: Units::Localized,
+            language: Language::Japanese,
+        };
+        let localized = read(day, 12_340, japanese).unwrap();
+        assert_eq!(
+            localized.activity(false, false).details,
+            "1.23万 tokens today"
+        );
     }
 
     #[test]

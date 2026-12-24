@@ -304,7 +304,7 @@ impl TrayApp {
                 self.release_check.ui(ui);
                 let language = desktop_locale::language(ui);
                 card(ui, language.text(Text::Integrations), |ui| {
-                    let today = self.discord_today();
+                    let today = self.discord_today(ui.ctx());
                     self.discord.settings(ui, today);
                 });
                 let proxy_saved = self

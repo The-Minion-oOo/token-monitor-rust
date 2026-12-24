@@ -613,6 +613,7 @@ mod tests {
                     palette: Palette::for_dark(index % 2 == 0),
                     period: None,
                     tokens: None,
+                    compact: Default::default(),
                     cost: None,
                     parts: resolved(*drawn, &every[..12], false, true, None).parts,
                 };

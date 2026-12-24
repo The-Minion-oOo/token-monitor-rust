@@ -11,7 +11,7 @@ pub(super) use draw::{Look, Picture, fit, picture};
 use super::{
     appearance::Palette,
     bubble::TokenPeriod,
-    compact_tokens, currency,
+    currency,
     limit_readings::{self, Choice, Provider, Quota, Window},
     limit_settings, ordered_rows,
     surface_facts::{self, Facts, period_name},
@@ -870,7 +870,7 @@ impl Reader<'_> {
             return vec![Part::Icon(Mark::App), text];
         }
         let known = self.facts.rate.is_some();
-        let (value, unit) = surface_facts::rate(self.facts.rate, false);
+        let (value, unit) = self.facts.rate_text(false);
         vec![Part::Stack {
             icon: None,
             rows: [value, unit.into()].map(|text| Text { text, known }),
@@ -880,7 +880,7 @@ impl Reader<'_> {
     }
 
     fn rate(&self, per_minute: bool) -> Text {
-        let (value, unit) = surface_facts::rate(self.facts.rate, per_minute);
+        let (value, unit) = self.facts.rate_text(per_minute);
         Text {
             text: format!("{value} {unit}"),
             known: self.facts.rate.is_some(),
@@ -959,16 +959,21 @@ impl Reader<'_> {
             Metric::LiveRate => self.rate(row.per_minute),
             Metric::Tokens | Metric::Cost => {
                 let usage = self.facts.range(row.period.usage_period());
+                let compact = self.facts.compact;
                 let text = if row.metric == Metric::Tokens {
                     usage
                         .totals
-                        .map(|totals| compact_tokens(totals.into_iter().sum::<u128>()))
+                        .map(|totals| compact.tray_count(totals.into_iter().sum::<u128>()))
                 } else {
                     // There is no room to mark a partial cost.
                     let price = usage.pricing.map(|report| report.pricing_totals());
                     price
                         .filter(|(_, unpriced)| *unpriced == 0)
-                        .map(|(usd, _)| self.currency.layout_cost(usd, row.full_cost, row.decimals))
+                        .map(|(usd, _)| {
+                            let digits = row.decimals;
+                            self.currency
+                                .layout_cost(usd, row.full_cost, digits, compact)
+                        })
                 };
                 text.map_or_else(Text::missing, Text::known)
             }

@@ -6,6 +6,7 @@ use super::{color_picker, detail_tokens, tool_list};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::rows::{self, card, note, row};
 use crate::desktop_look::{Look, icons};
+use crate::desktop_ui::{Compact, Units};
 use crate::usage::Tool;
 use eframe::egui::{self, Color32, Context, RichText, Theme, ThemePreference, Ui};
 use serde::{Deserialize, Serialize};
@@ -282,7 +283,7 @@ struct Profile {
     zoom: Zoom,
     show_compact_token_total: bool,
     detail_tokens_use_compact_units: bool,
-    compact_token_units: detail_tokens::Units,
+    compact_token_units: Units,
     glass_style: Background,
     system_glass: bool,
     glass_opacity: u8,
@@ -303,7 +304,7 @@ impl Default for Profile {
             zoom: Zoom::default(),
             show_compact_token_total: false,
             detail_tokens_use_compact_units: false,
-            compact_token_units: detail_tokens::Units::default(),
+            compact_token_units: Units::default(),
             glass_style: Background::Acrylic,
             system_glass: true,
             glass_opacity: DEFAULT_GLASS_OPACITY,
@@ -473,7 +474,8 @@ impl Settings {
         if !self.draft.show_compact_token_total {
             return None;
         }
-        detail_tokens::compact_amount(tokens as f64, self.draft.compact_token_units, language)
+        let units = self.draft.compact_token_units;
+        Compact { units, language }.amount(tokens as f64)
     }
 
     pub(super) fn text_size(&self) -> TextSize {
@@ -845,20 +847,14 @@ impl Settings {
             rows::switch_row(ui, title, value);
         }
         note(ui, language.text(Text::DetailCompactTokensNote));
-        if detail_tokens::Units::localized_suffixes(language).is_some() {
+        if Units::localized_suffixes(language).is_some() {
             choice(
                 ui,
                 language.text(Text::CompactTokenUnits),
                 &mut draft.compact_token_units,
                 [
-                    (
-                        detail_tokens::Units::Western,
-                        language.text(Text::CompactUnitsWestern),
-                    ),
-                    (
-                        detail_tokens::Units::Localized,
-                        language.text(Text::CompactUnitsLocalized),
-                    ),
+                    (Units::Western, language.text(Text::CompactUnitsWestern)),
+                    (Units::Localized, language.text(Text::CompactUnitsLocalized)),
                 ],
             );
         }
@@ -1222,7 +1218,7 @@ mod tests {
         );
         settings.draft.show_compact_token_total = true;
         settings.draft.detail_tokens_use_compact_units = false;
-        settings.draft.compact_token_units = detail_tokens::Units::Localized;
+        settings.draft.compact_token_units = Units::Localized;
         settings.settle(&ctx);
         let reopened = Settings::open(root.path(), &ctx);
         assert!(!reopened.saved.detail_tokens_use_compact_units);
