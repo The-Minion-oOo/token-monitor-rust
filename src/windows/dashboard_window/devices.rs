@@ -31,7 +31,8 @@ impl Feed {
             .filter(|device| self.local_id.as_deref() != Some(&device.id))
     }
 
-    fn accounting<'a>(
+    /// What a device reported, while the Hub can still confirm it.
+    pub fn accounting<'a>(
         &self,
         device: &'a DeviceSummary,
         key: &str,

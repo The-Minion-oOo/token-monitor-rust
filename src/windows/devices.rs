@@ -1,15 +1,16 @@
 //! The Devices view: what this computer and the devices on its Hub used in the date range.
 
-use super::dashboard_window::{DeviceSource, DeviceUsage};
+use super::dashboard_window::{DeviceFeed, DeviceSource, DeviceUsage};
 use super::hub_receiver::{AGE_REFRESH, synced};
 use super::page_header::Headline;
 use super::project_rows::{self, Row};
-use super::{Page, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
+use super::{Page, Period, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons};
 use crate::desktop_ui::format_tokens;
-use crate::hub::DeviceTool;
+use crate::hub::history::dashboard::DeviceHistories;
+use crate::hub::{DeviceSummary, DeviceTool};
 use crate::usage::{ModelReport, Tool};
 use crate::windows::appearance::Palette;
 use chrono::{DateTime, Utc};
@@ -77,35 +78,10 @@ impl TrayApp {
             history.filter(|history| history.matches(&feed.devices))
         });
         let mut rows = vec![self.this_computer()];
-        for device in feed.iter().flat_map(|feed| feed.peers()) {
-            let mut usage = DeviceUsage::default();
-            let mut tools = Vec::new();
-            if let Some(range) = range {
-                let days = history
-                    .as_deref()
-                    .and_then(|history| history.device(&device.id)?.derived(device, range, now));
-                if let Some(days) = days {
-                    usage.tokens = Some(0);
-                    days.values().for_each(|day| usage.add(Some(day)));
-                    let counts = usage.tools.into_iter().flatten();
-                    tools = used(Tool::ALL.into_iter().zip(counts), None);
-                }
-            } else {
-                let key = self.period.hub_key();
-                usage.add(device.accounting(key, now));
-                if usage.tokens.is_some() {
-                    tools = device.tools(key).to_vec();
-                }
-            }
-            rows.push(Device {
-                id: device.id.clone(),
-                name: device.name.clone(),
-                system: device.system.clone(),
-                synced: device.received_at,
-                stale: device.stale,
-                usage,
-                tools,
-            });
+        if let Some(feed) = &feed {
+            let history = history.as_deref();
+            let peers = feed.peers();
+            rows.extend(peers.map(|device| peer(feed, device, history, self.period, now)));
         }
         self.devices.set(rows);
         ctx.request_repaint_after(AGE_REFRESH);
@@ -148,6 +124,43 @@ impl TrayApp {
             .id_salt("devices")
             .auto_shrink([false, false])
             .show(ui, |ui| self.devices.show(ui, aliases, currency));
+    }
+}
+
+/// Another device with what it used in the period, as far as its Hub can still confirm it.
+fn peer(
+    feed: &DeviceFeed,
+    device: &DeviceSummary,
+    history: Option<&DeviceHistories>,
+    period: Period,
+    now: DateTime<Utc>,
+) -> Device {
+    let mut usage = DeviceUsage::default();
+    let mut tools = Vec::new();
+    if let Some(range) = period.derived() {
+        let days =
+            history.and_then(|history| history.device(&device.id)?.derived(device, range, now));
+        if let Some(days) = days {
+            usage.tokens = Some(0);
+            days.values().for_each(|day| usage.add(Some(day)));
+            let counts = usage.tools.into_iter().flatten();
+            tools = used(Tool::ALL.into_iter().zip(counts), None);
+        }
+    } else {
+        let key = period.hub_key();
+        usage.add(feed.accounting(device, key, now));
+        if usage.tokens.is_some() {
+            tools = device.tools(key).to_vec();
+        }
+    }
+    Device {
+        id: device.id.clone(),
+        name: device.name.clone(),
+        system: device.system.clone(),
+        synced: device.received_at,
+        stale: device.stale,
+        usage,
+        tools,
     }
 }
 
@@ -452,7 +465,6 @@ fn windows_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::DeviceSummary;
     use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Shape};
     use serde_json::json;
 
@@ -494,6 +506,27 @@ mod tests {
         let peers = devices.iter().rev().map(device);
         view.set(std::iter::once(local).chain(peers).collect());
         view
+    }
+
+    #[test]
+    fn a_device_shows_no_old_totals_while_its_hub_reconnects() {
+        let now = Utc::now();
+        let reported = json!([{"deviceId": "studio", "updatedAt": now,
+            "periods": {"today": {"totalTokens": 900, "clients": {"codex": 900}}}}]);
+        let mut feed = DeviceFeed {
+            source: DeviceSource::Connected(Default::default()),
+            local_id: None,
+            devices: DeviceSummary::read(&reported, now).into(),
+            published_at: Some(now),
+            ready: true,
+        };
+        let shown = |feed: &DeviceFeed| {
+            let device = peer(feed, &feed.devices[0], None, Period::Today, now);
+            (device.usage.tokens, device.tools.len())
+        };
+        assert_eq!(shown(&feed), (Some(900), 1));
+        feed.ready = false;
+        assert_eq!(shown(&feed), (None, 0));
     }
 
     #[test]
