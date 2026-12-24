@@ -4314,6 +4314,7 @@ dependencies = [
  "chrono-tz",
  "copilot-sdk",
  "eframe",
+ "egui",
  "egui-winit",
  "global-hotkey",
  "http",

@@ -1814,7 +1814,7 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 | Light | ![Javis General settings in Light mode](assets/windows-matched/look-general-javis.jpg) | ![Rust General settings in Light mode](assets/windows-matched/look-general-rust.jpg) |
 | Dark | ![Javis Appearance settings in Dark mode](assets/windows-matched/look-appearance-javis.jpg) | ![Rust Appearance settings in Dark mode](assets/windows-matched/look-appearance-rust.jpg) |
 
-- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, damaged, or larger than 32 MiB, the app uses the fonts it had before. No font files were added.
+- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, damaged, or larger than 32 MiB, the app uses Hack, which is built in and also has the arrows and shapes that Consolas lacks.
 - Session titles, projects, devices and models can be in any script that an installed font covers. The app opens such a font only when a text first needs it, for example Microsoft YaHei, Yu Gothic, Malgun Gothic or Nirmala UI. Chinese, Japanese and Korean use the font for the app’s language first, then those for the languages set in Windows. Emoji have one color, and one made of several, such as a person at a laptop, shows its parts. In Javis they are joined and in color. In Arabic and Hebrew the letters are right, but a title of several words shows them from left to right.
 
 | Theme | Javis v0.109.0 | Rust |
