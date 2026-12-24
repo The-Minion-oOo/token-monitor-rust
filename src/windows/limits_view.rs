@@ -191,17 +191,6 @@ pub(super) fn accounts(
     accounts.into_iter().map(|(_, account)| account).collect()
 }
 
-/// The provider's logo.
-pub(super) fn mark(ui: &Ui, entry: &Entry, rect: Rect, color: Color32) {
-    marks::paint(
-        ui,
-        Mark::Provider(entry.id),
-        rect.center(),
-        rect.width(),
-        color,
-    );
-}
-
 /// The text beside a provider without a current reading.
 pub(super) fn status_text(status: Status) -> &'static str {
     match status {
@@ -362,7 +351,13 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     };
     let head = line(ui, 16.0);
     let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(12.0, 12.0), head);
-    mark(ui, entry, icon, look.text);
+    let logo = |ui: &Ui, id, rect: Rect| {
+        marks::paint(ui, Mark::Provider(id), rect.center(), 12.0, look.text);
+    };
+    // Third-party accounts of different services have their own logos below.
+    let service = first.provider.logo();
+    let mixed = own.iter().any(|account| account.provider.logo() != service);
+    logo(ui, if mixed { entry.id } else { service }, icon);
     let title = (phrase(ui, entry.label), &name, look.text);
     ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
     if first.status == Status::Pending && first.quota.is_none() {
@@ -381,7 +376,13 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
             let title = account.title(ui);
             let right = note_of(ui, account);
             let left = (title.as_str(), &font(ui, 11.0), look.text);
-            ends(ui, rect, 0.0, [left, (&right, &meta, look.muted)]);
+            let mut indent = 0.0;
+            if mixed {
+                let icon = Rect::from_min_size(rect.min, vec2(12.0, rect.height()));
+                logo(ui, account.provider.logo(), icon);
+                indent = 20.0;
+            }
+            ends(ui, rect, indent, [left, (&right, &meta, look.muted)]);
         }
         let Some(quota) = &account.quota else {
             continue;

@@ -428,9 +428,8 @@ fn group_label(ui: &Ui, text: String) -> RichText {
 }
 
 /// The tool's logo, or a small letter in a frame of the same size.
-fn logo(ui: &Ui, tool: Tool, center: egui::Pos2, color: Color32) {
+pub(super) fn logo(ui: &Ui, mark: Mark<'_>, center: egui::Pos2, color: Color32) {
     const SIZE: f32 = 14.0;
-    let mark = Mark::Listed(tool);
     if mark.logo(SIZE * ui.pixels_per_point()).is_ok() {
         return marks::paint(ui, mark, center, SIZE, color);
     }
@@ -545,7 +544,12 @@ impl Row<'_> {
         }
 
         let color = if tracks { look.text } else { look.muted };
-        logo(ui, tool, rect.left_center() + vec2(7.0, 0.0), color);
+        logo(
+            ui,
+            Mark::Listed(tool),
+            rect.left_center() + vec2(7.0, 0.0),
+            color,
+        );
         let left = rect.left() + 21.0;
         let room = controls.min_rect().left() - 6.0 - left;
         let text = egui::WidgetText::from(tool.name()).into_galley(
@@ -680,7 +684,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for (tool, y) in [(Tool::Codex, 20.0), (Tool::Zed, 60.0)] {
-                logo(ui, tool, pos2(20.0, y), Color32::WHITE);
+                logo(ui, Mark::Listed(tool), pos2(20.0, y), Color32::WHITE);
             }
         });
         output.textures_delta.clear();

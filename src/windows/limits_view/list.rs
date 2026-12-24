@@ -1,7 +1,8 @@
 //! The provider list of the AI Tool Limits settings, with the editor for saved credentials.
 
-use super::{Account, mark, status_text};
+use super::{Account, status_text};
 use crate::desktop_locale::{self, Text, fill, phrase};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::rows::{self, Side, note};
 use crate::desktop_look::{Look, icons, outlined, paint};
 use crate::windows::hub_receiver::{AccountProvider, Receiver};
@@ -10,6 +11,7 @@ use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Prov
 use crate::windows::limit_readings::Status;
 use crate::windows::ordered_rows;
 use crate::windows::tool_limits::{self, Credential, Reports};
+use crate::windows::tool_list::logo;
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
 
 const ROW: f32 = 33.0;
@@ -132,8 +134,7 @@ impl List {
                     let center = rect.left_center() + vec2(9.0 + 14.0 * index as f32, 0.0);
                     let painter = ui.painter();
                     painter.circle(center, 9.0, look.panel, Stroke::new(1.0, look.line(0.14)));
-                    let icon = Rect::from_center_size(center, vec2(10.0, 10.0));
-                    mark(ui, entry, icon, look.muted);
+                    marks::paint(ui, Mark::Provider(entry.id), center, 10.0, look.muted);
                 }
             }
             let (icon, label) = if self.show_disabled {
@@ -235,7 +236,8 @@ impl List {
             icons::CHEVRON_RIGHT
         };
         paint(painter, chevron, square(6.0, 12.0), look.muted);
-        mark(ui, entry, square(26.0, 14.0), look.text);
+        let center = square(26.0, 14.0).center();
+        logo(ui, Mark::Provider(entry.id), center, look.text);
         let color = level.color(ui);
         let small = egui::TextStyle::Small.resolve(ui.style());
         let galley = ui.painter().layout_no_wrap(text.to_owned(), small, color);
@@ -713,7 +715,8 @@ pub(in crate::windows) fn order(
                 let handle = ordered_rows::grip(ui, &label.replace("{name}", name));
                 handle.dnd_set_drag_payload(entry.id);
                 let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                mark(ui, entry, icon, Look::of(ui).text);
+                let color = Look::of(ui).text;
+                logo(ui, Mark::Provider(entry.id), icon.center(), color);
                 ui.label(name);
                 if let Some(shown) = shown {
                     let mut on = shown(entry.id);

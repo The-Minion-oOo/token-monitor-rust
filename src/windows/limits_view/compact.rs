@@ -1,7 +1,8 @@
 //! The limits on Home and on the Dashboard.
 
-use super::{Account, by_remaining, countdown, font, mark, next_countdown, reading, resets_text};
+use super::{Account, by_remaining, countdown, font, next_countdown, reading, resets_text};
 use crate::desktop_locale::{Text, language, phrase, text};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint};
 use crate::windows::appearance::Palette;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
@@ -293,7 +294,8 @@ impl<'a> Panel<'a> {
         let whole = lines.iter().fold(head, |all, line| all.union(*line));
         let hovered = ui.rect_contains_pointer(whole);
         let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(10.0, 10.0), head);
-        mark(ui, account.entry(), icon, look.text);
+        let logo = Mark::Provider(account.provider.logo());
+        marks::paint(ui, logo, icon.center(), 10.0, look.text);
         let name = account.heading(ui, self.options.names);
         let body = font(ui, 11.0);
         let galley = ui
