@@ -1,6 +1,7 @@
 //! Draws a composed readout into a picture with transparency.
 
 use super::{Mark, Part, Size, Text, Typeface};
+use crate::desktop_look::marks;
 use crate::windows::{
     appearance::Palette,
     icon_pixels,
@@ -16,6 +17,8 @@ pub(in crate::windows) struct Look {
     pub ink: Color32,
     pub strength: f32,
     pub track: f32,
+    /// The logos keep their own colors.
+    pub artwork: bool,
     pub palette: Palette,
 }
 
@@ -26,7 +29,15 @@ impl Look {
             ink: palette.text,
             strength: 0.92,
             track: 0.22,
+            artwork: false,
             palette,
+        }
+    }
+
+    pub fn on_bubble(palette: Palette) -> Self {
+        Self {
+            artwork: true,
+            ..Self::on_card(palette)
         }
     }
 
@@ -39,6 +50,7 @@ impl Look {
             },
             strength: 1.0,
             track: 0.32,
+            artwork: true,
             palette,
         }
     }
@@ -161,6 +173,17 @@ impl Picture {
         }
     }
 
+    /// The left, top, right and bottom of what can be seen.
+    pub fn bounds(&self) -> [i32; 4] {
+        let mut bounds = [self.width, self.height, 0, 0];
+        for (index, _) in self.pixels.iter().enumerate().filter(|(_, p)| p[3] > 12) {
+            let (x, y) = (index as i32 % self.width, index as i32 / self.width);
+            let [left, top, right, bottom] = bounds;
+            bounds = [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)];
+        }
+        bounds
+    }
+
     /// Draws the picture on a plain background.
     pub fn paint(&self, dc: HDC, x: i32, y: i32, background: Color32) {
         let mixed: Vec<[u8; 4]> = self
@@ -235,6 +258,10 @@ fn wrap(parts: &[Picture], height: i32, limit: i32) -> Vec<Vec<&Picture>> {
 /// The parts in a square, on up to three lines and as large as they fit.
 pub(in crate::windows) fn fit(parts: &[Part], size: i32, look: Look) -> Option<Picture> {
     let size = size.max(1);
+    // A logo without anything beside it is as large as the icons of other apps.
+    if let [Part::Icon(mark @ Mark::Tool(_))] = parts {
+        return Some(icon(*mark, size, 1.0, look));
+    }
     let at = |height| -> Vec<_> { parts.iter().map(|part| draw(part, height, look)).collect() };
     let mut best = None;
     for height in (4.min(size)..=size).rev() {
@@ -260,7 +287,7 @@ pub(in crate::windows) fn fit(parts: &[Part], size: i32, look: Look) -> Option<P
 
 fn draw(part: &Part, height: i32, look: Look) -> Picture {
     match part {
-        Part::Icon(mark) => icon(*mark, height, look),
+        Part::Icon(mark) => icon(*mark, height, BESIDE, look),
         Part::Bars { icon, rows } => bars(*icon, rows, height, look),
         Part::Text(content, typeface) => {
             let pad = scaled(height, 0.04).max(1);
@@ -282,7 +309,7 @@ fn draw(part: &Part, height: i32, look: Look) -> Picture {
             let widest = widths[0].max(widths[1]);
             let mut picture = Picture::new(start + widest, height);
             if let Some(mark) = mark {
-                picture.put(&icon(*mark, height, look), 0, 0);
+                picture.put(&icon(*mark, height, BESIDE, look), 0, 0);
             }
             for ((row, width), center) in rows.iter().zip(widths).zip([0.28, 0.72]) {
                 let x = start + if *right { widest - width } else { 0 };
@@ -324,7 +351,7 @@ fn bars(mark: Option<Mark>, rows: &[Option<f64>], height: i32, look: Look) -> Pi
     let start = mark.map_or(0, |_| start);
     let mut picture = Picture::new(start + width, height);
     if let Some(mark) = mark {
-        picture.put(&icon(mark, height, look), 0, 0);
+        picture.put(&icon(mark, height, BESIDE, look), 0, 0);
     }
     let thick = scaled(height, 0.24).max(1);
     let gap = scaled(height, 0.13).max(1);
@@ -342,24 +369,64 @@ fn bars(mark: Option<Mark>, rows: &[Option<f64>], height: i32, look: Look) -> Pi
     picture
 }
 
-/// The mark of the app or a tool. The brand logos replace it here.
-pub(in crate::windows) fn icon(mark: Mark, height: i32, look: Look) -> Picture {
-    match mark {
-        Mark::App => app_icon(height),
-        Mark::Tool(provider) => {
-            let mut picture = Picture::new(height, height);
-            let font = font(scaled(height, 0.8).max(1), 700, Typeface::Normal);
-            let letter = Text::known(provider.label().chars().take(1).collect::<String>());
-            let x = (height - width(&font, &letter)) / 2;
-            let color = Look {
-                ink: provider.color(look.palette),
-                strength: 1.0,
-                ..look
-            };
-            letters(&mut picture, &font, &letter, x, 0, color);
-            picture
-        }
+/// How much of its square a logo takes beside bars or text.
+const BESIDE: f32 = 0.78;
+
+/// The mark of the app or a provider, whose logo takes up `share` of the square.
+fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
+    let provider = match mark {
+        Mark::App => return app_icon(height),
+        Mark::Tool(provider) => provider,
+    };
+    let id = provider.entry().id;
+    let logo = match marks::Mark::Tray(id).logo(height as f32 * share) {
+        Ok(logo) => logo,
+        Err(first) => return letter(first, height, provider.color(look.palette), look),
+    };
+    // The room around the shape differs between logos.
+    const MEASURED: i32 = 96;
+    let [left, top, right, bottom] = shape(logo, MEASURED, look).bounds();
+    // Claude Code's wide one has the room it needs.
+    let share = if id == "claude" { 1.0 } else { share };
+    let side = MEASURED as f32 / (right - left).max(bottom - top).max(1) as f32;
+    let logo = shape(logo, scaled(height, share * side).max(1), look);
+    let [left, top, right, bottom] = logo.bounds();
+    let mut picture = Picture::new(height, height);
+    let middle = |start: i32, end: i32| (height - start - end).div_euclid(2);
+    picture.put(&logo, middle(left, right), middle(top, bottom));
+    picture
+}
+
+/// The logo of a tool or a provider in the color of text, or its first letter.
+pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palette) -> Picture {
+    let look = Look::on_card(palette);
+    match mark.logo(size as f32) {
+        Ok(logo) => shape(logo, size, look),
+        Err(first) => letter(first, size, look.ink, look),
     }
+}
+
+fn shape(logo: marks::Logo, size: i32, look: Look) -> Picture {
+    let mut picture = Picture::new(size, size);
+    let bytes = marks::pixels(logo, picture.width as u16, look.ink, look.artwork);
+    for (pixel, &[r, g, b, a]) in picture.pixels.iter_mut().zip(bytes.as_chunks().0) {
+        *pixel = Color32::from_rgba_premultiplied(r, g, b, a).to_srgba_unmultiplied();
+    }
+    picture
+}
+
+fn letter(first: char, height: i32, ink: Color32, look: Look) -> Picture {
+    let mut picture = Picture::new(height, height);
+    let font = font(scaled(height, 0.8).max(1), 700, Typeface::Normal);
+    let letter = Text::known(first);
+    let x = (height - width(&font, &letter)) / 2;
+    let look = Look {
+        ink,
+        strength: 1.0,
+        ..look
+    };
+    letters(&mut picture, &font, &letter, x, 0, look);
+    picture
 }
 
 /// Averages the source pixels below each new one.

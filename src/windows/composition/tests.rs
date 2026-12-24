@@ -1,8 +1,10 @@
 use super::*;
 use crate::desktop_look::rows::drawn;
 use crate::live_rate::Reading;
+use crate::windows::BTreeSet;
 use crate::windows::{
     appearance::Palette,
+    limit_providers::CATALOG,
     limit_readings::tests::quota,
     surface::tests::{handles, picture as canvas},
     surface_facts::tests::{with_facts, with_partial_facts},
@@ -341,7 +343,7 @@ fn the_editor_lists_the_options_of_each_style() {
         assert_eq!(shows("Decimal places"), item.style == Style::Cost);
     }
     let full = vec![Item::new(Style::Dot); MAX_ITEMS];
-    let labels = drawn(|ui| assert_eq!(editor(ui, "test", &full, &[], &[]), None));
+    let labels = drawn(|ui| assert_eq!(editor(ui, "test", &full, &[], &[], Look::on_card), None));
     assert!(!labels["Add display item"]);
 }
 
@@ -364,7 +366,14 @@ fn every_option_fits_a_narrow_window_in_every_language() {
                 };
                 let mut output = ctx.run_ui(input, |ui| {
                     item.clone().options(ui, &[]);
-                    editor(ui, "fit", std::slice::from_ref(&item), &[], &[]);
+                    editor(
+                        ui,
+                        "fit",
+                        std::slice::from_ref(&item),
+                        &[],
+                        &[],
+                        Look::on_card,
+                    );
                     width = ui.min_rect().right();
                 });
                 output.textures_delta.clear();
@@ -405,7 +414,7 @@ impl Typed {
             ..Default::default()
         };
         let mut output = self.ctx.run_ui(input, |ui| {
-            if let Some(edited) = editor(ui, "typed", &self.items, &[], &[]) {
+            if let Some(edited) = editor(ui, "typed", &self.items, &[], &[], Look::on_card) {
                 self.items = edited;
             }
         });
@@ -582,4 +591,66 @@ fn pictures_keep_their_height_and_leave_no_handles() {
     let after = handles();
     // Each picture uses dozens of objects. Other tests hold a few of their own.
     assert!(after[0] < before[0] + 100, "{before:?} to {after:?}");
+}
+
+/// Every provider's mark as the only icon on the taskbar.
+#[test]
+fn a_logo_fills_the_tray_and_keeps_its_colors() {
+    let palette = Palette::for_dark(true);
+    let icon = |id, size, look| {
+        let part = [Part::Icon(Mark::Tool(Provider::find(id).unwrap()))];
+        fit(&part, size, look).unwrap()
+    };
+    let look = Look::on_taskbar(palette, false);
+    let inks = |picture: &draw::Picture| -> BTreeSet<[u8; 3]> {
+        let solid = picture.pixels.iter().filter(|pixel| pixel[3] > 250);
+        solid.map(|&[r, g, b, _]| [r, g, b]).collect()
+    };
+    let [ink, black] = [[255; 3], [0; 3]];
+    for size in [16, 24, 32] {
+        let claude = icon("claude", size, look);
+        assert_eq!(inks(&claude), [[0xd9, 0x77, 0x57]].into(), "{size}");
+        // It reaches both sides.
+        let [left, _, right, _] = claude.bounds();
+        assert_eq!((left, right), (0, size));
+        assert!(inks(&icon("codex", size, look)).len() > 3, "a gradient");
+        // One color follows the taskbar.
+        assert_eq!(inks(&icon("cursor", size, look)), [ink].into());
+        let light = Look::on_taskbar(palette, true);
+        assert_eq!(inks(&icon("cursor", size, light)), [black].into());
+        let kimi = [[0x17, 0x83, 0xff], black];
+        assert!(inks(&icon("kimi", size, light)).is_subset(&kimi.into()));
+    }
+    // In the settings and on the Edge Dock every logo has the color of the text.
+    let text = palette.text.to_array();
+    let card = icon("claude", 32, Look::on_card(palette));
+    assert_eq!(inks(&card), [[text[0], text[1], text[2]]].into());
+    // Beside bars a logo leaves some room.
+    let mark = [Part::Icon(Mark::Tool(Provider::find("cursor").unwrap()))];
+    let [_, top, _, bottom] = picture(&mark, 32, look).unwrap().bounds();
+    assert!((24..=26).contains(&(bottom - top)), "{top} {bottom}");
+}
+
+#[test]
+fn every_provider_has_a_readable_mark_at_the_smallest_tray_size() {
+    for light in [false, true] {
+        let look = Look::on_taskbar(Palette::for_dark(!light), light);
+        for size in [16, 20, 24, 32] {
+            let mut sheet = draw::Picture::new((size + 8) * 9, (size + 8) * 4);
+            for (index, entry) in CATALOG.iter().enumerate() {
+                let id = entry.adapters.first().unwrap_or(&entry.id);
+                let provider = Provider::find(id).unwrap();
+                let icon = fit(&[Part::Icon(Mark::Tool(provider))], size, look).unwrap();
+                let ink: u32 = icon.pixels.iter().map(|pixel| u32::from(pixel[3])).sum();
+                assert!(ink > 255 * (size * size) as u32 / 12, "{} {size}", entry.id);
+                let at = |place: usize| place as i32 * (size + 8) + 4;
+                sheet.put(&icon, at(index % 9), at(index / 9));
+            }
+            let name = format!("tray-logos-{size}-{light}");
+            let back = Color32::from_gray(if light { 238 } else { 28 });
+            canvas(&name, (sheet.width, sheet.height), |dc| {
+                sheet.paint(dc, 0, 0, back);
+            });
+        }
+    }
 }

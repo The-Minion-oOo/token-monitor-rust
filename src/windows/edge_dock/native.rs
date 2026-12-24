@@ -2,11 +2,11 @@ use super::geometry::{Geometry, HISTORY_LINES};
 use super::hover::{Change, Hover, Pointer, View};
 use super::items::{Cell, Item, Line, Meter};
 use super::{Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
+use crate::desktop_look::marks::Mark;
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
-    composition::Mark,
-    composition::draw::{Look, Picture, icon},
+    composition::draw::{Picture, logo},
     emit_benchmark,
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
@@ -554,7 +554,7 @@ fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> P
         arc(left as f32 / 100.0, 1.0);
     }
     let size = (17.0 * scale).round() as i32;
-    let mark = icon(Mark::Tool(provider), size, Look::on_card(palette));
+    let mark = logo(Mark::Provider(provider.entry().id), size, palette);
     picture.put(&mark, (side - size) / 2, (side - size) / 2);
     picture
 }
@@ -745,7 +745,18 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             right: bounds.right - gutter,
             bottom: span.end,
         };
-        let title = row(geometry.card_row(0));
+        // The logo in front of the text of a row, which starts after it.
+        let marked = |mut bounds: RECT, mark, size| {
+            let size = font_size(size);
+            let middle = (bounds.top + bounds.bottom - size) / 2;
+            logo(mark, size, palette).paint(dc, bounds.left, middle, palette.card);
+            bounds.left += size + scale(6);
+            bounds
+        };
+        let mut title = row(geometry.card_row(0));
+        if let Some(provider) = cell.provider {
+            title = marked(title, Mark::Provider(provider.entry().id), 15);
+        }
         text(dc, &value, title, &cell.title, palette.text, false);
         let color = cell.provider.map(|provider| provider.color(palette));
         let color = color.unwrap_or(palette.accent);
@@ -761,6 +772,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 };
                 paint_meter(dc, track, meter, color, palette, warn);
                 bounds.bottom = track.top;
+            }
+            if let Some(tool) = line.tool {
+                bounds = marked(bounds, Mark::Tool(tool), 13);
             }
             text(dc, &detail, bounds, &line.text, palette.text, false);
             if let Some(chart) = line

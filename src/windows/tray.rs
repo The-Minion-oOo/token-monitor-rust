@@ -382,9 +382,14 @@ impl Settings {
             );
         }
         if next.display_preset().is_none() {
-            if let Some(edited) =
-                composition::editor(ui, "tray-items", &self.items(), parts, quotas)
-            {
+            if let Some(edited) = composition::editor(
+                ui,
+                "tray-items",
+                &self.items(),
+                parts,
+                quotas,
+                Look::on_card,
+            ) {
                 items = Some(edited);
             }
             note(
@@ -425,7 +430,7 @@ impl Settings {
         }
         match self.saved.drawn {
             Some(Drawn::Custom) => (),
-            Some(_) => composition::preview(ui, "tray", parts, composition::fit),
+            Some(_) => composition::preview(ui, "tray", parts, composition::fit, Look::on_card),
             None => {
                 ui.label(phrase(ui, "Live preview"));
             }
