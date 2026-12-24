@@ -8,7 +8,7 @@ mod windows_settings;
 pub(crate) use quota_alerts::Reading as QuotaReading;
 
 use crate::desktop_locale::phrase;
-use crate::plugin_package::{self, QUOTA_ALERTS_DIGEST, Report, Surface, ViewMode};
+use crate::plugin_package::{self, QUOTA_ALERTS, Report, Surface, ViewMode};
 use crate::profile_json;
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,13 @@ impl Default for Saved {
     }
 }
 
+/// Where a digest is in the reviewed Quota alerts packages.
+fn revision(digest: &str) -> Option<usize> {
+    QUOTA_ALERTS
+        .iter()
+        .position(|reviewed| reviewed.digest == digest)
+}
+
 fn load(path: &Path) -> io::Result<Saved> {
     let saved: Saved = match profile_json::read_limited(path, CONFIG_LIMIT) {
         Ok(saved) => saved,
@@ -88,7 +95,7 @@ fn load(path: &Path) -> io::Result<Saved> {
         || !(1..=99).contains(&saved.preferences.threshold)
         || saved.windows_quota_delivery && saved.quota_alerts.is_none()
         || saved.quota_alerts.as_ref().is_some_and(|installed| {
-            installed.digest != QUOTA_ALERTS_DIGEST || installed.placement != Surface::Settings
+            revision(&installed.digest).is_none() || installed.placement != Surface::Settings
         })
     {
         return Err(io::ErrorKind::InvalidData.into());
@@ -355,17 +362,40 @@ impl Plugins {
         true
     }
 
+    /// The reviewed revision of the package being looked at.
+    fn reviewed(&self) -> Option<usize> {
+        revision(&self.preview.as_ref()?.content_digest)
+    }
+
     fn supported(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|report| report.content_digest == QUOTA_ALERTS_DIGEST)
+        self.reviewed().is_some()
+    }
+
+    fn installed_revision(&self) -> Option<usize> {
+        revision(&self.saved.quota_alerts.as_ref()?.digest)
+    }
+
+    /// A newer reviewed package of the installed plugin.
+    fn update_available(&self) -> bool {
+        self.installed() && self.reviewed() > self.installed_revision()
+    }
+
+    /// Moves to the chosen package. The switch, the placement and the preferences stay.
+    fn update(&mut self) {
+        if let Some(reviewed) = self.reviewed().filter(|_| self.update_available()) {
+            self.edit(|saved| {
+                if let Some(installed) = &mut saved.quota_alerts {
+                    installed.digest = QUOTA_ALERTS[reviewed].digest.into();
+                }
+            });
+        }
     }
 
     fn add(&mut self, enabled: bool) {
-        if self.supported() && !self.installed() {
+        if let Some(reviewed) = self.reviewed().filter(|_| !self.installed()) {
             self.edit(|saved| {
                 saved.quota_alerts = Some(Installation {
-                    digest: QUOTA_ALERTS_DIGEST.into(),
+                    digest: QUOTA_ALERTS[reviewed].digest.into(),
                     placement: Surface::Settings,
                     enabled,
                 });
@@ -595,6 +625,8 @@ impl Plugins {
                     if self.supported() {
                         if !self.installed() && ui.button("Add to Settings").clicked() {
                             self.add(true);
+                        } else if self.update_available() && ui.button("Update").clicked() {
+                            self.update();
                         }
                     } else {
                         ui.label("This package needs a native adapter.");
@@ -749,6 +781,8 @@ fn surface_label(surface: Surface) -> &'static str {
         Surface::EdgeDock => "Edge Dock",
         Surface::Tray => "Tray",
         Surface::Settings => "Settings",
+        Surface::Dashboard => "Dashboard card",
+        Surface::DashboardPage => "Dashboard page",
     }
 }
 
@@ -764,7 +798,7 @@ mod tests {
     pub(super) fn install(plugins: &mut Plugins) {
         assert!(plugins.edit(|saved| {
             saved.quota_alerts = Some(Installation {
-                digest: QUOTA_ALERTS_DIGEST.into(),
+                digest: QUOTA_ALERTS[0].digest.into(),
                 placement: Surface::Settings,
                 enabled: true,
             });

@@ -16,8 +16,23 @@ const PACKAGE_LIMIT: u64 = 64 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const MANIFEST_INPUT_LIMIT: usize = 4 * MANIFEST_LIMIT;
 const FILE_LIMIT: usize = 4096;
-pub const QUOTA_ALERTS_DIGEST: &str =
-    "0f53ffeea052b42905a90bef482782c2afe3d23ae858ff1c90ab5016ecac8fe5";
+/// The reviewed Quota alerts packages, oldest first. Their backend files are identical.
+pub const QUOTA_ALERTS: [Reviewed; 2] = [
+    Reviewed {
+        version: "0.1.0",
+        digest: "0f53ffeea052b42905a90bef482782c2afe3d23ae858ff1c90ab5016ecac8fe5",
+    },
+    Reviewed {
+        version: "0.1.1",
+        digest: "2d091f5d37c79dccafa1b16c22dba7125a8ccba2dbf3a42c1874a7d781add836",
+    },
+];
+
+/// A package revision whose behavior the app draws natively.
+pub struct Reviewed {
+    pub version: &'static str,
+    pub digest: &'static str,
+}
 
 struct PackageSlices<'a> {
     manifest: &'a [u8],
@@ -227,6 +242,8 @@ pub(crate) enum Surface {
     EdgeDock,
     Tray,
     Settings,
+    Dashboard,
+    DashboardPage,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -639,6 +656,21 @@ mod tests {
         assert_eq!(fields[1].default, 10);
         assert_eq!(fields[1].min, Some(1));
         assert_eq!(fields[1].max, Some(99));
+    }
+
+    #[test]
+    fn reads_views_placed_in_the_dashboard() {
+        let mut package = fixture();
+        package["manifest"]["views"] = json!([
+            {"id": "card", "surfaces": ["dashboard"]},
+            {"id": "tab", "surfaces": ["dashboardPage"], "defaultSurfaces": ["dashboardPage"]},
+        ]);
+        let views = parse(&package).unwrap().views;
+        assert_eq!(views[0].surfaces, [Surface::Dashboard]);
+        assert!(views[0].default_surfaces.is_empty());
+        assert_eq!(views[1].default_surfaces, [Surface::DashboardPage]);
+        package["manifest"]["views"][0]["surfaces"] = json!(["dashboardCard"]);
+        assert!(parse(&package).is_err());
     }
 
     #[test]

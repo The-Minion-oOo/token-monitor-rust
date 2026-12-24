@@ -10,7 +10,7 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 | OpenAI API Credit | The package review shows one Settings view, package settings, and one Limits module. | The balance display settings, credentials, and balance retrieval. |
 | Placement fixture | The package review shows six declared surfaces and nine targets. | Mounting views, changing content slots, and registering tray actions. |
 
-Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts package offers **Add to Settings**. Its three preferences stay local and carry over if you remove and add the view again.
+Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts packages, 0.1.0 and 0.1.1, offer **Add to Settings**. An installed 0.1.0 keeps working. Reviewing 0.1.1 offers **Update**, which keeps the switch and the preferences. Its three preferences stay local and carry over if you remove and add the view again.
 
 On Windows, **Settings → Plugins** can also add the package with **Install from file**. Choose **Install and enable**, or **Install only** to leave it off. The switch on the card turns Quota alerts on or off, and **More plugin actions → Enable plugins** pauses every plugin without changing its own switch. Both choices are saved. **Settings** opens the preferences, where you can also restore the defaults or uninstall the plugin. **Keep saved plugin data** is on by default. Clear it to reset the preferences and delete the alert history as well.
 

@@ -4,6 +4,7 @@ use super::{PageAction, Plugins, Preferences};
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
 use crate::desktop_look::{Look, icons, paint};
+use crate::plugin_package::QUOTA_ALERTS;
 use eframe::egui::{
     self, Align, Button, Color32, Key, Layout, Rect, RichText, Role, Sense, Stroke, TextStyle, Ui,
     WidgetInfo, vec2,
@@ -217,7 +218,8 @@ impl Plugins {
         ui.label(RichText::new(phrase(ui, about)).color(look.muted));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            note(ui, "v0.1.0");
+            let revision = self.installed_revision().unwrap_or_default();
+            note(ui, format!("v{}", QUOTA_ALERTS[revision].version));
             let kind = if ui.visuals().dark_mode {
                 Color32::from_rgb(139, 202, 185)
             } else {
@@ -243,12 +245,19 @@ impl Plugins {
             return;
         }
         let mut install = None;
+        let mut update = false;
         let mut close = false;
         card(ui, "Review package", |ui| {
             self.preview_ui(ui);
             let ready = self.supported() && !self.installed();
+            let newer = self.update_available();
             if !self.supported() {
                 ui.label(phrase(ui, "This package needs a native adapter."));
+            } else if newer {
+                note(
+                    ui,
+                    "Enabled plugins resume after updating; disabled plugins stay off.",
+                );
             } else if !ready {
                 ui.label(phrase(ui, "This plugin is already installed."));
             } else {
@@ -259,6 +268,10 @@ impl Plugins {
             }
             ui.horizontal_wrapped(|ui| {
                 close = ui.button(phrase(ui, "Cancel")).clicked();
+                if newer {
+                    update = ui.button(phrase(ui, "Update")).clicked();
+                    return;
+                }
                 for (label, enabled) in [("Install only", false), ("Install and enable", true)] {
                     if ui
                         .add_enabled(ready, Button::new(phrase(ui, label)))
@@ -272,6 +285,10 @@ impl Plugins {
         if let Some(enabled) = install {
             self.add(enabled);
             close = self.installed();
+        }
+        if update {
+            self.update();
+            close = !self.update_available();
         }
         if close {
             self.clear_preview();
@@ -514,12 +531,54 @@ mod tests {
         plugins.add(true);
         assert!(!plugins.installed());
 
-        plugins.preview.as_mut().unwrap().content_digest = super::super::QUOTA_ALERTS_DIGEST.into();
+        plugins.preview.as_mut().unwrap().content_digest = QUOTA_ALERTS[0].digest.into();
         let labels = draw(&mut plugins);
         assert!(labels["Install only"] && labels["Install and enable"]);
         plugins.add(false);
         assert!(plugins.installed() && !plugins.running());
         assert!(!draw(&mut plugins)["Install only"]);
+    }
+
+    #[test]
+    fn an_older_installation_keeps_working_and_takes_the_newer_package() {
+        let profile = tempfile::tempdir().unwrap();
+        // The file as an earlier version saved it.
+        let saved = serde_json::json!({
+            "version": 1, "revision": 4,
+            "quotaAlerts": {"digest": QUOTA_ALERTS[0].digest, "placement": "settings", "enabled": true},
+            "preferences": {"lowQuota": true, "threshold": 22, "recovery": false},
+            "windowsQuotaDelivery": true, "pluginsEnabled": true,
+        });
+        std::fs::write(profile.path().join("plugins.json"), saved.to_string()).unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert!(plugins.running() && plugins.saved.windows_quota_delivery);
+        let draw = |plugins: &mut Plugins| {
+            drawn(|ui| {
+                plugins.windows_settings(ui);
+            })
+        };
+        assert!(draw(&mut plugins).contains_key("v0.1.0"));
+
+        let package = serde_json::json!({
+            "format": 2,
+            "manifest": {
+                "tmApi": 1, "id": "quota-alerts", "version": "0.1.1",
+                "name": {"en": "Quota alerts"}, "ui": "ui.mjs", "files": ["ui.mjs"],
+            },
+            "files": {"ui.mjs": "Ly8gZml4dHVyZQ=="},
+        });
+        let mut report = crate::plugin_package::inspect(package.to_string().as_bytes()).unwrap();
+        report.content_digest = QUOTA_ALERTS[1].digest.into();
+        plugins.preview = Some(report);
+        let labels = draw(&mut plugins);
+        assert!(labels["Update"] && !labels.contains_key("Install only"));
+        plugins.update();
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert!(plugins.running() && plugins.saved.windows_quota_delivery);
+        assert_eq!(plugins.saved.preferences.threshold, 22);
+        assert!(draw(&mut plugins).contains_key("v0.1.1"));
+        // The older package doesn't replace the newer one.
+        assert!(!plugins.update_available());
     }
 
     #[test]
