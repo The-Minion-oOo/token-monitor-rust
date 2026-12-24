@@ -378,7 +378,7 @@ Models uses the same rows as Tools, with the logo of the model's vendor. The sea
 | --- | --- |
 | ![Javis Models with an open row in Light mode](assets/windows-matched/logos-models-javis.jpg) | ![Rust Models with an open row in Light mode](assets/windows-matched/logos-models-rust.jpg) |
 
-Home, Sessions, and the Dashboard lists and drawers use the same logos. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
+Home, Sessions, the Dashboard, Subscriptions, Devices, Status, the tool list, and the Hub’s sessions use the same logos. Where I found no clear terms for using a logo, as for Factory Droid and Zed, Rust shows the first letter. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
 
 The date-control comparison and native keyboard checks remain open.
 
@@ -833,7 +833,7 @@ I opened the same running Codex session in both apps, in Dark at 1180 × 900 and
 These parts of the drawer are still different:
 
 - The drawer has a plain background with a fainter outline. Javis blurs the page behind it.
-- Rust has no icons beside **Tokens** and **Cost**, and the tool’s mark sits in a small tile.
+- Rust has no icons beside **Tokens** and **Cost**.
 - Rust writes **This device** where Javis writes the computer’s name.
 
 ## Windows Dashboard Overview
@@ -852,7 +852,7 @@ These parts are still different:
 - Active cards in Live Flow have a fainter outline. Javis adds a soft glow around them.
 - Rust writes **≈** before the cost of a workspace with unpriced tokens, and **—** for a session without any price. Javis shows $0.0000 there.
 - An information icon beside **Total cost** says that some tokens have no price.
-- Rust uses simpler tool marks and writes **Claude Code** where Javis writes **Claude**.
+- Rust writes **Claude Code** where Javis writes **Claude**.
 - The selected tab of a switch has no outline.
 - The cards are up to five pixels higher or lower.
 
@@ -1189,7 +1189,6 @@ Both lists show 1,925,800 tokens and $10.23, with the same tokens, calls, and sp
 These parts are still different:
 
 - Rust gives the number of tokens without a price beside the total and leaves the price of such a row empty. Javis shows $0.0000.
-- The marks for AI tools are drawn differently.
 - The selected tool filter has a filled background in Rust. In Javis only its color changes.
 - Rows are one pixel taller.
 - The last visible row fades out at the bottom of the list. Javis cuts it off.
@@ -1586,7 +1585,7 @@ I captured both apps at 480 × 900 with the same generated usage. Cursor, Antigr
 Rust keeps its extra source folders and a range for each export. These parts of the Javis section are still different:
 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
-- Most tools have a dot instead of their logo. The header names what the section holds, where Javis counts healthy tools and tools to review.
+- The header names what the section holds, where Javis counts healthy tools and tools to review.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
@@ -1655,7 +1654,7 @@ I used the same generated plans, top-ups, and usage in both apps, in Dark at 100
 
 These parts are still different:
 
-- Rust shows a service’s first letter where Javis has its logo.
+- A few services, such as Factory Droid and Zed, show their first letter instead of a logo.
 - Rust adds **(partial)** and **≥** when some usage has no price, and writes **<0.1×** where Javis rounds to 0.0×.
 - The page behind the drawer isn’t blurred, and dates in the form are written as year, month, and day.
 - **Change** appears beside the account only when there is another account to choose.
@@ -1775,7 +1774,7 @@ These parts are still different:
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
 - A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
-- Status shows a dot instead of the provider's logo. The age reads **just now** or minutes and hours, where Javis counts seconds.
+- Factory Droid and Zed show a letter instead of their logo. The age in Status reads **just now** or minutes and hours, where Javis counts seconds.
 - **Degraded** is orange in Rust and yellow in Javis, where it is hard to read in Light.
 - For a provider without an incident, the Status headline names the first affected part. Javis shows the page’s own summary there.
 
