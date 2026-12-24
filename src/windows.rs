@@ -3789,6 +3789,13 @@ impl TrayApp {
         }
     }
 
+    /// Shows the titles once a choice that could not be read allows them.
+    fn retry_session_settings(&mut self, ctx: &Context) {
+        if self.session_settings.retry(ctx) {
+            self.session_titles_changed();
+        }
+    }
+
     /// Forgets what was read with the titles or without them, and reads it again.
     fn session_titles_changed(&mut self) {
         let hidden = self.session_settings.titles_hidden();
@@ -3940,6 +3947,7 @@ impl eframe::App for TrayApp {
             });
         }
         self.currency.poll(ctx);
+        self.retry_session_settings(ctx);
         self.release_check.poll();
         if let Some(result) = self.export.poll()
             && self.benchmark

@@ -919,6 +919,73 @@ mod tests {
         assert!(!receiver.is_client() && receiver.connection.is_none());
     }
 
+    #[test]
+    fn a_start_with_an_unreadable_choice_sends_a_paired_hub_no_titles() {
+        use crate::windows::{Options, TrayApp};
+        use std::os::windows::fs::OpenOptionsExt;
+        let hub_root = tempfile::tempdir().unwrap();
+        let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let hub = start(
+            settings
+                .in_profile(hub_root.path())
+                .with_session_titles(true),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::usage::Config::fixture(root.path()).state_root();
+        std::fs::create_dir_all(&state).unwrap();
+        let (mut receiver, ctx) = open(&state);
+        connect(
+            &mut receiver,
+            &format!("http://{}", hub.address),
+            SECRET,
+            &ctx,
+        );
+        wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
+        receiver.share_usage(true);
+        receiver.share_sessions(true);
+        receiver.share_titles(true);
+        wait(&mut receiver, &ctx, |r| r.title_owner(None).is_some());
+        drop(receiver);
+
+        let path = state.join("session-display.json");
+        let titles_on = r#"{"showTitles":true}"#;
+        for (text, lock) in [
+            ("{", false),
+            (r#"{"showTitles":0}"#, false),
+            (titles_on, true),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let mut file = std::fs::OpenOptions::new();
+            let lock = lock.then(|| file.read(true).share_mode(0).open(&path).unwrap());
+            let options = Options {
+                config: crate::usage::Config::fixture(root.path()),
+                benchmark: true,
+                claude_statusline: false,
+                claude_history_profile: None,
+                tray_start: false,
+                hub: None,
+                isolated_profile: true,
+                new_profile: true,
+                scanner_override: None,
+            };
+            let hidden = std::sync::Arc::clone(&options.config.hide_titles);
+            let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+            assert!(hidden.load(std::sync::atomic::Ordering::Relaxed), "{text}");
+            // The Hub takes titles, so only the choice holds them back.
+            wait(&mut app.hub_receiver, &ctx, |r| {
+                r.shares_sessions(None) && r.title_sharing.owner(&r.profiles, 1).is_some()
+            });
+            assert!(app.hub_receiver.title_owner(None).is_none(), "{text}");
+
+            drop(lock);
+            std::fs::write(&path, titles_on).unwrap();
+            app.session_settings.retry_now();
+            app.retry_session_settings(&ctx);
+            assert!(app.hub_receiver.title_owner(None).is_some(), "{text}");
+            assert!(!hidden.load(std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+
     fn offer(receiver: &mut Receiver, version: Option<u64>, complete: bool) -> bool {
         offer_summary(receiver, version, Summary::new(complete, false, true))
     }
