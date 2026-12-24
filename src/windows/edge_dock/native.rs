@@ -58,6 +58,8 @@ struct State {
     pressed: Option<(View, Pointer)>,
     tracking: bool,
     dpi: u32,
+    /// How often the timer tried in vain to draw the dock.
+    retries: u32,
     fullscreen: HWND,
     on_open: Box<dyn Fn(Item)>,
     benchmark: bool,
@@ -133,6 +135,7 @@ impl State {
             pressed: None,
             tracking: false,
             dpi: 96,
+            retries: 0,
             fullscreen: null_mut(),
             on_open,
             benchmark,
@@ -146,6 +149,7 @@ impl State {
             return;
         };
         // The window can still be on another display, so its own DPI doesn't count.
+        let (work, primary) = (display.work, display.primary);
         self.dpi = display.dpi;
         let card = self.hover.view.card();
         let rows = card.and_then(|card| self.cell(card)).map(|cell| &cell.rows);
@@ -162,9 +166,9 @@ impl State {
         let (history, lines) = rows.map_or((None, 0), open);
         self.history = history;
         let mut geometry = Geometry::new(
-            display.work,
+            work,
             self.layout.edge,
-            self.layout.scales(self.dpi, display.work),
+            self.layout.scales(self.dpi, work),
             self.hover.view == View::Peek,
             &self.layout.rings(),
             card.map(|_| most),
@@ -207,13 +211,12 @@ impl State {
             return;
         }
         if self.benchmark {
-            let work = display.work;
             emit_benchmark(BenchmarkEvent::DockPlacement {
                 bounds: [x, y, width, height],
                 work_area: [work.x, work.y, work.width, work.height],
                 displays: self.displays.len(),
                 dpi: self.dpi,
-                primary: display.primary,
+                primary,
                 edge: self.layout.edge.label(),
                 card: self.card_label(),
                 focus_preserved: before == unsafe { GetForegroundWindow() },
@@ -223,12 +226,19 @@ impl State {
     }
 
     /// Draws the dock, or sets a time to try again.
-    fn drawn(&self, window: HWND, geometry: Geometry) -> bool {
+    fn drawn(&mut self, window: HWND, geometry: Geometry) -> bool {
         let drawn = self.draw(window, geometry);
-        if !drawn {
-            unsafe { SetTimer(window, RETRY_TIMER, RETRY_MS, None) };
+        if drawn {
+            self.retries = 0;
+        } else {
+            unsafe { SetTimer(window, RETRY_TIMER, self.retry_ms(), None) };
         }
         drawn
+    }
+
+    /// Twice as long after each retry, and about four minutes at most.
+    fn retry_ms(&self) -> u32 {
+        RETRY_MS << self.retries.min(7)
     }
 
     /// Shows the dock at its place. Everything outside its outline stays transparent.
@@ -515,6 +525,7 @@ unsafe extern "system" fn window_proc(
                 WM_MOUSEWHEEL => state.scroll(window, (wparam >> 16) as i16),
                 WM_TIMER if wparam == RETRY_TIMER => {
                     KillTimer(window, RETRY_TIMER);
+                    state.retries += 1;
                     state.reflow(window, true);
                 }
                 WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
@@ -877,8 +888,15 @@ mod tests {
             state.reflow(window, false);
             assert!(state.geometry.is_none());
         }
-        layered(true);
         let retry = || unsafe { SendMessageW(window, WM_TIMER, RETRY_TIMER, 0) };
+        // Each try in vain waits longer for the next one.
+        let waits = [2, 4, 8, 16, 32, 64, 128, 256, 256].map(|seconds| {
+            let wait = dock.popup.state.borrow().retry_ms();
+            retry();
+            (seconds * 1_000, wait)
+        });
+        assert!(waits.iter().all(|(expected, wait)| expected == wait));
+        layered(true);
         assert_ne!(
             unsafe { KillTimer(window, RETRY_TIMER) },
             0,
@@ -886,6 +904,7 @@ mod tests {
         );
         retry();
         assert!(dock.popup.state.borrow().geometry.is_some());
+        assert_eq!(dock.popup.state.borrow().retry_ms(), RETRY_MS);
         assert_eq!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
     }
 
