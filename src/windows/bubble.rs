@@ -26,10 +26,15 @@ use std::time::Instant;
 #[serde(default, rename_all = "camelCase")]
 struct Layout {
     enabled: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     trigger: Trigger,
     show_tokens: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "profile_json::read_known",
+        skip_serializing_if = "Option::is_none"
+    )]
     content: Option<Content>,
+    #[serde(deserialize_with = "profile_json::read_known")]
     period: TokenPeriod,
     position: Option<Position>,
     /// Replaces the text with a drawing.
@@ -637,6 +642,13 @@ mod tests {
         let written = serde_json::to_string(&layout).unwrap();
         assert!(!written.contains("drawn") && !written.contains("items"));
 
+        let newer = r#"{"enabled":true,"trigger":"shake","content":"map","period":"decade"}"#;
+        let layout: Layout = serde_json::from_str(newer).unwrap();
+        let kept = Layout {
+            enabled: true,
+            ..Layout::default()
+        };
+        assert_eq!(layout, kept);
         let newer = r#"{"content":"cost","drawn":"hologram","items":[{"style":"hologram"}]}"#;
         let layout: Layout = serde_json::from_str(newer).unwrap();
         assert_eq!(displays()[layout.display()], "Cost Today ($1.23)");

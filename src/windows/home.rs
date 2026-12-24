@@ -537,23 +537,26 @@ pub(super) enum LimitDisplay {
 struct Layout {
     order: [Section; 5],
     hidden: [bool; 5],
-    #[serde(deserialize_with = "read_known")]
+    #[serde(deserialize_with = "profile_json::read_known")]
     default_range: Period,
-    #[serde(default = "default_middle_range", deserialize_with = "read_known")]
+    #[serde(
+        default = "default_middle_range",
+        deserialize_with = "profile_json::read_known"
+    )]
     middle_range: Period,
     #[serde(default, deserialize_with = "date_tabs::deserialize_order")]
     date_tabs: Vec<Period>,
     #[serde(default)]
     show_live_rate: bool,
-    #[serde(default, deserialize_with = "read_known")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     rate_unit: RateUnit,
     #[serde(default)]
     limit_display: LimitDisplay,
     #[serde(default)]
     show_exact_trend_tokens: bool,
-    #[serde(default, deserialize_with = "read_known")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     active_days_range: ActiveDaysRange,
-    #[serde(default, deserialize_with = "read_known")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     heatmap_metric: Metric,
     #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
     model_rows: u8,
@@ -567,15 +570,6 @@ fn default_middle_range() -> Period {
 
 fn default_row_count() -> u8 {
     HOME_DEFAULT_ROWS
-}
-
-/// A choice from a newer version falls back instead of making the whole layout unreadable.
-fn read_known<'de, D, T>(input: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    Ok(serde_json::from_value(Value::deserialize(input)?).unwrap_or_default())
 }
 
 fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {

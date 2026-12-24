@@ -27,17 +27,24 @@ use std::time::Instant;
 #[serde(default, rename_all = "camelCase")]
 struct Layout {
     enabled: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     edge: Edge,
     display: Option<String>,
     auto_hide: bool,
     /// Older settings only have `auto_hide`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "profile_json::read_known",
+        skip_serializing_if = "Option::is_none"
+    )]
     mode: Option<Visibility>,
+    #[serde(deserialize_with = "profile_json::read_known")]
     trigger_range: TriggerRange,
     hide_on_fullscreen: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     size: Size,
     custom_scale: u8,
     /// `None` follows the rail.
+    #[serde(deserialize_with = "profile_json::read_known")]
     detail_size: Option<Size>,
     detail_custom_scale: u8,
     warn_colors: bool,
@@ -849,6 +856,28 @@ mod tests {
         assert!(!previous.auto_hide);
         let opted_out: Layout = serde_json::from_str(r#"{"hideOnFullscreen":false}"#).unwrap();
         assert!(!opted_out.hide_on_fullscreen);
+    }
+
+    #[test]
+    fn a_choice_from_a_newer_version_keeps_the_rest_of_the_layout() {
+        let layout: Layout = serde_json::from_value(json!({
+            "enabled": true,
+            "autoHide": false,
+            "edge": "top",
+            "mode": "sometimes",
+            "triggerRange": "corner",
+            "size": "huge",
+            "detailSize": "huge",
+            "items": [{"type": "weather"}, {"type": "cacheHit"}, {"type": "limits", "provider": "later"}]
+        }))
+        .unwrap();
+        let kept = Layout {
+            enabled: true,
+            auto_hide: false,
+            items: Some(vec![Item::CacheHit]),
+            ..Layout::default()
+        };
+        assert_eq!(layout, kept);
     }
 
     #[test]

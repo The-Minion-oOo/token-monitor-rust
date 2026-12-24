@@ -47,6 +47,17 @@ pub(super) fn read_limited<T: DeserializeOwned>(path: &Path, limit: u64) -> io::
     serde_json::from_slice(&data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// A choice from a newer version falls back instead of making the whole file unreadable.
+#[cfg(windows)]
+pub(crate) fn read_known<'de, D, T>(input: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value: Value = serde::Deserialize::deserialize(input)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// Keeps an unreadable file beside its replacement as `name.unreadable-1.json`.
 #[cfg(windows)]
 pub(crate) fn set_aside(path: &Path) -> io::Result<()> {

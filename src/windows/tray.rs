@@ -124,6 +124,7 @@ impl Presence {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Layout {
+    #[serde(deserialize_with = "profile_json::read_known")]
     pub(super) period: Period,
     tokens: bool,
     cost: bool,
@@ -273,11 +274,11 @@ struct Saved {
 }
 
 fn read_layout(path: &Path) -> io::Result<Saved> {
-    let saved: Saved = profile_json::read(path)?;
-    PERIODS
-        .contains(&saved.layout.period)
-        .then_some(saved)
-        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    let mut saved: Saved = profile_json::read(path)?;
+    if !PERIODS.contains(&saved.layout.period) {
+        saved.layout.period = Period::Today;
+    }
+    Ok(saved)
 }
 
 pub(super) struct Settings {
@@ -1408,6 +1409,12 @@ mod tests {
         assert_eq!(Settings::open(root.path()).items().len(), 1);
         let newer = read(r#"{"period":"month","tokens":true,"cost":false,"drawn":"hologram"}"#);
         assert_eq!(newer, Layout::combined(Period::Month, true, false));
+        for period in ["yesterday", "fortnight"] {
+            let newer = read(&format!(
+                r#"{{"period":"{period}","tokens":true,"cost":false}}"#
+            ));
+            assert_eq!(newer, Layout::combined(Period::Today, true, false));
+        }
     }
 
     #[test]
