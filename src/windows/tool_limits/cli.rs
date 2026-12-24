@@ -43,23 +43,30 @@ const ENVIRONMENT: [&str; 20] = [
     "NO_PROXY",
 ];
 
+/// The Bailian CLI's own variables.
+const BAILIAN: [&str; 2] = ["BAILIAN_", "DASHSCOPE_"];
+/// The team check reads the account that is signed in. An API key in a `DASHSCOPE_` variable
+/// could be another one's.
+pub(super) const BAILIAN_TEAM: [&str; 1] = ["BAILIAN_"];
+
+fn allowed(name: &str, own: &[&str]) -> bool {
+    let name = name.to_ascii_uppercase();
+    ENVIRONMENT.contains(&name.as_str()) || own.iter().any(|own| name.starts_with(own))
+}
+
 /// The CLI with those variables and its own, whose names start with `own`. The others can
 /// hold the keys of other providers.
 fn command(exe: &Path, own: &[&str]) -> Result<Command, Error> {
-    let allowed = |name: &OsString| {
-        let name = name.to_string_lossy().to_ascii_uppercase();
-        ENVIRONMENT.contains(&name.as_str()) || own.iter().any(|own| name.starts_with(own))
-    };
     let mut command = Command::new(exe);
     command
         .env_clear()
-        .envs(env::vars_os().filter(|(name, _)| allowed(name)));
+        .envs(env::vars_os().filter(|(name, _)| allowed(&name.to_string_lossy(), own)));
     proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
     Ok(command)
 }
 
-pub(super) fn bailian(exe: &Path) -> Result<Command, Error> {
-    let mut command = command(exe, &["BAILIAN_", "DASHSCOPE_"])?;
+pub(super) fn bailian(exe: &Path, own: &[&str]) -> Result<Command, Error> {
+    let mut command = command(exe, own)?;
     command
         .env("DASHSCOPE_QUIET", "1")
         .env("NO_UPDATE_NOTIFIER", "1")
@@ -73,7 +80,7 @@ pub(super) fn bailian(exe: &Path) -> Result<Command, Error> {
 pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
     if let Some(args) = bailian_usage_args(source) {
         let exe = bailian_executable().ok_or(Error::MissingCli)?;
-        let mut command = bailian(&exe)?;
+        let mut command = bailian(&exe, &BAILIAN)?;
         command.args(args);
         return run_command(command, Duration::from_secs(15), cancel);
     }
@@ -345,9 +352,13 @@ mod tests {
         assert!(plain.iter().any(|name| name == "SYSTEMROOT"));
         let own = names(&command(exe, &["CARGO_"]).unwrap());
         assert!(own.iter().any(|name| name == "CARGO_MANIFEST_DIR"));
-        let bailian = names(&bailian(exe).unwrap());
+        let bailian = names(&bailian(exe, &BAILIAN_TEAM).unwrap());
         assert!(!bailian.iter().any(|name| name.starts_with("CARGO_")));
         assert!(bailian.iter().any(|name| name == "DO_NOT_TRACK"));
+        for (name, team) in [("BAILIAN_CONFIG_DIR", true), ("DASHSCOPE_API_KEY", false)] {
+            assert!(allowed(name, &BAILIAN));
+            assert_eq!(allowed(name, &BAILIAN_TEAM), team);
+        }
     }
 
     const CHILD_ROLE: &str = "TOKEN_MONITOR_CLI_FIXTURE_ROLE";

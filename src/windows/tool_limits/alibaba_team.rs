@@ -24,7 +24,7 @@ pub(super) fn check(cancel: &AtomicBool) -> Result<Snapshot, Error> {
         let time_left = deadline
             .checked_duration_since(Instant::now())
             .ok_or(Error::Timeout)?;
-        let mut command = cli::bailian(&executable)?;
+        let mut command = cli::bailian(&executable, &cli::BAILIAN_TEAM)?;
         command.args(args);
         cli::run_command(command, time_left, cancel)
     };
