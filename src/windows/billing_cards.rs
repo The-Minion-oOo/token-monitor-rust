@@ -775,7 +775,7 @@ fn row_text(ui: &Ui, data: Data<'_>, group: &Group, index: usize, status: Status
     }
     let (price, unit) = if status == Status::TopUp {
         (
-            price(code, record.topped_up(today)),
+            price(code, record.topped_up()),
             language.phrase("topped up").into(),
         )
     } else {

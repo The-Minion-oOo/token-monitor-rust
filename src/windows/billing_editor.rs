@@ -763,10 +763,9 @@ impl Editor {
             format!("{} · {left}", language.numeric_date(day))
         };
         if record.kind == Kind::TopUp {
-            let made = record.top_ups.iter();
-            let count = made.filter(|entry| entry.date <= today).count();
+            let count = record.payments().len();
             let entries = language.fill("{count} entries", &[("count", &count)]);
-            let last = record.last_top_up(today).map(|entry| {
+            let last = record.last_top_up().map(|entry| {
                 let code = &record.terms.currency;
                 let paid = currency::spoken_price(language, code, entry.amount_minor);
                 format!("{} · {paid}", language.numeric_date(entry.date))

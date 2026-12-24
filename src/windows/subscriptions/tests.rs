@@ -303,7 +303,7 @@ fn older_plans_and_top_ups_load_unchanged() {
     // Tools without a service of their own keep their name on a custom one.
     assert!(gemini.is_custom());
     assert_eq!(gemini.custom_name, crate::usage::Tool::Gemini.name());
-    assert_eq!(gemini.topped_up(day("2026-02-10")), 400_000);
+    assert_eq!(gemini.topped_up(), 400_000);
     assert_eq!(gemini.topped_up_in_month(day("2026-02-10")), 100_000);
     let rates = super::super::currency::Settings::open(root.path()).billing_rates();
     let reading = gemini.balance(day("2026-01-20"), rates).unwrap();

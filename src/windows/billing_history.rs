@@ -84,7 +84,15 @@ pub(super) fn history(data: Data<'_>, count: u32) -> Vec<Month> {
             changes: Vec::new(),
         })
         .collect();
-    for event in events(data.records, start, today, today) {
+    // Top-ups count in the month they are dated in, even ahead of today. Plans count once charged.
+    let end = current
+        .checked_add_months(Months::new(1))
+        .and_then(|next| next.pred_opt())
+        .unwrap_or(today);
+    for event in events(data.records, start, end, today) {
+        if event.kind != EventKind::TopUp && event.day > today {
+            continue;
+        }
         let month = &mut months[distance(start, event.day) as usize];
         let paid = event.usd(data.records, rates);
         month.cashflow += paid;
@@ -562,7 +570,9 @@ mod tests {
         let mut monthly = period("per_2", "2026-02-20", 2000);
         monthly["planName"] = json!("Plus");
         let entry = json!([{"id": "t1", "date": "2026-01-05", "amountMinor": 700,
-            "creditAmountMinor": null, "creditCurrency": ""}]);
+            "creditAmountMinor": null, "creditCurrency": ""},
+            {"id": "t2", "date": "2026-02-27", "amountMinor": 400},
+            {"id": "t3", "date": "2026-03-01", "amountMinor": 900}]);
         let records = records(json!([
             shared("a", "codex", json!([yearly, monthly])),
             top_ups("b", "claude", entry),
@@ -588,10 +598,11 @@ mod tests {
         let months = history(data, 6);
         assert_eq!(months[0].start, day("2025-09-01"));
         let shares: Vec<_> = months.iter().map(|m| m.total(Mode::Amortized)).collect();
-        // February's switch counts once, as the plan it ended on.
-        assert_eq!(shares, [0.0, 0.0, 0.0, 20.0, 27.0, 20.0]);
+        // February's switch counts once, as the plan it ended on. The top-up dated later that
+        // month counts too, and the one in March doesn't.
+        assert_eq!(shares, [0.0, 0.0, 0.0, 20.0, 27.0, 24.0]);
         let billed: Vec<_> = months.iter().map(|m| m.total(Mode::Cashflow)).collect();
-        assert_eq!(billed, [0.0, 0.0, 0.0, 240.0, 7.0, 20.0]);
+        assert_eq!(billed, [0.0, 0.0, 0.0, 240.0, 7.0, 24.0]);
         let changes: Vec<_> = months.iter().flat_map(|m| &m.changes).collect();
         assert_eq!(changes, ["Codex · Plus"]);
         assert_eq!(months[5].changes.len(), 1);

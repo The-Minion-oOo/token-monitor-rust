@@ -642,7 +642,7 @@ impl Billing {
                 price: currency::recorded_price(&terms.currency, terms.amount_minor),
                 next_renewal: record.next_renewal(today),
                 ends: record.ends(),
-                topped_up: record.topped_up(today),
+                topped_up: record.topped_up(),
                 topped_up_this_month: record.topped_up_in_month(today),
                 balance: balance.map(|reading| reading.balance),
             }
@@ -920,7 +920,7 @@ fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String)
         let code = &record.terms.currency;
         let month = currency::recorded_price(code, record.topped_up_in_month(today));
         let month = language.fill("{total} this month", &[("total", &month)]);
-        let last = record.last_top_up(today);
+        let last = record.last_top_up();
         let last = last.map(|entry| on("last {date}", entry.date));
         let parts: Vec<_> = std::iter::once(month).chain(last).collect();
         return (title, parts.join(" · "));

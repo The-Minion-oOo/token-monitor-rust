@@ -65,19 +65,20 @@ fn total<'a>(entries: impl Iterator<Item = &'a TopUp>) -> u64 {
 }
 
 impl Record {
-    pub(super) fn topped_up(&self, today: NaiveDate) -> u64 {
-        total(self.payments().iter().filter(|entry| entry.date <= today))
+    /// Everything paid in, with entries dated ahead.
+    pub(super) fn topped_up(&self) -> u64 {
+        total(self.payments().iter())
     }
 
-    pub(super) fn last_top_up(&self, today: NaiveDate) -> Option<&TopUp> {
-        self.payments().iter().find(|entry| entry.date <= today)
+    pub(super) fn last_top_up(&self) -> Option<&TopUp> {
+        self.payments().first()
     }
 
+    /// The whole calendar month of `today`, with entries dated later in it.
     pub(super) fn topped_up_in_month(&self, today: NaiveDate) -> u64 {
-        total(self.payments().iter().filter(|entry| {
-            entry.date <= today
-                && (entry.date.year(), entry.date.month()) == (today.year(), today.month())
-        }))
+        let month = |day: NaiveDate| (day.year(), day.month());
+        let entries = self.payments().iter();
+        total(entries.filter(|entry| month(entry.date) == month(today)))
     }
 
     /// The latest balance, until a later top-up adds to it.
@@ -85,10 +86,8 @@ impl Record {
         // The last of several entries on one day is the newest.
         let made = self.balances.iter().filter(|entry| entry.date <= today);
         let latest = made.max_by_key(|entry| entry.date)?;
-        if self
-            .last_top_up(today)
-            .is_some_and(|entry| entry.date > latest.date)
-        {
+        let later = |entry: &TopUp| entry.date > latest.date && entry.date <= today;
+        if self.payments().iter().any(later) {
             return None;
         }
         let mut reading = Reading {

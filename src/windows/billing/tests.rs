@@ -1,6 +1,6 @@
 use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
-use super::super::{dashboard_attribution, model_settings};
+use super::super::{dashboard_attribution, model_settings, subscriptions};
 use super::*;
 use crate::usage::{Tool, parse_lifetime};
 use serde_json::json;
@@ -75,7 +75,7 @@ fn older_files_stay_as_they_are_until_and_after_the_new_one_is_saved() {
     let again = Billing::open(root.path());
     assert_eq!(again.document, billing.document);
     assert_eq!(again.records()[0].note, "Seat");
-    assert_eq!(again.records()[1].topped_up(day("2026-02-10")), 500);
+    assert_eq!(again.records()[1].topped_up(), 500);
 }
 
 #[test]
@@ -837,7 +837,7 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
 }
 
 #[test]
-fn entries_dated_ahead_do_not_count_yet() {
+fn entries_dated_ahead_count_in_their_month() {
     let today = day("2026-02-10");
     let mut value = top_ups(
         "a",
@@ -851,12 +851,29 @@ fn entries_dated_ahead_do_not_count_yet() {
     ]);
     let ledger = record(value.clone());
     let root = tempfile::tempdir().unwrap();
-    assert_eq!(ledger.topped_up(today), 500);
-    assert_eq!(ledger.last_top_up(today).unwrap().id, "t1");
+    // As in Javis, the month's figures cover the whole month and the total covers every entry.
+    assert_eq!(
+        (ledger.topped_up_in_month(today), ledger.topped_up()),
+        (1400, 1400)
+    );
+    assert_eq!(ledger.topped_up_in_month(day("2026-03-01")), 0);
+    assert_eq!(ledger.last_top_up().unwrap().id, "t2");
+    // The calendar adds up the same entries.
+    let list = [ledger.clone()];
+    let month = subscriptions::events(&list, day("2026-02-01"), day("2026-02-28"), today);
+    let rates_now = rates(root.path());
+    assert_eq!(
+        month
+            .iter()
+            .map(|event| event.usd(&list, rates_now))
+            .sum::<f64>(),
+        14.0
+    );
+    assert_eq!(list[0].monthly_usd(today, rates_now), 14.0);
     let reading = ledger.balance(today, rates(root.path())).unwrap();
     assert_eq!((reading.balance, reading.day), (300, day("2026-02-05")));
     let (_, details) = draw(None, |ui| settings_text(ui, &ledger, today));
-    assert_eq!(details, "$5.00 USD this month · last 2/1/26");
+    assert_eq!(details, "$14.00 USD this month · last 2/20/26");
     // What another version wrote beside a balance stays.
     let saved = serde_json::to_value(&ledger).unwrap();
     assert_eq!(saved["balances"][0], value["balances"][0]);
