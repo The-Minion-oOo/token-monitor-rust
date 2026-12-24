@@ -1397,6 +1397,7 @@ These parts are still different:
 - Rust draws the app icon where Javis draws **Σ**.
 - MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign always show one.
 - Kimi’s white K turns black on a light taskbar. The bubble’s logos have no glow around them.
+- Antigravity is one blue in the tray and the bubble, where Javis draws it in several colors.
 - The icon has no room to mark a partial cost, so Rust shows **--** there. Javis shows the priced amount.
 - Rust leaves a little more space between the items.
 - Rust keeps the rows of the tooltip and the menu under **Tooltip and menu**, and notes that one to three items work best in the tray.
