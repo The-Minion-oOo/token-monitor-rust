@@ -549,11 +549,14 @@ fn idle_frame(directory: &Path) -> Frame {
 }
 
 /// Lets the question wait long enough for a second press to count.
-fn waited(billing: &mut Billing) {
+fn asked(billing: &mut Billing, at: Instant) {
     let (_, since) = billing.editor.as_mut().unwrap().leaving.0.as_mut().unwrap();
-    *since = Instant::now()
-        .checked_sub(super::super::billing_editor::DOUBLE_CLICK)
-        .unwrap();
+    *since = at;
+}
+
+fn waited(billing: &mut Billing) {
+    let guard = super::super::billing_editor::DOUBLE_CLICK;
+    asked(billing, Instant::now().checked_sub(guard).unwrap());
 }
 
 #[test]
@@ -577,7 +580,9 @@ fn the_drawer_asks_before_it_drops_what_was_typed() {
         };
         click(&mut billing, way);
         assert!(billing.editor.as_ref().unwrap().changed(), "{way}");
-        // The second half of a double-click.
+        // The second half of a double-click, however slowly this test draws.
+        let soon = Instant::now() + std::time::Duration::from_secs(5);
+        asked(&mut billing, soon);
         click(&mut billing, "Discard changes?");
         assert!(billing.editor.as_ref().unwrap().changed(), "{way}");
         waited(&mut billing);
