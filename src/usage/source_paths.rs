@@ -51,9 +51,12 @@ pub(super) fn opencode_databases(home: &Path, running: &RunningDistributions) ->
             return vec![path];
         }
     }
-    let folder = xdg_data(home).join("opencode");
+    opencode_databases_in(&xdg_data(home).join("opencode"), running)
+}
+
+fn opencode_databases_in(folder: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
     let Some(entries) = running
-        .reaches(&folder)
+        .reaches(folder)
         .then(|| folder.read_dir().ok())
         .flatten()
     else {
@@ -855,10 +858,10 @@ mod tests {
     #[test]
     fn opencode_is_not_looked_for_in_a_stopped_distribution() {
         let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join(".local/share/opencode");
+        let folder = home.path().join("opencode");
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("opencode.db"), "").unwrap();
-        let found = |running| opencode_databases(home.path(), &running).len();
+        let found = |running| opencode_databases_in(&folder, &running).len();
         assert_eq!(found(RunningDistributions::default()), 1);
         assert_eq!(found(RunningDistributions::without(home.path())), 0);
     }
