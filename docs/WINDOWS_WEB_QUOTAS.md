@@ -11,12 +11,15 @@ Turn on a provider under **Settings → AI Tool Limits** and add an account with
 | StepFun | `Oasis-Token` and `Oasis-Webid` from the same session | Five-hour and weekly limits, or the credit allowance |
 | Notion AI | `token_v2` and the intended workspace ID | Personal allowance for the workspace verified by the session |
 | OpenDesign | Cookie for the OpenDesign API host | Quota for the current workspace returned by that session |
+| Gemini app | Cookie from gemini.google.com/usage, and the N of `/u/N` for one of several Google accounts | Five-hour and weekly limits |
 | Ollama web | Ollama session Cookie | Legacy meters or monthly included usage, plus the separate credit wallet |
 | Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan usage from the active CLI profile, China or International, plus a separate Coding Plan check |
 | Alibaba Team | Active profile in native Bailian CLI 2.22.0 or later | Combined credits across current Token Plan seats |
 | TypeSafe billing report | Pasted billing response from the selected TypeSafe organization | USD credit balance and reported spend |
 
 The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The China and International entries send the site and region for the selected console. Sign in with a matching Bailian console profile. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+
+For the Gemini app, open [gemini.google.com/usage](https://gemini.google.com/usage), reload it with the browser’s Network panel open, and copy the Cookie from the `usage` request. Without an account number, the check starts with the browser’s default Google account and tries the next three until one can see its limits. That Cookie signs in to the whole Google account, so save it only on a computer you trust. The Rust test uses generated replies. I haven’t checked it with a real account.
 
 ## Fixture replay
 

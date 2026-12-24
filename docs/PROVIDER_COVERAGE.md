@@ -78,6 +78,7 @@ Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae C
 | StepFun | Browser Oasis-Token cookie for Coding Plan or Token Plan | — | `stepfun` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Notion AI | Session and explicit workspace ID for AI allowances | — | `notion` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Manus | Desktop session on macOS and Windows or manual web session across platforms | — | `manus` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
+| Gemini app | Manual web session for five-hour and weekly limits | — | `gemini` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Hark | macOS desktop session or manual session cookie across platforms | — | `hark` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | OpenDesign | Current workspace’s session cookie for five-hour and weekly allowances | — | `opendesign` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Third-party APIs | New API, Sub2API or compatible account preset, New API key, or custom balance URL | — | `thirdparty` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |

@@ -314,6 +314,8 @@ fn accounts_show_the_logo_of_the_service_behind_them() {
     // Grok Build has its own logo here, and xAI's in the rows of Home and the Dashboard.
     assert_eq!(logos(&["grok"], false), ["grok"]);
     assert_eq!(logos(&["grok"], true), ["xai"]);
+    // These are the limits of the Gemini app, not of Gemini CLI.
+    assert_eq!(logos(&["gemini"], false), ["gemini"]);
     // A provider without a logo keeps a letter.
     assert!(logos(&["zed"], false).is_empty());
 }
@@ -464,6 +466,7 @@ fn a_check_that_sends_every_cookie_says_so() {
         ("qoder", true),
         ("trae-web", true),
         ("opendesign", true),
+        ("gemini", true),
         ("cursor", false),
         ("deepseek", false),
     ] {

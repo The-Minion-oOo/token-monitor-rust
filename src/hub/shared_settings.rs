@@ -42,6 +42,7 @@ pub(crate) const PROVIDERS: &[&str] = &[
     "devin",
     "minimax",
     "mistral",
+    "gemini",
     "typesafe",
     "openrouter",
     "volcengine",

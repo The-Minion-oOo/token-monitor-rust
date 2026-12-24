@@ -256,6 +256,7 @@ const PROVIDERS: &[Provider] = &[
         Source::Web(web::Provider::Grok),
     ),
     Provider::new("grok-cli", "Grok CLI", Source::Grok),
+    Provider::new("gemini", "Gemini app", Source::Web(web::Provider::Gemini)),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),

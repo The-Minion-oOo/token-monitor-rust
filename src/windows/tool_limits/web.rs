@@ -31,11 +31,17 @@ const QODER_TEAM_ROUTE: &str = "/api/v1/me/organization-shared-usages/big_model_
 const TRAE_TOKEN_ROUTE: &str = "/cloudide/api/v3/common/GetUserToken";
 const TRAE_SUMMARY_ROUTE: &str = "/trae/api/v2/pay/user_current_entitlement_list";
 
+// What the usage page of the Gemini app asks for.
+const GEMINI_ROUTE: &str = "/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery";
+const GEMINI_QUERY: &str = "2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=";
+const GEMINI_VARIABLES: &str = r#"{"g1Request":{"entrypoints":["GEMINI_USAGE_SETTINGS_UPGRADE_BANNER"]},"workspaceRequest":{"recommendationsForSurfaceRequests":[]},"includeUsageLimits":true}"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
     CommandCode,
     Cursor,
     Devin,
+    Gemini,
     Grok,
     Hark,
     Manus,
@@ -60,6 +66,7 @@ impl Provider {
             Self::CommandCode => "api.commandcode.ai",
             Self::Cursor => "cursor.com",
             Self::Devin => "app.devin.ai",
+            Self::Gemini => "gemini.google.com",
             Self::Grok => "cli-chat-proxy.grok.com",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
@@ -83,6 +90,7 @@ impl Provider {
             Self::CommandCode => "Command Code dashboard Cookie",
             Self::Cursor => "WorkosCursorSessionToken cookie",
             Self::Devin => "Devin web Authorization value",
+            Self::Gemini => "Gemini usage page Cookie",
             Self::Grok => "Grok Build OAuth access token",
             Self::Hark => "Hark session token",
             Self::Manus => "Manus session ID",
@@ -110,6 +118,7 @@ impl Provider {
             Self::WorkBuddyCn | Self::WorkBuddyInternational => {
                 Some(("Enterprise ID/user ID (empty for a personal account)", 257))
             }
+            Self::Gemini => Some(("Google account number (optional)", 4)),
             Self::Grok => Some(("Grok user ID", usize::MAX)),
             Self::Qoder => Some(("Qoder usage request URL", usize::MAX)),
             _ => None,
@@ -126,6 +135,7 @@ impl Provider {
             Self::WorkBuddyCn | Self::WorkBuddyInternational => {
                 workspace.trim().is_empty() || workbuddy_enterprise(workspace).is_some()
             }
+            Self::Gemini => workspace.trim().is_empty() || google_account(workspace).is_some(),
             Self::Grok => grok_user_id(workspace).is_some(),
             Self::Qoder => qoder_target(workspace).is_some(),
             _ => true,
@@ -298,6 +308,35 @@ impl Provider {
                         Err(_) => break,
                     };
                 }
+                rows
+            }
+            Self::Gemini => {
+                let [signature, variables] = [GEMINI_QUERY, GEMINI_VARIABLES]
+                    .map(|value| utf8_percent_encode(value, NON_ALPHANUMERIC));
+                let query = format!("query_signature={signature}&variables={variables}");
+                let headers = [
+                    cookie[0],
+                    ("Accept", "*/*"),
+                    ("Referer", "https://gemini.google.com/usage"),
+                ];
+                // Without a chosen account, the browser's own one and then the next few.
+                let accounts = match google_account(workspace) {
+                    Some(number) => vec![format!("/u/{number}")],
+                    None => ["", "/u/1", "/u/2", "/u/3"].map(Into::into).into(),
+                };
+                let mut usage = None;
+                for account in accounts {
+                    if Instant::now() >= deadline {
+                        return Err(Error::Timeout);
+                    }
+                    let route = format!("{account}{GEMINI_ROUTE}?{query}");
+                    usage = parsers::gemini(&get(&route, http::Method::Get, &headers)?)?;
+                    if usage.is_some() {
+                        break;
+                    }
+                }
+                let (rows, name) = usage.ok_or(Error::Unauthorized)?;
+                plan = name;
                 rows
             }
             Self::Grok => {
@@ -702,6 +741,14 @@ fn workbuddy_enterprise(input: &str) -> Option<(&str, &str)> {
     (valid_id(enterprise) && valid_id(user)).then_some((enterprise, user))
 }
 
+/// The N of `/u/N`, which chooses one of the Google accounts in a session.
+fn google_account(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let number = input.trim_start_matches('/').strip_prefix("u/");
+    let number = number.unwrap_or(input);
+    matches!(number.as_bytes(), [b'0'..=b'9']).then_some(number)
+}
+
 fn grok_user_id(input: &str) -> Option<&str> {
     let input = input.trim();
     (!input.is_empty()
@@ -818,7 +865,10 @@ fn cookie_value(value: &str) -> bool {
 impl Provider {
     /// The others send the session cookies they know by name and leave out the rest.
     pub(super) fn sends_every_cookie(self) -> bool {
-        matches!(self, Self::OpenDesign | Self::Qoder | Self::TraeBrowser)
+        matches!(
+            self,
+            Self::Gemini | Self::OpenDesign | Self::Qoder | Self::TraeBrowser
+        )
     }
 }
 
@@ -971,6 +1021,13 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
                     _ => unreachable!(),
                 })
             .then(|| secret(&["Bearer ", token]))?
+        }
+        Provider::Gemini => {
+            let pairs = cookie_pairs(raw)?;
+            let names = ["SID", "__Secure-1PSID", "__Secure-3PSID"];
+            let mut known = pairs.iter();
+            known.find(|(name, value)| names.contains(name) && !value.is_empty())?;
+            cookie_header(pairs)?
         }
         Provider::MimoConsole => {
             let pairs = cookie_pairs(raw)?;

@@ -54,7 +54,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
     }
 }
 
-pub(super) const CATALOG: [Entry; 35] = [
+pub(super) const CATALOG: [Entry; 36] = [
     Entry {
         settings_label: "Claude Code",
         ..entry(CLAUDE, "Claude", &[])
@@ -104,6 +104,7 @@ pub(super) const CATALOG: [Entry; 35] = [
         ],
     ),
     entry("mistral", "Mistral", &["mistral"]),
+    entry("gemini", "Gemini", &["gemini"]),
     entry("typesafe", "TypeSafe", &["typesafe"]),
     entry(
         "openrouter",
@@ -558,7 +559,7 @@ mod tests {
             ids.join(" "),
             "claude codex opencode cursor antigravity cline factory kimi grok copilot zed \
              commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
-             mistral typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
+             mistral gemini typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
              hark opendesign thirdparty"
         );
         let labels: Vec<_> = ["claude", "zai", "factory", "minimax"]
