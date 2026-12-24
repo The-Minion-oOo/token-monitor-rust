@@ -25,6 +25,16 @@ The Notch panel follows Codex sessions in the last two day folders and searches 
 
 A Mac counts in the iCloud totals while its file is in the shared folder. After the file is deleted, the Mac stops counting once its last update is 10 minutes old.
 
+### Subscriptions in iCloud Drive
+
+Macs that use the same folder share one list of subscriptions, in the document format of Javis v0.113.0 (`schemaVersion` 2). Each Mac writes only its own file, and the newest document counts. My files stay in my own folder, so the two apps don't read each other's list there.
+
+- The first Mac with subscriptions starts the list. A Mac that joins later gets the shared one.
+- A record that only exists on one Mac is never dropped. That Mac asks whether to add or discard it. It also asks when two Macs changed the list at the same moment, or when a record is deleted before the other Mac shared a change of its own.
+- While a file isn't downloaded yet or can't be read, nothing is written.
+
+The macOS app shows the shared list under **Settings → iCloud Drive**. It can't edit subscriptions yet, so its own records come from a `billing.json` that I put in the profile, in the format of the Windows app. I tested the list with generated records, and Javis v0.113.0's sync code read and extended it. It still needs a run on a Mac.
+
 ## Codex account switching
 
 I replayed Javis’s system-wide switch with generated auth files. It changed the live workspace, preserved the selected saved file on the first switch, switched back, rejected an overlapping request, and restored the live file after a failed settings write. In Rust, the confirmed selection changes the profile used for quota checks and history. The replay verified that both auth files stayed unchanged. System-wide switching is still a reference workflow gap. [Javis replay](../benchmarks/codex_system_switch_reference.cjs) · [Rust replay](../benchmarks/windows_codex_switching.py) · [Windows Codex profiles](WINDOWS_CODEX_PROFILES.md)

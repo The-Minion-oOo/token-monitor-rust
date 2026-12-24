@@ -3,6 +3,7 @@ mod store;
 use crate::desktop_locale::Language;
 use crate::desktop_ui::format_tokens;
 use crate::desktop_usage::Reports;
+use crate::icloud_subscriptions::{Choice, Subscriptions, Summary as Shared};
 use crate::profile_json;
 use chrono::Utc;
 use eframe::egui::{Context, Ui};
@@ -34,6 +35,10 @@ struct Request {
     generation: u64,
     folder: Option<Folder>,
     usage: Option<Usage>,
+    /// An answer about subscriptions that were set aside, with its number.
+    choice: Option<(u64, Choice)>,
+    /// The answers that belong to an earlier folder and no longer count.
+    past: u64,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -42,6 +47,9 @@ struct View {
     ready: bool,
     waiting: bool,
     summary: Summary,
+    subscriptions: Shared,
+    /// The last answer that was carried out.
+    answered: u64,
 }
 
 pub(super) struct Sync {
@@ -49,6 +57,7 @@ pub(super) struct Sync {
     config_path: PathBuf,
     fixture_folder: Option<PathBuf>,
     generation: u64,
+    choices: u64,
     notice: Option<&'static str>,
     request: Option<watch::Sender<Request>>,
     result: Arc<Mutex<View>>,
@@ -106,6 +115,7 @@ impl Sync {
             config_path,
             fixture_folder,
             generation: 0,
+            choices: 0,
             notice,
             request: Some(request),
             result,
@@ -131,6 +141,7 @@ impl Sync {
         self.generation = self.generation.wrapping_add(1);
         self.current = View {
             generation: self.generation,
+            answered: self.choices,
             ..View::default()
         };
         let usage = reports.map(Usage::from);
@@ -139,6 +150,8 @@ impl Sync {
                 generation: self.generation,
                 folder: self.config.folder.clone().filter(|_| self.config.enabled),
                 usage,
+                choice: None,
+                past: self.choices,
             };
         });
     }
@@ -211,7 +224,7 @@ impl Sync {
             ui.label(folder.name().unwrap_or("Selected folder"));
             let mut enabled = self.config.enabled;
             if ui
-                .checkbox(&mut enabled, "Sync usage between Macs")
+                .checkbox(&mut enabled, "Sync usage and subscriptions between Macs")
                 .changed()
             {
                 self.set_enabled(enabled, reports);
@@ -224,10 +237,48 @@ impl Sync {
             if ui.button("Check for Updates").clicked() {
                 self.refresh();
             }
-            ui.label("Turning off sync leaves the last shared totals in the folder.");
+            ui.label("Turning off sync leaves what was last shared in the folder.");
+            self.subscriptions(ui);
         }
         if let Some(notice) = self.notice {
             ui.label(notice);
+        }
+    }
+
+    fn subscriptions(&mut self, ui: &mut Ui) {
+        let shared = &self.current.subscriptions;
+        if *shared == Shared::default() {
+            return;
+        }
+        ui.separator();
+        ui.label("Shared subscriptions");
+        for name in &shared.names {
+            ui.label(name);
+        }
+        let mut choice = None;
+        if shared.aside > 0 {
+            ui.label(format!(
+                "{} record(s) on this Mac are missing from the shared list or differ from it. Adding the same plan on two Macs would count it twice, so this is yours to decide.",
+                shared.aside
+            ));
+            let ready = self.current.answered == self.choices;
+            ui.add_enabled_ui(ready, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Add them to the shared list").clicked() {
+                        choice = Some(Choice::Add);
+                    } else if ui.button("Discard").clicked() {
+                        choice = Some(Choice::Discard);
+                    }
+                });
+            });
+        }
+        if let Some(notice) = shared.notice {
+            ui.label(notice);
+        }
+        if let Some(choice) = choice {
+            self.choices += 1;
+            let choice = (self.choices, choice);
+            self.update(|request| request.choice = Some(choice));
         }
     }
 
@@ -295,7 +346,7 @@ async fn run(
     output: Arc<Mutex<View>>,
     ctx: Context,
 ) {
-    let mut store: Option<Store> = None;
+    let mut store: Option<(Store, Subscriptions)> = None;
     let mut view = View::default();
     loop {
         let current = input.borrow_and_update().clone();
@@ -303,14 +354,18 @@ async fn run(
             store = None;
             view = View {
                 generation: current.generation,
+                answered: current.past,
                 ..View::default()
             };
         }
         if let Some(folder) = current.folder {
             if store.is_none() {
-                store = Store::open(&state, folder).ok();
+                store = Store::open(&state, folder).ok().map(|store| {
+                    let subscriptions = Subscriptions::new(&state, &store.writer());
+                    (store, subscriptions)
+                });
             }
-            if let Some(store) = &mut store {
+            if let Some((store, subscriptions)) = &mut store {
                 let now = Utc::now();
                 let active = || {
                     let live = input.borrow();
@@ -325,6 +380,14 @@ async fn run(
                     Err(_) => {
                         view.waiting = true;
                         view.summary = store.summary(current.usage.as_ref(), now, true);
+                    }
+                }
+                if let Ok(shelf) = store.shelf(active) {
+                    let choice = current.choice.filter(|(number, _)| *number > view.answered);
+                    view.subscriptions =
+                        subscriptions.sync(&shelf, choice.map(|(_, choice)| choice));
+                    if let Some((number, _)) = choice {
+                        view.answered = number;
                     }
                 }
             } else {

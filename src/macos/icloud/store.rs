@@ -1,5 +1,6 @@
 use crate::desktop_usage::Reports;
 use crate::hub_wire::usage_window_ends;
+use crate::icloud_subscriptions;
 use crate::profile_json;
 use chrono::{DateTime, Duration, Utc};
 use rustix::fd::OwnedFd;
@@ -71,6 +72,34 @@ fn subdirectory(parent: &File, name: &str) -> io::Result<File> {
             Ok(at::openat(parent, name, DIR_FLAGS, Mode::empty())?.into())
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The documents of the shared subscriptions. They stop being written with the consent.
+pub(super) struct Shelf<Active> {
+    folder: File,
+    active: Active,
+}
+
+impl<Permit, Active: Fn() -> Option<Permit>> icloud_subscriptions::Folder for Shelf<Active> {
+    fn names(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&self.folder)? {
+            names.extend(entry?.file_name().to_str().ok().map(str::to_owned));
+        }
+        Ok(names)
+    }
+
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        read_file(&self.folder, name, icloud_subscriptions::MAX_BYTES)
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if write_file(&self.folder, name, bytes, &self.active)? {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::Interrupted.into())
+        }
     }
 }
 
@@ -179,6 +208,22 @@ impl Store {
             cache_path,
             cache,
             cache_dirty: false,
+        })
+    }
+
+    /// The name this Mac writes under.
+    pub(super) fn writer(&self) -> String {
+        self.device.id.simple().to_string()
+    }
+
+    pub(super) fn shelf<Permit, Active: Fn() -> Option<Permit>>(
+        &self,
+        active: Active,
+    ) -> io::Result<Shelf<Active>> {
+        let folder = self.cache.folder.as_ref().expect("sync folder").open()?;
+        Ok(Shelf {
+            folder: subdirectory(&folder, "subscriptions")?,
+            active,
         })
     }
 
@@ -366,17 +411,22 @@ fn writer_from_name(name: &str) -> Option<Uuid> {
 }
 
 fn read_record(folder: &File, name: &str) -> io::Result<Record> {
+    let bytes = read_file(folder, name, FILE_LIMIT)?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+fn read_file(folder: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(at::openat(folder, name, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();
-    file.take(FILE_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_LIMIT {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    Ok(bytes)
 }
 
 fn write_record<Permit>(
@@ -386,6 +436,15 @@ fn write_record<Permit>(
     active: impl Fn() -> Option<Permit>,
 ) -> io::Result<bool> {
     let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+    write_file(folder, name, &bytes, active)
+}
+
+fn write_file<Permit>(
+    folder: &File,
+    name: &str,
+    bytes: &[u8],
+    active: impl Fn() -> Option<Permit>,
+) -> io::Result<bool> {
     // Keep the caller's consent guard through creation and writing, and again through the rename.
     let Some(permit) = active() else {
         return Ok(false);
@@ -399,7 +458,7 @@ fn write_record<Permit>(
     )?;
     let result = (|| {
         let mut file = File::from(fd);
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         drop(permit);
         file.sync_all()?;
         let Some(_permit) = active() else {
@@ -511,6 +570,40 @@ mod tests {
         assert_eq!(sync(later), (1, 2));
         let saved = open("current").cache.records;
         assert!(!saved.contains_key(&retired.device.id));
+    }
+
+    #[test]
+    fn two_macs_share_one_list_of_subscriptions_until_consent_ends() {
+        use crate::icloud_subscriptions::Subscriptions;
+
+        let work = tempfile::tempdir().unwrap();
+        let shared = work.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        let folder = Folder::select(&shared).unwrap();
+        let open = |name: &str| {
+            let profile = work.path().join(name);
+            fs::create_dir_all(&profile).unwrap();
+            let store = Store::open(&profile, folder.clone()).unwrap();
+            let list = Subscriptions::new(&profile, &store.writer());
+            (store, list)
+        };
+        let (first, mut list) = open("first");
+        let record = serde_json::json!({"version": 2, "subscriptions": [{
+            "id": "sub_1", "provider": "claude", "planName": "Pro", "amountMinor": 2000,
+            "currency": "USD", "startDate": "2026-01-05",
+        }]});
+        profile_json::write(&work.path().join("first/billing.json"), &record).unwrap();
+        let documents = shared.join("Token Monitor Rust/sync-v1/subscriptions");
+        let ended = first.shelf(|| None::<()>).unwrap();
+        assert!(list.sync(&ended, None).notice.is_some());
+        assert_eq!(fs::read_dir(&documents).unwrap().count(), 0);
+
+        let active = || Some(());
+        list.sync(&first.shelf(active).unwrap(), None);
+        assert_eq!(fs::read_dir(&documents).unwrap().count(), 1);
+        let (second, mut list) = open("second");
+        let names = list.sync(&second.shelf(active).unwrap(), None).names;
+        assert_eq!(names, ["claude · Pro"]);
     }
 
     #[test]

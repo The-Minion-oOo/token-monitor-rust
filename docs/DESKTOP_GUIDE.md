@@ -48,7 +48,7 @@ Use **Menu bar** and **Floating bubble** in Settings to choose an icon, tokens, 
 
 On macOS 14 or later, a signed build can share local usage with the small, medium, and large widgets. Turn on **Share usage with macOS widgets** in Settings, then add **Token Monitor Rust** from the widget gallery. To build with sharing enabled, set `TOKEN_MONITOR_MAC_SIGN_IDENTITY` to your macOS signing identity before running the packaging script. [macOS app groups](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)
 
-In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each Mac and turn on **Sync usage between Macs**. Home and Dashboard show combined totals alongside the local totals. Each Mac shares its totals and estimated costs. Turning off sync leaves its last shared totals in the selected folder.
+In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each Mac and turn on **Sync usage and subscriptions between Macs**. Home and Dashboard show combined totals alongside the local totals. Each Mac shares its totals, estimated costs and subscriptions. Turning off sync leaves what it last shared in the selected folder. [How the subscriptions are shared](DESKTOP_PARITY.md#subscriptions-in-icloud-drive)
 
 On Windows, macOS, and Linux, turn on **Provider status** in Settings to check public status pages. Choose which providers to show and use **Check now** or set a refresh interval. Scheduled checks run while the Status page is open.
 
