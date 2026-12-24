@@ -23,6 +23,9 @@ pub(crate) enum Mark<'a> {
     Vendor(Option<&'a str>),
     /// The account or plan a quota belongs to.
     Provider(&'a str),
+    /// The same account or plan on the Limits page and in its settings, where Grok Build has a
+    /// logo of its own.
+    Limit(&'a str),
     /// The same account or plan on the taskbar and the bubble, where two shapes differ.
     Tray(&'a str),
 }
@@ -64,7 +67,7 @@ impl Mark<'_> {
     pub(crate) fn logo(self, pixels: f32) -> Result<Logo, char> {
         let id = match self {
             Self::Tool(Tool::Gemini) => FULL_COLOR,
-            Self::Tool(Tool::Grok) => "xai",
+            Self::Tool(Tool::Grok) | Self::Provider("grok") => "xai",
             Self::Vendor(Some("xai")) => "grok",
             Self::Vendor(None) => return Err('Σ'),
             Self::Listed(Tool::Gemini) => {
@@ -76,7 +79,7 @@ impl Mark<'_> {
             Self::Tray("codex") => "tray-codex",
             // Its lines run together on a small taskbar.
             Self::Tray("minimax") if pixels < 20.0 => return Err('M'),
-            Self::Vendor(Some(id)) | Self::Provider(id) | Self::Tray(id) => id,
+            Self::Vendor(Some(id)) | Self::Provider(id) | Self::Limit(id) | Self::Tray(id) => id,
         };
         logo(match id {
             "dsh" => "deepseek",
@@ -301,7 +304,9 @@ mod tests {
         assert_eq!(name(Mark::Vendor(Some("gemini"))), Ok("gemini"));
         assert_eq!(name(Mark::Tool(Tool::Grok)), Ok("xai"));
         assert_eq!(name(Mark::Vendor(Some("xai"))), Ok("grok"));
-        assert_eq!(name(Mark::Provider("grok")), Ok("grok"));
+        assert_eq!(name(Mark::Provider("grok")), Ok("xai"));
+        assert_eq!(name(Mark::Limit("grok")), Ok("grok"));
+        assert_eq!(name(Mark::Tray("grok")), Ok("grok"));
         assert_eq!(name(Mark::Tool(Tool::Mimo)), Ok("xiaomi"));
         // Its text can't be read in a list, at any scale of the screen.
         for (size, scale) in [(10.0, 1.0), (12.0, 1.0), (10.0, 2.0), (12.0, 2.0)] {

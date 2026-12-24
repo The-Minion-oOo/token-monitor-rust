@@ -134,7 +134,7 @@ impl List {
                     let center = rect.left_center() + vec2(9.0 + 14.0 * index as f32, 0.0);
                     let painter = ui.painter();
                     painter.circle(center, 9.0, look.panel, Stroke::new(1.0, look.line(0.14)));
-                    marks::paint(ui, Mark::Provider(entry.id), center, 10.0, look.muted);
+                    marks::paint(ui, Mark::Limit(entry.id), center, 10.0, look.muted);
                 }
             }
             let (icon, label) = if self.show_disabled {
@@ -237,7 +237,7 @@ impl List {
         };
         paint(painter, chevron, square(6.0, 12.0), look.muted);
         let center = square(26.0, 14.0).center();
-        logo(ui, Mark::Provider(entry.id), center, look.text);
+        logo(ui, Mark::Limit(entry.id), center, look.text);
         let color = level.color(ui);
         let small = egui::TextStyle::Small.resolve(ui.style());
         let galley = ui.painter().layout_no_wrap(text.to_owned(), small, color);
@@ -716,7 +716,7 @@ pub(in crate::windows) fn order(
                 handle.dnd_set_drag_payload(entry.id);
                 let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 let color = Look::of(ui).text;
-                logo(ui, Mark::Provider(entry.id), icon.center(), color);
+                logo(ui, Mark::Limit(entry.id), icon.center(), color);
                 ui.label(name);
                 if let Some(shown) = shown {
                     let mut on = shown(entry.id);

@@ -262,6 +262,9 @@ fn accounts_show_the_logo_of_the_service_behind_them() {
     let each = ["newapi", "sub2api", "thirdparty"];
     assert_eq!(logos(&mixed, false), each);
     assert_eq!(logos(&mixed, true), each);
+    // Grok Build has its own logo here, and xAI's in the rows of Home and the Dashboard.
+    assert_eq!(logos(&["grok"], false), ["grok"]);
+    assert_eq!(logos(&["grok"], true), ["xai"]);
     // A provider without a logo keeps a letter.
     assert!(logos(&["zed"], false).is_empty());
 }

@@ -352,7 +352,7 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     let head = line(ui, 16.0);
     let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(12.0, 12.0), head);
     let logo = |ui: &Ui, id, rect: Rect| {
-        marks::paint(ui, Mark::Provider(id), rect.center(), 12.0, look.text);
+        marks::paint(ui, Mark::Limit(id), rect.center(), 12.0, look.text);
     };
     // Third-party accounts of different services have their own logos below.
     let service = first.provider.logo();
