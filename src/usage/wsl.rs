@@ -792,10 +792,13 @@ fn grok_sessions(root: &Path) -> Option<PathBuf> {
     let logs = root.join("logs");
     let unified = ordinary_if_present(&logs, Metadata::is_dir)?
         && ordinary_if_present(&logs.join("unified.jsonl"), Metadata::is_file)?;
+    let host = root.join("agent-host");
+    let hosted = ordinary_if_present(&host, Metadata::is_dir)?
+        && ordinary_if_present(&host.join("sessions"), Metadata::is_dir)?;
 
-    // Tokscale derives the unified log as a sibling of the sessions directory,
-    // even when the legacy directory was never created.
-    (legacy || unified).then_some(sessions)
+    // Tokscale derives the unified log and the agent host's sessions as siblings of the
+    // sessions directory, even when the legacy directory was never created.
+    (legacy || unified || hosted).then_some(sessions)
 }
 
 fn ordinary_if_present(path: &Path, kind: impl FnOnce(&Metadata) -> bool) -> Option<bool> {
