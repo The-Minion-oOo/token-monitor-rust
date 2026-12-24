@@ -147,6 +147,12 @@ impl Archive {
         }
     }
 
+    /// Settings wait for this lock, so it isn't held while the file is read or written.
+    fn gone(&self, id: u64) -> bool {
+        let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        saved.as_ref().is_some_and(|saved| !saved.contains(&id))
+    }
+
     fn record(
         &self,
         job: &Job,
@@ -162,11 +168,8 @@ impl Archive {
             return Ok(None);
         }
         let _file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = known.as_ref();
         // Its account can be removed while the check still runs.
-        let gone = saved.is_some_and(|id| known.is_some_and(|known| !known.contains(&id)));
-        if gone || job.cancelled.load(Ordering::Relaxed) {
+        if saved.is_some_and(|id| self.gone(id)) || job.cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
         let (secret, mut file) = self.read_or_start()?;

@@ -191,3 +191,40 @@ fn a_file_that_cant_be_used_is_left_alone_and_kept_beside_a_new_one() {
         assert_eq!(archive.read().unwrap().unwrap().1.accounts.len(), 1);
     }
 }
+
+#[test]
+fn settings_dont_wait_while_a_reading_is_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let now = Utc::now();
+    let sample = |minute| {
+        let checked = now - TimeDelta::minutes(minute);
+        crate::windows::codex_limits::history::tests::sample(checked, 0, 5.0, None)
+    };
+    // Reading and writing this much takes a while.
+    let samples: Vec<_> = (0..512).rev().map(sample).collect();
+    let accounts = (0..60).map(|id| (format!("{LOCAL}/{id}"), samples.clone()));
+    let file = File {
+        secret: seal(SCOPE, &[7; 32]).unwrap(),
+        accounts: accounts.collect(),
+    };
+    profile_json::write(&path, &file).unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let job = job(Origin::Saved(save(&mut credentials, None, "fixture")));
+    let archive = archive(path);
+    thread::scope(|scope| {
+        let saving = scope.spawn(|| keep(&archive, &job, None, now, 30.0));
+        while archive.file.try_lock().is_ok() && !saving.is_finished() {
+            thread::yield_now();
+        }
+        let moment = std::time::Duration::from_millis(5);
+        thread::sleep(moment);
+        drop(archive.saved.lock().unwrap());
+        thread::sleep(moment);
+        assert!(
+            archive.file.try_lock().is_err(),
+            "The reading is still saved"
+        );
+        assert_eq!(saving.join().unwrap(), [30.0]);
+    });
+}
