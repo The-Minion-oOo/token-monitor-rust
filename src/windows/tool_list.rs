@@ -12,19 +12,44 @@ use eframe::egui::{
     self, Align, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle,
     TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
+/// A tool in a settings file. A newer version can have saved one that this version doesn't know.
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(untagged)]
+pub(super) enum SavedTool {
+    Known(Tool),
+    Unknown(String),
+}
+
+impl SavedTool {
+    pub(super) fn known(&self) -> Option<Tool> {
+        match self {
+            Self::Known(tool) => Some(*tool),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+fn known<'de, D: Deserializer<'de>, T: FromIterator<Tool>>(tools: D) -> Result<T, D::Error> {
+    let tools = Vec::<SavedTool>::deserialize(tools)?;
+    Ok(tools.iter().filter_map(SavedTool::known).collect())
+}
+
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Saved {
     /// Every tool in the order the list was dragged to. Empty means by usage.
+    #[serde(deserialize_with = "known")]
     order: Vec<Tool>,
     /// The tools that come first while the others stay in order of usage.
+    #[serde(deserialize_with = "known")]
     pinned: Vec<Tool>,
+    #[serde(deserialize_with = "known")]
     hidden: BTreeSet<Tool>,
 }
 
@@ -634,6 +659,22 @@ mod tests {
         assert_eq!(saved.order.len(), Tool::ALL.len());
         assert_eq!(saved.order[3], skipped);
         assert_eq!(saved.order[4], Tool::Claude);
+    }
+
+    #[test]
+    fn a_tool_from_a_newer_version_keeps_the_rest_of_the_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved =
+            r#"{"order":["later","kilo"],"pinned":["zed","later"],"hidden":["later","amp"]}"#;
+        fs::write(folder.path().join("tool-list.json"), saved).unwrap();
+        let settings = Settings::open(folder.path());
+        assert!(settings.saved.message.is_none());
+        let saved = &settings.saved.value;
+        assert_eq!(
+            (&saved.order[..], &saved.pinned[..]),
+            (&[Tool::Kilo][..], &[Tool::Zed][..])
+        );
+        assert_eq!(saved.hidden, [Tool::Amp].into());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::installed_tools::Finder;
 use super::profile_json::{self, Stored};
-use super::tool_list::{self, Found};
+use super::tool_list::{self, Found, SavedTool};
 use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
@@ -80,7 +80,7 @@ fn configure_scanner_root(
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 struct Profile {
-    extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
+    extra_roots: BTreeMap<SavedTool, Vec<PathBuf>>,
     cadence: Cadence,
     trend_minutes: u64,
     preserve_deleted: bool,
@@ -88,12 +88,12 @@ struct Profile {
     scan_wsl: bool,
     /// CatPaw is the only tool that starts untracked, so it has its own setting.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    untracked: BTreeSet<Tool>,
+    untracked: BTreeSet<SavedTool>,
 }
 
 impl Profile {
     fn untracked(&self) -> BTreeSet<Tool> {
-        let mut tools = self.untracked.clone();
+        let mut tools: BTreeSet<_> = self.untracked.iter().filter_map(SavedTool::known).collect();
         if !self.catpaw {
             tools.insert(Tool::CatPaw);
         }
@@ -102,7 +102,9 @@ impl Profile {
 
     fn set_untracked(&mut self, mut tools: BTreeSet<Tool>) {
         self.catpaw = !tools.remove(&Tool::CatPaw);
-        self.untracked = tools;
+        self.untracked.retain(|tool| tool.known().is_none());
+        self.untracked
+            .extend(tools.into_iter().map(SavedTool::Known));
     }
 }
 
@@ -125,12 +127,15 @@ fn load(path: &Path, base: &Config) -> io::Result<Profile> {
     if !TREND_MINUTES.contains(&saved.trend_minutes) {
         saved.trend_minutes = DEFAULT_TREND_MINUTES;
     }
-    saved.untracked.remove(&Tool::CatPaw);
+    saved.untracked.remove(&SavedTool::Known(Tool::CatPaw));
     if saved.untracked().len() == Tool::ALL.len() {
-        saved.untracked.clear();
+        saved.untracked.retain(|tool| tool.known().is_none());
     }
     let defaults = base.default_roots();
-    saved.extra_roots.retain(|&tool, folders| {
+    saved.extra_roots.retain(|tool, folders| {
+        let Some(tool) = tool.known() else {
+            return true;
+        };
         let mut distinct = Vec::new();
         for folder in folders.iter().filter_map(|path| clean_path(path).ok()) {
             if !is_covered(&defaults, tool, &folder, &distinct) {
@@ -212,7 +217,10 @@ impl Settings {
 
     pub(super) fn config(&self) -> Config {
         Config {
-            extra_roots: self.saved.value.extra_roots.clone(),
+            extra_roots: self
+                .extra_roots()
+                .map(|(tool, folders)| (tool, folders.clone()))
+                .collect(),
             cadence: self.saved.value.cadence,
             trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
             preserve_deleted: self.saved.value.preserve_deleted,
@@ -221,6 +229,11 @@ impl Settings {
             wsl_sources: Default::default(),
             ..self.base.clone()
         }
+    }
+
+    fn extra_roots(&self) -> impl Iterator<Item = (Tool, &Vec<PathBuf>)> {
+        let saved = self.saved.value.extra_roots.iter();
+        saved.filter_map(|(tool, folders)| Some((tool.known()?, folders)))
     }
 
     pub(super) fn interval(&self) -> Duration {
@@ -263,7 +276,7 @@ impl Settings {
             .saved
             .value
             .extra_roots
-            .get(&self.tool)
+            .get(&SavedTool::Known(self.tool))
             .cloned()
             .unwrap_or_default();
         if is_covered(&self.base.default_roots(), self.tool, &path, &folders) {
@@ -275,9 +288,9 @@ impl Settings {
         }
         folders.push(path.clone());
         folders.sort_by_key(|path| path_key(path));
-        let tool = self.tool;
+        let tool = SavedTool::Known(self.tool);
         let changed = self.save(|profile| {
-            profile.extra_roots.insert(tool, folders);
+            profile.extra_roots.insert(tool.clone(), folders);
         });
         // The first edit after a failed read can load the saved folders instead.
         let folders = self.saved.value.extra_roots.get(&tool);
@@ -487,7 +500,7 @@ impl Settings {
             note(ui, hint);
         }
         let mut remove = None;
-        for (&tool, folders) in &self.saved.value.extra_roots {
+        for (tool, folders) in self.extra_roots() {
             ui.label(tool.name());
             for (index, path) in folders.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -502,7 +515,7 @@ impl Settings {
         }
         if let Some((tool, index)) = remove {
             changed |= self.save(|profile| {
-                if let Some(folders) = profile.extra_roots.get_mut(&tool) {
+                if let Some(folders) = profile.extra_roots.get_mut(&SavedTool::Known(tool)) {
                     folders.remove(index);
                 }
                 profile.extra_roots.retain(|_, folders| !folders.is_empty());
@@ -730,6 +743,31 @@ pub(super) mod tests {
         let reopened = Settings::open(base).config();
         assert!(reopened.scan_wsl && reopened.untracked.is_empty() && !reopened.preserve_deleted);
         assert!(reopened.cadence == Cadence::Every15Minutes);
+    }
+
+    #[test]
+    fn a_tool_from_a_newer_version_keeps_the_others_untracked() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        let path = base.state_root().join("collection.json");
+        std::fs::create_dir_all(base.state_root()).unwrap();
+        let saved = r#"{"untracked":["later","claude"],"extra_roots":{"later":["C:/later"]}}"#;
+        std::fs::write(&path, saved).unwrap();
+        let mut settings = Settings::open(base.clone());
+        assert!(settings.saved.message.is_none());
+        let config = settings.config();
+        assert!(!config.tracks(Tool::Claude) && config.extra_roots.is_empty());
+        assert_eq!(draw(&mut settings, Some("Track Codex")), Change::Restart);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["untracked"],
+            serde_json::json!(["codex", "claude", "later"])
+        );
+        assert_eq!(
+            saved["extra_roots"],
+            serde_json::json!({"later": ["C:/later"]})
+        );
+        assert!(!Settings::open(base).config().tracks(Tool::Claude));
     }
 
     #[test]
