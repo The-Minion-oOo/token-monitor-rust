@@ -6,7 +6,7 @@ pub(crate) use crate::scanner_report::{
 };
 use crate::scanner_report::{
     Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
-    WindowBatch, add_cost, read_matched_model_report, read_model_report,
+    WindowBatch, add_cost, is_complete_report, read_matched_model_report, read_model_report,
     read_model_report_with_coverage, retry_after, scanner_tool,
 };
 mod agent_sources;
@@ -1478,7 +1478,7 @@ fn scan_with_sources(
         .map_err(|_| UNREADABLE_OUTPUT)
 }
 
-fn read_with_sources<T: Send + 'static>(
+fn read_with_sources<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
     limit: u64,
@@ -1583,8 +1583,26 @@ fn hide_stopped_folders(
     command.envs(stopped.into_iter().map(|(name, _)| (name, missing)));
 }
 
+/// What was read from the scanner.
+trait Output {
+    /// Whether the scanner finished it, even if it ended with an error afterwards.
+    fn is_complete(&self) -> bool;
+}
+
+impl Output for io::Result<Vec<u8>> {
+    fn is_complete(&self) -> bool {
+        self.as_ref().is_ok_and(|report| is_complete_report(report))
+    }
+}
+
+impl<T> Output for serde_json::Result<WindowBatch<T>> {
+    fn is_complete(&self) -> bool {
+        self.is_ok()
+    }
+}
+
 /// Runs the scanner while `read` takes its output on another thread.
-fn read_scanner<T: Send + 'static>(
+fn read_scanner<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
     wsl: &wsl::Roots,
@@ -1633,8 +1651,7 @@ fn read_scanner<T: Send + 'static>(
             break Err("The scanner stopped before returning a report.");
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break Ok(()),
-            Ok(Some(_)) => break Err("The scanner could not finish this report."),
+            Ok(Some(status)) => break Ok(status.success()),
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(_) => {
                 let _ = child.kill();
@@ -1652,7 +1669,9 @@ fn read_scanner<T: Send + 'static>(
         // The scanner fails too once nothing reads the rest of its report.
         return Err("The scanner's report is too large to read.");
     }
-    result?;
+    if !result? && !value.is_complete() {
+        return Err("The scanner could not finish this report.");
+    }
     Ok(value)
 }
 
@@ -3596,6 +3615,40 @@ mod tests {
         };
         assert_eq!(read(8), Some("The scanner's report is too large to read."));
         assert_eq!(read(64), Some("The scanner could not finish this report."));
+    }
+
+    #[test]
+    fn a_complete_report_counts_even_if_the_scanner_ends_with_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("scanner.cmd");
+        let script = "@type \"%~dp0report.json\"\r\n@exit /b 3\r\n";
+        std::fs::write(&config.scanner, script).unwrap();
+        let whole = json!({"groupBy": "client,model", "entries": []}).to_string();
+        let windows = json!({"schemaVersion": 1, "windows": {}}).to_string();
+        let error = json!({"error": "No prices", "entries": []}).to_string();
+        for (report, complete) in [
+            (whole.as_str(), true),
+            (&windows, true),
+            (&whole[..whole.len() - 1], false),
+            (&(whole.clone() + "{"), false),
+            (&error, false),
+            (r#"{"refreshed": 2}"#, false),
+            ("[]", false),
+            ("", false),
+        ] {
+            std::fs::write(root.path().join("report.json"), report).unwrap();
+            let none = wsl::Roots::default();
+            let result = run_scanner(&config, Command::new(&config.scanner), &none, || false);
+            let expected = complete
+                .then(|| report.as_bytes().to_vec())
+                .ok_or("The scanner could not finish this report.");
+            assert_eq!(result, expected, "{report}");
+        }
+        // Stopping it is still a stop.
+        std::fs::write(root.path().join("report.json"), &whole).unwrap();
+        let none = wsl::Roots::default();
+        assert!(run_scanner(&config, Command::new(&config.scanner), &none, || true).is_err());
     }
 
     #[test]

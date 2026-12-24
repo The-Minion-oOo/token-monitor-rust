@@ -1,4 +1,5 @@
 use chrono::NaiveDate;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(any(
@@ -405,6 +406,22 @@ impl Tool {
             label.to_owned()
         }
     }
+}
+
+/// Whether this is a complete usage report. The scanner can return one and still end with an
+/// error. An error it reports as JSON is not one.
+pub(crate) fn is_complete_report(json: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Parts {
+        entries: Option<IgnoredAny>,
+        windows: Option<IgnoredAny>,
+        contributions: Option<IgnoredAny>,
+        error: Option<IgnoredAny>,
+    }
+    serde_json::from_slice::<Parts>(json).is_ok_and(|parts| {
+        let usage = parts.entries.or(parts.windows).or(parts.contributions);
+        usage.is_some() && parts.error.is_none()
+    })
 }
 
 pub(crate) const SCANNER_ALIASES: [(&str, Tool); 8] = [

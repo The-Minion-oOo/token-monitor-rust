@@ -1,6 +1,7 @@
 use crate::hub_wire::{local_zone, model_period, period_windows};
 use crate::scanner_report::{
-    Graph, ModelReport, ScannerClient, ScannerModelReport, Tool, WindowBatch, read_model_report,
+    Graph, ModelReport, ScannerClient, ScannerModelReport, Tool, WindowBatch, is_complete_report,
+    read_model_report,
 };
 use chrono::{Datelike, Local, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
@@ -318,7 +319,7 @@ async fn read<T: DeserializeOwned>(mut command: Command) -> io::Result<T> {
         if bytes.len() as u64 > MAX_REPORT_BYTES {
             return Err(io::Error::other("Tokscale returned an oversized report."));
         }
-        if !child.wait().await?.success() {
+        if !child.wait().await?.success() && !is_complete_report(&bytes) {
             return Err(io::Error::other(
                 "Tokscale could not finish collecting usage.",
             ));
