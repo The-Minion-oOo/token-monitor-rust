@@ -160,7 +160,7 @@ impl Profiles {
     pub fn add(&mut self, profile: Profile) -> Result<(), &'static str> {
         let label = profile.label.trim();
         if !valid_label(label) {
-            return Err("Use a profile name from 1 to 48 characters.");
+            return Err("Use a profile name from 1 to 64 characters.");
         }
         if !profile.home.is_absolute() {
             return Err("Use a full Windows folder path.");
@@ -280,7 +280,7 @@ impl Profiles {
                     }
                     ui.collapsing(phrase(ui, "Add an existing Codex profile"), |ui| {
                         let label = ui.label(phrase(ui, "Profile name"));
-                        ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(48))
+                        ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(64))
                             .labelled_by(label.id);
                         let label = ui.label(phrase(ui, "Full Codex profile folder path"));
                         ui.add(egui::TextEdit::singleline(&mut self.draft_path).char_limit(4096))
@@ -314,7 +314,7 @@ impl Profiles {
 }
 
 fn valid_label(label: &str) -> bool {
-    !label.trim().is_empty() && label.chars().count() <= 48 && !label.chars().any(char::is_control)
+    !label.trim().is_empty() && label.chars().count() <= 64 && !label.chars().any(char::is_control)
 }
 
 fn valid_binding(binding: Option<&str>) -> bool {

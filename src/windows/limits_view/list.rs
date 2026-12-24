@@ -508,7 +508,7 @@ impl List {
             }
         }
         if let Some(name) = &mut editor.name {
-            let edit = rows::text_edit(name).char_limit(48);
+            let edit = rows::text_edit(name).char_limit(64);
             rows::field(ui, "Name (optional)", edit);
         }
         if let Some(credential) = &mut editor.credential {

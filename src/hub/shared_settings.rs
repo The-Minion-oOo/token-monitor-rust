@@ -370,6 +370,40 @@ fn account_key(key: &str) -> bool {
     !key.is_empty() && key.encode_utf16().count() <= 256 && trim(key) == key
 }
 
+/// A letter, a mark or a digit of any script.
+fn word(ch: char) -> bool {
+    use GeneralCategory::*;
+    matches!(
+        get_general_category(ch),
+        LowercaseLetter
+            | ModifierLetter
+            | OtherLetter
+            | TitlecaseLetter
+            | UppercaseLetter
+            | EnclosingMark
+            | NonspacingMark
+            | SpacingMark
+            | DecimalNumber
+            | LetterNumber
+            | OtherNumber
+    )
+}
+
+/// A name a person chose. Unlike a label from a provider it can be an email address, which
+/// stays as typed: without some of its characters it would be another address.
+fn account_name(name: &str) -> Option<String> {
+    let raw: String = trim(name).nfc().collect();
+    if name.encode_utf16().count() > 256 || !raw.contains('@') {
+        return account_label(name);
+    }
+    let (local, domain) = raw.split_once('@')?;
+    let fits = |part: &str, marks: &str| {
+        !part.is_empty() && part.chars().all(|ch| marks.contains(ch) || word(ch))
+    };
+    let email = fits(local, "!#$%&'*+/=?^_`{|}~.-") && fits(domain, ".-");
+    (email && raw.chars().count() <= 64).then_some(raw)
+}
+
 fn account_label(label: &str) -> Option<String> {
     if label.encode_utf16().count() > 256 {
         return None;
@@ -384,24 +418,7 @@ fn account_label(label: &str) -> Option<String> {
     }
     let cleaned: String = raw
         .nfc()
-        .filter(|&ch| {
-            use GeneralCategory::*;
-            matches!(ch, ' ' | '+' | '.' | '_' | '-')
-                || matches!(
-                    get_general_category(ch),
-                    LowercaseLetter
-                        | ModifierLetter
-                        | OtherLetter
-                        | TitlecaseLetter
-                        | UppercaseLetter
-                        | EnclosingMark
-                        | NonspacingMark
-                        | SpacingMark
-                        | DecimalNumber
-                        | LetterNumber
-                        | OtherNumber
-                )
-        })
+        .filter(|&ch| " +._-".contains(ch) || word(ch))
         .collect();
     let clean: String = cleaned
         .split_whitespace()
@@ -412,7 +429,10 @@ fn account_label(label: &str) -> Option<String> {
     (!clean.is_empty() && clean.chars().count() <= 32).then_some(clean)
 }
 
-fn normalize_labels(value: &Value) -> Result<Map<String, Value>, &'static str> {
+fn normalize_labels(
+    value: &Value,
+    clean: fn(&str) -> Option<String>,
+) -> Result<Map<String, Value>, &'static str> {
     let labels = value
         .as_object()
         .filter(|labels| labels.len() <= 200)
@@ -422,9 +442,9 @@ fn normalize_labels(value: &Value) -> Result<Map<String, Value>, &'static str> {
         .map(|(key, label)| {
             let label = label
                 .as_str()
-                .and_then(account_label)
+                .and_then(clean)
                 .filter(|_| account_key(key))
-                .ok_or("Use a short account label without an email or link.")?;
+                .ok_or("Use a short account name or an email address, without a link.")?;
             Ok((key.clone(), label.into()))
         })
         .collect()
@@ -448,7 +468,7 @@ fn normalize_accounts(value: &Value) -> Result<Value, &'static str> {
             &["labels", "order"]
         };
         fields(item, allowed)?;
-        let labels = normalize_labels(&item["labels"])?;
+        let labels = normalize_labels(&item["labels"], account_name)?;
         let mut seen = BTreeSet::new();
         let order = item["order"]
             .as_array()
@@ -462,7 +482,7 @@ fn normalize_accounts(value: &Value) -> Result<Value, &'static str> {
             .ok_or("Account order must contain unique account keys.")?;
         let mut result = json!({"labels":labels,"order":order});
         if let Some(plans) = item.get("planLabels") {
-            let plans = normalize_labels(plans)?;
+            let plans = normalize_labels(plans, account_label)?;
             if !plans.is_empty() {
                 result["planLabels"] = plans.into();
             }
@@ -569,6 +589,33 @@ pub(super) async fn put(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_can_be_named_with_an_email_address() {
+        let long = format!("{}@example.com", "a".repeat(52));
+        let named = |group: &str, name: &str| {
+            let accounts =
+                json!({"antigravity": {"labels": {}, "order": [], (group): {"a": name}}});
+            let value = Kind::LimitAccountPresentation.normalize(&accounts).ok()?;
+            Some(value["antigravity"][group]["a"].as_str()?.to_owned())
+        };
+        for name in ["First.Last+x@example.com", "tag/it@example.com", &long] {
+            assert_eq!(named("labels", &format!(" {name} ")).as_deref(), Some(name));
+        }
+        for name in [
+            &format!("a{long}"),
+            "a b@example.com",
+            "a@b@example.com",
+            "@example.com",
+            "https://a@example.com",
+            "Work (a@example.com)",
+        ] {
+            assert_eq!(named("labels", name), None, "{name}");
+        }
+        assert_eq!(named("labels", "Work!").as_deref(), Some("Work"));
+        // A plan name comes from the provider.
+        assert_eq!(named("planLabels", "a@example.com"), None);
+    }
 
     #[test]
     fn normalized_account_labels_and_explicit_clears_survive_restart() {

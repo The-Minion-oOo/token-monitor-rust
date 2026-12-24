@@ -509,7 +509,7 @@ fn a_name_is_encrypted_and_stays_with_a_replaced_credential() {
         .unwrap();
     let mut reopened = Credentials::open(root.path());
     assert_eq!(reopened.name(next), Some("another"));
-    assert!(reopened.rename(next, &"n".repeat(49)).is_err());
+    assert!(reopened.rename(next, &"n".repeat(65)).is_err());
     assert_eq!(next, first);
     assert!(reopened.rename(next ^ 1, "missing").is_err());
     reopened.rename(next, "").unwrap();
