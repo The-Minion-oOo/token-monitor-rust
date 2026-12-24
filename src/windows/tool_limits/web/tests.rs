@@ -488,6 +488,59 @@ fn grok_build_rejects_an_api_key_and_an_unusable_account_scope() {
 }
 
 #[test]
+fn a_header_with_a_session_is_written_once_into_a_wiped_copy() {
+    let long = "s".repeat(90);
+    let signed = format!("{long}.{long}==");
+    let token = format!("{long}.{long}.{long}");
+    for (source, raw, header) in [
+        (
+            Provider::Zed,
+            format!("a=b; zed.session={long}; c15t={long}"),
+            2,
+        ),
+        (
+            Provider::Cursor,
+            format!("WorkosCursorSessionToken={long}"),
+            1,
+        ),
+        (Provider::Grok, format!("Authorization: Bearer {long}"), 0),
+        (
+            Provider::MimoConsole,
+            format!("userId={long}; {MIMO_SESSION}={long}"),
+            2,
+        ),
+        (
+            Provider::OpenCodeConsole,
+            format!("__Host-console_session={long}"),
+            1,
+        ),
+        (
+            Provider::Hark,
+            format!("__Secure-hark.session_token={signed}"),
+            3,
+        ),
+        (Provider::Manus, format!("session_id={token}"), 0),
+        (Provider::Notion, format!("token_v2={long}"), 1),
+        (Provider::Qoder, format!("one={long}; two={long}"), 2),
+        (Provider::Ollama, format!("other={long}; session={long}"), 1),
+        (
+            Provider::StepFun,
+            format!("Oasis-Webid={long}; Oasis-Token={long}"),
+            2,
+        ),
+        (Provider::Trae, token.clone(), 0),
+        (Provider::WorkBuddyCn, long.clone(), 0),
+    ] {
+        let session = session(source, &raw).unwrap();
+        // The type wipes it, and the exact size shows that it never moved while it grew.
+        let written: &Zeroizing<String> = &session.header;
+        assert_eq!(written.capacity(), written.len(), "{source:?}");
+        assert_eq!(written.matches('=').count(), header, "{source:?}");
+        assert!(written.contains(&long));
+    }
+}
+
+#[test]
 fn grok_build_reads_fractions_text_and_the_older_names() {
     let [start, end] = ["2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z"];
     for (body, label, used) in [

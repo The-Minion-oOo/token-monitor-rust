@@ -385,7 +385,7 @@ impl Provider {
                 if Instant::now() >= deadline {
                     return Err(Error::Timeout);
                 }
-                let authorization = Zeroizing::new(format!("Cloud-IDE-JWT {}", token.as_str()));
+                let authorization = secret(&["Cloud-IDE-JWT ", token.as_str()]);
                 let headers = [
                     headers[0],
                     headers[1],
@@ -894,9 +894,9 @@ fn jwt(raw: &str) -> bool {
 
 fn hark_token(raw: &str) -> Option<&str> {
     let token = named_cookie(raw, "__Secure-hark.session_token")?;
-    let canonical = percent_encoding::percent_decode_str(token)
-        .decode_utf8()
-        .ok()?;
+    let mut canonical = Zeroizing::new(Vec::with_capacity(token.len()));
+    canonical.extend(percent_encoding::percent_decode_str(token));
+    let canonical = std::str::from_utf8(&canonical).ok()?;
     let (session, signature) = canonical.split_once('.')?;
     let trimmed_signature = signature.trim_end_matches('=');
     ((16..=128).contains(&session.len())
@@ -912,6 +912,21 @@ fn hark_token(raw: &str) -> Option<&str> {
 struct Session {
     header: Zeroizing<String>,
     device: Option<String>,
+}
+
+/// Text with a secret in it, written once into the only copy.
+fn secret(parts: &[&str]) -> Zeroizing<String> {
+    Zeroizing::new(parts.concat())
+}
+
+fn cookie_header<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<Zeroizing<String>> {
+    let pairs = pairs.into_iter();
+    let parts: Vec<_> = pairs
+        .flat_map(|(name, value)| ["; ", name, "=", value])
+        .collect();
+    parts.get(1..).map(secret)
 }
 
 fn session(source: Provider, raw: &str) -> Option<Session> {
@@ -935,7 +950,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             if value.is_empty() {
                 return None;
             }
-            format!("WorkosCursorSessionToken={value}")
+            secret(&["WorkosCursorSessionToken=", value])
         }
         Provider::Devin | Provider::Grok => {
             let token = raw
@@ -955,7 +970,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
                     Provider::Grok => !token.starts_with("xai-"),
                     _ => unreachable!(),
                 })
-            .then(|| format!("Bearer {token}"))?
+            .then(|| secret(&["Bearer ", token]))?
         }
         Provider::MimoConsole => {
             let pairs = cookie_pairs(raw)?;
@@ -965,23 +980,19 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             };
             find(MIMO_SESSION)?;
             find("userId")?;
-            ["mimo-mi-st_ph", MIMO_SESSION, "mimo-mi-st_slh", "userId"]
-                .into_iter()
-                .filter_map(find)
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect::<Vec<_>>()
-                .join("; ")
+            let names = ["mimo-mi-st_ph", MIMO_SESSION, "mimo-mi-st_slh", "userId"];
+            cookie_header(names.into_iter().filter_map(find).copied())?
         }
         Provider::OpenCodeConsole => {
             let name = "__Host-console_session";
-            format!("{name}={}", named_cookie(raw, name)?)
+            secret(&[name, "=", named_cookie(raw, name)?])
         }
-        Provider::Hark => format!("__Secure-hark.session_token={}", hark_token(raw)?),
+        Provider::Hark => secret(&["__Secure-hark.session_token=", hark_token(raw)?]),
         Provider::Manus => {
             let raw = named_cookie(raw, "session_id")?;
-            jwt(raw).then(|| format!("Bearer {raw}"))?
+            jwt(raw).then(|| secret(&["Bearer ", raw]))?
         }
-        Provider::Notion => format!("token_v2={}", named_cookie(raw, "token_v2")?),
+        Provider::Notion => secret(&["token_v2=", named_cookie(raw, "token_v2")?]),
         Provider::Qoder | Provider::TraeBrowser => {
             let pairs = cookie_pairs(raw)?;
             if !pairs.iter().any(|(_, value)| !value.is_empty())
@@ -1003,26 +1014,13 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             {
                 return None;
             }
-            pairs
-                .iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect::<Vec<_>>()
-                .join("; ")
+            cookie_header(pairs)?
         }
         Provider::Ollama | Provider::OpenDesign => {
             let pairs = cookie_pairs(raw)?;
-            let cookies: Vec<_> = pairs
-                .iter()
-                .filter(|(name, value)| {
-                    source == Provider::OpenDesign
-                        || (!value.is_empty() && ollama_cookie_name(name))
-                })
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect();
-            if cookies.is_empty() {
-                return None;
-            }
-            cookies.join("; ")
+            cookie_header(pairs.into_iter().filter(|(name, value)| {
+                source == Provider::OpenDesign || (!value.is_empty() && ollama_cookie_name(name))
+            }))?
         }
         Provider::StepFun => {
             let pairs = cookie_pairs(raw)?;
@@ -1035,22 +1033,19 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             let token = get("Oasis-Token").filter(|token| !token.is_empty())?;
             let webid = get("Oasis-Webid").filter(|id| valid_id(id))?;
             device = Some(webid.into());
-            format!("Oasis-Token={token}; Oasis-Webid={webid}")
+            cookie_header([("Oasis-Token", token), ("Oasis-Webid", webid)])?
         }
-        Provider::Trae => jwt(raw).then(|| format!("Cloud-IDE-JWT {raw}"))?,
+        Provider::Trae => jwt(raw).then(|| secret(&["Cloud-IDE-JWT ", raw]))?,
         Provider::WorkBuddyCn | Provider::WorkBuddyInternational => {
             let unpadded = raw.trim_end_matches('=');
             (super::valid_key(raw) && !unpadded.is_empty() && !unpadded.contains('='))
-                .then(|| format!("Bearer {raw}"))?
+                .then(|| secret(&["Bearer ", raw]))?
         }
     };
-    Some(Session {
-        header: Zeroizing::new(header),
-        device,
-    })
+    Some(Session { header, device })
 }
 
-fn dashboard_cookie(source: Provider, raw: &str) -> Option<String> {
+fn dashboard_cookie(source: Provider, raw: &str) -> Option<Zeroizing<String>> {
     let mut has_session = false;
     let mut has_csrf = false;
     let mut cookies = Vec::new();
@@ -1084,10 +1079,12 @@ fn dashboard_cookie(source: Provider, raw: &str) -> Option<String> {
         };
         has_session |= session;
         if session || extra {
-            cookies.push(format!("{name}={value}"));
+            cookies.push((name, value));
         }
     }
-    (has_session && (source != Provider::MistralVibe || has_csrf)).then(|| cookies.join("; "))
+    (has_session && (source != Provider::MistralVibe || has_csrf))
+        .then(|| cookie_header(cookies))
+        .flatten()
 }
 
 fn ollama_cookie_name(name: &str) -> bool {

@@ -116,7 +116,7 @@ pub(super) fn get_at(
 ) -> Result<Vec<u8>, Error> {
     match auth {
         Some(Auth::Bearer(key, user)) => {
-            let bearer = Zeroizing::new(format!("Bearer {key}"));
+            let bearer = Zeroizing::new(["Bearer ", key].concat());
             let mut headers = vec![("Authorization", bearer.as_str())];
             headers.extend(user.map(|user| ("New-Api-User", user)));
             request(host, port, route, Method::Get, &headers, RESPONSE_LIMIT)
