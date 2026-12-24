@@ -10,7 +10,7 @@ use crate::desktop_ui::format_tokens;
 use crate::scanner_report::Tokens;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Layout, Rect, Response, RichText, Sense, TextStyle,
-    Ui, UiBuilder, Vec2, collapsing_header::CollapsingState, pos2, vec2,
+    Ui, UiBuilder, collapsing_header::CollapsingState, pos2, vec2,
 };
 use std::time::Duration;
 
@@ -142,9 +142,8 @@ pub(super) fn show(
         let value = mode.localized_count(row.tokens, language);
         let cost = price(currency, language, row.cost);
         let middle = rect.top() + head / 2.0;
-        let mark = Rect::from_center_size(pos2(rect.left() + 5.0, middle), Vec2::splat(10.0));
         let (logo, color) = (row.style)();
-        marks::paint(ui, logo, mark, look.text);
+        marks::paint(ui, logo, pos2(rect.left() + 5.0, middle), 10.0, look.text);
 
         let metrics = Rect::from_min_size(rect.min, vec2(rect.width(), head));
         let metrics = UiBuilder::new()

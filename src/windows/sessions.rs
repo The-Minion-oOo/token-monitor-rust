@@ -8,7 +8,10 @@ use super::{
 };
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::rows::{self, Side};
-use crate::desktop_look::{Look, icons};
+use crate::desktop_look::{
+    Look, icons,
+    marks::{self, Mark},
+};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::{Context, Setup, State};
 use crate::session_history::{
@@ -174,7 +177,7 @@ impl SessionView {
             })
     }
 
-    pub(super) fn tool_filters(&mut self, ui: &mut Ui, palette: Palette) {
+    pub(super) fn tool_filters(&mut self, ui: &mut Ui) {
         let now = Local::now();
         let today = self.today(now.date_naive());
         self.sync_period(today, now.timestamp_millis());
@@ -198,47 +201,65 @@ impl SessionView {
             return;
         }
         available.sort_by_key(|tool| (*tool != Tool::Claude, tool.index()));
-        let controls: Vec<_> = std::iter::once((None, "All", "All tools"))
-            .chain(available.into_iter().map(|tool| {
-                let label = if matches!(tool, Tool::Claude | Tool::Codex) {
-                    ""
-                } else {
-                    tool.name()
-                };
-                (Some(tool), label, tool.name())
-            }))
-            .collect();
-        ui.horizontal_wrapped(|ui| {
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let group = controls.iter().fold(0.0, |width, (_, label, _)| {
-                let label = ui
-                    .painter()
-                    .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
-                    .size()
-                    .x;
-                width
-                    + (label + 2.0 * ui.spacing().button_padding.x).max(24.0)
-                    + ui.spacing().item_spacing.x
-            }) - ui.spacing().item_spacing.x;
-            ui.add_space(((ui.available_width() - group) * 0.5).max(0.0));
-            for (tool, label, name) in controls {
-                let selected = self.tool == tool;
-                let button =
-                    egui::Button::selectable(selected, label).min_size(egui::vec2(24.0, 22.0));
-                let response = ui.add(button).on_hover_text(name);
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
-                });
-                if let Some(tool) = tool.filter(|_| label.is_empty()) {
-                    home::tool_mark(ui, response.rect.center(), tool, palette.text);
+        ui.scope(|ui| {
+            const GAP: f32 = 2.0;
+            const SIZE: egui::Vec2 = egui::vec2(26.0, 28.0);
+            let look = Look::of(ui);
+            let everything = desktop_locale::text(ui, Text::DashboardAttributionAll);
+            let all = egui::WidgetText::from(
+                RichText::new(everything)
+                    .size(egui::TextStyle::Body.resolve(ui.style()).size / 1.1)
+                    .color(egui::Color32::PLACEHOLDER),
+            )
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            );
+            let first = (all.size().x + 8.0).max(SIZE.x);
+            let width = first + (SIZE.x + GAP) * available.len() as f32;
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(GAP);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+                for tool in std::iter::once(None).chain(available.into_iter().map(Some)) {
+                    let selected = self.tool == tool;
+                    let size = tool.map_or(egui::vec2(first, SIZE.y), |_| SIZE);
+                    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let name = tool.map_or(everything, Tool::name);
+                    button.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
+                    });
+                    let color = if selected {
+                        look.accent
+                    } else if button.hovered() {
+                        look.text
+                    } else {
+                        look.muted
+                    };
+                    if let Some(tool) = tool {
+                        marks::paint(ui, Mark::Tool(tool), rect.center(), 13.0, color);
+                    } else {
+                        let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), all.size());
+                        ui.painter()
+                            .galley_with_override_text_color(at.min, all.clone(), color);
+                    }
+                    if button.has_focus() {
+                        let ring = egui::Stroke::new(2.0, look.accent);
+                        ui.painter()
+                            .rect_stroke(rect, 4, ring, egui::StrokeKind::Inside);
+                    }
+                    if button.clicked() {
+                        self.tool = tool.filter(|_| !selected);
+                        self.invalidate_results();
+                    }
+                    if tool.is_some() {
+                        button.on_hover_text(name);
+                    }
                 }
-                if response.clicked() {
-                    self.tool = tool.filter(|_| !selected);
-                    self.invalidate_results();
-                }
-            }
+            });
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
     }
 
     fn invalidate_results(&mut self) {
@@ -1453,7 +1474,7 @@ fn claude_process_row(
     let left = area.left() + 17.0;
     let right = area.right() - 6.0;
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
-    home::tool_mark(ui, mark, Tool::Claude, palette.text);
+    marks::paint(ui, Mark::Tool(Tool::Claude), mark, 11.0, palette.text);
     let live = RowLive {
         state,
         ..Default::default()
@@ -2118,7 +2139,7 @@ fn session_row(
         );
     }
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
-    home::tool_mark(ui, mark, row.session.tool, palette.text);
+    marks::paint(ui, Mark::Tool(row.session.tool), mark, 11.0, palette.text);
     paint_state(ui, mark, live, palette);
     ui.painter().galley(amount_pos, amount, palette.text);
     if let Some(price) = price {
@@ -4568,6 +4589,65 @@ mod tests {
         let opened = frame(212.5, vec![click(search)]);
         assert_eq!(button(&opened, "Search sessions").2, Some(true));
         assert_eq!(button(&opened, "Most tokens").0, sort);
+    }
+
+    #[test]
+    fn the_tool_filter_names_each_logo_and_a_second_press_shows_every_tool() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let today = Local::now().date_naive();
+        let mut period =
+            SessionIndex::new(vec![], Default::default()).period(SessionRange::Today, today);
+        for tool in [Tool::Codex, Tool::Claude, Tool::Gemini] {
+            period.tools[tool.index()] = Some(Default::default());
+        }
+        let mut view = SessionView {
+            period: Some((today, SessionRange::Today, period)),
+            ..Default::default()
+        };
+        view.range = SessionRange::Today;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(340.0, 60.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| view.tool_filters(ui));
+            output.textures_delta.clear();
+            let update = output.platform_output.accesskit_update.unwrap();
+            let buttons: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .map(|(_, node)| (node.label().unwrap().to_owned(), node.bounds().unwrap()))
+                .collect();
+            (buttons, view.tool)
+        };
+        let (mut buttons, _) = frame(vec![]);
+        buttons.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+        let names: Vec<_> = buttons.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["All", "Claude Code", "Codex", "Gemini CLI"]);
+        let codex = buttons[2].1;
+        assert_eq!((codex.width(), codex.height()), (26.0, 28.0));
+        let codex = egui::pos2(codex.x0 as f32 + 13.0, codex.y0 as f32 + 14.0);
+        for (offset, chosen) in [(0.0, Some(Tool::Codex)), (1.0, None)] {
+            let pos = codex + egui::vec2(offset, 0.0);
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert_eq!(frame(vec![]).1, chosen);
+        }
     }
 
     #[test]

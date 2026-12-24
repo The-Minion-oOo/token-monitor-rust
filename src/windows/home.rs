@@ -83,8 +83,7 @@ pub(super) fn tool_mark(
     tool: crate::usage::Tool,
     color: egui::Color32,
 ) {
-    let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(10.0));
-    marks::paint(ui, Mark::Tool(tool), rect, color);
+    marks::paint(ui, Mark::Tool(tool), center, 10.0, color);
 }
 
 /// What Home shows when every section is hidden. Returns true to open its settings.

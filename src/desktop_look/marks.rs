@@ -5,8 +5,8 @@ use super::bold;
 use crate::scanner_report::Tool;
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontSelection, Id, Rect, TextureHandle, TextureOptions, Ui,
-    Vec2, pos2,
+    self, Align2, Color32, ColorImage, FontSelection, Id, Pos2, Rect, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2,
 };
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Stroke};
 use vello_cpu::peniko::{Color, Fill, Gradient};
@@ -83,13 +83,18 @@ impl Mark<'_> {
 #[cfg(test)]
 pub(crate) fn mark(ui: &mut Ui, mark: Mark<'_>, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    paint(ui, mark, rect, ui.visuals().strong_text_color());
+    paint(
+        ui,
+        mark,
+        rect.center(),
+        size,
+        ui.visuals().strong_text_color(),
+    );
     response
 }
 
-/// Paints a logo in the largest square around the center of `rect`.
-pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, rect: Rect, color: Color32) {
-    let size = rect.width().min(rect.height());
+/// Paints a logo of `size` points.
+pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, center: Pos2, size: f32, color: Color32) {
     // Drawn at the exact number of pixels, so that it stays sharp at every scale.
     let scale = ui.pixels_per_point();
     let pixels = (size * scale).round().max(1.0);
@@ -103,12 +108,12 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, rect: Rect, color: Color32) {
                 f32::INFINITY,
                 FontSelection::Default,
             );
-            let place = Align2::CENTER_CENTER.anchor_size(rect.center(), text.size());
+            let place = Align2::CENTER_CENTER.anchor_size(center, text.size());
             ui.painter().galley(place.min, text, color);
             return;
         }
     };
-    let corner = rect.center() - Vec2::splat(pixels / scale / 2.0);
+    let corner = center - Vec2::splat(pixels / scale / 2.0);
     let place = Rect::from_min_size(corner.round_to_pixels(scale), Vec2::splat(pixels / scale));
     let key = Id::unique("logo").with((logo.0, pixels as u16));
     let known = ui.data(|data| data.get_temp::<TextureHandle>(key));

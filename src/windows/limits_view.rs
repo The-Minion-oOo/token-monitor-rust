@@ -193,7 +193,13 @@ pub(super) fn accounts(
 
 /// The provider's logo.
 pub(super) fn mark(ui: &Ui, entry: &Entry, rect: Rect, color: Color32) {
-    marks::paint(ui, Mark::Provider(entry.id), rect, color);
+    marks::paint(
+        ui,
+        Mark::Provider(entry.id),
+        rect.center(),
+        rect.width(),
+        color,
+    );
 }
 
 /// The text beside a provider without a current reading.

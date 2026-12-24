@@ -131,13 +131,8 @@ pub(in crate::windows) fn show(
                 egui::Sense::hover(),
             );
             let center = egui::pos2(rect.left() + 5.0, rect.center().y);
-            let mark = egui::Rect::from_center_size(center, egui::Vec2::splat(10.0));
-            marks::paint(
-                ui,
-                model_mark(row.model, row.codex_only),
-                mark,
-                palette.text,
-            );
+            let mark = model_mark(row.model, row.codex_only);
+            marks::paint(ui, mark, center, 10.0, palette.text);
             let right = rect.right();
             let share_left = right - font.size * 3.1;
             let count_left = share_left - font.size * 5.7;

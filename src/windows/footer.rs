@@ -583,8 +583,7 @@ impl TrayApp {
                     });
                 }
                 if sessions {
-                    let palette = Palette::workspace(ui);
-                    self.session_view.tool_filters(ui, palette);
+                    self.session_view.tool_filters(ui);
                 }
                 ui.horizontal(|ui| {
                     let row = ui.available_rect_before_wrap();

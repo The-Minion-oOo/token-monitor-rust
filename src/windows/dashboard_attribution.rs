@@ -352,7 +352,7 @@ impl View {
         let color = row.color(palette);
         let (mark, sessions) = match row.key {
             Key::Tool(tool) => (
-                Mark::Tool(tool),
+                Mark::tool(tool),
                 conversations.map_or(0, |counts| counts[tool.index()]),
             ),
             Key::Model(ref model) => (Mark::model(model, color), 0),
