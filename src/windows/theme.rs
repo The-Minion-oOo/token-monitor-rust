@@ -166,6 +166,19 @@ impl Settings {
         }
     }
 
+    /// Sets the accent for dark and for light backgrounds. The other colors stay.
+    pub(super) fn set_accent(&mut self, [dark, light]: [Color32; 2]) {
+        if self.theme == Choice::System {
+            self.dark_colors[ACCENT] = (dark != DARK[ACCENT]).then_some(dark);
+            self.light_colors[ACCENT] = (light != LIGHT[ACCENT]).then_some(light);
+        } else {
+            let mut colors = self.colors(None);
+            let on_light = is_light(colors[BACKGROUND]);
+            colors[ACCENT] = if on_light { light } else { dark };
+            self.set_colors(None, colors);
+        }
+    }
+
     pub(super) fn vendors(&self) -> [Color32; VENDOR_COUNT] {
         merged(VENDORS.map(|(_, _, rgb)| hex(rgb)), &self.vendor_colors)
     }

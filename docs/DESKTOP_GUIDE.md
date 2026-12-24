@@ -6,6 +6,8 @@ Setup, settings and builds for Token Monitor Rust on Windows, macOS and Linux. [
 
 Extract the whole ZIP, keep `tokscale.exe` beside `token-monitor-rust.exe`, and open the app. Use the **Token Monitor Rust** tray icon to check usage. The ZIP is portable and unsigned. [Setup, upgrades, and checksum](WINDOWS_PORTABLE.md)
 
+A new installation opens with a short setup. It shows the AI tools it finds and lets you choose where the app appears, its look, the collection interval and the currency. You can skip it and change everything in Settings later. An update doesn't open it. **Settings → Advanced → Replay setup** shows it again. [How it compares with Javis](DESKTOP_PARITY.md#first-setup-on-windows)
+
 The Windows build shows usage history and estimated costs, including per-model breakdowns for Today, This Month, and All Time. You can pair the Android companion from Windows Settings. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](WINDOWS_HISTORY.md) · [Preview 4 benchmark](WINDOWS_PREVIEW_4.md)
 
 ## What you can try

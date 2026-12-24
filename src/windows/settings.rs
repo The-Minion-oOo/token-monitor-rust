@@ -307,12 +307,15 @@ impl TrayApp {
                     let today = self.discord_today(ui.ctx());
                     self.discord.settings(ui, today);
                 });
-                let proxy_saved = self
+                let (proxy_saved, replay) = self
                     .advanced_settings
                     .ui(ui, |ui| self.codex_limits.proxy_ui(ui));
                 if proxy_saved {
                     self.hub_receiver.reconnect(ui.ctx());
                     self.refresh_limits();
+                }
+                if replay {
+                    self.open_setup(ui.ctx());
                 }
                 rows::frame(ui, |ui| self.about_ui(ui, language));
             }

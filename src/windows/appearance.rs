@@ -380,6 +380,32 @@ impl Profile {
     }
 }
 
+/// A look chosen in the setup window. What is `None` stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Restyle {
+    pub(super) material: Option<Background>,
+    pub(super) theme: Option<Choice>,
+    /// For a dark and for a light background.
+    pub(super) accent: Option<[Color32; 2]>,
+}
+
+impl Restyle {
+    fn applied(self, mut profile: Profile) -> Profile {
+        if let Some(material) = self.material {
+            profile.glass_style = material;
+            profile.system_glass = true;
+            profile.glass_opacity = DEFAULT_GLASS_OPACITY;
+        }
+        if let Some(theme) = self.theme {
+            profile.theme.choose(theme);
+        }
+        if let Some(accent) = self.accent {
+            profile.theme.set_accent(accent);
+        }
+        profile
+    }
+}
+
 const SAVE_FAILED: &str = "Could not save appearance. Try again.";
 const READ_FAILED: &str = "Could not read saved appearance settings.";
 
@@ -387,8 +413,10 @@ pub(super) struct Settings {
     path: PathBuf,
     background_image: BackgroundImage,
     saved: Profile,
-    /// What the app shows. It differs from `saved` only while a control is being dragged.
+    /// What the app shows. It differs from `saved` while a control is being dragged or the
+    /// setup window tries a look.
     draft: Profile,
+    tried: Option<Profile>,
     system: Option<Theme>,
     unreadable: bool,
     message: Option<&'static str>,
@@ -421,6 +449,7 @@ impl Settings {
             background_image: BackgroundImage::new(root),
             saved,
             draft: saved,
+            tried: None,
             system,
             unreadable,
             message: None,
@@ -470,6 +499,44 @@ impl Settings {
         ((u16::from(self.draft.glass_opacity) * 255 + 50) / 100) as u8
     }
 
+    /// The material, the theme and the accent in use, as the setup window names them.
+    pub(super) fn look(&self) -> (Option<Background>, Choice, Color32) {
+        let theme = &self.draft.theme;
+        let colors = theme.colors(self.system);
+        let shown = match theme.theme {
+            Choice::System => Choice::System,
+            _ if theme::is_light(colors[theme::BACKGROUND]) => Choice::Light,
+            _ => Choice::Dark,
+        };
+        let material = self
+            .draft
+            .system_glass
+            .then_some(match self.draft.glass_style {
+                Background::MicaAlt => Background::Mica,
+                style => style,
+            });
+        (material, shown, colors[theme::ACCENT])
+    }
+
+    /// Shows a look without saving it, or the saved one again.
+    pub(super) fn try_look(&mut self, ctx: &Context, restyle: Option<Restyle>) {
+        self.draft = restyle.map_or(self.saved, |restyle| restyle.applied(self.saved));
+        self.tried = restyle.map(|_| self.draft);
+        self.code = ThemeCode::default();
+        self.draft.preview(ctx, self.system);
+    }
+
+    /// Saves a look that was tried. Returns whether it is saved now.
+    pub(super) fn keep_look(&mut self, ctx: &Context, restyle: Restyle) -> bool {
+        let wanted = restyle.applied(self.saved);
+        self.try_look(ctx, Some(restyle));
+        self.tried = None;
+        if self.draft != self.saved {
+            self.save_draft(ctx);
+        }
+        self.saved == wanted
+    }
+
     pub(super) fn compact_token_total(&self, tokens: u128, language: Language) -> Option<String> {
         if !self.draft.show_compact_token_total {
             return None;
@@ -503,11 +570,17 @@ impl Settings {
 
         let held = [ArrowLeft, ArrowRight, ArrowUp, ArrowDown];
         if self.draft == self.saved
+            || self.tried == Some(self.draft)
             || ctx.egui_is_using_pointer()
             || ctx.input(|input| held.into_iter().any(|key| input.key_down(key)))
         {
             return;
         }
+        self.tried = None;
+        self.save_draft(ctx);
+    }
+
+    fn save_draft(&mut self, ctx: &Context) {
         let rows = self.saved.tool_rows;
         self.draft.tool_rows = rows.filter(|_| tool_list::Rows::needed(&self.path));
         let result =

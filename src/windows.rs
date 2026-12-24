@@ -75,6 +75,7 @@ mod secret_clipboard;
 mod session_settings;
 mod sessions;
 mod settings;
+mod setup;
 mod shortcuts;
 mod startup;
 mod subscriptions;
@@ -161,6 +162,7 @@ enum Action {
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
     Dock(edge_dock::Event),
+    Setup(setup::Event),
     TrayWindow(Option<chrome::WindowMode>),
     Sessions,
     Tools,
@@ -935,6 +937,12 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 line if line.starts_with("capture-dashboard ") => {
                     let path = line["capture-dashboard ".len()..].into();
                     captures.save(&ctx, dashboard_window::id(), path);
+                    continue;
+                }
+                "replay-setup" => Action::Setup(setup::Event::Replay),
+                line if line.starts_with("capture-setup ") => {
+                    let path = line["capture-setup ".len()..].into();
+                    captures.save(&ctx, setup::id(), path);
                     continue;
                 }
                 line if line.starts_with("capture ") => {
@@ -2267,6 +2275,7 @@ struct TrayApp {
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
     advanced_settings: advanced_settings::Settings,
+    setup: setup::Setup,
     release_check: release_check::Settings,
     support_report: support_report::Panel,
     workspace_views: workspace_views::Settings,
@@ -2364,7 +2373,12 @@ impl TrayApp {
         tray.sync_window_mode(chrome.window_mode());
         // Without a tray icon the window has to open, or nothing could.
         let presence = tray.presence();
-        let tray_start = presence.show_icon && (options.tray_start || presence.tray_only);
+        // A folder from the command line belongs to a test or a comparison.
+        let first = options.new_profile && !options.benchmark && !options.isolated_profile;
+        let setup = setup::Setup::open(&state_root, sender.clone(), first);
+        // The main window waits until the setup is done.
+        let waits = setup.is_due() || options.tray_start || presence.tray_only;
+        let tray_start = presence.show_icon && waits;
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         tray.sync_dock(&edge_dock);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
@@ -2395,8 +2409,6 @@ impl TrayApp {
         let mut hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
         dashboard_window.computer = hub_receiver.computer().into();
         hub_receiver.hide_titles(session_settings.titles_hidden());
-        // A folder from the command line belongs to a test or a comparison.
-        let first = options.new_profile && !options.benchmark && !options.isolated_profile;
         let found = first.then(|| limit_providers::found(&options.config));
         let limit_providers = limit_providers::Providers::start(
             &state_root,
@@ -2514,6 +2526,7 @@ impl TrayApp {
             reported_rate: None,
             settings: settings::Navigation::default(),
             advanced_settings,
+            setup,
             release_check: release_check::Settings::open(&state_root, options.benchmark),
             support_report: support_report::Panel::default(),
             devices: devices::View::default(),
@@ -2588,6 +2601,9 @@ impl TrayApp {
             thread::spawn(tool_limits::clean_up);
         }
         app.show_page(app.workspace_views.first(), &ctx);
+        if app.setup.is_due() {
+            app.open_setup(&ctx);
+        }
         Ok(app)
     }
 
@@ -2802,6 +2818,10 @@ impl TrayApp {
     }
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        if visible && self.setup.holds_main() {
+            self.setup.focus(ctx);
+            return;
+        }
         let tray_only = self.tray.presence().tray_only;
         if !visible {
             // The tray window closes whenever it loses the focus, so it keeps
@@ -4050,6 +4070,13 @@ impl eframe::App for TrayApp {
                 alpha: self.chrome.background_alpha(),
             });
         }
+        self.setup.sync_window(
+            ctx,
+            frame_window(frame),
+            self.appearance.background(),
+            Palette::active(ctx).dark,
+            self.appearance.glass_tint_alpha(),
+        );
         self.currency.poll(ctx);
         self.retry_session_settings(ctx);
         self.release_check.poll();
@@ -4446,6 +4473,7 @@ impl eframe::App for TrayApp {
                         self.tray.sync_dock(&self.edge_dock);
                     }
                 }
+                Action::Setup(event) => self.handle_setup(event, ctx),
                 Action::TrayWindow(mode) => {
                     let previous = self.tray.presence();
                     let next = tray::Presence {
@@ -4978,10 +5006,12 @@ impl eframe::App for TrayApp {
         // A surface can appear or go away with the window mode or the icon.
         self.sync_quota_demand();
         self.publish_dashboard_window(ctx);
+        self.publish_setup(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.dashboard_window.declare(ui.ctx(), self.benchmark);
+        self.setup.declare(ui.ctx());
         self.plugins.begin_frame();
         self.appearance
             .zoom_shortcuts(ui.ctx(), self.shortcuts.is_recording());

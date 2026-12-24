@@ -5,7 +5,7 @@ use std::time::Duration;
 pub const TREND_MINUTES: [u64; 5] = [5, 10, 15, 30, 60];
 pub const DEFAULT_TREND_MINUTES: u64 = 15;
 
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cadence {
     #[default]

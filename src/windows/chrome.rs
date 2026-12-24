@@ -555,7 +555,7 @@ impl Chrome {
     }
 }
 
-fn attribute(window: HWND, name: i32, value: i32) -> bool {
+pub(super) fn attribute(window: HWND, name: i32, value: i32) -> bool {
     // The value is a four-byte DWM enum or BOOL for each attribute used here.
     unsafe { DwmSetWindowAttribute(window, name as u32, (&raw const value).cast(), 4) >= 0 }
 }

@@ -19,6 +19,17 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes. A scan that keeps failing is repeated less often each time.
 
+## First setup on Windows
+
+The setup follows Javis v0.113.0: the same four steps, choices, wording and first values. These parts differ:
+
+- The language and the look change while I choose them. The tray icon and the Edge Dock wait for the last step.
+- Replay setup only changes what I pick in it. Colors that I set myself stay.
+- The accents have tooltips and translated names for screen readers.
+- If a choice can't be saved, the window stays open and says so.
+
+My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I haven't compared the window with Javis on screen yet. The macOS and Linux apps don't have the setup.
+
 ## Notch and iCloud on macOS
 
 The Notch panel follows Codex sessions in the last two day folders and searches the older folders every 30 seconds, so a session resumed from an earlier day appears within that time.
