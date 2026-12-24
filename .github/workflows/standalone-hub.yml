@@ -51,7 +51,7 @@ jobs:
           cargo build --release --locked --target x86_64-unknown-linux-musl \
             --bin token-monitor-hub --bin token-monitor-agent
           mkdir -p "$RUNNER_TEMP/console"
-          cp target/x86_64-unknown-linux-musl/release/{token-monitor-hub,token-monitor-agent} "$RUNNER_TEMP/console/"
+          cp LICENSE target/x86_64-unknown-linux-musl/release/{token-monitor-hub,token-monitor-agent} "$RUNNER_TEMP/console/"
           cd "$RUNNER_TEMP/console"
           sha256sum token-monitor-hub token-monitor-agent > SHA256SUMS
       - uses: actions/upload-artifact@v4
