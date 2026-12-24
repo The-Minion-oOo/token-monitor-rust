@@ -140,7 +140,7 @@ pub(crate) const EXTERNAL_LINK: Icon =
 pub(crate) const OPEN: Icon = line("M7 17 17 7M8 7h9v9");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
-/// The bolt of the live rate.
+/// The bolt of the live rate, from Basil Icons.
 pub(crate) const ZAP: Icon =
     line("M13.32 3V10.75H18A35 35 0 0 1 9.81 21V13.31H5A35 35 0 0 1 13.32 3z");
 pub(crate) const SWAP: Icon = line("M3 7h18M17 3l4 4-4 4M21 17H3M7 13l-4 4 4 4");
@@ -350,6 +350,17 @@ fn arc(points: &mut Vec<Pos2>, from: Pos2, to: Pos2, radius: Vec2, large: bool, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notice_credits_the_bolt_of_the_live_rate() {
+        let notice = include_str!("../../scripts/packaging/licenses/interface-icons.txt");
+        for part in [
+            "Basil Icons by Craftwork: https://www.figma.com/community/file/931906394678748246",
+            "https://creativecommons.org/licenses/by/4.0/",
+        ] {
+            assert!(notice.contains(part), "{part}");
+        }
+    }
 
     #[test]
     fn icon_paths_stay_inside_their_view() {
