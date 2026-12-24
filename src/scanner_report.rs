@@ -298,6 +298,15 @@ impl Tool {
         }
     }
 
+    /// What a search looks through. It still finds the name a tool had in earlier versions.
+    #[cfg(windows)]
+    pub fn search_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            _ => self.name(),
+        }
+    }
+
     #[cfg(any(
         windows,
         target_os = "macos",
@@ -306,7 +315,7 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
-            Self::Claude => "Claude Code",
+            Self::Claude => "Claude",
             Self::OpenCode => "OpenCode",
             Self::Hermes => "Hermes Agent",
             Self::Goose => "Goose",

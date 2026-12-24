@@ -544,9 +544,12 @@ impl SessionView {
                 );
                 if lowercase.is_empty() || {
                     let visible_id = if is_conversation_uuid(id) { id } else { "" };
-                    let searchable =
-                        format!("{title} {} {visible_id} {}", Tool::Claude.name(), scope.1)
-                            .to_lowercase();
+                    let searchable = format!(
+                        "{title} {} {visible_id} {}",
+                        Tool::Claude.search_name(),
+                        scope.1
+                    )
+                    .to_lowercase();
                     lowercase
                         .split_whitespace()
                         .all(|term| searchable.contains(term))
@@ -3621,7 +3624,7 @@ mod tests {
         };
         let original = frame(&mut view, 900.0, vec![]);
         let (codex_id, _) = row_button(&original, "Codex", "340 tokens");
-        let (claude_id, _) = row_button(&original, "Claude Code", "290 tokens");
+        let (claude_id, _) = row_button(&original, "Claude", "290 tokens");
         assert_ne!(codex_id, claude_id);
         let focused = frame(&mut view, 900.0, vec![action(codex_id, Action::Focus)]);
         assert_eq!(focused.focus, codex_id);
@@ -3923,10 +3926,7 @@ mod tests {
         let mut page = Page::new(vec![busy, asked, old, ended], Default::default());
         page.recent = recent.into();
         let busy = page.name("Sort the shelves");
-        assert!(
-            busy.contains("Claude Code · Running · 1,000 tokens"),
-            "{busy}"
-        );
+        assert!(busy.contains("Claude · Running · 1,000 tokens"), "{busy}");
         assert!(busy.contains("6 calls · 300 tok/s"), "{busy}");
         assert!(busy.contains("75% of context used"), "{busy}");
         assert!(page.name("harbor-web").contains("Waiting for you"));
@@ -4231,7 +4231,7 @@ mod tests {
         );
         assert_eq!(draw(&mut view).0, Some(15));
         assert!(view.search.focus && view.search.query.is_empty());
-        view.search.query = "aisle CLAUDE inventory".into();
+        view.search.query = "aisle CLAUDE code inventory".into();
         view.invalidate_results();
         assert_eq!(draw(&mut view).0, Some(1));
 
@@ -4749,7 +4749,7 @@ mod tests {
         let (mut buttons, _) = frame(vec![]);
         buttons.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
         let names: Vec<_> = buttons.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["All", "Claude Code", "Codex", "Gemini CLI"]);
+        assert_eq!(names, ["All", "Claude", "Codex", "Gemini CLI"]);
         let codex = buttons[2].1;
         assert_eq!((codex.width(), codex.height()), (26.0, 28.0));
         let codex = egui::pos2(codex.x0 as f32 + 13.0, codex.y0 as f32 + 14.0);

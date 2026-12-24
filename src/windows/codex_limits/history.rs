@@ -61,7 +61,7 @@ impl Account {
         )?;
         Some(Self {
             key,
-            label: format!("Claude Code profile {slot}"),
+            label: format!("Claude profile {slot}"),
             preview_name: None,
             presentation_key: None,
         })

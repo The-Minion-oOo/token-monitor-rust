@@ -76,7 +76,7 @@ impl IndexedSession {
             .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "No activity date".to_owned());
         let provider = session.provider_name();
-        let mut metadata = format!("{}\n{}\n", session.tool.name(), session.id);
+        let mut metadata = format!("{}\n{}\n", session.tool.search_name(), session.id);
         if provider != session.tool.name() {
             let _ = writeln!(metadata, "{provider}");
         }
@@ -531,7 +531,7 @@ impl SessionIndex {
             };
             let key = (record.tool, record.id);
             let title = titles.remove(&key).and_then(|source| source.title);
-            let tool = key.0.name();
+            let tool = key.0.search_name();
             let mut haystack = format!("{tool}\n{}\n", key.1);
             if let Some(title) = &title {
                 let _ = writeln!(haystack, "{title}");

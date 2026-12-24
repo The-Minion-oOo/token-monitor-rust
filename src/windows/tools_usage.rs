@@ -326,7 +326,7 @@ mod tests {
             assert!(has(&texts, text), "{text} {texts:?}");
         }
         // Claude Code has no models here, so it shows its tokens and no switch.
-        draw(press(&texts, "Claude Code"));
+        draw(press(&texts, "Claude"));
         let texts = draw(Vec::new());
         assert!(has(&texts, "Input (Cache Miss)") && !has(&texts, "Models"));
     }

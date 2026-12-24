@@ -89,7 +89,11 @@ impl List {
         ui.add_space(4.0);
         let query = self.query.trim().to_lowercase();
         let matches = |entry: &&Entry| {
-            let names = [entry.id, entry.label, entry.settings_label];
+            let tool = crate::usage::Tool::ALL
+                .into_iter()
+                .find(|tool| tool.id() == entry.id);
+            let earlier = tool.map_or("", |tool| tool.search_name());
+            let names = [entry.id, entry.label, entry.settings_label, earlier];
             names
                 .iter()
                 .any(|name| name.to_lowercase().contains(&query))

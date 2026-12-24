@@ -40,7 +40,7 @@ def trend_days(now):
         for days in ranges.values():
             models = days.get(stamp.date().isoformat())
             if models is not None:
-                for name, tokens in (('Codex', 140), ('Claude Code', 210)):
+                for name, tokens in (('Codex', 140), ('Claude', 210)):
                     models[name] = models.get(name, 0) + tokens
     return ranges
 

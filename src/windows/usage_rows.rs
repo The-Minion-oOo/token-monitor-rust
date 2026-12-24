@@ -606,12 +606,12 @@ pub(super) mod tests {
         ] {
             assert_eq!(count(&texts, text), 1, "{text} {texts:?}");
         }
-        draw(press(&texts, "Claude Code"));
+        draw(press(&texts, "Claude"));
         let (texts, open) = draw(Vec::new());
         assert_eq!(open.as_deref(), Some("b"));
         assert_eq!(count(&texts, "Output"), 1);
         assert_eq!(count(&texts, "Unclassified"), 0);
-        draw(press(&texts, "Claude Code"));
+        draw(press(&texts, "Claude"));
         let (texts, open) = draw(Vec::new());
         assert_eq!(open, None);
         assert_eq!(count(&texts, "Output"), 0);

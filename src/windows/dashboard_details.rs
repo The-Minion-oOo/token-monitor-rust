@@ -1026,7 +1026,7 @@ mod tests {
     fn workspaces_and_the_device_share_the_drawer() {
         let mut page = Page::new(report());
         page.click("Workspaces");
-        page.click("shop · Codex 75%, Claude Code 25% · 4K · $1.16");
+        page.click("shop · Codex 75%, Claude 25% · 4K · $1.16");
         // 4,040 of 4,650 tokens.
         assert!(page.shows("86.9%"));
         assert!(page.shows("69%"));

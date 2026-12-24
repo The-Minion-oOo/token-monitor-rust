@@ -166,8 +166,15 @@ fn filter(
                     ui.spacing_mut().interact_size.y = 20.0;
                     let mut found = false;
                     for (label, value) in options {
-                        if !label.to_lowercase().contains(&needle)
-                            && !value.to_lowercase().contains(&needle)
+                        let tool = Tool::ALL.into_iter().find(|tool| tool.id() == value);
+                        let names = [
+                            label.as_str(),
+                            value,
+                            tool.map_or("", |tool| tool.search_name()),
+                        ];
+                        if !names
+                            .iter()
+                            .any(|name| name.to_lowercase().contains(&needle))
                         {
                             continue;
                         }

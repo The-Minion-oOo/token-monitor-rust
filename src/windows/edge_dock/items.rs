@@ -774,11 +774,7 @@ pub(super) mod tests {
         assert_eq!(today.title, "Today's usage");
         assert_eq!(
             texts(&today),
-            [
-                "400 tokens",
-                "Codex · 140 tokens",
-                "Claude Code · 260 tokens"
-            ]
+            ["400 tokens", "Codex · 140 tokens", "Claude · 260 tokens"]
         );
         let sessions = row(Item::RECENT);
         assert_eq!((sessions.label, sessions.value.as_str()), ("Sessions", "3"));
@@ -1027,7 +1023,7 @@ pub(super) mod tests {
             act(items, automatic, label, Action::Click);
         };
         click(&mut items, &mut automatic, "Add item");
-        click(&mut items, &mut automatic, "Claude Code");
+        click(&mut items, &mut automatic, "Claude");
         assert!(!automatic);
         assert_eq!(items[3], Item::limits(Provider::CLAUDE));
         click(&mut items, &mut automatic, "Sessions");
@@ -1122,7 +1118,7 @@ pub(super) mod tests {
         let names: Vec<_> = items.iter().take(5).map(|item| item.name()).collect();
         assert_eq!(
             names,
-            ["Claude Code", "Today", "Yesterday", "Codex", "This week"]
+            ["Claude", "Today", "Yesterday", "Codex", "This week"]
         );
     }
 
@@ -1141,13 +1137,10 @@ pub(super) mod tests {
             let rows: Vec<_> = lines.into_iter().map(|line| line.text).collect();
             assert_eq!(rows.len(), (extra + 2).min(MAX_TOOL_ROWS));
             if extra + 2 <= MAX_TOOL_ROWS {
-                assert_eq!(
-                    rows[..2],
-                    ["Codex · 140 tokens", "Claude Code · 260 tokens"]
-                );
+                assert_eq!(rows[..2], ["Codex · 140 tokens", "Claude · 260 tokens"]);
                 assert!(!rows.iter().any(|row| row.contains("other tools")));
             } else {
-                assert_eq!(rows[0], "Claude Code · 260 tokens");
+                assert_eq!(rows[0], "Claude · 260 tokens");
                 let hidden = extra as u64 - 4;
                 assert_eq!(
                     rows[MAX_TOOL_ROWS - 1],
