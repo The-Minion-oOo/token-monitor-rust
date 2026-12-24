@@ -394,7 +394,11 @@ impl TrayApp {
                         .chain(self.recent_models.iter().map(|r| &r.today));
                     match self.model_settings.ui(ui, reports) {
                         model_settings::Change::None => {}
-                        model_settings::Change::Alias => self.session_view.filtered_day = None,
+                        model_settings::Change::Alias => {
+                            self.session_view.filtered_day = None;
+                            // Its day details hold the names.
+                            self.dashboard_window.invalidate_activity_frame();
+                        }
                         model_settings::Change::Price => self.refresh_model_costs(),
                     }
                 });

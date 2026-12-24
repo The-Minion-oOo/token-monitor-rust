@@ -160,6 +160,10 @@ impl Drawer {
         let menu = modal.any_popup_open && modal.backdrop_response.clicked();
         let closed = modal.should_close() && !menu;
         if closed {
+            // The focus marks a control and opens its details, so after a click it stays away.
+            if ui.input(|input| input.pointer.any_click()) {
+                self.opener = None;
+            }
             ui.ctx().request_repaint();
         }
         Shown {
@@ -319,8 +323,9 @@ impl BarRow<'_> {
         &self,
         ui: &mut Ui,
         id: impl std::hash::Hash + std::fmt::Debug,
+        height: f32,
     ) -> egui::Response {
-        let row = click_row(ui, id, BAR_ROW, &self.name());
+        let row = click_row(ui, id, height, &self.name());
         self.paint(ui, row.rect.shrink2(INSET), row.id);
         row
     }
@@ -672,5 +677,61 @@ mod tests {
         draw(15, false, false);
         assert!(draw(15, false, false).0, "longer contents stay cut off");
         assert!(draw(1, false, true).1);
+    }
+
+    #[test]
+    fn only_a_drawer_closed_without_the_mouse_gives_the_focus_back() {
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: pos2(40.0, 500.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        for (events, returns) in [
+            (vec![vec![pointer(true)], vec![pointer(false)]], false),
+            (vec![vec![escape]], true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut drawer = Drawer::default();
+            let mut open = true;
+            let mut opener = None;
+            let frames = [vec![], vec![egui::Event::PointerMoved(pos2(40.0, 500.0))]];
+            let rest = [vec![], vec![], vec![]];
+            for events in frames.into_iter().chain(events).chain(rest) {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let button = ui.button("Edit").id;
+                    if opener.replace(button).is_none() {
+                        drawer.open(button);
+                    }
+                    if open {
+                        let head = Head {
+                            mark: None,
+                            title: "Example plan",
+                            subtitle: "",
+                            tall: false,
+                        };
+                        open = !drawer.show(ui, head, |_| ()).closed;
+                    } else {
+                        drawer.rest(ui);
+                    }
+                });
+                output.textures_delta.clear();
+            }
+            assert!(!open);
+            let focused = ctx.memory(|memory| memory.focused());
+            assert_eq!(focused == opener, returns, "{focused:?}");
+        }
     }
 }

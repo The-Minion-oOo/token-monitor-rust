@@ -270,7 +270,7 @@ impl View {
     ) -> Option<(Item, egui::Id)> {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
-        ui.horizontal_wrapped(|ui| {
+        controls::strip_row(ui, 10.0, |ui| {
             ui.label(bold(ui, language.text(Text::DashboardAttribution)).size(12.0));
             if frame.total == Some(0) {
                 let empty = RichText::new(language.text(Text::DashboardNoUsage)).size(11.0);
@@ -304,12 +304,13 @@ impl View {
         let both = groups.len() > 1;
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut open = None;
-        for (heading, rows) in groups {
-            ui.add_space(12.0);
+        for (index, (heading, rows)) in groups.into_iter().enumerate() {
+            ui.add_space(if index == 0 { 10.0 } else { 14.0 });
             let heading = language.text(heading).to_uppercase();
             let heading = bold(ui, heading).size(10.0);
             ui.label(heading.color(palette.secondary));
             ui.add_space(3.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
             if rows.is_empty() && frame.total != Some(0) {
                 ui.small(language.text(Text::UsageUnavailable));
             }
@@ -323,6 +324,7 @@ impl View {
                     open = Some((row.key.item(), click.id));
                 }
             }
+            ui.spacing_mut().item_spacing.y = 0.0;
         }
         open
     }
@@ -371,7 +373,7 @@ impl View {
             value: &value,
             share: &share_text(share),
         };
-        bar.button(ui, ("attribution-row", row.key.id()))
+        bar.button(ui, ("attribution-row", row.key.id()), 30.0)
             .on_hover_text(&row.label)
     }
 }

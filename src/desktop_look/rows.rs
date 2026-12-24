@@ -688,6 +688,14 @@ pub(crate) fn placed_segments<T: Copy + PartialEq>(
     (chosen, strip)
 }
 
+/// A wrapped row as tall as a strip of [`segments`], so that a heading stands in its middle.
+pub(crate) fn strip_row(ui: &mut Ui, size: f32, contents: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = segment(size).1 + 6.0;
+        ui.horizontal_wrapped(contents);
+    });
+}
+
 /// Moves what follows in a wrapped row to the right, so that `width` is just enough for it.
 pub(crate) fn push_right(ui: &mut Ui, width: f32) {
     if ui.available_size_before_wrap().x < width {

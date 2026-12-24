@@ -603,7 +603,7 @@ impl Window {
                                     pointer,
                                 );
                             } else {
-                                ui.small("Reading local usage…");
+                                ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                             }
                         }
                         Pane::Trends => match frame {
@@ -666,6 +666,9 @@ impl Window {
             }
             if let Some(metric) = metric {
                 send(Action::DashboardActivityMetric(metric));
+            }
+            if content.overview.switches_rate_unit() {
+                send(Action::SwitchRateUnit);
             }
         });
     }
@@ -1927,6 +1930,7 @@ mod tests {
             today,
             Vec::new(),
             None,
+            &Default::default(),
             None,
             None,
         ));
@@ -1964,6 +1968,8 @@ mod tests {
         assert!(!reopened.show_velocity());
         reopened.set_show_velocity(&ctx, true);
         assert!(reopened.show_velocity());
+        let old = serde_json::from_str::<Preferences>(r#"{"show_velocity":false}"#).unwrap();
+        assert!(!old.show_velocity);
         assert!(!reopened.content.lock().unwrap().settings_error);
     }
 

@@ -4,6 +4,7 @@ use super::appearance::Palette;
 use super::codex_limits::claude::DashboardQuota;
 use super::{BenchmarkEvent, emit_benchmark, home, limit_settings};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::bold;
 use crate::tray_quota::Observation;
 use crate::usage::Tool;
 use chrono::Utc;
@@ -261,8 +262,9 @@ impl Panel {
             Text::DashboardLimitsEmpty
         };
         ui.horizontal_wrapped(|ui| {
-            ui.strong(desktop_locale::text(ui, Text::Limits));
-            ui.label(RichText::new(desktop_locale::text(ui, status)).color(palette.secondary));
+            ui.label(bold(ui, desktop_locale::text(ui, Text::Limits)).size(12.0));
+            let status = RichText::new(desktop_locale::text(ui, status)).size(11.0);
+            ui.label(status.color(palette.secondary));
         });
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width() - 8.0);

@@ -1,6 +1,6 @@
 use super::{Cell, Frame, Metric, Palette, currency, desktop_locale};
 use crate::desktop_locale::Text;
-use crate::desktop_look;
+use crate::desktop_look::{self, Look, icons, rows};
 use crate::usage::Tool;
 use crate::windows::dashboard_display_mode::PointerFrame;
 use crate::windows::surface;
@@ -366,7 +366,7 @@ impl Scene {
     }
 }
 
-fn top_tool(cell: &Cell) -> Option<Tool> {
+pub(super) fn top_tool(cell: &Cell) -> Option<Tool> {
     Tool::ALL
         .into_iter()
         .zip(cell.by_tool?)
@@ -498,7 +498,7 @@ impl View {
         currency: currency::Display,
         palette: Palette,
         pointer: PointerFrame,
-    ) -> Option<Date> {
+    ) -> Option<(Date, egui::Id)> {
         if frame.cells.is_empty() {
             return None;
         }
@@ -595,14 +595,18 @@ impl View {
                 left = label.right() + 10.0;
             }
         }
-        if !self.hide_hint && rect.width() >= 500.0 {
-            painter.text(
-                rect.left_bottom() + egui::vec2(2.0, -5.0),
-                egui::Align2::LEFT_BOTTOM,
-                language.text(Text::DashboardSkylineHint),
+        if !self.hide_hint {
+            let color = palette.secondary.gamma_multiply(0.55);
+            let hint = painter.layout_no_wrap(
+                language.text(Text::DashboardSkylineHint).to_owned(),
                 desktop_look::font(ui, 9.5),
-                palette.secondary.gamma_multiply(0.55),
+                color,
             );
+            // The view controls share this line.
+            if hint.size().x + 190.0 <= rect.width() {
+                let corner = rect.left_bottom() + egui::vec2(2.0, -5.0 - hint.size().y);
+                painter.galley(corner, hint, color);
+            }
         }
         if canvas.has_focus() {
             painter.rect_stroke(
@@ -623,34 +627,21 @@ impl View {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         controls.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let reset = controls.small_button("↺");
-        reset.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::Role::Button,
-                true,
-                language.text(Text::DashboardSkylineReset),
-            )
-        });
-        if reset
-            .on_hover_text(language.text(Text::DashboardSkylineReset))
-            .clicked()
-        {
+        controls.spacing_mut().item_spacing.x = 5.0;
+        let name = language.text(Text::DashboardSkylineReset);
+        if reset_button(&mut controls, name).clicked() {
             self.command(Control::Reset);
         }
-        for (value, name, command) in [
-            (
-                Coloring::Tool,
-                Text::DashboardSkylineTopTool,
-                Control::TopTool,
-            ),
-            (Coloring::Heat, Text::DashboardSkylineHeat, Control::Heat),
-        ] {
-            if controls
-                .selectable_label(self.coloring == value, language.text(name))
-                .clicked()
-            {
-                self.command(command);
-            }
+        let colors = [
+            (Coloring::Heat, language.text(Text::DashboardSkylineHeat)),
+            (Coloring::Tool, language.text(Text::DashboardSkylineTopTool)),
+        ];
+        let mut coloring = self.coloring;
+        if rows::segments(&mut controls, 9.5, &mut coloring, &colors) {
+            self.command(match coloring {
+                Coloring::Heat => Control::Heat,
+                Coloring::Tool => Control::TopTool,
+            });
         }
         if !self.pending.is_empty() {
             ui.ctx().request_repaint();
@@ -663,10 +654,12 @@ impl View {
                 && cell.total.is_some()
             {
                 self.hide_hint = true;
-                Some(cell.day)
+                Some((cell.day, canvas.id))
             } else {
                 if canvas.hovered() {
-                    canvas.on_hover_text(cell.label(language, currency, metric));
+                    egui::Tooltip::for_widget(&canvas)
+                        .at_pointer()
+                        .show(|ui| cell.tooltip(ui, currency));
                 }
                 None
             }
@@ -1245,6 +1238,32 @@ pub(in crate::windows) struct MotionSample {
     active: bool,
 }
 
+fn reset_button(ui: &mut Ui, name: &str) -> egui::Response {
+    let (rect, reset) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+    reset.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let look = Look::of(ui);
+    let lit = reset.hovered() || reset.has_focus();
+    let (shade, color) = if lit {
+        (0.1, look.text)
+    } else {
+        (0.045, look.muted)
+    };
+    let edge = if reset.has_focus() {
+        look.accent
+    } else {
+        look.line(0.085)
+    };
+    ui.painter().rect(
+        rect,
+        7,
+        look.overlay(shade),
+        (1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    icons::paint(ui.painter(), icons::RESET, rect.shrink(6.0), color);
+    reset.on_hover_text(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1336,7 +1355,14 @@ mod tests {
                     .then(|| Tool::ALL.map(|tool| if tool == Tool::Codex { 260 } else { 0 })),
             })
             .collect();
-        let frame = Arc::new(Frame::new(today, days, None, None, None));
+        let frame = Arc::new(Frame::new(
+            today,
+            days,
+            None,
+            &Default::default(),
+            None,
+            None,
+        ));
         let ctx = egui::Context::default();
         let directory = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(directory.path()).display();
@@ -1398,7 +1424,7 @@ mod tests {
         render(&mut view, vec![Event::PointerMoved(point)]);
         render(&mut view, vec![pointer(point, true, Modifiers::NONE)]);
         assert_eq!(
-            render(&mut view, vec![pointer(point, false, Modifiers::NONE)]),
+            render(&mut view, vec![pointer(point, false, Modifiers::NONE)]).map(|(day, _)| day),
             Some(today)
         );
 
@@ -1561,6 +1587,7 @@ mod tests {
             date,
             vec![ChartDay { date, tokens: None }],
             None,
+            &Default::default(),
             None,
             None,
         ));
@@ -1589,6 +1616,7 @@ mod tests {
             date,
             vec![ChartDay { date, tokens: None }],
             None,
+            &Default::default(),
             None,
             None,
         ));

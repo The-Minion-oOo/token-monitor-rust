@@ -2,7 +2,7 @@ use super::{
     Action, BenchmarkEvent, Pane, Period, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, desktop_locale, emit_benchmark,
 };
-use crate::desktop_look::rows;
+use crate::desktop_look::{Look, rows};
 use eframe::egui::{self, Align, Layout, Rect, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 
@@ -288,22 +288,36 @@ enum Icon {
     Close,
 }
 
+/// Draws the square of a button in the header and returns the color of its icon.
+pub(super) fn action_background(ui: &Ui, button: &egui::Response) -> egui::Color32 {
+    let look = Look::of(ui);
+    let (shade, line) = if button.hovered() || button.has_focus() {
+        (0.12, look.line(0.14))
+    } else {
+        (0.055, egui::Color32::TRANSPARENT)
+    };
+    let line = if button.has_focus() {
+        look.accent
+    } else {
+        line
+    };
+    ui.painter().rect(
+        button.rect,
+        7,
+        look.overlay(shade),
+        (1.0, line),
+        egui::StrokeKind::Inside,
+    );
+    look.text
+}
+
 fn icon(ui: &mut Ui, icon: Icon, title: &str) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(vec2(BUTTON_SIZE, BUTTON_SIZE), egui::Sense::click());
-    let style = ui.style().interact(&response);
+    let color = action_background(ui, &response);
     let painter = ui.painter();
-    if response.hovered() || response.has_focus() {
-        painter.rect(
-            rect,
-            7,
-            style.bg_fill,
-            style.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
     let center = rect.center();
-    let stroke = egui::Stroke::new(1.1, style.fg_stroke.color);
+    let stroke = egui::Stroke::new(1.1, color);
     match icon {
         Icon::Refresh => {
             let end = -0.9;
@@ -320,11 +334,11 @@ fn icon(ui: &mut Ui, icon: Icon, title: &str) -> bool {
             ));
         }
         Icon::Minimize => {
-            painter.line_segment([center - vec2(4.5, 0.0), center + vec2(4.5, 0.0)], stroke);
+            painter.line_segment([center - vec2(3.5, 0.0), center + vec2(3.5, 0.0)], stroke);
         }
         Icon::Close => {
-            for y in [-4.2, 4.2] {
-                let diagonal = vec2(4.2, y);
+            for y in [-3.2, 3.2] {
+                let diagonal = vec2(3.2, y);
                 painter.line_segment([center - diagonal, center + diagonal], stroke);
             }
         }

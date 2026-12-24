@@ -6,14 +6,16 @@ use super::dashboard_flow;
 use super::dashboard_history_summary::Summary;
 use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
+use super::detail_tokens;
 use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency,
-    dashboard_work, data_card, format_rate, home, model_chart,
+    dashboard_work, data_card, home, model_chart, model_settings,
 };
-use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{bold, rows};
+use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::{bold, bold_font, display, icons, rows};
 use crate::desktop_ui::compact_tokens;
 use crate::hub::history::dashboard::DerivedRange;
+use crate::live_rate::RateUnit;
 use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
 use crate::session_history::SessionRange;
@@ -29,12 +31,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(super) use lower_band::LayoutEvidence as LowerBandLayout;
+use lower_band::Pair;
 
 #[derive(Default)]
 pub(super) struct Overview {
     project: Option<String>,
     flow_tool: Option<Tool>,
-    burn: bool,
     device_collapsed: bool,
     reported_metrics: Option<(Period, Option<u128>, OverviewCounts)>,
     reported_velocity: Option<(bool, usize, bool)>,
@@ -52,11 +54,17 @@ pub(super) struct Overview {
     activity: activity_stage::View,
     requested_stage: Option<Stage>,
     requested_metric: Option<Metric>,
+    switch_rate_unit: bool,
 }
 
 impl Overview {
     pub(super) fn activity_request(&mut self) -> (Option<Stage>, Option<Metric>) {
         (self.requested_stage.take(), self.requested_metric.take())
+    }
+
+    /// Whether the velocity was selected to show the other unit.
+    pub(super) fn switches_rate_unit(&mut self) -> bool {
+        std::mem::take(&mut self.switch_rate_unit)
     }
 
     pub(super) fn pick_activity(&mut self, day: Option<chrono::NaiveDate>) {
@@ -79,7 +87,13 @@ impl Overview {
         self.activity.benchmark_skyline(command);
     }
 
-    fn stage_controls(&mut self, ui: &mut Ui, stage: Stage, metric: Metric) {
+    fn stage_header(
+        &mut self,
+        ui: &mut Ui,
+        stage: Stage,
+        metric: Metric,
+        activity: Option<&activity_stage::Frame>,
+    ) {
         let language = desktop_locale::language(ui);
         let stages = [
             (Stage::Flow, Text::DashboardActivityFlow),
@@ -93,17 +107,24 @@ impl Overview {
         ]
         .map(|(value, label)| (value, language.text(label)));
         let (mut stage, mut metric) = (stage, metric);
-        ui.horizontal_wrapped(|ui| {
+        rows::strip_row(ui, 10.0, |ui| {
             let mut width = rows::segments_width(ui, 10.0, stages.map(|(_, name)| name));
-            let activity = stage.is_activity();
-            if activity {
+            let shown = stage.is_activity();
+            if shown {
                 let title = language.text(Text::DashboardActivityTitle);
                 ui.label(bold(ui, title).size(12.0));
                 width += rows::segments_width(ui, 10.0, metrics.map(|(_, name)| name))
                     + ui.spacing().item_spacing.x;
+                let room = ui.available_size_before_wrap().x - width;
+                if let Some(peak) = activity.and_then(|activity| activity.peak_label(ui))
+                    && rows::text_width(ui, &peak) < room
+                {
+                    let color = Palette::workspace(ui).secondary;
+                    ui.label(RichText::new(peak).size(10.5).color(color));
+                }
             }
             rows::push_right(ui, width);
-            if activity && rows::segments(ui, 10.0, &mut metric, &metrics) {
+            if shown && rows::segments(ui, 10.0, &mut metric, &metrics) {
                 self.requested_metric = Some(metric);
             }
             if rows::segments(ui, 10.0, &mut stage, &stages) {
@@ -160,6 +181,10 @@ impl TrayApp {
         let mut overview = std::mem::take(&mut self.overview);
         let details = self.primary_overview_details();
         let open = self.draw_dashboard_overview(ui, &mut overview, self.period, details);
+        if overview.switches_rate_unit() {
+            self.home_settings.switch_rate_unit();
+            ui.ctx().request_repaint();
+        }
         self.overview = overview;
         self.report_live_rate(self.live_rate.reading(Instant::now()));
         self.open_from_overview(ui.ctx(), open);
@@ -295,8 +320,10 @@ impl TrayApp {
             status,
             cost,
             currency: self.currency.display(),
-            reading: self.live_rate.reading(Instant::now()),
-            sampled: self.live_rate.sampled(),
+            velocity: self.live_rate.velocity(Instant::now(), |model| {
+                model_settings::label(&self.model_settings.aliases, model)
+            }),
+            rate_unit: self.home_settings.rate_unit(),
             home_sessions: Arc::clone(&self.home_sessions),
             quota: self.quota,
             history_summary,
@@ -429,8 +456,8 @@ pub(super) struct OverviewFrame {
     status: Option<&'static str>,
     cost: Option<(f64, u128, u128)>,
     currency: currency::Display,
-    reading: Option<crate::live_rate::Reading>,
-    sampled: bool,
+    velocity: crate::live_rate::Velocity,
+    rate_unit: RateUnit,
     home_sessions: Arc<[HomeSession]>,
     quota: Option<crate::tray_quota::Observation>,
     history_summary: Option<Summary>,
@@ -469,8 +496,8 @@ impl PartialEq for OverviewFrame {
             status,
             cost,
             currency,
-            reading,
-            sampled,
+            velocity,
+            rate_unit,
             home_sessions,
             quota,
             history_summary,
@@ -492,8 +519,8 @@ impl PartialEq for OverviewFrame {
             && self.status == *status
             && self.cost == *cost
             && self.currency == *currency
-            && self.reading == *reading
-            && self.sampled == *sampled
+            && self.velocity == *velocity
+            && self.rate_unit == *rate_unit
             && self.home_sessions == *home_sessions
             && self.quota == *quota
             && self.history_summary == *history_summary
@@ -534,23 +561,17 @@ impl OverviewFrame {
                 active_ms: metrics.active_ms,
             });
         }
-        let cost = self.cost.map(|(usd, total, unpriced)| {
-            (
-                self.currency
-                    .localized_cost(desktop_locale::language(ui), usd, total, unpriced),
-                unpriced,
-            )
-        });
+        let cost = hero_cost(desktop_locale::language(ui), self.currency, self.cost);
         let now = Instant::now();
-        let active_rate = self.reading.filter(|rate| rate.expires > now);
+        let active_rate = self.velocity.current.filter(|(_, expires)| *expires > now);
         let flow_is_current = dashboard_flow::shows_current_activity(period);
         let flow_stage = preferences.is_some_and(|prefs| prefs.activity_stage == Stage::Flow);
         let flow_needs_rate = flow_is_current && flow_stage;
-        if let Some(rate) = active_rate.filter(|_| show_velocity || flow_needs_rate) {
+        if let Some((_, expires)) = active_rate.filter(|_| show_velocity || flow_needs_rate) {
             ui.ctx()
-                .request_repaint_after(rate.expires.saturating_duration_since(now));
+                .request_repaint_after(expires.saturating_duration_since(now));
         }
-        let reading = active_rate.filter(|_| show_velocity);
+        let has_rate = show_velocity && active_rate.is_some();
 
         let now = Utc::now();
         let running = self
@@ -567,14 +588,14 @@ impl OverviewFrame {
             ui.ctx().request_repaint_after(expiry);
         }
         let running_in_hero = if show_velocity { 0 } else { running };
-        let velocity_state = (show_velocity, running_in_hero, reading.is_some());
+        let velocity_state = (show_velocity, running_in_hero, has_rate);
         if benchmark && preferences.is_some() && overview.reported_velocity != Some(velocity_state)
         {
             overview.reported_velocity = Some(velocity_state);
             super::emit_benchmark(super::BenchmarkEvent::DashboardVelocity {
                 visible: show_velocity,
                 running_in_hero,
-                has_rate: reading.is_some(),
+                has_rate,
             });
         }
         let grouping = preferences.map(|prefs| prefs.ribbon_grouping);
@@ -615,20 +636,29 @@ impl OverviewFrame {
             current: flow_is_current,
             rate: active_rate
                 .filter(|_| flow_is_current)
-                .map(|rate| rate.tokens_per_second),
+                .map(|(usage, _)| RateUnit::TokensPerSecond.of(usage)),
             aliases: &self.aliases,
             display: self.currency,
             now,
         };
+        overview.work.rows.update(&work_data);
         egui::ScrollArea::vertical()
             .id_salt("dashboard-overview")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let hero = |ui: &mut Ui| {
-                    usage_card(ui, totals, cost.as_ref(), &ribbon, metrics, running_in_hero);
+                    usage_card(ui, totals, &cost, &ribbon, metrics, running_in_hero);
                 };
-                let mut velocity = |ui: &mut Ui| {
-                    velocity_card(ui, &mut overview.burn, reading, self.sampled, running);
+                let velocity = |ui: &mut Ui| {
+                    if velocity::card(
+                        ui,
+                        &self.velocity,
+                        active_rate.is_some(),
+                        self.rate_unit,
+                        running,
+                    ) {
+                        overview.switch_rate_unit = true;
+                    }
                 };
                 let wide = ui.available_width() > 930.0;
                 let limits = preferences.map(|prefs| {
@@ -637,114 +667,99 @@ impl OverviewFrame {
                 if benchmark && let Some(panel) = &limits {
                     panel.report(&mut overview.reported_limits);
                 }
-                if !show_velocity {
-                    hero(ui);
-                } else if wide {
-                    overview_columns(ui, 0.66, hero, velocity);
+                if show_velocity {
+                    let pair = Pair {
+                        names: ["hero", "velocity"],
+                        beside: wide.then_some(0.66),
+                        least_height: 0.0,
+                    };
+                    lower_band::draw(ui, pair, hero, velocity);
                 } else {
-                    hero(ui);
-                    ui.add_space(14.0);
-                    velocity(ui);
+                    data_card(ui, hero);
                 }
-                ui.add_space(14.0);
-                let mut topology = |ui: &mut Ui| {
-                    data_card(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        if let Some(preferences) = preferences {
-                            let stage = preferences.activity_stage;
-                            let metric = preferences.activity_metric.unwrap_or_default();
-                            overview.stage_controls(ui, stage, metric);
-                            if stage.is_activity() {
-                                if let Some(activity) = &self.activity {
-                                    overview.activity.draw(
-                                        ui,
-                                        activity,
-                                        (stage, metric),
-                                        self.currency,
-                                        benchmark,
-                                        pointer,
-                                    );
-                                } else {
-                                    ui.small(desktop_locale::text(ui, Text::CollectingUsage));
-                                }
-                                return;
+                lower_band::gap(ui);
+                let topology = |ui: &mut Ui| {
+                    if let Some(preferences) = preferences {
+                        let stage = preferences.activity_stage;
+                        let metric = preferences.activity_metric.unwrap_or_default();
+                        overview.stage_header(ui, stage, metric, self.activity.as_deref());
+                        if stage.is_activity() {
+                            if let Some(activity) = &self.activity {
+                                overview.activity.draw(
+                                    ui,
+                                    activity,
+                                    (stage, metric),
+                                    self.currency,
+                                    benchmark,
+                                    pointer,
+                                );
+                            } else {
+                                ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                             }
-                            if let Some(attribution) = &self.attribution {
-                                let data = dashboard_flow::Data {
-                                    work: self.work.as_ref(),
-                                    attribution,
-                                    tokens: totals,
-                                    price: self.cost,
-                                    live: if flow_is_current {
-                                        &self.home_sessions
-                                    } else {
-                                        &[]
-                                    },
-                                    now,
-                                    rate: active_rate.filter(|_| flow_is_current),
-                                    settings: preferences.flow,
-                                    display: self.currency,
+                            return;
+                        }
+                        if let Some(attribution) = &self.attribution {
+                            let data = dashboard_flow::Data {
+                                page: &work_data,
+                                rows: &overview.work.rows,
+                                attribution,
+                                settings: preferences.flow,
+                            };
+                            let (clicked, evidence) = egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(7, 0))
+                                .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
+                                .inner;
+                            if let Some((key, opener)) = clicked {
+                                use dashboard_flow::Key;
+                                let item = match key {
+                                    Key::Device => Some(Item::Device),
+                                    Key::Workspace(key) => Some(Item::Workspace(key)),
+                                    Key::Session(tool, id) => Some(Item::Session(tool, id)),
+                                    Key::Group(kind, tool, id) => Some(Item::Group(kind, tool, id)),
+                                    Key::Tool(tool) => Some(Item::Tool(tool)),
+                                    Key::Model(model) => Some(Item::Model(model)),
+                                    Key::Unclassified => None,
                                 };
-                                let (clicked, evidence) = egui::Frame::new()
-                                    .inner_margin(egui::Margin::symmetric(7, 0))
-                                    .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
-                                    .inner;
-                                if let Some((key, opener)) = clicked {
-                                    use dashboard_flow::Key;
-                                    let item = match key {
-                                        Key::Device => Some(Item::Device),
-                                        Key::Workspace(key) => Some(Item::Workspace(key)),
-                                        Key::Session(tool, id) => Some(Item::Session(tool, id)),
-                                        Key::Tool(tool) => Some(Item::Tool(tool)),
-                                        Key::Model(model) => Some(Item::Model(model)),
-                                        Key::Unclassified => None,
-                                    };
-                                    drawer_open = item.map(|item| (item, opener));
-                                }
-                                if let Some(evidence) = evidence
-                                    && overview.reported_flow.as_ref().is_none_or(
-                                        |(previous, state)| {
-                                            *previous != period || *state != evidence
-                                        },
-                                    )
-                                {
-                                    super::emit_benchmark(super::BenchmarkEvent::DashboardFlow {
-                                        period,
-                                        evidence: evidence.clone(),
-                                    });
-                                    overview.reported_flow = Some((period, evidence));
-                                }
-                                return;
+                                drawer_open = item.map(|item| (item, opener));
                             }
+                            if let Some(evidence) = evidence
+                                && overview.reported_flow.as_ref().is_none_or(
+                                    |(previous, state)| *previous != period || *state != evidence,
+                                )
+                            {
+                                super::emit_benchmark(super::BenchmarkEvent::DashboardFlow {
+                                    period,
+                                    evidence: evidence.clone(),
+                                });
+                                overview.reported_flow = Some((period, evidence));
+                            }
+                            return;
                         }
-                        if project_range(period).is_none() {
-                            overview.tool_topology(
-                                ui,
-                                &self.days,
-                                self.model_report.as_deref(),
-                                totals,
-                                status,
-                            );
-                        } else {
-                            open = overview.topology(
-                                ui,
-                                self.projects.as_deref(),
-                                totals,
-                                &self.home_sessions,
-                                status,
-                            );
-                        }
-                    });
+                    }
+                    if project_range(period).is_none() {
+                        overview.tool_topology(
+                            ui,
+                            &self.days,
+                            self.model_report.as_deref(),
+                            totals,
+                            status,
+                        );
+                    } else {
+                        open = overview.topology(
+                            ui,
+                            self.projects.as_deref(),
+                            totals,
+                            &self.home_sessions,
+                            status,
+                        );
+                    }
                 };
-                let mut draw_limits = |ui: &mut Ui| {
-                    data_card(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        if let Some(panel) = &limits {
-                            panel.draw(ui);
-                        } else {
-                            open_limits = home::limits(ui, self.quota, home::LimitDisplay::Default);
-                        }
-                    });
+                let draw_limits = |ui: &mut Ui| {
+                    if let Some(panel) = &limits {
+                        panel.draw(ui);
+                    } else {
+                        open_limits = home::limits(ui, self.quota, home::LimitDisplay::Default);
+                    }
                 };
                 let split = show_limits
                     && if flow_stage {
@@ -752,21 +767,21 @@ impl OverviewFrame {
                     } else {
                         wide
                     };
+                let ratio = if flow_stage {
+                    1.85 / (1.85 + 0.95)
+                } else {
+                    0.66
+                };
                 let band = |ui: &mut Ui| {
-                    if split {
-                        let flow_ratio = 1.85 / (1.85 + 0.95);
-                        overview_columns(
-                            ui,
-                            if flow_stage { flow_ratio } else { 0.66 },
-                            topology,
-                            draw_limits,
-                        );
+                    if split || (show_limits && limits.is_some()) {
+                        let pair = Pair {
+                            names: ["stage", "limits"],
+                            beside: split.then_some(ratio),
+                            least_height: 0.0,
+                        };
+                        lower_band::draw(ui, pair, topology, draw_limits);
                     } else {
-                        topology(ui);
-                        if show_limits && limits.is_some() {
-                            ui.add_space(14.0);
-                            draw_limits(ui);
-                        }
+                        data_card(ui, topology);
                     }
                 };
                 if flow_stage {
@@ -775,9 +790,11 @@ impl OverviewFrame {
                     band(ui);
                 }
                 let summary_bottom = if let Some(summary) = &self.history_summary {
-                    ui.add_space(14.0);
+                    lower_band::gap(ui);
                     lower_band::centered(ui, |ui| {
-                        data_card(ui, |ui| summary.draw(ui, self.currency));
+                        let margin = egui::Margin::symmetric(0, 13);
+                        let card = super::data_card_frame(ui).inner_margin(margin);
+                        card.show(ui, |ui| summary.draw(ui, self.currency));
                     });
                     if benchmark && overview.reported_summary.as_ref() != Some(summary) {
                         super::emit_benchmark(super::BenchmarkEvent::DashboardHistorySummary {
@@ -790,13 +807,19 @@ impl OverviewFrame {
                     None
                 };
                 if preferences.is_some() {
-                    ui.add_space(14.0);
+                    lower_band::gap(ui);
                     let work = &mut overview.work;
                     let attribution = &mut overview.attribution;
                     let mut attribution_open = None;
                     lower_band::centered(ui, |ui| {
+                        let beside = ui.ctx().viewport_rect().width() > 960.0;
                         let areas = lower_band::draw(
                             ui,
+                            Pair {
+                                names: ["work", "attribution"],
+                                beside: beside.then_some(0.5),
+                                least_height: 288.0,
+                            },
                             |ui| {
                                 drawer_open = work.draw(ui, &work_data).or(drawer_open.take());
                             },
@@ -864,22 +887,6 @@ impl OverviewFrame {
         })
         .or(open_limits.then_some(Destination::Limits))
     }
-}
-
-fn overview_columns(
-    ui: &mut Ui,
-    left_ratio: f32,
-    left: impl FnOnce(&mut Ui),
-    right: impl FnOnce(&mut Ui),
-) {
-    let width = ui.available_width() - 14.0;
-    let left_width = width * left_ratio;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        ui.allocate_ui_with_layout(egui::vec2(left_width, 0.0), layout, left);
-        ui.allocate_ui_with_layout(egui::vec2(width - left_width, 0.0), layout, right);
-    });
 }
 
 fn token_parts<'a>(tokens: impl IntoIterator<Item = &'a Tokens>) -> [u128; 4] {
@@ -1049,21 +1056,12 @@ pub(super) fn draw_device_usage(
     grouping: RibbonGrouping,
 ) {
     let language = desktop_locale::language(ui);
-    let cost = usage.price.map(|(usd, total, unpriced)| {
-        (
-            currency.localized_cost(language, usd, total, unpriced),
-            unpriced,
-        )
-    });
+    let cost = hero_cost(language, currency, usage.price);
     let ribbon = Ribbon::new(Some(grouping), usage.parts, usage.tools.as_ref());
-    usage_card(
-        ui,
-        usage.tokens,
-        cost.as_ref(),
-        &ribbon,
-        OverviewCounts::default(),
-        0,
-    );
+    data_card(ui, |ui| {
+        let metrics = OverviewCounts::default();
+        usage_card(ui, usage.tokens, &cost, &ribbon, metrics, 0);
+    });
     if usage.partial() {
         ui.small(language.text(Text::DashboardPartialDevices));
     } else if usage.tokens.is_none() {
@@ -1071,150 +1069,158 @@ pub(super) fn draw_device_usage(
     }
 }
 
+fn hero_cost(
+    language: Language,
+    currency: currency::Display,
+    price: Option<(f64, u128, u128)>,
+) -> String {
+    price
+        .filter(|&(usd, _, unpriced)| unpriced == 0 || usd > 0.0)
+        .map_or_else(
+            || "—".into(),
+            |(usd, _, _)| currency.dashboard_cost(language, usd),
+        )
+}
+
+/// The contents of the first card.
 fn usage_card(
     ui: &mut Ui,
     total: Option<u128>,
-    cost: Option<&(String, u128)>,
+    cost: &str,
     ribbon: &Ribbon,
     metrics: OverviewCounts,
     running: usize,
 ) {
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
-    data_card(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(language.text(Text::TotalTokens))
-                .size(11.0)
-                .color(palette.secondary),
-        );
-        let figures = |ui: &mut Ui| {
-            let amount = total.map_or_else(|| "—".into(), |value| language.count(value));
-            ui.label(RichText::new(amount).size(31.0).strong());
-            if let Some(amount) = total.filter(|value| *value >= 1000) {
-                ui.small(
-                    RichText::new(format!("≈ {}", compact_tokens(amount))).color(palette.secondary),
-                );
-            }
-            ui.small(
-                RichText::new(cost.map_or("—", |value| value.0.as_str())).color(palette.secondary),
-            );
-        };
-        let details = |ui: &mut Ui| {
-            let active = metrics.active_ms.map_or_else(|| "—".into(), duration_label);
-            let messages = metrics
-                .messages
-                .map_or_else(|| "—".into(), |count| language.count(count));
-            metric(ui, "Active time", &active);
-            metric(ui, "Messages", &messages);
-        };
-        if ui.available_width() < 480.0 {
-            figures(ui);
-            ui.horizontal_wrapped(details);
-        } else {
-            ui.horizontal(|ui| {
-                ui.vertical(figures);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), details);
-            });
-        }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.horizontal(|ui| {
+        ui.set_min_height(18.0);
+        let title = language.text(Text::TotalTokens).to_uppercase();
+        ui.label(bold(ui, title).size(11.0).color(palette.secondary));
         if running > 0 {
-            let active = language
-                .text(Text::DashboardActiveCount)
-                .replace("{count}", &language.count(running as u128));
-            ui.small(RichText::new(active).color(palette.accent));
-        }
-        if !ribbon.is_empty() {
-            ui.add_space(5.0);
-            ribbon.draw(ui, palette);
-        }
-        ui.add_space(4.0);
-    });
-}
-
-fn metric(ui: &mut Ui, label: &str, value: &str) {
-    let palette = Palette::workspace(ui);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width().min(72.0), 37.0),
-        egui::Layout::top_down(egui::Align::Center),
-        |ui| {
-            ui.strong(value);
-            ui.small(RichText::new(label).color(palette.secondary));
-        },
-    );
-}
-
-fn velocity_card(
-    ui: &mut Ui,
-    burn: &mut bool,
-    rate: Option<crate::live_rate::Reading>,
-    sampled: bool,
-    active: usize,
-) {
-    let palette = Palette::workspace(ui);
-    data_card(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.set_min_height(140.0);
-        ui.horizontal(|ui| {
-            ui.small(RichText::new("LIVE VELOCITY").color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let status = match (active, rate.is_some(), sampled) {
-                    (active, _, _) if active > 0 => format!("{active} active"),
-                    (_, true, _) => "Live".into(),
-                    (_, false, true) => "Idle".into(),
-                    _ => "No sample".into(),
-                };
-                ui.small(
-                    RichText::new(status).color(if active > 0 || rate.is_some() {
-                        palette.accent
-                    } else {
-                        palette.secondary
-                    }),
-                );
+                running_label(ui, language, running);
             });
-        });
-        ui.add_space(12.0);
-        let (speed, consumption) = rate.map_or_else(
-            || {
-                let value = if sampled { "0" } else { "—" };
-                (value.into(), value.into())
-            },
-            |value| {
-                (
-                    format_rate(value.tokens_per_second),
-                    format_rate(value.tokens_per_minute),
-                )
-            },
-        );
-        let (primary, secondary, primary_unit, secondary_unit) = if *burn {
-            (consumption, speed, "TPM", "tok/s")
-        } else {
-            (speed, consumption, "tok/s", "TPM")
-        };
-        if ui
-            .add(
-                egui::Button::new(RichText::new(format!("{primary} {primary_unit}")).size(21.0))
-                    .frame(false),
-            )
-            .on_hover_text("Switch between output tokens per second and total tokens per minute")
-            .clicked()
-        {
-            *burn = !*burn;
         }
-        ui.small(RichText::new(format!("{secondary} {secondary_unit}")).color(palette.secondary));
-        let (line, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), egui::Sense::hover());
-        let left = if line.width() > 420.0 {
-            line.center().x
-        } else {
-            line.left()
-        };
-        ui.painter().hline(
-            left..=line.right(),
-            line.center().y,
-            (1.0, palette.secondary.gamma_multiply(0.16)),
-        );
     });
+    ui.add_space(9.0);
+    let figures = |ui: &mut Ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let size = (ui.ctx().viewport_rect().width() * 0.036).clamp(30.0, 46.0);
+            let amount = total.map_or_else(|| "—".into(), |value| language.count(value));
+            let amount = ui.label(
+                display(ui, amount)
+                    .size(size)
+                    .line_height(Some(size * 1.05)),
+            );
+            if let Some(count) = total.filter(|value| *value >= 1000) {
+                let units = detail_tokens::Mode::read(ui);
+                let text = format!("≈ {}", units.compact_count(count, language));
+                let text = RichText::new(text).size(13.0).color(palette.secondary);
+                let galley = egui::WidgetText::from(text).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                );
+                let (place, response) = ui.allocate_exact_size(
+                    egui::vec2(galley.size().x, amount.rect.height()),
+                    egui::Sense::hover(),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text())
+                });
+                // Both texts stand on the same line.
+                let bottom = place.bottom() - size * 0.17;
+                let at = egui::pos2(place.left(), bottom - galley.size().y);
+                ui.painter().galley(at, galley, palette.secondary);
+            }
+        });
+        ui.add_space(5.0);
+        ui.label(RichText::new(cost).size(12.0).color(palette.secondary));
+    };
+    let details = |ui: &mut Ui| {
+        let active = metrics.active_ms.map_or_else(|| "—".into(), duration_label);
+        let messages = metrics
+            .messages
+            .map_or_else(|| "—".into(), |count| language.count(count));
+        ui.spacing_mut().item_spacing.x = 16.0;
+        metric(ui, icons::CLOCK, Text::DashboardHistoryTime, &active);
+        metric(
+            ui,
+            icons::MESSAGE,
+            Text::DashboardHistoryMessages,
+            &messages,
+        );
+    };
+    if ui.available_width() < 480.0 {
+        figures(ui);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(details);
+    } else {
+        let bounds = ui.available_rect_before_wrap();
+        let left = ui.vertical(figures).response.rect;
+        let area = egui::Rect::from_x_y_ranges(bounds.x_range(), left.y_range());
+        let layout = egui::Layout::right_to_left(egui::Align::Max);
+        details(&mut ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout)));
+    }
+    if !ribbon.is_empty() {
+        ui.add_space(11.0);
+        ribbon.draw(ui, palette);
+    }
+}
+
+/// How many sessions run now, with a dot.
+fn running_label(ui: &mut Ui, language: Language, running: usize) {
+    let color = Palette::workspace(ui).text.gamma_multiply(0.88);
+    let text = dashboard_work::active_text(language, running);
+    status_label(ui, &text, color, Palette::workspace(ui).success());
+}
+
+/// From right to left.
+fn status_label(ui: &mut Ui, text: &str, color: egui::Color32, dot: egui::Color32) {
+    ui.spacing_mut().item_spacing.x = 5.0;
+    ui.label(RichText::new(text).size(10.5).color(color));
+    let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(6.0), egui::Sense::hover());
+    ui.painter().circle_filled(place.center(), 3.0, dot);
+}
+
+/// A value over its label with an icon.
+fn metric(ui: &mut Ui, icon: icons::Icon, label: Text, value: &str) {
+    let color = Palette::workspace(ui).secondary;
+    let label = RichText::new(desktop_locale::text(ui, label)).size(11.0);
+    let label = egui::WidgetText::from(label.color(color)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let size = egui::vec2(label.size().x + 15.0, 36.0);
+    let (place, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response.widget_info(|| {
+        let name = format!("{} {value}", label.text());
+        egui::WidgetInfo::labeled(egui::Role::Label, true, name)
+    });
+    let row = egui::Rect::from_min_max(
+        egui::pos2(place.left(), place.bottom() - label.size().y),
+        place.max,
+    );
+    ui.painter().text(
+        egui::pos2(place.center().x, row.top() - 3.0),
+        egui::Align2::CENTER_BOTTOM,
+        value,
+        bold_font(ui, 15.0),
+        Palette::workspace(ui).text,
+    );
+    let mark = egui::Rect::from_center_size(
+        row.left_center() + egui::vec2(5.5, 0.0),
+        egui::Vec2::splat(11.0),
+    );
+    icons::paint(ui.painter(), icon, mark, color);
+    let corner = row.left_top() + egui::vec2(15.0, 0.0);
+    ui.painter().galley(corner, label, color);
 }
 
 type ModelWeights<'a> = BTreeMap<&'a str, u128>;
@@ -1945,7 +1951,7 @@ mod tests {
                             usage_card(
                                 ui,
                                 Some(tokens),
-                                None,
+                                "—",
                                 &Ribbon::new(None, None, None),
                                 metrics,
                                 0,
@@ -2068,3 +2074,7 @@ mod tests {
     }
 }
 mod lower_band;
+mod velocity;
+
+#[cfg(test)]
+mod stage_tests;

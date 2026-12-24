@@ -1,23 +1,34 @@
 mod cards;
 mod graph;
 
-use super::{
-    appearance::Palette, currency, dashboard_attribution, dashboard_work, detail_tokens, surface,
-};
+use super::dashboard_work::Rows;
+use super::{appearance::Palette, dashboard_attribution, dashboard_work, detail_tokens, surface};
 use crate::desktop_locale::{self, Text};
-use crate::session_activity::State;
-use crate::usage::{HomeSession, Tool, WorkReport};
-use chrono::{DateTime, Utc};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Ui};
+use crate::desktop_look::{Look, bold};
+use crate::usage::WorkReport;
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
 use graph::{Edge, Graph, Kind, Node, Usage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) use graph::Key;
 const PULSE_SECONDS: f64 = 2.9;
 const CREST_PHASE: f64 = 0.22;
+/// Cards and links that don't belong to the one under the pointer.
+const DIMMED_CARD: f32 = 0.24;
+const DIMMED_LINK: f32 = 0.12;
+const DIM_SECONDS: f32 = 0.17;
+
+/// A lane and a card in it.
+type Spot = (usize, usize);
+
+/// The card whose route stands out, and how far the rest has dimmed.
+#[derive(Clone, Copy)]
+struct Focus {
+    spot: Spot,
+    strength: f32,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,25 +90,17 @@ struct LayoutEvidence {
 }
 
 pub(super) struct Data<'a> {
-    pub(super) work: Option<&'a Arc<WorkReport>>,
+    pub(super) page: &'a dashboard_work::Data<'a>,
+    pub(super) rows: &'a Rows,
     pub(super) attribution: &'a dashboard_attribution::Frame,
-    pub(super) tokens: Option<u128>,
-    pub(super) price: Option<(f64, u128, u128)>,
-    pub(super) live: &'a [HomeSession],
-    pub(super) now: DateTime<Utc>,
-    pub(super) rate: Option<crate::live_rate::Reading>,
     pub(super) settings: Settings,
-    pub(super) display: currency::Display,
 }
 
 impl Data<'_> {
     fn has_output_rate(&self) -> bool {
-        self.rate
-            .is_some_and(|reading| reading.tokens_per_second > 0.0)
+        self.page.rate.is_some_and(|rate| rate > 0.0)
     }
 }
-
-type Active = BTreeMap<(Tool, String), State>;
 
 pub(super) fn has_session_routes(work: &WorkReport) -> bool {
     !work.sessions.is_empty()
@@ -113,8 +116,9 @@ pub(super) fn shows_current_activity(period: super::Period) -> bool {
 }
 
 struct SessionGraph {
-    work: Arc<WorkReport>,
-    active: Active,
+    /// The rows it was made from.
+    version: u64,
+    language: desktop_locale::Language,
     device_usage: Usage,
     device_name: &'static str,
     graph: Graph,
@@ -126,6 +130,9 @@ pub(super) struct View {
     phases: BTreeMap<Option<String>, f64>,
     next_motion_check: Option<Instant>,
     motion_allowed: bool,
+    hovered: Option<Spot>,
+    /// The last hovered card, kept while the others fade back in.
+    focus: Option<Spot>,
 }
 
 impl View {
@@ -141,36 +148,28 @@ impl View {
         benchmark: bool,
     ) -> (Option<(Key, egui::Id)>, Option<Evidence>) {
         let language = desktop_locale::language(ui);
-        let name = language.text(Text::DashboardThisDevice);
+        let name = device_name().unwrap_or(language.text(Text::DashboardThisDevice));
+        let tokens = data.page.total();
+        let price = data.page.range_cost;
         let usage = Usage {
-            tokens: data.tokens,
-            cost: data.price.map(|(cost, _, _)| cost),
-            unpriced: data.price.map_or(0, |(_, _, unpriced)| unpriced),
+            tokens,
+            cost: price.map(|(cost, _, _)| cost),
+            unpriced: price.map_or(0, |(_, _, unpriced)| unpriced),
         };
         let fallback;
-        let graph = if let Some(work) = data.work.filter(|work| has_session_routes(work)) {
-            let active: Active = data
-                .live
-                .iter()
-                .filter_map(|row| {
-                    let state = row.state(data.now);
-                    (state != State::Idle).then(|| (row.key.clone(), state))
-                })
-                .collect();
+        let graph = if let Some(work) = data.page.report.filter(|work| has_session_routes(work)) {
             if self.sessions.as_ref().is_none_or(|cache| {
-                !Arc::ptr_eq(&cache.work, work)
-                    || cache.active != active
+                cache.version != data.rows.version
+                    || cache.language != language
                     || cache.device_usage != usage
                     || cache.device_name != name
             }) {
-                let (rows, _) =
-                    dashboard_work::ranked(work, data.live, data.now, false, usize::MAX);
                 self.sessions = Some(SessionGraph {
-                    work: Arc::clone(work),
-                    active,
+                    version: data.rows.version,
+                    language,
                     device_usage: usage,
                     device_name: name,
-                    graph: Graph::sessions(name, usage, &work.projects.rows, &rows),
+                    graph: Graph::sessions(name, language, usage, work, data.rows),
                 });
             }
             &self.sessions.as_ref().expect("local flow graph").graph
@@ -190,36 +189,50 @@ impl View {
         } else {
             self.phases.clear();
         }
-        let has_usage = graph.device.usage.tokens.is_some_and(|amount| amount > 0)
-            || !graph.hubs.is_empty()
-            || graph.device.active_count > 0;
-        if !has_usage {
-            ui.small(language.text(if data.tokens.is_none() {
-                Text::CollectingUsage
-            } else {
-                Text::DashboardActivityMissing
-            }));
-        }
-        let (action, layout) = if has_usage {
+        let known = tokens.is_some() || !graph.hubs.is_empty() || graph.device.active_count > 0;
+        let (action, layout) = if known {
             let app_time = Instant::now();
             let active_links = graph
                 .first
                 .iter()
                 .chain(&graph.second)
                 .any(|edge| edge.active);
-            if active_links && self.next_motion_check.is_none_or(|next| app_time >= next) {
+            if (active_links || self.hovered.is_some())
+                && self.next_motion_check.is_none_or(|next| app_time >= next)
+            {
                 self.motion_allowed = surface::client_animations_enabled();
                 self.next_motion_check = Some(app_time + Duration::from_secs(2));
             }
-            draw_graph(
+            let seconds = if self.motion_allowed {
+                DIM_SECONDS
+            } else {
+                0.0
+            };
+            let id = ui.scope_id().with("flow-focus");
+            let strength = ui
+                .ctx()
+                .animate_bool_with_time(id, self.hovered.is_some(), seconds);
+            let focus = self
+                .focus
+                .filter(|_| strength > 0.0)
+                .map(|spot| Focus { spot, strength });
+            let (action, hovered, layout) = draw_graph(
                 ui,
                 graph,
                 &self.phases,
                 self.motion_allowed && active_links,
+                focus,
                 &data,
                 benchmark,
-            )
+            );
+            if hovered != self.hovered {
+                self.hovered = hovered;
+                self.focus = hovered.or(self.focus);
+                ui.ctx().request_repaint();
+            }
+            (action, layout)
         } else {
+            ui.small(language.text(Text::DashboardFlowWaiting));
             (None, None)
         };
         let evidence = benchmark.then(|| Evidence {
@@ -238,6 +251,16 @@ impl View {
         });
         (action, evidence)
     }
+}
+
+fn device_name() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+    })
+    .as_deref()
 }
 
 fn stagger_phases(phases: &mut BTreeMap<Option<String>, f64>, active: &BTreeSet<Option<String>>) {
@@ -280,9 +303,14 @@ fn draw_graph(
     graph: &Graph,
     offsets: &BTreeMap<Option<String>, f64>,
     animate: bool,
+    focus: Option<Focus>,
     data: &Data<'_>,
     benchmark: bool,
-) -> (Option<(Key, egui::Id)>, Option<LayoutEvidence>) {
+) -> (
+    Option<(Key, egui::Id)>,
+    Option<Spot>,
+    Option<LayoutEvidence>,
+) {
     let heading = match graph.kind {
         Kind::Sessions => [
             Text::DashboardDevices,
@@ -325,10 +353,9 @@ fn draw_graph(
     let widths = [0.95, 0.98, 1.18].map(|weight| usable * weight);
     let mut left = canvas.left();
     let mut visible = [Vec::new(), Vec::new(), Vec::new()];
-    let mut highlighted = None;
+    let mut hovered = None;
     let palette = Palette::workspace(ui);
-    let workspace = graph.device_workspace.as_deref();
-    for (index, (nodes, title)) in lists.into_iter().zip(heading).enumerate() {
+    for (index, title) in heading.into_iter().enumerate() {
         let width = widths[index];
         let bounds = Rect::from_min_size(
             egui::pos2(left, canvas.center().y - lane_height[index] * 0.5),
@@ -343,15 +370,15 @@ fn draw_graph(
         column.set_clip_rect(ui.clip_rect().intersect(bounds));
         let (ports, hover) = draw_column(
             &mut column,
-            nodes,
-            (title, heights[index]),
-            workspace,
+            graph,
+            (index, title, heights[index]),
+            focus,
             data,
             &mut action,
         );
         visible[index] = ports;
         if let Some(node) = hover {
-            highlighted = Some((index, node));
+            hovered = Some((index, node));
         }
         left += width + gap;
     }
@@ -362,6 +389,8 @@ fn draw_graph(
     } else {
         0.0
     };
+    // Even ten steps a second cost more than 1% of a core, so the links rest behind other windows.
+    let animate = animate && ui.input(|input| input.focused);
     let mut until_next = f64::INFINITY;
     let mut shapes = Vec::new();
     for (hop, edges) in [graph.first.as_slice(), graph.second.as_slice()]
@@ -387,18 +416,19 @@ fn draw_graph(
                 to - egui::vec2(dx, 0.0),
                 to,
             ];
-            let width = 1.15 + 0.85 * edge.tokens as f32 / max as f32;
-            let lit = highlighted.is_some_and(|node| lineage(graph, hop, edge, node));
+            let mut width = 1.15 + 0.85 * edge.tokens as f32 / max as f32;
             let color = edge
                 .tool
                 .map_or(palette.secondary, |tool| palette.tool_color(tool));
-            let opacity = if lit {
-                0.92
-            } else if highlighted.is_some() {
-                0.20
-            } else {
-                0.46
-            };
+            let mut opacity = if edge.active { 0.22 } else { 0.17 };
+            if let Some(focus) = focus {
+                if lineage(graph, hop, edge, focus.spot) {
+                    opacity = egui::lerp(opacity..=0.86, focus.strength);
+                    width = egui::lerp(width..=2.1, focus.strength);
+                } else {
+                    opacity *= egui::lerp(1.0..=DIMMED_LINK, focus.strength);
+                }
+            }
             shapes.push(egui::Shape::CubicBezier(
                 egui::epaint::CubicBezierShape::from_points_stroke(
                     points,
@@ -430,26 +460,28 @@ fn draw_graph(
         }
     }
     painter.set(slot, egui::Shape::Vec(shapes));
+    let look = Look::of(ui);
     for (lane, ports) in visible.iter().enumerate() {
         for (node, port) in ports.iter().enumerate() {
             let Some(rect) = port else { continue };
             let active =
                 lists[lane][node].active_count > 0 || (lane == 0 && data.has_output_rate());
-            let stroke = Stroke::new(
-                1.0,
-                if active {
-                    lists[lane][node]
-                        .accent
-                        .map_or(palette.accent, |tool| palette.tool_color(tool))
-                } else {
-                    palette.secondary.gamma_multiply(0.54)
-                },
-            );
+            let (line, fill) = if active {
+                let color = lists[lane][node]
+                    .accent
+                    .map_or(palette.accent, |tool| palette.tool_color(tool));
+                (color, color)
+            } else {
+                (look.line(0.28), look.line(0.14))
+            };
+            let opacity = card_opacity(graph, (lane, node), focus);
+            let stroke = Stroke::new(1.0, line.gamma_multiply(opacity));
+            let fill = palette.card.blend(fill).gamma_multiply(opacity);
             if lane != 0 {
-                painter.circle(rect.left_center(), 2.75, palette.card, stroke);
+                painter.circle(rect.left_center(), 2.25, fill, stroke);
             }
             if lane != 2 {
-                painter.circle(rect.right_center(), 2.75, palette.card, stroke);
+                painter.circle(rect.right_center(), 2.25, fill, stroke);
             }
         }
     }
@@ -479,7 +511,7 @@ fn draw_graph(
             cards.next().map(|second| second.top() - first.bottom())
         }),
     });
-    (action, layout)
+    (action, hovered, layout)
 }
 
 fn component_phase(anchor: &str) -> f64 {
@@ -493,33 +525,43 @@ fn component_phase(anchor: &str) -> f64 {
 
 fn draw_column(
     ui: &mut Ui,
-    nodes: &[Node],
-    heading: (Text, f32),
-    workspace: Option<&str>,
+    graph: &Graph,
+    (lane, title, row_height): (usize, Text, f32),
+    focus: Option<Focus>,
     data: &Data<'_>,
     action: &mut Option<(Key, egui::Id)>,
 ) -> (Vec<Option<Rect>>, Option<usize>) {
-    let (title, row_height) = heading;
+    let nodes = match lane {
+        0 => std::slice::from_ref(&graph.device),
+        1 => &graph.hubs[..],
+        _ => &graph.endpoints[..],
+    };
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
-    let units = detail_tokens::Mode::read(ui);
     let mut ports = vec![None; nodes.len()];
     let mut hover = None;
     ui.style_mut().interaction.tooltip_delay = 0.35;
+    // The heading takes the 24 points that the lane height allows for it.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().interact_size.y = 14.0;
     let header = ui.available_width();
     ui.horizontal(|ui| {
         ui.set_width(header);
-        ui.small(
-            RichText::new(language.text(title).to_uppercase())
-                .strong()
-                .color(palette.secondary),
-        );
+        let color = palette.secondary.gamma_multiply(0.72);
+        let heading = |ui: &Ui, text: String| bold(ui, text).size(9.5).color(color);
+        ui.add_space(3.0);
+        ui.label(heading(ui, language.text(title).to_uppercase()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small(RichText::new(language.count(nodes.len())).color(palette.secondary));
+            ui.add_space(3.0);
+            let count = graph.conversations.filter(|_| lane == 2);
+            ui.label(heading(ui, language.count(count.unwrap_or(nodes.len()))));
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.spacing_mut().item_spacing.y = 8.0;
+    if nodes.is_empty() && graph.is_blank() {
+        cards::ghost(ui, row_height);
+    }
     let limit = nodes
         .iter()
         .filter_map(|node| node.usage.tokens)
@@ -533,7 +575,11 @@ fn draw_column(
         .show_rows(ui, row_height, nodes.len(), |ui, rows| {
             for index in rows {
                 let node = &nodes[index];
+                let opacity = ui.opacity();
+                ui.set_opacity(opacity * card_opacity(graph, (lane, index), focus));
+                let workspace = graph.device_workspace.as_deref();
                 let button = cards::draw(ui, node, row_height, limit, workspace, data);
+                ui.set_opacity(opacity);
                 if button.gained_focus() {
                     button.scroll_to_me(None);
                 }
@@ -547,28 +593,7 @@ fn draw_column(
                     *action = Some((node.key.clone(), button.id));
                 }
                 if data.settings.hover_details {
-                    let tooltip = |ui: &mut Ui| {
-                        ui.strong(&node.label);
-                        let total = node.usage.tokens.map_or_else(
-                            || "—".to_owned(),
-                            |tokens| units.compact_count(tokens, language),
-                        );
-                        let priced = node.usage.priced();
-                        let cost = priced.map_or_else(
-                            || language.text(Text::CostUnavailable).to_owned(),
-                            |usd| data.display.dashboard_cost(language, usd),
-                        );
-                        ui.label(format!("{total} {} · {cost}", language.text(Text::Tokens)));
-                        if node.usage.unpriced > 0 && priced.is_some() {
-                            ui.small(language.text(Text::DashboardActivityPartial));
-                        }
-                        for (source, tokens) in &node.sources {
-                            ui.small(format!(
-                                "{source} · {}",
-                                units.compact_count(*tokens, language)
-                            ));
-                        }
-                    };
+                    let tooltip = |ui: &mut Ui| cards::details(ui, graph, node, data);
                     if button.has_focus() && !button.hovered() {
                         egui::Tooltip::for_widget(&button).show(tooltip);
                     } else {
@@ -580,7 +605,26 @@ fn draw_column(
     (ports, hover)
 }
 
-fn lineage(graph: &Graph, hop: usize, edge: &Edge, (lane, index): (usize, usize)) -> bool {
+/// Whether a route joins the two cards.
+fn related(graph: &Graph, a: Spot, b: Spot) -> bool {
+    let (a, b) = (a.min(b), a.max(b));
+    match (a.0, b.0) {
+        (0, _) => true,
+        (1, 2) => graph
+            .second
+            .iter()
+            .any(|edge| (edge.from, edge.to) == (a.1, b.1)),
+        _ => a == b,
+    }
+}
+
+fn card_opacity(graph: &Graph, spot: Spot, focus: Option<Focus>) -> f32 {
+    focus
+        .filter(|focus| !related(graph, spot, focus.spot))
+        .map_or(1.0, |focus| egui::lerp(1.0..=DIMMED_CARD, focus.strength))
+}
+
+fn lineage(graph: &Graph, hop: usize, edge: &Edge, (lane, index): Spot) -> bool {
     match (hop, lane) {
         (_, 0) => true,
         (0, 1) => edge.to == index,
@@ -605,7 +649,12 @@ fn bezier([a, b, c, d]: [Pos2; 4], t: f32) -> Pos2 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::currency;
     use super::*;
+    use crate::session_activity::{Context, Live, State};
+    use crate::usage::dashboard_work_fixture::{NOW_MS, report};
+    use crate::usage::{ByTool, HomeSession, Tool};
+    use std::sync::Arc;
 
     #[test]
     fn existing_workspace_phase_survives_a_join_and_leave() {
@@ -626,5 +675,223 @@ mod tests {
         assert!(!phases.contains_key(&b));
         assert_eq!(phases[&a], first);
         assert_eq!(phases[&c], newcomer);
+    }
+
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &egui::Shape, found: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => found.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, found)),
+                _ => (),
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            walk(&shape.shape, &mut found);
+        }
+        found
+    }
+
+    /// The parts of the page that Live Flow draws from.
+    struct Page {
+        report: Option<Arc<WorkReport>>,
+        totals: Option<ByTool<u128>>,
+        attribution: dashboard_attribution::Frame,
+        live: Arc<[HomeSession]>,
+        rows: Rows,
+        display: currency::Display,
+    }
+
+    impl Page {
+        fn new(totals: Option<ByTool<u128>>) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            Self {
+                report: None,
+                totals,
+                attribution: dashboard_attribution::Frame::new(totals, None, &Default::default()),
+                live: Arc::default(),
+                rows: Rows::default(),
+                display: currency::Settings::open(folder.path()).display(),
+            }
+        }
+
+        fn draw(&mut self, ui: &mut Ui, view: &mut View) {
+            let page = dashboard_work::Data {
+                report: self.report.as_ref(),
+                error: false,
+                totals: self.totals,
+                range_cost: Some((2.0, 0, 0)),
+                parts: None,
+                attribution: Some(&self.attribution),
+                live: &self.live,
+                current: true,
+                rate: None,
+                aliases: &Default::default(),
+                display: self.display,
+                now: chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap(),
+            };
+            self.rows.update(&page);
+            let data = Data {
+                page: &page,
+                rows: &self.rows,
+                attribution: &self.attribution,
+                settings: Settings::default(),
+            };
+            view.draw(ui, data, false);
+        }
+    }
+
+    fn input(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 400.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn hovering_dims_unrelated_cards_and_reduced_motion_skips_the_fade() {
+        let counts = Tool::ALL.map(|tool| match tool {
+            Tool::Codex => 70,
+            Tool::Claude => 30,
+            _ => 0,
+        });
+        let mut page = Page::new(Some(counts));
+        let mut frames = Vec::new();
+        for motion_allowed in [false, true] {
+            let ctx = egui::Context::default();
+            let mut view = View {
+                motion_allowed,
+                next_motion_check: Some(Instant::now() + Duration::from_secs(600)),
+                ..Default::default()
+            };
+            let mut time = 0.0;
+            let mut draw = |view: &mut View, events| {
+                time += 1.0 / 60.0;
+                let mut output = ctx.run_ui(input(time, events), |ui| {
+                    page.draw(ui, view);
+                });
+                output.textures_delta.clear();
+                let causes = ctx.repaint_causes();
+                causes.iter().any(|cause| cause.file.ends_with(file!()))
+            };
+            for _ in 0..5 {
+                draw(&mut view, Vec::new());
+            }
+            // The first of the two tools.
+            let pointer = egui::Event::PointerMoved(egui::pos2(480.0, 120.0));
+            draw(&mut view, vec![pointer]);
+            draw(&mut view, Vec::new());
+            assert_eq!(view.hovered, Some((1, 0)));
+            let fading = (0..60).filter(|_| draw(&mut view, Vec::new())).count();
+            frames.push(fading);
+        }
+        assert_eq!(frames[0], 0);
+        assert!((8..20).contains(&frames[1]), "{frames:?}");
+
+        let graph = Graph::tools(
+            "Desk",
+            "Unknown",
+            Usage::default(),
+            &page.attribution,
+            false,
+        );
+        let focus = Some(Focus {
+            spot: (1, 0),
+            strength: 1.0,
+        });
+        assert_eq!(card_opacity(&graph, (0, 0), focus), 1.0);
+        assert_eq!(card_opacity(&graph, (1, 0), focus), 1.0);
+        assert_eq!(card_opacity(&graph, (1, 1), focus), DIMMED_CARD);
+        assert_eq!(card_opacity(&graph, (1, 1), None), 1.0);
+    }
+
+    #[test]
+    fn active_links_move_only_while_the_window_has_focus() {
+        let report = report();
+        let main = report.sessions.iter().find(|row| row.session.id == "main");
+        let main = &main.unwrap().session;
+        let mut page = Page::new(Some(report.projects.totals));
+        page.report = Some(Arc::clone(&report));
+        // Unlike a running session, a waiting one has no spinner that asks for frames.
+        let live = Live {
+            state: State::Waiting,
+            ..Default::default()
+        };
+        let mut live = HomeSession::fixture(main, Default::default(), live);
+        live.last_active_ms = Some(NOW_MS);
+        page.live = Arc::new([live]);
+        for focused in [true, false] {
+            let ctx = egui::Context::default();
+            let mut view = View {
+                motion_allowed: true,
+                next_motion_check: Some(Instant::now() + Duration::from_secs(600)),
+                ..Default::default()
+            };
+            let mut wait = Duration::ZERO;
+            for frame in 0..10 {
+                let mut input = input(f64::from(frame) / 60.0, Vec::new());
+                input.focused = focused;
+                let mut output = ctx.run_ui(input, |ui| page.draw(ui, &mut view));
+                output.textures_delta.clear();
+                wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            let moving = wait < Duration::from_secs_f64(PULSE_SECONDS);
+            assert_eq!(moving, focused, "{wait:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_device_shows_outlines_and_an_unknown_one_waits() {
+        let shown = |totals| {
+            let mut view = View::default();
+            let mut output = egui::Context::default().run_ui(input(0.0, Vec::new()), |ui| {
+                Page::new(totals).draw(ui, &mut view);
+            });
+            output.textures_delta.clear();
+            texts(&output)
+        };
+        let waiting = "Waiting for live device activity";
+        assert_eq!(shown(None), [waiting]);
+        let empty = shown(Some(Tool::ALL.map(|_| 0)));
+        assert!(!empty.iter().any(|text| text == waiting));
+        assert!(empty.contains(&"TOOLS".to_owned()) && empty.contains(&"0".to_owned()));
+        let attribution = Default::default();
+        let graph = Graph::tools("Desk", "", Usage::default(), &attribution, false);
+        assert!(!graph.is_blank());
+    }
+
+    #[test]
+    fn a_session_card_shows_its_context_and_a_group_its_runs() {
+        let report = report();
+        let split = report.sessions.iter().find(|row| row.session.id == "split");
+        let split = &split.unwrap().session;
+        let mut page = Page::new(Some(report.projects.totals));
+        page.report = Some(Arc::clone(&report));
+        for (used, shown, hidden) in [(None, "≈$0.5000", "76%"), (Some(76), "76%", "≈$0.5000")]
+        {
+            let live = Live {
+                state: State::Waiting,
+                context: used.map(|tokens| Context {
+                    tokens,
+                    window: 100,
+                }),
+                ..Default::default()
+            };
+            let mut live = HomeSession::fixture(split, Default::default(), live);
+            live.last_active_ms = Some(NOW_MS);
+            page.live = Arc::new([live]);
+            let mut view = View::default();
+            let mut output = egui::Context::default().run_ui(input(0.0, Vec::new()), |ui| {
+                page.draw(ui, &mut view);
+            });
+            output.textures_delta.clear();
+            let texts = texts(&output);
+            let has = |value: &str| texts.iter().any(|text| text == value);
+            assert!(has(shown) && !has(hidden), "{texts:?}");
+            assert!(has("2 background runs") && !has("$0.0300"), "{texts:?}");
+            assert!(has("gpt-5.4-codex · 1 subagents"), "{texts:?}");
+        }
     }
 }

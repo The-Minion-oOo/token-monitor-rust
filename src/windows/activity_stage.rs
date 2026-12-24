@@ -1,15 +1,21 @@
 use super::activity_home::{TILE, cost_tile_level, tile_level};
 use super::appearance::Palette;
-use super::{BenchmarkEvent, ChartDay, currency, emit_benchmark};
+use super::dashboard_drawer::{Drawer, Head};
+use super::{
+    BenchmarkEvent, ChartDay, currency, dashboard_day, detail_tokens, emit_benchmark, history_date,
+    model_settings, surface,
+};
 use crate::calendar::{home_activity_month, home_activity_start};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look;
-use crate::usage::{ByTool, ModelTrends, Tool};
+use crate::desktop_look::{self, bold};
+use crate::hub::history::dashboard::trends::TrendAmount;
+use crate::usage::{ByTool, ModelTrends};
 use chrono::{Datelike, NaiveDate};
-use eframe::egui::{self, Pos2, Rect, Ui};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod day;
 pub(super) mod skyline;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -49,7 +55,18 @@ struct Cell {
 }
 
 const CELL_GAP: f32 = 3.0;
-const MONTH_HEIGHT: f32 = 15.0;
+const MONTH_HEIGHT: f32 = 16.0;
+/// The light around the pointer fades out before this radius.
+const GLOW_RADIUS: f32 = 82.0;
+
+fn glow(distance: f32) -> f32 {
+    let t = distance / GLOW_RADIUS;
+    if t < 0.35 {
+        egui::lerp(1.0..=0.62, t / 0.35)
+    } else {
+        (0.62 * (0.75 - t) / 0.4).max(0.0)
+    }
+}
 
 impl Cell {
     fn new(day: ChartDay, prices: Option<&ModelTrends>) -> Self {
@@ -94,6 +111,70 @@ impl Cell {
         }
     }
 
+    fn tooltip(&self, ui: &mut Ui, display: currency::Display) {
+        let language = desktop_locale::language(ui);
+        let palette = Palette::workspace(ui);
+        let row = |ui: &mut Ui, name: &str, value: &str, color: Option<Color32>| {
+            ui.horizontal(|ui| {
+                if let Some(color) = color {
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                    ui.painter().rect_filled(mark, 2.0, color);
+                }
+                ui.label(
+                    RichText::new(name)
+                        .size(11.0)
+                        .color(palette.text.gamma_multiply(0.85)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(bold(ui, value).size(11.0));
+                });
+            });
+        };
+        ui.set_width(170.0);
+        ui.label(bold(ui, language.date(self.day)).size(11.0));
+        let small = |text: String| RichText::new(text).size(10.0).color(palette.secondary);
+        let Some(tokens) = self.total else {
+            ui.label(small(
+                language.text(Text::DashboardActivityMissing).to_owned(),
+            ));
+            return;
+        };
+        let units = detail_tokens::Mode::read(ui);
+        let count = units.compact_count(tokens, language);
+        row(
+            ui,
+            language.text(Text::DashboardActivityTokens),
+            &count,
+            None,
+        );
+        if let Some(price) = self
+            .price
+            .filter(|price| price.usd > 0.0 || price.unpriced > 0)
+        {
+            let usage = TrendAmount {
+                tokens,
+                usd: price.usd,
+                unpriced: price.unpriced,
+            };
+            let cost = dashboard_day::cost(display, language, &usage);
+            row(ui, language.text(Text::DashboardActivityCost), &cost, None);
+        }
+        if let Some(tool) = skyline::top_tool(self) {
+            row(
+                ui,
+                language.text(Text::DashboardSkylineTopTool),
+                tool.name(),
+                Some(palette.tool_color(tool)),
+            );
+        }
+        if let Some(price) = self.price.filter(|price| price.unpriced > 0) {
+            let count = units.compact_count(price.unpriced, language);
+            let note = language.text(Text::DashboardActivityExcluded);
+            ui.label(small(note.replace("{tokens}", &count)));
+        }
+    }
+
     fn cost_label(&self, language: Language, display: currency::Display) -> String {
         let Some(usd) = self.known_cost() else {
             return language.text(Text::NoPricing).to_owned();
@@ -118,6 +199,8 @@ pub(super) struct Frame {
     total: u128,
     cost: f64,
     status: Option<&'static str>,
+    trends: Option<Arc<ModelTrends>>,
+    aliases: model_settings::Aliases,
 }
 
 impl Frame {
@@ -128,7 +211,8 @@ impl Frame {
     pub(super) fn new(
         today: NaiveDate,
         days: Vec<ChartDay>,
-        report: Option<&ModelTrends>,
+        report: Option<&Arc<ModelTrends>>,
+        aliases: &model_settings::Aliases,
         lifetime_peak: Option<u128>,
         status: Option<&'static str>,
     ) -> Self {
@@ -146,7 +230,7 @@ impl Frame {
             if day.date < data_start {
                 day.tokens = None;
             }
-            let cell = Cell::new(day, report);
+            let cell = Cell::new(day, report.map(Arc::as_ref));
             let tokens = cell.total.unwrap_or(0);
             let usd = cell.known_cost().unwrap_or(0.0);
             peak_tokens = peak_tokens.max(tokens);
@@ -170,7 +254,20 @@ impl Frame {
             total,
             cost,
             status,
+            trends: report.cloned(),
+            aliases: aliases.clone(),
         }
+    }
+
+    pub(super) fn peak_label(&self, ui: &Ui) -> Option<String> {
+        let language = desktop_locale::language(ui);
+        (self.caption_peak_tokens > 0).then(|| {
+            format!(
+                "{}: {}",
+                language.text(Text::DashboardHistoryPeak),
+                detail_tokens::Mode::read(ui).compact_count(self.caption_peak_tokens, language)
+            )
+        })
     }
 
     fn level(&self, cell: &Cell, metric: Metric) -> usize {
@@ -220,42 +317,35 @@ pub(super) struct Presentation {
 #[derive(Default)]
 pub(super) struct View {
     focus: Option<NaiveDate>,
+    /// The day in the drawer.
     detail: Option<NaiveDate>,
-    focus_detail: bool,
-    return_to_grid: bool,
-    restore_focus: bool,
+    drawer: Drawer,
     reported: Option<Presentation>,
     skyline: skyline::View,
+    /// Where the light around the pointer is now.
+    glow: Option<egui::Vec2>,
+    glow_eases: bool,
 }
 
 impl View {
     pub(super) fn leave(&mut self) {
-        self.close();
-        self.skyline.leave();
-    }
-
-    fn close(&mut self) {
         self.detail = None;
-        self.focus_detail = false;
-        self.return_to_grid = false;
-        self.restore_focus = false;
+        self.drawer = Drawer::default();
+        self.skyline.leave();
     }
 
     pub(super) fn benchmark_pick(&mut self, day: Option<NaiveDate>) {
         self.detail = day;
-        self.focus_detail = day.is_some();
+        self.drawer.turn_to(0.0);
     }
 
     pub(super) fn benchmark_skyline(&mut self, control: skyline::Control) {
         self.skyline.command(control);
     }
 
-    fn open_focused_day(&mut self, frame: &Frame, index: Option<usize>) {
-        if let Some(index) = index {
-            self.detail = Some(frame.cells[index].day);
-            self.focus_detail = true;
-            self.return_to_grid = true;
-        }
+    fn open(&mut self, day: NaiveDate, opener: egui::Id) {
+        self.detail = Some(day);
+        self.drawer.open(opener);
     }
 
     pub(super) fn draw(
@@ -269,25 +359,15 @@ impl View {
     ) {
         let palette = Palette::workspace(ui);
         let language = desktop_locale::language(ui);
-        if frame.caption_peak_tokens > 0 {
-            ui.label(format!(
-                "{} {} {}",
-                language.text(Text::DashboardActivityPeak),
-                language.count(frame.caption_peak_tokens),
-                language.text(Text::Tokens)
-            ));
-        }
         if let Some(status) = frame.status {
             ui.small(status);
         }
         if stage == Stage::Activity3d {
-            if let Some(day) = self
+            if let Some((day, canvas)) = self
                 .skyline
                 .draw(ui, frame, metric, display, palette, pointer)
             {
-                self.detail = Some(day);
-                self.focus_detail = true;
-                self.return_to_grid = false;
+                self.open(day, canvas);
             }
             self.details(ui, frame, display, palette);
             if benchmark {
@@ -295,7 +375,9 @@ impl View {
             }
             return;
         }
+        ui.add_space(12.0);
         self.grid(ui, frame, metric, display, palette);
+        ui.add_space(4.0);
         let average = if frame.active == 0 {
             0.0
         } else {
@@ -304,33 +386,35 @@ impl View {
                 Metric::Cost => frame.cost / frame.active as f64,
             }
         };
+        let units = detail_tokens::Mode::read(ui);
         let average_label = match metric {
-            Metric::Tokens => language.decimal(
-                format!("{average:.1}")
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .to_owned(),
-            ),
-            Metric::Cost => display.dashboard_cost(language, average),
+            Metric::Tokens => units.compact_count(average.round() as u128, language),
+            Metric::Cost => display.compact_dashboard_cost(language, average, units),
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.small(desktop_locale::text(ui, Text::DashboardActivityLess));
-            for level in 0..=4 {
-                let (tile, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(TILE), egui::Sense::hover());
-                ui.painter().rect_filled(tile, 2.0, palette.activity(level));
-            }
-            ui.small(desktop_locale::text(ui, Text::DashboardActivityMore));
+        ui.horizontal(|ui| {
             if frame.active > 0 {
-                ui.separator();
-                ui.small(format!(
-                    "{} {} · {} {}",
+                let summary = format!(
+                    "{} {} · {} {average_label}",
                     language.count(frame.active as u128),
                     language.text(Text::DashboardActivityActiveDays),
                     language.text(Text::DashboardActivityAverage),
-                    average_label
-                ));
+                );
+                ui.label(RichText::new(summary).size(10.5).color(palette.secondary));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let label = |text| {
+                    let text = RichText::new(language.text(text)).size(10.0);
+                    text.color(palette.secondary)
+                };
+                ui.label(label(Text::DashboardActivityMore));
+                for level in (0..=4).rev() {
+                    let (tile, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(TILE), egui::Sense::hover());
+                    ui.painter().rect_filled(tile, 2.0, palette.activity(level));
+                }
+                ui.label(label(Text::DashboardActivityLess));
+            });
         });
         self.details(ui, frame, display, palette);
         if benchmark && let Some(first) = frame.cells.first() {
@@ -368,6 +452,45 @@ impl View {
         }
     }
 
+    /// Moves the light towards the pointer and returns it with its strength.
+    /// It asks for another frame only while it's still moving or fading in.
+    fn follow_pointer(
+        &mut self,
+        ui: &Ui,
+        id: egui::Id,
+        target: Option<egui::Vec2>,
+    ) -> Option<(egui::Vec2, f32)> {
+        let entered = target.is_some() && self.glow.is_none();
+        if entered {
+            self.glow_eases = surface::client_animations_enabled();
+        }
+        let fade = if self.glow_eases && target.is_some() {
+            0.18
+        } else {
+            0.0
+        };
+        let strength =
+            ui.ctx()
+                .animate_bool_with_time(id.with("glow"), target.is_some() && !entered, fade);
+        if entered {
+            ui.ctx().request_repaint();
+        }
+        let Some(target) = target else {
+            self.glow = None;
+            return None;
+        };
+        let mut center = self.glow.filter(|_| self.glow_eases).unwrap_or(target);
+        let step = ui.input(|input| input.stable_dt).min(0.1) * 60.0;
+        center += (target - center) * (1.0 - 0.68_f32.powf(step));
+        if (target - center).abs().max_elem() < 0.12 {
+            center = target;
+        } else {
+            ui.ctx().request_repaint();
+        }
+        self.glow = Some(center);
+        Some((center, strength))
+    }
+
     fn grid(
         &mut self,
         ui: &mut Ui,
@@ -397,7 +520,7 @@ impl View {
             .show(ui, |ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-                let grid_origin = rect.min + egui::vec2(0.0, MONTH_HEIGHT);
+                let grid_origin = rect.min;
                 let region = ui.interact(
                     ui.clip_rect().intersect(rect),
                     ui.make_persistent_id("dashboard-activity-grid"),
@@ -407,9 +530,7 @@ impl View {
                         egui::Sense::hover()
                     },
                 );
-                if std::mem::take(&mut self.restore_focus) {
-                    region.request_focus();
-                }
+                let mut open = None;
                 let keyboard = if region.has_focus() && self.detail.is_none() {
                     grid_key(ui)
                 } else {
@@ -417,7 +538,7 @@ impl View {
                 };
                 if let Some(key) = keyboard {
                     if key == GridKey::Open {
-                        self.open_focused_day(frame, index);
+                        open = index;
                     } else {
                         index = move_focus(frame, index, key);
                         if let Some(next) = index {
@@ -432,8 +553,12 @@ impl View {
                     .then(|| region.interact_pointer_pos())
                     .flatten();
                 if self.detail.is_none() && region.clicked() && pressed.is_none() {
-                    self.open_focused_day(frame, index);
+                    open = index;
                 }
+                let light = pointer
+                    .filter(|_| region.contains_pointer())
+                    .map(|pos| pos - grid_origin);
+                let light = self.follow_pointer(ui, region.id, light);
                 for (offset, day) in frame.cells.iter().enumerate() {
                     let cell = tile(grid_origin, offset, size);
                     if cell.right() + 35.0 <= ui.clip_rect().left()
@@ -443,31 +568,40 @@ impl View {
                     }
                     if day.day.day() == 1 {
                         ui.painter().text(
-                            egui::pos2(cell.left(), grid_origin.y - CELL_GAP),
-                            egui::Align2::LEFT_BOTTOM,
+                            egui::pos2(cell.left(), grid_origin.y + 7.0 * pitch),
+                            egui::Align2::LEFT_TOP,
                             language.short_month(day.day),
                             desktop_look::font(ui, 9.0),
                             palette.secondary,
                         );
                     }
-                    ui.painter()
-                        .rect_filled(cell, 2.0, palette.activity(frame.level(day, metric)));
+                    let level = frame.level(day, metric);
+                    ui.painter().rect_filled(cell, 2.0, palette.activity(level));
+                    if let Some((center, strength)) = light {
+                        let distance = (cell.center() - grid_origin - center).length();
+                        let opacity = glow(distance) * strength;
+                        if opacity > 0.0 {
+                            ui.painter().rect_filled(
+                                cell,
+                                2.0,
+                                bright(palette, level).gamma_multiply(opacity),
+                            );
+                        }
+                    }
                     if pressed.is_some_and(|pos| cell.contains(pos)) && day.total.is_some() {
                         self.focus = Some(day.day);
                         index = Some(offset);
-                        self.detail = Some(day.day);
-                        self.focus_detail = true;
-                        self.return_to_grid = false;
+                        open = index;
                     }
                     let hovered = pointer.is_some_and(|pos| cell.contains(pos))
                         && ui.rect_contains_pointer(cell);
                     if hovered {
-                        ui.interact(
+                        let hover = ui.interact(
                             cell,
                             ui.make_persistent_id(("dashboard-activity-hover", day.day)),
                             egui::Sense::hover(),
-                        )
-                        .on_hover_text(day.label(language, display, metric));
+                        );
+                        egui::Tooltip::for_widget(&hover).show(|ui| day.tooltip(ui, display));
                     }
                     if hovered || (region.has_focus() && index == Some(offset)) {
                         ui.painter().rect_stroke(
@@ -477,6 +611,9 @@ impl View {
                             egui::StrokeKind::Inside,
                         );
                     }
+                }
+                if let Some(index) = open {
+                    self.open(frame.cells[index].day, region.id);
                 }
                 region.widget_info(|| {
                     let mut label = language.text(Text::DashboardActivityTitle).to_owned();
@@ -500,93 +637,34 @@ impl View {
             .and_then(|day| frame.index(day))
             .map(|index| &frame.cells[index])
         else {
-            self.close();
+            self.detail = None;
+            self.drawer.rest(ui);
             return;
         };
-        let language = desktop_locale::language(ui);
-        let id = ui.make_persistent_id("dashboard-activity-detail");
-        let viewport = ui.ctx().content_rect();
-        let width = (viewport.width() - 52.0).clamp(100.0, 386.0);
-        let height = (viewport.height() - 86.0).max(80.0);
-        let focus_close = std::mem::take(&mut self.focus_detail);
-        let modal = egui::Modal::new(id)
-            .area(
-                egui::Modal::default_area(id)
-                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 48.0)),
-            )
-            .frame(
-                egui::Frame::popup(ui.style())
-                    .fill(palette.panel)
-                    .inner_margin(12.0)
-                    .corner_radius(14.0),
-            )
-            .show(ui.ctx(), |ui| {
-                ui.set_width(width);
-                ui.set_min_height(height);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.heading(language.date(day.day));
-                        ui.small(day.day.to_string());
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                        let close = ui.button(language.text(Text::DashboardActivityClose));
-                        if focus_close {
-                            close.request_focus();
-                        }
-                        if close.clicked() {
-                            ui.close();
-                        }
-                    });
-                });
-                ui.separator();
-                ui.columns(2, |columns| {
-                    columns[0].small(language.text(Text::DashboardActivityTokens));
-                    columns[0].strong(language.count(day.total.unwrap_or(0)));
-                    columns[1].small(language.text(Text::DashboardActivityCost));
-                    columns[1].strong(day.cost_label(language, display));
-                });
-                let mut tools: Vec<_> = Tool::ALL
-                    .into_iter()
-                    .zip(day.by_tool.unwrap_or_else(crate::usage::empty_tool_counts))
-                    .filter(|(_, count)| *count > 0)
-                    .collect();
-                tools.sort_by(|(left_tool, left), (right_tool, right)| {
-                    right
-                        .cmp(left)
-                        .then_with(|| left_tool.name().cmp(right_tool.name()))
-                });
-                if !tools.is_empty() {
-                    ui.separator();
-                    ui.strong(language.text(Text::Tools));
-                    egui::ScrollArea::vertical()
-                        .max_height((height - 138.0).max(55.0))
-                        .show(ui, |ui| {
-                            for (tool, count) in tools {
-                                let color = palette.tool_color(tool);
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(color, tool.name());
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| ui.label(language.count(u128::from(count))),
-                                    );
-                                });
-                                super::usage_bar(
-                                    ui,
-                                    tool.name(),
-                                    count as f64,
-                                    day.total.unwrap_or(0) as f64,
-                                    color,
-                                );
-                            }
-                        });
-                }
-            });
-        if modal.should_close() {
+        let head = Head {
+            mark: None,
+            title: &history_date(desktop_locale::language(ui), day.day),
+            subtitle: &day.day.to_string(),
+            tall: true,
+        };
+        let shown = self.drawer.show(ui, head, |ui| {
+            let days = day::details(day, frame.trends.as_deref(), &frame.aliases, palette);
+            dashboard_day::contents(ui, &days, display);
+        });
+        if shown.closed {
             self.detail = None;
-            self.restore_focus = std::mem::take(&mut self.return_to_grid);
-            ui.ctx().request_repaint();
         }
     }
+}
+
+/// The brighter shades that show under the pointer.
+fn bright(palette: Palette, level: usize) -> Color32 {
+    let Some(shade) = level.checked_sub(1) else {
+        return palette.text.gamma_multiply(0.12);
+    };
+    palette.heat[shade]
+        .lerp_to_gamma(Color32::WHITE, 0.15)
+        .gamma_multiply([0.38, 0.66, 0.9, 1.0][shade])
 }
 
 fn tile(origin: Pos2, index: usize, size: f32) -> Rect {
@@ -646,6 +724,7 @@ fn move_focus(frame: &Frame, current: Option<usize>, key: GridKey) -> Option<usi
 mod tests {
     use super::*;
     use crate::scanner_report::{ModelReport, ModelUsage, Tokens};
+    use crate::usage::Tool;
     use std::collections::BTreeMap;
 
     fn usage_day(date: NaiveDate, count: u64) -> ChartDay {
@@ -666,7 +745,7 @@ mod tests {
             .take_while(|day| *day <= today)
             .map(|day| usage_day(day, if day < first { 900 } else { 100 }))
             .collect();
-        let frame = Frame::new(today, days, None, Some(1200), None);
+        let frame = Frame::new(today, days, None, &Default::default(), Some(1200), None);
         assert_eq!(frame.cells.len(), 372);
         assert!(frame.index(start).is_none());
         assert!(frame.index(start.succ_opt().unwrap()).is_none());
@@ -685,6 +764,7 @@ mod tests {
             today,
             vec![usage_day(yesterday, 140), usage_day(today, 260)],
             None,
+            &Default::default(),
             None,
             None,
         ));
@@ -815,7 +895,14 @@ mod tests {
             ),
             pricing_error: None,
         };
-        let frame = Frame::new(today, days, Some(&report), Some(900), None);
+        let frame = Frame::new(
+            today,
+            days,
+            Some(&Arc::new(report)),
+            &Default::default(),
+            Some(900),
+            None,
+        );
         assert_eq!(frame.cells.first().unwrap().day, date("2025-12-28"));
         assert!(frame.index(date("2025-12-20")).is_none());
         assert_eq!((frame.peak_tokens, frame.peak_cost), (400, 8.0));
@@ -845,5 +932,113 @@ mod tests {
         let partial = &frame.cells[frame.index(today).unwrap()];
         assert_eq!(partial.known_cost(), Some(1.0));
         assert_eq!(partial.price.unwrap().unpriced, 30);
+    }
+    #[test]
+    fn the_glow_eases_to_the_pointer_or_jumps_with_reduced_motion() {
+        let ctx = egui::Context::default();
+        let target = Some(egui::vec2(100.0, 50.0));
+        let start = Some(egui::Vec2::ZERO);
+        let step = |view: &mut View, target| {
+            let mut light = None;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                light = view.follow_pointer(ui, ui.scope_id(), target);
+            });
+            output.textures_delta.clear();
+            light.map(|(center, _)| center)
+        };
+        let mut view = View {
+            glow: start,
+            ..Default::default()
+        };
+        assert_eq!(step(&mut view, target), target);
+        view.glow = start;
+        view.glow_eases = true;
+        let first = step(&mut view, target).unwrap();
+        assert!(first.x > 0.0 && first.x < 100.0);
+        for _ in 0..60 {
+            step(&mut view, target);
+        }
+        assert_eq!(view.glow, target);
+        assert_eq!(step(&mut view, None), None);
+        assert_eq!(view.glow, None);
+        assert_eq!((glow(0.0), glow(GLOW_RADIUS)), (1.0, 0.0));
+    }
+
+    #[test]
+    fn day_details_list_tools_and_models_that_add_up() {
+        let day: NaiveDate = "2026-12-14".parse().unwrap();
+        let usage = |input, cost_usd, unpriced_tokens| ModelUsage {
+            tokens: Tokens {
+                input,
+                ..Default::default()
+            },
+            cost_usd,
+            unpriced_tokens,
+        };
+        let models = [
+            ("gpt".to_owned(), usage(70, 2.0, 0)),
+            ("raw".to_owned(), usage(30, 0.0, 30)),
+        ];
+        let trends = Arc::new(ModelTrends {
+            first: day,
+            through: day,
+            days: [(
+                day,
+                [(
+                    Tool::Codex,
+                    [("gpt".to_owned(), 70), ("raw".to_owned(), 30)].into(),
+                )]
+                .into(),
+            )]
+            .into(),
+            pricing: Some(
+                [(
+                    day,
+                    ModelReport {
+                        day,
+                        tools: [(Tool::Codex, usage(100, 2.0, 30))].into(),
+                        models: [(Tool::Codex, models.into())].into(),
+                        timing: None,
+                    },
+                )]
+                .into(),
+            ),
+            pricing_error: None,
+        });
+        let aliases = [("raw".to_owned(), "House".to_owned())].into();
+        let palette = Palette::for_dark(true);
+        let open = |trends: Option<&Arc<ModelTrends>>, count| {
+            let frame = Frame::new(
+                day,
+                vec![usage_day(day, count)],
+                trends,
+                &aliases,
+                None,
+                None,
+            );
+            let cell = &frame.cells[frame.index(day).unwrap()];
+            day::details(cell, frame.trends.as_deref(), &aliases, palette)
+        };
+        let details = open(Some(&trends), 100);
+        let [tools, models] = &details[..] else {
+            panic!("tools and models");
+        };
+        assert!(!tools.by_model && models.by_model);
+        let total = TrendAmount {
+            tokens: 100,
+            usd: 2.0,
+            unpriced: 30,
+        };
+        assert_eq!((tools.usage, tools.series[0].2), (total, total));
+        let labels: Vec<_> = models.series.iter().map(|row| row.0.as_str()).collect();
+        assert_eq!(labels, ["gpt", "House"]);
+        assert_eq!(
+            models.series.iter().map(|row| row.2.tokens).sum::<u128>(),
+            100
+        );
+        // A report for other tokens gives no price, and no models means no model rows.
+        let retained = open(None, 40);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].usage.unpriced, 40);
     }
 }

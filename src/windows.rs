@@ -185,6 +185,7 @@ enum Action {
     DashboardCalendar(billing_calendar::Control),
     DashboardBillingChart(billing_history::Control),
     DashboardVelocity(bool),
+    SwitchRateUnit,
     DashboardDisplayMode(dashboard_display_mode::Mode),
     DashboardBackground(dashboard_backdrop::Background),
     DashboardFlowAnimation(dashboard_flow::Animation),
@@ -1330,9 +1331,12 @@ fn emit_benchmark(event: BenchmarkEvent) {
     }
 }
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize,
+)]
 #[serde(rename_all = "camelCase")]
 enum Period {
+    #[default]
     Today,
     Yesterday,
     Month,
@@ -3109,10 +3113,10 @@ impl TrayApp {
             let today = Local::now().date_naive();
             if self.dashboard_window.activity_frame_needed(today) {
                 let (activity, report) = if shares_detail {
-                    (&self.activity_view, self.model_trends.as_deref())
+                    (&self.activity_view, self.model_trends.as_ref())
                 } else {
                     let (report, _) = self.dashboard_window.trend_details();
-                    (&self.dashboard_window.activity, report.map(Arc::as_ref))
+                    (&self.dashboard_window.activity, report)
                 };
                 let days =
                     activity.dashboard_days(today, self.history.as_ref(), self.snapshot.as_ref());
@@ -3131,7 +3135,12 @@ impl TrayApp {
                     .map(|overview| overview.peak_tokens);
                 self.dashboard_window
                     .set_activity_frame(activity_stage::Frame::new(
-                        today, days, report, peak, status,
+                        today,
+                        days,
+                        report,
+                        &self.model_settings.aliases,
+                        peak,
+                        status,
                     ));
             }
             let details = if shares_detail {
@@ -4375,6 +4384,10 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_show_velocity(ctx, enabled);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::SwitchRateUnit => {
+                    self.home_settings.switch_rate_unit();
+                    ctx.request_repaint();
+                }
                 Action::DashboardDisplayMode(mode) => {
                     self.dashboard_window.set_display_mode(ctx, mode);
                 }
@@ -4815,16 +4828,6 @@ fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
     Some(unsafe { IsWindowVisible(handle) } != 0)
 }
 
-fn format_rate(value: f64) -> String {
-    if value > 0.0 && value < 0.1 {
-        "<0.1".to_owned()
-    } else if value < 100.0 {
-        format!("{value:.1}")
-    } else {
-        format_tokens(value.round() as u128)
-    }
-}
-
 fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
     data_card_frame(ui)
         .show(ui, |ui| {
@@ -4841,7 +4844,11 @@ fn data_card_frame(ui: &Ui) -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, look.line(0.085)))
         .corner_radius(14)
         .inner_margin(egui::Margin::symmetric(
-            if ui.available_width() > 420.0 { 18 } else { 13 },
+            if ui.ctx().viewport_rect().width() > 420.0 {
+                18
+            } else {
+                13
+            },
             15,
         ))
 }

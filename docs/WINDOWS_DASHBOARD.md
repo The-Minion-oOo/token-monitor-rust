@@ -12,15 +12,17 @@ Choose **Projects** in the view selector at the bottom of the window to see usag
 
 Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
 
-Overview shows total usage, the token breakdown, and live velocity. Select the velocity reading to switch between output tokens per second and total tokens per minute. Select a workspace, then a session to open its recorded replies. Open **Trends** or **Activity** from Dashboard, or select a day in Home’s heatmap to open the calendar on that day.
+Overview shows total usage, the token breakdown, and live velocity. Select the velocity reading to switch between output tokens per second and total tokens per minute. Home and the Dashboard share the unit. The line covers the last five minutes, and the rows below it show each model's rate. Select a workspace, then a session to open its recorded replies. Open **Trends** or **Activity** from Dashboard, or select a day in Home’s heatmap to open the calendar on that day.
 
-In the separate Dashboard, switch from **Live Flow** to **2D** for a rolling year of activity. Choose **Tokens** or **Cost**, then open a recorded day to see its totals and tool breakdown. The stage and metric are saved independently of the Overview date range.
+In the separate Dashboard, **Live Flow** links this computer to its workspaces and sessions, or to its tools and models when session details aren't available. Each workspace bar is split by tool. Point at a card to highlight its route and see its largest tools or models. The links of active sessions move only while the window has focus.
 
-Choose **3D** to view the same history as a skyline. Drag to orbit, Shift-drag to pan, and use Ctrl-scroll to zoom. Use **Reset view** to return to the default camera. **Top tool** colors each active tower by the tool with the most tokens on that day.
+Switch to **2D** for a rolling year of activity. Choose **Tokens** or **Cost**, and point at a day for its totals and top tool. Open a recorded day to see its usage by tool, and by model when the logs name them. The stage and metric are saved independently of the Overview date range.
+
+Choose **3D** to view the same history as a skyline. Drag to orbit, scroll or drag with the right or middle button to pan, and use Ctrl-scroll to zoom. Use **Reset view** to return to the default camera. **Top tool** colors each active tower by the tool with the most tokens on that day.
 
 In the separate Dashboard's **Tokens** usage bar, saved input, cache, and output counts stay available after a source log disappears. Older totals without saved category counts appear under **Unclassified**.
 
-The separate Dashboard’s history summary shows total tokens, estimated cost, active days, current streak, active time, peak-day tokens, top model, and messages. It stays on the same history when you change the Overview date filter. The cards use available local logs, and the top model uses the last 370 calendar days.
+The separate Dashboard’s history summary shows total tokens, estimated cost, active days, current streak, active time, peak-day tokens, top model, and messages. It stays on the same history when you change the Overview date filter. The mark beside the cost shows how many tokens have no price. The figures use available local logs, and the top model uses the last 370 calendar days.
 
 **Attribution** follows the Overview date filter. Switch between Tokens and Cost, or show tools or models on their own. Tools show how many sessions used them, without background runs. Open a row to see its share, cache hit and token categories, its related tools or models, and the sessions that used it most. Retained tool counts can remain available after their model or pricing details are gone.
 

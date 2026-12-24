@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 const ACTIVE_FOR: Duration = Duration::from_secs(8);
 /// How long the last reading stays up after the activity ends.
 const SHOWN_FOR: Duration = Duration::from_secs(180);
-const HISTORY: Duration = Duration::from_secs(300);
+pub const HISTORY: Duration = Duration::from_secs(300);
 const HISTORY_SAMPLES: usize = 60;
 
 /// Which of the two rates to show.
@@ -71,6 +71,26 @@ pub struct Latest<'a> {
     pub until: Instant,
 }
 
+/// The live rate with the detail that the Dashboard shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Velocity {
+    /// The usage behind the rate, and when that changes.
+    pub current: Option<(Counters, Instant)>,
+    pub sampled: bool,
+    /// Recent readings, oldest first. Points stay here past `HISTORY` until the next one,
+    /// so an idle Dashboard has nothing to redraw.
+    pub history: Vec<(Instant, Counters)>,
+    pub models: Vec<ModelRate>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelRate {
+    pub label: String,
+    /// The recorded name, which decides the color.
+    pub model: String,
+    pub usage: Counters,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading {
     pub tokens_per_second: f64,
@@ -92,6 +112,7 @@ impl Tracker {
                 .is_none()
         }) {
             self.samples.clear();
+            self.history.clear();
             self.sampled = false;
             return;
         }
@@ -169,8 +190,27 @@ impl Tracker {
         })
     }
 
-    pub fn sampled(&self) -> bool {
-        self.sampled
+    /// `label` names a model. Models with the same name share a row.
+    pub fn velocity<'a>(&'a self, now: Instant, label: impl Fn(&'a str) -> &'a str) -> Velocity {
+        let mut models = BTreeMap::<_, (&str, Counters)>::new();
+        for ((_, model), (sample, _)) in self.samples.iter().filter(|(_, row)| now < row.1) {
+            let row = models.entry(label(model));
+            row.or_insert((model, Counters::default())).1.add(*sample);
+        }
+        let (usage, expires) = self.active(now);
+        Velocity {
+            current: expires.map(|expires| (usage, expires)),
+            sampled: self.sampled,
+            history: self.history.iter().copied().collect(),
+            models: models
+                .into_iter()
+                .map(|(label, (model, usage))| ModelRate {
+                    label: label.to_owned(),
+                    model: model.to_owned(),
+                    usage,
+                })
+                .collect(),
+        }
     }
 
     pub fn reading(&self, now: Instant) -> Option<Reading> {
@@ -215,7 +255,9 @@ mod tests {
         assert_eq!(tracker.reading(now + Duration::from_secs(7)), Some(first));
         assert!(tracker.reading(now + ACTIVE_FOR).is_none());
         tracker.observe(codex(sample(5, 0, 1_000)), now + Duration::from_secs(7));
-        assert!(tracker.reading(now + Duration::from_secs(7)).is_none());
+        // The new baseline starts a new history too.
+        let restarted = tracker.velocity(now + Duration::from_secs(7), |model| model);
+        assert_eq!(restarted, Velocity::default());
         tracker.observe(codex(sample(15, 0, 2_000)), now + ACTIVE_FOR);
         assert_eq!(
             tracker.reading(now + ACTIVE_FOR).unwrap().tokens_per_second,
@@ -292,5 +334,45 @@ mod tests {
             tracker.history(now).last().unwrap().timed_output_tokens,
             139
         );
+    }
+
+    #[test]
+    fn the_detail_agrees_with_the_reading() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        tracker.observe(BTreeMap::new(), now);
+        assert_eq!(tracker.velocity(now, |model| model), Velocity::default());
+        let (gpt, sonnet) = (sample(100, 20, 2_000), sample(360, 120, 4_000));
+        let mut rows = codex(gpt);
+        rows.insert((Tool::Claude, "sonnet".into()), sonnet);
+        tracker.observe(rows.clone(), now);
+        let velocity = tracker.velocity(now, |model| model);
+        // Home, the tray and the Edge Dock read `reading`.
+        let reading = tracker.reading(now).unwrap();
+        let (usage, expires) = velocity.current.unwrap();
+        assert_eq!(expires, reading.expires);
+        assert_eq!(
+            [RateUnit::TokensPerSecond, RateUnit::TokensPerMinute].map(|unit| unit.of(usage)),
+            [reading.tokens_per_second, reading.tokens_per_minute]
+        );
+        assert_eq!(velocity.history, [(now, usage)]);
+        let row = |label: &str, model: &str, usage| ModelRate {
+            label: label.into(),
+            model: model.into(),
+            usage,
+        };
+        assert_eq!(
+            velocity.models,
+            [row("gpt", "gpt", gpt), row("sonnet", "sonnet", sonnet)]
+        );
+        // Two models with one name combine the way the headline does.
+        let named = tracker.velocity(now, |_| "work");
+        assert_eq!(named.models, [row("work", "gpt", usage)]);
+        // Repeated counters and an expired reading leave the history alone.
+        let later = now + ACTIVE_FOR;
+        tracker.observe(rows, later);
+        let idle = tracker.velocity(later, |model| model);
+        assert!(idle.current.is_none() && idle.models.is_empty() && idle.sampled);
+        assert_eq!(idle.history, velocity.history);
     }
 }

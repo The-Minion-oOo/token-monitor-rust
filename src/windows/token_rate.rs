@@ -16,11 +16,11 @@ const GAP: f32 = 5.0;
 const CARD: f32 = 280.0;
 const FLASH: f64 = 0.62;
 
-fn amount(ui: &Ui, rate: f64) -> String {
+pub(super) fn amount(ui: &Ui, rate: f64) -> String {
     detail_tokens::Mode::read(ui).rate(rate, desktop_locale::language(ui))
 }
 
-fn reading(ui: &Ui, usage: Counters, unit: RateUnit) -> String {
+pub(super) fn reading(ui: &Ui, usage: Counters, unit: RateUnit) -> String {
     format!("{} {}", amount(ui, unit.of(usage)), unit.label())
 }
 

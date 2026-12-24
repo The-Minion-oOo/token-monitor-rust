@@ -1,6 +1,8 @@
-use crate::projects::Project;
+use super::super::dashboard_work::{self, Rows};
+use crate::desktop_locale::Language;
 use crate::session_activity::State;
-use crate::usage::{Tool, WorkSessionRow};
+use crate::session_history::GroupKind;
+use crate::usage::{Tool, WorkReport};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,13 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::dashboard_attribution::{self, Key as AttributionKey};
 
 const HUB_CAP: usize = 32;
-const END_CAP: usize = 40;
+const END_CAP: usize = dashboard_work::KEPT;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::windows) enum Key {
     Device,
     Workspace(Option<String>),
     Session(Tool, String),
+    /// Sessions that share a card, with the one that started the others.
+    Group(GroupKind, Tool, String),
     Tool(Tool),
     Model(String),
     Unclassified,
@@ -27,6 +31,7 @@ impl Key {
             Self::Workspace(Some(key)) => ("workspace", "recorded", key),
             Self::Workspace(None) => ("workspace", "unassigned", ""),
             Self::Session(tool, key) => ("session", tool.id(), key),
+            Self::Group(_, tool, key) => ("group", tool.id(), key),
             Self::Tool(tool) => ("tool", tool.id(), ""),
             Self::Model(key) => ("model", key, ""),
             Self::Unclassified => ("unclassified", "", ""),
@@ -67,9 +72,34 @@ impl Usage {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Details {
     Device,
-    Workspace(Vec<Tool>),
-    Session { state: State, model: Option<String> },
+    /// Tokens for each tool, most first.
+    Workspace(Vec<(Tool, u128)>),
+    Session {
+        /// Position in the report's entries.
+        entry: usize,
+        state: State,
+        finished: bool,
+        workspace: Option<String>,
+    },
     Attribution,
+}
+
+/// One row of a card's details.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Source {
+    pub(super) label: String,
+    pub(super) key: Key,
+    pub(super) tokens: u128,
+}
+
+impl Source {
+    fn tool(tool: Tool, tokens: u128) -> Self {
+        Self {
+            label: tool.name().to_owned(),
+            key: Key::Tool(tool),
+            tokens,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +109,7 @@ pub(super) struct Node {
     pub(super) usage: Usage,
     pub(super) accent: Option<Tool>,
     pub(super) active_count: usize,
-    pub(super) sources: Vec<(String, u128)>,
+    pub(super) sources: Vec<Source>,
     pub(super) details: Details,
 }
 
@@ -106,6 +136,8 @@ pub(super) struct Graph {
     pub(super) device: Node,
     pub(super) hubs: Vec<Node>,
     pub(super) endpoints: Vec<Node>,
+    /// How many conversations there are. Background reviews aren't one.
+    pub(super) conversations: Option<usize>,
     pub(super) first: Vec<Edge>,
     pub(super) second: Vec<Edge>,
     pub(super) active_workspaces: BTreeSet<Option<String>>,
@@ -127,6 +159,7 @@ impl Graph {
             },
             hubs: Vec::new(),
             endpoints: Vec::new(),
+            conversations: None,
             first: Vec::new(),
             second: Vec::new(),
             active_workspaces: BTreeSet::new(),
@@ -134,24 +167,39 @@ impl Graph {
         }
     }
 
+    /// The device is known to have used nothing.
+    pub(super) fn is_blank(&self) -> bool {
+        self.device.usage.tokens == Some(0) && self.hubs.is_empty() && self.endpoints.is_empty()
+    }
+
     pub(super) fn sessions(
         label: &str,
+        language: Language,
         usage: Usage,
-        projects: &[Project],
-        ranked: &[(&WorkSessionRow, State)],
+        report: &WorkReport,
+        rows: &Rows,
     ) -> Self {
-        let active: BTreeSet<_> = ranked
-            .iter()
-            .filter(|(_, state)| *state != State::Idle)
-            .map(|(row, _)| (row.session.tool, row.session.id.as_str()))
+        let projects = &report.projects.rows;
+        let mut graph = Self::empty(Kind::Sessions, label, usage, rows.active);
+        graph.conversations = Some(report.conversation_count());
+        let sessions = || {
+            let sessions = report.sessions.iter().enumerate();
+            sessions.map(|(index, row)| {
+                let session = &row.session;
+                let active = rows.state(index) != State::Idle;
+                let key = (session.tool, session.id.as_str());
+                (key, active, session.last_active_ms)
+            })
+        };
+        let active: BTreeSet<_> = sessions()
+            .filter(|(_, active, _)| *active)
+            .map(|(key, ..)| key)
             .collect();
-        let mut graph = Self::empty(Kind::Sessions, label, usage, active.len());
         let mut active_locations = BTreeMap::new();
-        let latest = ranked
-            .iter()
-            .filter(|(row, _)| row.session.last_active_ms.is_some())
-            .max_by_key(|(row, state)| (*state != State::Idle, row.session.last_active_ms))
-            .map(|(row, _)| (row.session.tool, row.session.id.as_str()));
+        let latest = sessions()
+            .filter(|(.., seen)| seen.is_some())
+            .max_by_key(|&(_, active, seen)| (active, seen))
+            .map(|(key, ..)| key);
         let mut latest_location = None;
         for (index, project) in projects.iter().enumerate() {
             for (tool, session, _) in project.session_amounts() {
@@ -177,16 +225,21 @@ impl Graph {
             .filter(|project| project.key.is_some())
             .map(|project| project.name.clone());
 
+        let mut tools = BTreeMap::<Tool, u128>::new();
+        for (&tool, count) in projects.iter().flat_map(|project| &project.tools) {
+            *tools.entry(tool).or_default() += u128::from(count.total());
+        }
+        graph.device.sources = largest(
+            tools
+                .into_iter()
+                .map(|(tool, tokens)| Source::tool(tool, tokens)),
+        );
+
         let mut workspaces: Vec<_> = projects
             .iter()
             .enumerate()
             .map(|(index, project)| {
-                let active_count = project
-                    .session_amounts()
-                    .filter(|(tool, id, _)| {
-                        active_locations.get(&(*tool, *id)) == Some(&Some(index))
-                    })
-                    .count();
+                let active_count = rows.active_in.get(&index).copied().unwrap_or(0);
                 if active_count > 0 {
                     graph.active_workspaces.insert(project.key.clone());
                 }
@@ -221,8 +274,13 @@ impl Graph {
                     .max_by_key(|(_, tokens)| tokens.total())
                     .map(|(&tool, _)| tool)
             });
-            let mut tools: Vec<_> = project.tools.iter().collect();
-            tools.sort_unstable_by_key(|(tool, tokens)| (Reverse(tokens.total()), **tool));
+            let mut tools: Vec<_> = project
+                .tools
+                .iter()
+                .map(|(&tool, count)| (tool, u128::from(count.total())))
+                .filter(|(_, tokens)| *tokens > 0)
+                .collect();
+            tools.sort_unstable_by_key(|&(tool, tokens)| (Reverse(tokens), tool));
             graph.hubs.push(Node {
                 key: Key::Workspace(project.key.clone()),
                 label: project.name.clone(),
@@ -230,14 +288,11 @@ impl Graph {
                 accent,
                 active_count,
                 sources: largest(
-                    project
-                        .tools
+                    tools
                         .iter()
-                        .map(|(&tool, count)| (tool.name().to_owned(), count.total().into())),
+                        .map(|&(tool, tokens)| Source::tool(tool, tokens)),
                 ),
-                details: Details::Workspace(
-                    tools.into_iter().take(3).map(|(&tool, _)| tool).collect(),
-                ),
+                details: Details::Workspace(tools),
             });
             graph.first.push(Edge {
                 from: 0,
@@ -254,44 +309,48 @@ impl Graph {
                     .push((index, tokens, active));
             }
         }
-        for (row, state) in ranked {
-            let session = &row.session;
-            let Some(memberships) = links.get(&(session.tool, session.id.as_str())) else {
+        for row in &rows.top {
+            let entry = &report.entries[row.entry];
+            let mut memberships = BTreeMap::<usize, (u64, bool)>::new();
+            for &member in &entry.members {
+                let session = &report.sessions[member].session;
+                let own = links.get(&(session.tool, session.id.as_str()));
+                for &(hub, tokens, active) in own.into_iter().flatten() {
+                    let link = memberships.entry(hub).or_default();
+                    link.0 += tokens;
+                    link.1 |= active;
+                }
+            }
+            let Some((&home, _)) = memberships.iter().max_by_key(|(_, link)| link.0) else {
                 continue;
             };
-            if graph.endpoints.len() == END_CAP {
-                break;
-            }
             let target = graph.endpoints.len();
-            let active = *state != State::Idle;
+            let first = &report.sessions[entry.members[0]].session;
+            let id = first.id.clone();
             graph.endpoints.push(Node {
-                key: Key::Session(session.tool, session.id.clone()),
-                label: row.title.clone(),
-                usage: Usage::from_session(session.total(), &session.local_cost),
-                accent: Some(session.tool),
-                active_count: usize::from(active),
-                sources: largest(
-                    memberships
-                        .iter()
-                        .map(|&(hub, tokens, _)| (graph.hubs[hub].label.clone(), tokens.into())),
-                ),
+                key: match entry.kind {
+                    Some(kind) => Key::Group(kind, first.tool, id),
+                    None => Key::Session(first.tool, id),
+                },
+                label: dashboard_work::entry_title(language, report, entry).to_owned(),
+                usage: Usage::from_session(report.tokens(entry), &report.usage(entry).local_cost),
+                accent: Some(first.tool),
+                active_count: usize::from(row.state != State::Idle),
+                sources: Vec::new(),
                 details: Details::Session {
-                    state: *state,
-                    model: session
-                        .models
-                        .keys()
-                        .next()
-                        .filter(|_| session.models.len() == 1)
-                        .cloned(),
+                    entry: row.entry,
+                    state: row.state,
+                    finished: row.finished,
+                    workspace: Some(graph.hubs[home].label.clone()),
                 },
             });
-            for &(hub, tokens, active) in memberships {
+            for (hub, (tokens, active)) in memberships {
                 graph.second.push(Edge {
                     from: hub,
                     to: target,
                     tokens: tokens.into(),
                     active,
-                    tool: Some(session.tool),
+                    tool: Some(first.tool),
                 });
             }
         }
@@ -312,6 +371,11 @@ impl Graph {
             .filter(|row| row.usage.tokens > 0)
             .collect();
         tools.sort_by_key(|row| (Reverse(row.usage.tokens), row.tool));
+        graph.device.sources = largest(
+            tools
+                .iter()
+                .map(|row| Source::tool(row.tool, row.usage.tokens)),
+        );
         let mut positions = BTreeMap::new();
         for row in tools.into_iter().take(HUB_CAP) {
             let index = graph.hubs.len();
@@ -323,12 +387,14 @@ impl Graph {
                 usage: Usage::from_attribution(row),
                 accent: Some(row.tool),
                 active_count: usize::from(live_rate),
-                sources: largest(
-                    models
-                        .into_iter()
-                        .flatten()
-                        .map(|value| (value.label.clone(), value.usage.tokens)),
-                ),
+                sources: largest(models.into_iter().flatten().map(|value| Source {
+                    label: value.label.clone(),
+                    key: match &value.key {
+                        AttributionKey::Model(model) => Key::Model(model.clone()),
+                        _ => Key::Unclassified,
+                    },
+                    tokens: value.usage.tokens,
+                })),
                 details: Details::Attribution,
             });
             graph.first.push(Edge {
@@ -364,7 +430,7 @@ impl Graph {
                             tool: Some(tool),
                         });
                     }
-                    Some((tool.name().to_owned(), value.usage.tokens))
+                    Some(Source::tool(tool, value.usage.tokens))
                 })
                 .collect::<Vec<_>>();
             graph.endpoints.push(Node {
@@ -394,7 +460,7 @@ impl Graph {
                     .unwrap_or_default()
                     .saturating_sub(known);
                 if unmatched > 0 {
-                    unknown.push((tool.name().to_owned(), unmatched));
+                    unknown.push(Source::tool(*tool, unmatched));
                     graph.second.push(Edge {
                         from: hub,
                         to: target,
@@ -409,7 +475,7 @@ impl Graph {
                     key: Key::Unclassified,
                     label: unknown_model.to_owned(),
                     usage: Usage {
-                        tokens: Some(unknown.iter().map(|(_, amount)| amount).sum()),
+                        tokens: Some(unknown.iter().map(|row| row.tokens).sum()),
                         ..Usage::default()
                     },
                     accent: None,
@@ -423,12 +489,9 @@ impl Graph {
     }
 }
 
-fn largest(values: impl IntoIterator<Item = (String, u128)>) -> Vec<(String, u128)> {
-    let mut rows: Vec<_> = values
-        .into_iter()
-        .filter(|(_, amount)| *amount > 0)
-        .collect();
-    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+fn largest(values: impl IntoIterator<Item = Source>) -> Vec<Source> {
+    let mut rows: Vec<_> = values.into_iter().filter(|row| row.tokens > 0).collect();
+    rows.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.label.cmp(&b.label)));
     rows.truncate(3);
     rows
 }
@@ -436,80 +499,75 @@ fn largest(values: impl IntoIterator<Item = (String, u128)>) -> Vec<(String, u12
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{Session, SessionCost, Tokens};
+    use crate::session_activity::Live;
+    use crate::usage::HomeSession;
+    use crate::usage::dashboard_work_fixture::{NOW_MS, report};
+    use std::sync::Arc;
 
     #[test]
-    fn one_session_split_between_workspaces_keeps_exact_route_amounts() {
-        let part = |input| Tokens {
-            input,
-            ..Tokens::default()
+    fn groups_share_a_card_and_a_split_session_keeps_exact_route_amounts() {
+        let report = report();
+        let split = report.sessions.iter().find(|row| row.session.id == "split");
+        let live = Live {
+            state: State::Running,
+            ..Default::default()
         };
-        let mut first = Project::new(Some("first".to_owned()), "Work".to_owned());
-        let mut second = Project::new(Some("second".to_owned()), "Work".to_owned());
-        for (project, amount) in [(&mut first, 30), (&mut second, 70)] {
-            project
-                .add(
-                    Tool::Codex,
-                    "gpt-test".to_owned(),
-                    Some("session".to_owned()),
-                    part(amount),
-                )
-                .unwrap();
-        }
-        let row = WorkSessionRow {
-            title: "Example".to_owned(),
-            session: Session {
-                tool: Tool::Codex,
-                id: "session".to_owned(),
-                last_active_ms: Some(100),
-                tokens: part(100),
-                models: Default::default(),
-                projects: Default::default(),
-                local_cost: SessionCost {
-                    usd: 0.01,
-                    unpriced: 0,
-                },
-                native_total: None,
-                recorded_calls: None,
-                metadata: Default::default(),
-            },
-        };
+        let mut split = HomeSession::fixture(&split.unwrap().session, Default::default(), live);
+        split.last_active_ms = Some(NOW_MS);
+        let live: Arc<[HomeSession]> = Arc::new([split]);
+        let folder = tempfile::tempdir().unwrap();
+        let mut rows = Rows::default();
+        rows.update(&dashboard_work::Data {
+            report: Some(&report),
+            error: false,
+            totals: None,
+            range_cost: None,
+            parts: None,
+            attribution: None,
+            live: &live,
+            current: true,
+            rate: None,
+            aliases: &Default::default(),
+            display: crate::windows::currency::Settings::open(folder.path()).display(),
+            now: chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap(),
+        });
         let graph = Graph::sessions(
             "This device",
-            Usage {
-                tokens: Some(100),
-                ..Usage::default()
-            },
-            &[first, second],
-            &[(&row, State::Running)],
+            Language::default(),
+            Usage::default(),
+            &report,
+            &rows,
         );
-        assert_eq!(graph.hubs.len(), 2);
+        let hubs: Vec<_> = graph.hubs.iter().map(|hub| hub.label.as_str()).collect();
+        assert_eq!(hubs, ["shop", "docs"]);
+        // It doesn't say in which of its workspaces it runs.
         assert!(graph.active_workspaces.is_empty());
         assert_eq!(graph.device_workspace, None);
-        assert_eq!(graph.endpoints.len(), 1);
-        assert_eq!(graph.endpoints[0].active_count, 1);
+        let links = |target: usize| {
+            let links = graph.second.iter().filter(move |edge| edge.to == target);
+            links.map(|edge| edge.tokens).collect::<Vec<_>>()
+        };
+        let ends: Vec<_> = graph
+            .endpoints
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.label.as_str(), node.active_count, links(index)))
+            .collect();
         assert_eq!(
-            graph
-                .first
-                .iter()
-                .map(|edge| edge.tokens)
-                .collect::<Vec<_>>(),
-            [70, 30]
+            ends,
+            [
+                ("docs", 1, vec![1_000, 550]),
+                ("Codex Auto Review", 0, vec![40, 60]),
+                ("Ship the basket page", 0, vec![3_000]),
+            ]
         );
+        // Background reviews have a card but aren't a conversation.
+        assert_eq!(graph.conversations, Some(2));
+        let routes = || graph.first.iter().chain(&graph.second);
+        assert!(routes().all(|edge| !edge.active));
         assert_eq!(
-            graph
-                .second
-                .iter()
-                .map(|edge| edge.tokens)
-                .collect::<Vec<_>>(),
-            [70, 30]
-        );
-        assert!(
-            graph
-                .first
-                .iter()
-                .chain(&graph.second)
-                .all(|edge| !edge.active)
+            graph.first.iter().map(|edge| edge.tokens).sum::<u128>(),
+            4_650
         );
     }
 }

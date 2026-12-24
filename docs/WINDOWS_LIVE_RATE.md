@@ -12,6 +12,8 @@ The rate uses the tokens and duration recorded together in Tokscale's current-da
 
 Turning the setting on refreshes Today to establish a baseline. After that, the rate uses the regular Today scans. The rate stays on Windows and is recomputed from fresh reports after restart.
 
+The Dashboard's velocity card uses the same samples, so its total matches Home. Its figure and unit follow the same choice. It keeps up to 60 readings from the last five minutes in memory and shows a rate for each model. The history gets a point only when new timed usage arrives.
+
 ## Compare with Javis
 
 I ran the packaged Javis v0.108.0 build and the Rust build against the same timed Codex and Claude Code logs. On the first launch, both started idle, showed the same readings, and went idle again after about eight seconds. Repeating the Codex record did not extend the active reading.
