@@ -6,7 +6,7 @@ To add a provider, open **Settings → AI Tool Limits**. Turn it on, open its ro
 
 For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt. When the weekly quota of Antigravity is spent, its 5-hour quota is blocked too. That row shows 0% left with its own reset time.
 
-**Bars show** chooses between what is left and what is used. The Limits page says “left” or “used” beside each percentage, and Home and the Dashboard say it in their heading. Hover over a meter on the Limits page to see what was left over time and how much each of the last 14 days used. [Saved history](WINDOWS_QUOTA_HISTORY.md)
+**Bars show** chooses between what is left and what is used. The Limits page says “left” or “used” beside each percentage, and Home and the Dashboard say it in their heading. Hover over a meter on the Limits page to see what was left over time and how much each of the last 14 days used. On Home and the Dashboard, point at an account to see a tick on each meter: that is where an even pace would be now. It needs a reset time and a window whose length is known, such as 5 hours or a week. [Saved history](WINDOWS_QUOTA_HISTORY.md)
 
 Kimi Code and GLM Personal and Team have direct key checks too. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
 

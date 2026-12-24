@@ -207,6 +207,8 @@ pub(super) struct Window {
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
+    /// How long it runs before it resets, when that is known.
+    pub(super) length: Option<TimeDelta>,
     pub(super) kind: Kind,
     /// It covers everything the account can use. A pool for one model or
     /// feature doesn't, so an empty one says nothing about the rest.
@@ -251,6 +253,11 @@ pub(super) fn codex_plan(name: &str) -> Option<String> {
     })
 }
 
+/// The length of a window of so many minutes.
+pub(super) fn lasting(minutes: f64) -> Option<TimeDelta> {
+    TimeDelta::try_seconds((minutes * 60.0) as i64).filter(|length| *length > TimeDelta::zero())
+}
+
 /// Whether a provider can mean this reset. A wrong unit gives one that local time or a
 /// chart has no room for.
 pub(super) fn plausible(reset: &DateTime<Utc>) -> bool {
@@ -264,6 +271,7 @@ impl Window {
             detail: None,
             label: duration_label(minutes),
             minutes,
+            length: lasting(minutes.into()),
             kind: Kind::from_minutes(minutes.into()),
             account: true,
             extra: false,
@@ -291,6 +299,13 @@ impl Window {
     ) -> Self {
         let (pool, name) = label.rsplit_once(" · ").unwrap_or(("", &label));
         let named = Kind::from_name(name);
+        let usual = match named {
+            // A session can have any length. The other names of this kind say five hours.
+            Kind::Session if !name.trim().eq_ignore_ascii_case("session") => 300.0,
+            Kind::Daily => 1440.0,
+            Kind::Weekly => 10080.0,
+            _ => 0.0,
+        };
         Self {
             owner: 0,
             detail: None,
@@ -300,21 +315,11 @@ impl Window {
             extra: pool == "Droid Core",
             label,
             minutes: 0,
+            length: lasting(minutes.unwrap_or(usual)),
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
             reset: reset.filter(plausible),
         }
-    }
-
-    /// How long it runs before it resets, when that is known.
-    pub(super) fn length(&self) -> Option<TimeDelta> {
-        let minutes = match self.kind {
-            _ if self.minutes > 0 => self.minutes,
-            Kind::Daily => 1440,
-            Kind::Weekly => 10080,
-            _ => return None,
-        };
-        Some(TimeDelta::minutes(minutes.into()))
     }
 
     pub(super) fn left(&self) -> Option<f64> {

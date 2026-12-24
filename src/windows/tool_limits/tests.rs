@@ -567,6 +567,32 @@ fn a_pasted_report_leaves_only_its_reading() {
 }
 
 #[test]
+fn a_month_has_thirty_days_only_where_javis_counts_it_so() {
+    let mut read = parse(Source::Muse, &fixture()["muse"]).unwrap();
+    read.rows = vec![
+        readings::meter("Monthly", Amount::Used(10.0), None),
+        readings::meter("5-hour", Amount::Used(10.0), None),
+    ];
+    let mut length = |id| {
+        let quota = read.quota(id, TimeDelta::minutes(10));
+        read.rows.reverse();
+        let monthly = quota
+            .windows
+            .iter()
+            .find(|window| window.label == "Monthly");
+        assert!(
+            quota
+                .windows
+                .iter()
+                .any(|row| row.length == Some(TimeDelta::hours(5)))
+        );
+        monthly.unwrap().length
+    };
+    assert_eq!(length("opencode"), Some(TimeDelta::days(30)));
+    assert_eq!(length("cline"), None);
+}
+
+#[test]
 fn a_reading_keeps_its_accounts_details_balances_and_age() {
     let tools = fixture();
     let factory = parse(Source::Factory, &tools["factory"]).unwrap();

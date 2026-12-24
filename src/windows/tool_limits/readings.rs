@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::{Account, Kind, Provider, Quota, Window};
+use crate::windows::limit_readings::{Account, Kind, Provider, Quota, Window, lasting};
 
 mod cloud;
 mod coding;
@@ -74,6 +74,7 @@ impl Snapshot {
                     accounts.len() - 1
                 });
                 let mut window = row.window();
+                window.length = window.length.or(usual_length(id, &row.label));
                 window.owner = owner;
                 window.detail.clone_from(&row.detail);
                 window
@@ -83,6 +84,19 @@ impl Snapshot {
         let mut quota = Quota::read(provider, self.observed, max_age, windows);
         quota.accounts = accounts;
         quota
+    }
+}
+
+/// The length Javis gives a window whose name doesn't tell it. These providers count a month
+/// as thirty days.
+fn usual_length(provider: &str, label: &str) -> Option<TimeDelta> {
+    let provider = Provider::find(provider)?.entry().id;
+    match (provider, label) {
+        ("alibaba" | "opencode" | "volcengine", "Monthly") | ("stepfun", "Credits") => {
+            lasting(43_200.0)
+        }
+        ("notion", "Rolling") => lasting(360.0),
+        _ => None,
     }
 }
 
