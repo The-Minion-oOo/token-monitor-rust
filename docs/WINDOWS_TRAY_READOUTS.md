@@ -1,6 +1,6 @@
 # Windows tray readouts
 
-From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for [my own icon](#custom-icon), per-tool rows, and Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app.
+From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for [my own icon](#custom-icon), per-tool rows, and Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app. A new installation starts with only the app icon, as Javis v0.112.0 does. An installation from an earlier version keeps today's tokens and cost, or what you chose.
 
 In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, the taskbar icon always shows and closing the main window quits the app, even with the Edge Dock on. An open Dashboard keeps it running until that closes too. [Tray-only mode](#window-presentation)
 

@@ -30,6 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
 use windows_sys::w;
 
 const TOOLTIP_LENGTH: usize = 127;
+const UNREADABLE: &str = "Could not read saved tray layout.";
 const PERIODS: [Period; 3] = [Period::Today, Period::Month, Period::AllTime];
 const DISPLAY_PRESETS: [(&str, Layout); 16] = [
     ("Today Tokens", Layout::combined(Period::Today, true, false)),
@@ -68,10 +69,7 @@ const DISPLAY_PRESETS: [(&str, Layout); 16] = [
         "Lowest Remaining Limit Bar",
         Layout::drawing(Drawn::LowestBars),
     ),
-    (
-        "App Icon Only",
-        Layout::combined(Period::Today, false, false),
-    ),
+    ("App Icon Only", Layout::ICON),
 ];
 
 /// Settings names for `DISPLAY_PRESETS`, followed by the custom layout.
@@ -138,6 +136,7 @@ pub(super) struct Layout {
     drawn: Option<Drawn>,
 }
 
+/// What a profile without a saved layout has. Earlier versions started with it, so it stays.
 impl Default for Layout {
     fn default() -> Self {
         Self::combined(Period::Today, true, true)
@@ -145,6 +144,9 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// The app icon without readouts, which a new profile starts with.
+    const ICON: Self = Self::combined(Period::Today, false, false);
+
     const fn combined(period: Period, tokens: bool, cost: bool) -> Self {
         Self {
             period,
@@ -295,12 +297,24 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub(super) fn open(root: &Path) -> Self {
+    /// `new_profile` says that no version has used the profile yet.
+    pub(super) fn open(root: &Path, new_profile: bool) -> Self {
         let path = root.join("tray-layout.json");
         let (saved, message) = match read_layout(&path) {
+            Ok(_) if new_profile && !path.exists() => {
+                let saved = Saved {
+                    layout: Layout::ICON,
+                    items: None,
+                };
+                // The next start finds a used profile, so it needs the file.
+                let written = profile_json::write(&path, &saved);
+                let failed = written.err().map(|_| "Could not save the tray layout.");
+                (saved, failed)
+            }
             Ok(layout) => (layout, None),
-            Err(_) => (Saved::default(), Some("Could not read saved tray layout.")),
+            Err(_) => (Saved::default(), Some(UNREADABLE)),
         };
+        let unreadable = message == Some(UNREADABLE);
         let presence_path = root.join("tray-presence.json");
         let (presence, presence_message) = match profile_json::read::<Presence>(&presence_path) {
             Ok(presence) => (presence.normalized(), None),
@@ -313,7 +327,7 @@ impl Settings {
             path,
             saved: saved.layout,
             items: saved.items,
-            unreadable: message.is_some(),
+            unreadable,
             message,
             typing: Typing::default(),
             presence_path,
@@ -719,9 +733,10 @@ impl Surface {
         ctx: &Context,
         sender: &Sender<Action>,
         root: &Path,
+        new_profile: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (commands, callbacks) = MenuCommands::new()?;
-        let settings = Settings::open(root);
+        let settings = Settings::open(root, new_profile);
         commands.sync_display(settings.saved);
 
         let icon = if cfg!(test) {
@@ -1327,14 +1342,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_new_profile_starts_with_the_app_icon() {
+        let root = tempfile::tempdir().unwrap();
+        // An earlier version left the file out until the tray was changed.
+        let earlier = Settings::open(root.path(), false);
+        assert_eq!(earlier.saved, Layout::combined(Period::Today, true, true));
+        assert!(!earlier.path.exists());
+
+        let settings = Settings::open(root.path(), true);
+        assert_eq!(settings.label(), "Icon only");
+        assert_eq!(settings.message, None);
+        // The next start keeps it, although the profile is no longer new.
+        assert_eq!(Settings::open(root.path(), false).saved, Layout::ICON);
+
+        // A choice that came with an imported profile stays.
+        let month = Layout::combined(Period::Month, false, true);
+        assert!(Settings::open(root.path(), false).save(month));
+        assert_eq!(Settings::open(root.path(), true).saved, month);
+    }
+
+    #[test]
     fn display_preset_reopens_and_replaces_a_custom_layout() {
         let root =
             std::env::temp_dir().join(format!("token-monitor-tray-{}", uuid::Uuid::new_v4()));
-        let mut settings = Settings::open(&root);
+        let mut settings = Settings::open(&root, false);
         let month = Layout::combined(Period::Month, false, true);
         assert!(settings.apply_display(month));
         assert_eq!(settings.saved, month);
-        assert_eq!(Settings::open(&root).saved, month);
+        assert_eq!(Settings::open(&root, false).saved, month);
 
         assert!(settings.save(Layout {
             quota: true,
@@ -1345,7 +1380,7 @@ mod tests {
         assert!(settings.apply_display(icon));
         assert_eq!(settings.label(), "Icon only");
         assert!(!settings.apply_display(icon));
-        assert_eq!(Settings::open(&root).saved, icon);
+        assert_eq!(Settings::open(&root, false).saved, icon);
         assert_eq!(
             Layout {
                 period: Period::Month,
@@ -1410,7 +1445,8 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let ctx = composition::tests::typing();
-        let mut tray = Surface::new(&ctx, &std::sync::mpsc::channel().0, root.path()).unwrap();
+        let mut tray =
+            Surface::new(&ctx, &std::sync::mpsc::channel().0, root.path(), false).unwrap();
         tray.settings.saved = Layout::drawing(Drawn::Limits);
         let currency = currency::Settings::open(root.path()).display();
         let update = |tray: &mut Surface, due| {
@@ -1429,16 +1465,16 @@ mod tests {
     #[test]
     fn drawn_displays_reopen_and_older_and_newer_files_still_load() {
         let root = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(root.path());
+        let mut settings = Settings::open(root.path(), false);
         for (index, (_, layout)) in DISPLAY_PRESETS.iter().enumerate().rev() {
             assert_eq!(layout.display_preset(), Some(index));
             settings.apply_display(*layout);
             assert_eq!(settings.label(), DISPLAY_LABELS[index]);
-            assert_eq!(Settings::open(root.path()).saved, *layout);
+            assert_eq!(Settings::open(root.path(), false).saved, *layout);
         }
         let read = |raw: &str| {
             std::fs::write(root.path().join("tray-layout.json"), raw).unwrap();
-            let settings = Settings::open(root.path());
+            let settings = Settings::open(root.path(), false);
             assert!(!settings.unreadable, "{raw}");
             settings.saved
         };
@@ -1450,7 +1486,7 @@ mod tests {
             r#"{"period":"today","drawn":"custom","items":[{"style":"hologram"},{"style":"dot"}]}"#,
         );
         assert_eq!(newer.display_preset(), None);
-        assert_eq!(Settings::open(root.path()).items().len(), 1);
+        assert_eq!(Settings::open(root.path(), false).items().len(), 1);
         let newer = read(r#"{"period":"month","tokens":true,"cost":false,"drawn":"hologram"}"#);
         assert_eq!(newer, Layout::combined(Period::Month, true, false));
         for period in ["yesterday", "fortnight"] {
@@ -1469,7 +1505,7 @@ mod tests {
         let path = root.path().join("tray-layout.json");
         let old = r#"{"period":"today","tokens":true,"cost":false,"byTool":true,"quota":false}"#;
         std::fs::write(&path, old).unwrap();
-        let mut settings = Settings::open(root.path());
+        let mut settings = Settings::open(root.path(), false);
         assert_eq!(settings.label(), "Custom…");
         assert_eq!(settings.items(), composition::first_items());
         let labels = drawn(|ui| assert!(!settings.ui(ui, &[], &[], &[])));
@@ -1484,7 +1520,7 @@ mod tests {
             ..Layout::combined(Period::Today, true, false)
         };
         assert!(settings.save_with(custom, Some(items.clone())));
-        let mut reopened = Settings::open(root.path());
+        let mut reopened = Settings::open(root.path(), false);
         assert_eq!((reopened.saved, reopened.items()), (custom, items.clone()));
         assert_eq!(reopened.label(), "Custom…");
         assert_eq!(reopened.wants(), [true; 3]);
@@ -1495,7 +1531,7 @@ mod tests {
         assert_eq!(reopened.wants(), [false; 3], "A hidden icon reads nothing");
         // Another choice keeps the items for the next time.
         assert!(reopened.apply_display(Layout::default()));
-        assert_eq!(Settings::open(root.path()).items(), items);
+        assert_eq!(Settings::open(root.path(), false).items(), items);
     }
 
     #[test]
@@ -1504,7 +1540,7 @@ mod tests {
         let path = root.path().join("tray-layout.json");
         let newer = r#"{"period":"today","tokens":true,"cost":false,"byTool":false,"quota":false,"drawn":"custom","items":[{"style":"hologram"}]}"#;
         std::fs::write(&path, newer).unwrap();
-        let mut settings = Settings::open(root.path());
+        let mut settings = Settings::open(root.path(), false);
         assert!(settings.apply_display(Layout::default()));
         assert!(settings.message.unwrap().contains("newer version"));
         let kept = root.path().join("tray-layout.newer-1.json");
@@ -1514,14 +1550,14 @@ mod tests {
     #[test]
     fn tray_only_mode_reopens_and_ends_when_the_icon_is_hidden() {
         let root = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(root.path());
+        let mut settings = Settings::open(root.path(), false);
         assert_eq!(settings.presence, Presence::default());
         let tray_only = Presence {
             show_icon: true,
             tray_only: true,
         };
         assert!(settings.save_presence(tray_only));
-        assert_eq!(Settings::open(root.path()).presence, tray_only);
+        assert_eq!(Settings::open(root.path(), false).presence, tray_only);
 
         let hidden = Presence {
             show_icon: false,
@@ -1532,14 +1568,14 @@ mod tests {
             ..tray_only
         }));
         assert_eq!(settings.presence, hidden);
-        assert_eq!(Settings::open(root.path()).presence, hidden);
+        assert_eq!(Settings::open(root.path(), false).presence, hidden);
 
         std::fs::write(
             &settings.presence_path,
             r#"{"showIcon":false,"trayOnly":true}"#,
         )
         .unwrap();
-        assert_eq!(Settings::open(root.path()).presence, hidden);
+        assert_eq!(Settings::open(root.path(), false).presence, hidden);
         settings.presence_path = root.path().to_owned();
         assert!(!settings.save_presence(tray_only));
         assert_eq!(settings.presence, hidden);
@@ -1552,14 +1588,14 @@ mod tests {
         for name in ["tray-layout.json", "tray-presence.json"] {
             std::fs::write(root.path().join(name), "{damaged").unwrap();
         }
-        let mut settings = Settings::open(root.path());
+        let mut settings = Settings::open(root.path(), false);
         assert!(settings.message.is_some() && settings.presence_message.is_some());
         assert!(!settings.apply_display(Layout::default()));
         assert!(settings.save_presence(Presence::default()));
         for message in [settings.message, settings.presence_message] {
             assert!(message.unwrap().contains("was kept"));
         }
-        let reopened = Settings::open(root.path());
+        let reopened = Settings::open(root.path(), false);
         assert_eq!((reopened.message, reopened.presence_message), (None, None));
         for name in ["tray-layout", "tray-presence"] {
             let kept = root.path().join(format!("{name}.unreadable-1.json"));

@@ -2359,7 +2359,7 @@ impl TrayApp {
             advanced_settings::Settings::new(options.config.scanner.clone(), state_root.clone());
         let appearance = appearance::Settings::open(&state_root, &ctx);
         let chrome = chrome::Chrome::open(&state_root, &ctx);
-        let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
+        let tray = tray::Surface::new(&ctx, &sender, &state_root, options.new_profile)?;
         tray.sync_window_mode(chrome.window_mode());
         // Without a tray icon the window has to open, or nothing could.
         let presence = tray.presence();
