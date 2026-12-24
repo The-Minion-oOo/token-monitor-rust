@@ -1,5 +1,7 @@
 use super::appearance::Palette;
+use super::detail_tokens;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::{self, bold, bold_font};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, RichText, Ui};
@@ -78,6 +80,15 @@ pub(super) struct RibbonSlice {
     kind: RibbonKind,
     tokens: u128,
     weight: u128,
+}
+
+impl RibbonSlice {
+    fn color(self, standalone: bool, palette: Palette) -> egui::Color32 {
+        match self.kind {
+            RibbonKind::Tool(tool) => palette.tool_color(tool),
+            RibbonKind::Part(part) => part.color(palette.dark, standalone, palette),
+        }
+    }
 }
 
 pub(super) struct Ribbon {
@@ -164,17 +175,12 @@ impl Ribbon {
             let widths = ribbon_widths(&self.slices, rect.width(), gap, minimum);
             let mut x = rect.left();
             for (index, (slice, width)) in self.slices.iter().zip(widths).enumerate() {
-                let (label, value, color) = match slice.kind {
-                    RibbonKind::Tool(tool) => (
-                        tool.name(),
-                        compact_tokens(slice.tokens),
-                        palette.tool_color(tool),
-                    ),
-                    RibbonKind::Part(part) => (
-                        language.text(part.label()),
-                        language.count(slice.tokens),
-                        part.color(dark, self.standalone, palette),
-                    ),
+                let color = slice.color(self.standalone, palette);
+                let (label, value) = match slice.kind {
+                    RibbonKind::Tool(tool) => (tool.name(), compact_tokens(slice.tokens)),
+                    RibbonKind::Part(part) => {
+                        (language.text(part.label()), language.count(slice.tokens))
+                    }
                 };
                 let end = (x + width).min(rect.right());
                 let segment = egui::Rect::from_min_max(
@@ -223,7 +229,7 @@ impl Ribbon {
             let (label, value) = if self.standalone {
                 (
                     language.text(Text::RibbonCacheHit),
-                    standalone_cache_share(language, input, read, write),
+                    cache_hit(language, input, read, write),
                 )
             } else {
                 (
@@ -301,7 +307,90 @@ fn anatomy_focus(
     }
 }
 
-fn standalone_cache_share(
+/// Each part of a total with its share, below a ribbon. Nothing when no part is known.
+pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
+    if parts[..4].iter().all(|&tokens| tokens == 0) {
+        return;
+    }
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    let total: u128 = parts.iter().sum();
+    ui.add_space(19.0);
+    ui.label(bold(ui, language.text(Text::RibbonAnatomy)).size(12.0));
+    ui.add_space(12.0);
+    let ribbon = Ribbon::new(Some(RibbonGrouping::Tokens), Some(parts), None);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.5), egui::Sense::hover());
+    let mut left = rect.left();
+    let widths = ribbon_widths(&ribbon.slices, rect.width(), 2.0, 3.0);
+    let last = ribbon.slices.len() - 1;
+    for (index, (slice, width)) in ribbon.slices.iter().zip(widths).enumerate() {
+        let right = (left + width).min(rect.right());
+        let segment = egui::Rect::from_x_y_ranges(left.min(right)..=right, rect.y_range());
+        // Only the ends of the whole bar are fully round.
+        let [west, east] = [index == 0, index == last].map(|end| if end { 3 } else { 1 });
+        let corners = egui::CornerRadius {
+            nw: west,
+            sw: west,
+            ne: east,
+            se: east,
+        };
+        ui.painter()
+            .rect_filled(segment, corners, slice.color(true, palette));
+        left = right + 2.0;
+    }
+    ui.add_space(10.0);
+    for (part, tokens) in TokenPart::ALL.into_iter().zip(parts) {
+        if tokens == 0 {
+            continue;
+        }
+        let size = egui::vec2(ui.available_width(), 29.0);
+        let (row, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let label = language.text(part.label());
+        let count = units.compact_count(tokens, language);
+        let share = format!("{:.1}%", 100.0 * tokens as f64 / total as f64);
+        response.widget_info(|| {
+            let name = format!("{label} · {count} · {share}");
+            egui::WidgetInfo::labeled(egui::Role::Label, true, name)
+        });
+        let paint = ui.painter();
+        let swatch = egui::Rect::from_center_size(
+            row.left_center() + egui::vec2(4.0, 0.0),
+            egui::Vec2::splat(8.0),
+        );
+        paint.rect_filled(swatch, 2.0, part.color(palette.dark, true, palette));
+        let font = desktop_look::font(ui, 12.0);
+        for (x, align, text, font, color) in [
+            (
+                row.left() + 16.0,
+                egui::Align2::LEFT_CENTER,
+                label,
+                font,
+                palette.text,
+            ),
+            (
+                row.right() - 57.0,
+                egui::Align2::RIGHT_CENTER,
+                &count,
+                bold_font(ui, 12.0),
+                palette.text,
+            ),
+            (
+                row.right(),
+                egui::Align2::RIGHT_CENTER,
+                &share,
+                desktop_look::font(ui, 11.5),
+                palette.secondary,
+            ),
+        ] {
+            let at = egui::pos2(x, row.center().y);
+            paint.text(at, align, text, font, color);
+        }
+    }
+}
+
+pub(super) fn cache_hit(
     language: Language,
     input: u128,
     read: u128,
@@ -364,24 +453,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn standalone_cache_share_reserves_100_percent_for_exact_hits() {
+    fn cache_hit_reserves_100_percent_for_exact_hits() {
         assert_eq!(
-            standalone_cache_share(Language::English, 4, 996, 0).as_deref(),
+            cache_hit(Language::English, 4, 996, 0).as_deref(),
             Some("99.6%")
         );
         assert_eq!(
-            standalone_cache_share(Language::Portuguese, 1, 1999, 0).as_deref(),
+            cache_hit(Language::Portuguese, 1, 1999, 0).as_deref(),
             Some(">99,9%")
         );
         assert_eq!(
-            standalone_cache_share(Language::English, 0, 1, 0).as_deref(),
+            cache_hit(Language::English, 0, 1, 0).as_deref(),
             Some("100%")
         );
         assert_eq!(
-            standalone_cache_share(Language::English, 200, 0, 0).as_deref(),
+            cache_hit(Language::English, 200, 0, 0).as_deref(),
             Some("0%")
         );
-        assert_eq!(standalone_cache_share(Language::English, 0, 0, 0), None);
+        assert_eq!(cache_hit(Language::English, 0, 0, 0), None);
     }
 
     #[test]

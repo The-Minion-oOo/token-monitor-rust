@@ -1,5 +1,6 @@
 use super::{Cell, Frame, Metric, Palette, currency, desktop_locale};
 use crate::desktop_locale::Text;
+use crate::desktop_look;
 use crate::usage::Tool;
 use crate::windows::dashboard_display_mode::PointerFrame;
 use crate::windows::surface;
@@ -572,7 +573,7 @@ impl View {
                     pos,
                     egui::Align2::CENTER_CENTER,
                     language.short_month(date),
-                    egui::FontId::proportional(10.0),
+                    desktop_look::font(ui, 10.0),
                     color,
                 );
                 last = pos.x;
@@ -588,7 +589,7 @@ impl View {
                     egui::pos2(left + 10.0, top),
                     egui::Align2::LEFT_CENTER,
                     tool_label(tool),
-                    egui::FontId::proportional(10.0),
+                    desktop_look::font(ui, 10.0),
                     palette.text,
                 );
                 left = label.right() + 10.0;
@@ -599,7 +600,7 @@ impl View {
                 rect.left_bottom() + egui::vec2(2.0, -5.0),
                 egui::Align2::LEFT_BOTTOM,
                 language.text(Text::DashboardSkylineHint),
-                egui::FontId::proportional(9.5),
+                desktop_look::font(ui, 9.5),
                 palette.secondary.gamma_multiply(0.55),
             );
         }

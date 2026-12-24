@@ -1,11 +1,15 @@
 use super::activity_stage::Metric;
 use super::appearance::Palette;
+use super::dashboard_details::Item;
+use super::dashboard_drawer::{self as drawer, BarRow, Mark};
 use super::{currency, detail_tokens, model_settings};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{bold, rows as controls};
 use crate::scanner_report::ModelUsage;
 use crate::usage::{ByTool, ModelReport, Tool, dashboard_token_parts};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -16,10 +20,17 @@ pub(super) enum Key {
 }
 
 impl Key {
-    fn id(&self) -> (&'static str, &str) {
+    pub(super) fn id(&self) -> (&'static str, &str) {
         match self {
             Self::Tool(tool) => ("tool", tool.id()),
             Self::Model(model) => ("model", model),
+        }
+    }
+
+    pub(super) fn item(&self) -> Item {
+        match self {
+            Self::Tool(tool) => Item::Tool(*tool),
+            Self::Model(model) => Item::Model(model.clone()),
         }
     }
 }
@@ -29,7 +40,7 @@ pub(super) struct Usage {
     pub(super) tokens: u128,
     pub(super) cost: Option<f64>,
     pub(super) unpriced: u128,
-    parts: [u128; 4],
+    pub(super) parts: [u128; 4],
 }
 
 impl Usage {
@@ -51,7 +62,7 @@ impl Usage {
         }
     }
 
-    fn known_cost(self) -> Option<f64> {
+    pub(super) fn known_cost(self) -> Option<f64> {
         self.cost.filter(|cost| *cost != 0.0 || self.unpriced == 0)
     }
 }
@@ -62,6 +73,15 @@ pub(super) struct Row {
     pub(super) label: String,
     pub(super) tool: Tool,
     pub(super) usage: Usage,
+}
+
+impl Row {
+    pub(super) fn color(&self, palette: Palette) -> egui::Color32 {
+        match &self.key {
+            Key::Tool(tool) => palette.tool_color(*tool),
+            Key::Model(model) => palette.model_color(model),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -144,11 +164,39 @@ impl Frame {
         }
     }
 
-    fn row(&self, key: &Key) -> Option<&Row> {
+    pub(super) fn token_share(&self, usage: Usage) -> String {
+        share_text(self.share(Metric::Tokens, usage))
+    }
+
+    pub(super) fn row(&self, key: &Key) -> Option<&Row> {
         self.tools
             .iter()
             .chain(&self.models)
             .find(|row| row.key == *key)
+    }
+
+    /// The models of a tool, or the tools that used a model, the largest first.
+    pub(super) fn linked(&self, row: &Row) -> Vec<Row> {
+        let mut linked: Vec<_> = match &row.key {
+            Key::Tool(tool) => self
+                .links
+                .get(tool)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+            Key::Model(_) => self
+                .links
+                .iter()
+                .filter_map(|(&tool, rows)| {
+                    let same = rows.iter().find(|other| other.key == row.key)?;
+                    Some(tool_row(tool, same.usage))
+                })
+                .collect(),
+        };
+        linked.retain(|row| row.usage.tokens > 0);
+        linked.sort_by_key(|row| Reverse(row.usage.tokens));
+        linked
     }
 }
 
@@ -200,9 +248,6 @@ enum Group {
 pub(super) struct View {
     group: Group,
     metric: Metric,
-    selected: Option<Key>,
-    opener: Option<egui::Id>,
-    focus_close: bool,
 }
 
 impl Default for View {
@@ -210,253 +255,128 @@ impl Default for View {
         Self {
             group: Group::All,
             metric: Metric::Tokens,
-            selected: None,
-            opener: None,
-            focus_close: false,
         }
     }
 }
 
 impl View {
-    pub(super) fn open_flow_detail(&mut self, key: Key, opener: egui::Id) {
-        self.selected = Some(key);
-        self.opener = Some(opener);
-        self.focus_close = true;
-    }
-
-    pub(super) fn close_detail(&mut self) {
-        self.selected = None;
-        self.opener = None;
-        self.focus_close = false;
-    }
-
-    fn dismiss_detail(&mut self, ui: &Ui) {
-        if let Some(opener) = self.opener {
-            ui.memory_mut(|memory| memory.request_focus(opener));
-            ui.ctx().request_repaint();
-        }
-        self.close_detail();
-    }
-
-    pub(super) fn draw(&mut self, ui: &mut Ui, frame: &Frame, display: currency::Display) {
-        let language = desktop_locale::language(ui);
-        let units = detail_tokens::Mode::read(ui);
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(language.text(Text::DashboardAttribution));
-            for (metric, text) in [
-                (Metric::Tokens, Text::DashboardActivityTokens),
-                (Metric::Cost, Text::DashboardActivityCost),
-            ] {
-                ui.selectable_value(&mut self.metric, metric, language.text(text));
-            }
-            ui.separator();
-            for (group, text) in [
-                (Group::All, Text::DashboardAttributionAll),
-                (Group::Tools, Text::Tools),
-                (Group::Models, Text::Models),
-            ] {
-                ui.selectable_value(&mut self.group, group, language.text(text));
-            }
-        });
-
-        if self.group != Group::Models {
-            self.draw_group(ui, frame, &frame.tools, Text::Tools, display);
-        }
-        if self.group != Group::Tools {
-            self.draw_group(ui, frame, &frame.models, Text::Models, display);
-        }
-
-        let Some(row) = self.selected.as_ref().and_then(|key| frame.row(key)) else {
-            self.dismiss_detail(ui);
-            return;
-        };
-        let mut next = None;
-        let id = ui.make_persistent_id("attribution-detail");
-        let bounds = ui.ctx().content_rect();
-        let width = (bounds.width() - 52.0).clamp(100.0, 386.0);
-        let height = (bounds.height() - 100.0).max(80.0);
-        let focus_close = std::mem::take(&mut self.focus_close);
-        let modal = egui::Modal::new(id)
-            .area(
-                egui::Modal::default_area(id)
-                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 48.0)),
-            )
-            .show(ui.ctx(), |ui| {
-                ui.set_width(width);
-                let close = ui.button(language.text(Text::DashboardActivityClose));
-                if focus_close {
-                    close.request_focus();
-                }
-                if close.clicked() {
-                    ui.close();
-                }
-                ui.heading(&row.label);
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        let cost = row.usage.known_cost().map_or_else(
-                            || language.text(Text::CostUnavailable).to_owned(),
-                            |cost| display.dashboard_cost(language, cost),
-                        );
-                        let tokens = language.count(row.usage.tokens);
-                        let share = share_text(frame.share(Metric::Tokens, row.usage));
-                        ui.label(format!(
-                            "{tokens} {} · {cost} · {share}",
-                            language.text(Text::Tokens)
-                        ));
-                        if row.usage.unpriced > 0 && row.usage.known_cost().is_some() {
-                            ui.small(language.text(Text::DashboardActivityPartial));
-                        }
-                        for (label, amount) in [
-                            Text::RibbonInput,
-                            Text::RibbonCacheRead,
-                            Text::RibbonCacheWrite,
-                            Text::RibbonOutput,
-                        ]
-                        .into_iter()
-                        .zip(row.usage.parts)
-                        .filter(|(_, amount)| *amount > 0)
-                        {
-                            ui.label(format!(
-                                "{}  {}",
-                                language.text(label),
-                                language.count(amount)
-                            ));
-                        }
-                        let related = match &row.key {
-                            Key::Tool(tool) => frame
-                                .links
-                                .get(tool)
-                                .into_iter()
-                                .flatten()
-                                .cloned()
-                                .collect(),
-                            Key::Model(_) => frame
-                                .links
-                                .iter()
-                                .filter_map(|(&tool, rows)| {
-                                    rows.iter()
-                                        .find(|related| related.key == row.key)
-                                        .map(|related| tool_row(tool, related.usage))
-                                })
-                                .collect::<Vec<_>>(),
-                        };
-                        let group = match row.key {
-                            Key::Tool(_) => Text::Models,
-                            Key::Model(_) => Text::Tools,
-                        };
-                        if !related.is_empty() {
-                            ui.separator();
-                            ui.strong(language.text(group));
-                            for related in ranked(&related, Metric::Tokens).into_iter().take(8) {
-                                let count = units.compact_count(related.usage.tokens, language);
-                                let fraction =
-                                    Some(related.usage.tokens as f64 / row.usage.tokens as f64)
-                                        .filter(|value| value.is_finite());
-                                let button = ui
-                                    .scope_builder(
-                                        egui::UiBuilder::new().scope_id(ui.make_persistent_id((
-                                            "related-attribution",
-                                            related.key.id(),
-                                        ))),
-                                        |ui| {
-                                            ui.button(format!(
-                                                "{}  {count}  {}",
-                                                related.label,
-                                                share_text(fraction)
-                                            ))
-                                        },
-                                    )
-                                    .inner;
-                                if button.clicked() {
-                                    next = Some(related.key.clone());
-                                }
-                            }
-                        }
-                    });
-            });
-        if modal.should_close() {
-            self.dismiss_detail(ui);
-        } else if let Some(key) = next {
-            self.selected = Some(key);
-            self.focus_close = true;
-        }
-    }
-
-    fn draw_group(
+    /// Returns the row that was clicked and its control.
+    pub(super) fn draw(
         &mut self,
         ui: &mut Ui,
         frame: &Frame,
-        rows: &[Row],
-        group: Text,
+        conversations: Option<&ByTool<usize>>,
         display: currency::Display,
-    ) {
+    ) -> Option<(Item, egui::Id)> {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
-        let units = detail_tokens::Mode::read(ui);
-        ui.small(RichText::new(language.text(group)).strong());
-        if rows.is_empty() {
-            ui.small(language.text(if frame.total == Some(0) {
-                Text::DashboardActivityMissing
-            } else {
-                Text::UsageUnavailable
-            }));
-        }
-        let limit = if self.group == Group::All {
-            6
-        } else {
-            usize::MAX
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold(ui, language.text(Text::DashboardAttribution)).size(12.0));
+            if frame.total == Some(0) {
+                let empty = RichText::new(language.text(Text::DashboardNoUsage)).size(11.0);
+                ui.label(empty.color(palette.secondary));
+            }
+            let metrics = [
+                (Metric::Tokens, language.text(Text::DashboardActivityTokens)),
+                (Metric::Cost, language.text(Text::DashboardActivityCost)),
+            ];
+            let groups = [
+                (Group::All, language.text(Text::DashboardAttributionAll)),
+                (Group::Tools, language.text(Text::Tools)),
+                (Group::Models, language.text(Text::Models)),
+            ];
+            let width = controls::segments_width(ui, 10.0, metrics.map(|(_, name)| name))
+                + ui.spacing().item_spacing.x
+                + controls::segments_width(ui, 10.0, groups.map(|(_, name)| name));
+            controls::push_right(ui, width);
+            controls::segments(ui, 10.0, &mut self.metric, &metrics);
+            controls::segments(ui, 10.0, &mut self.group, &groups);
+        });
+
+        let tools = (Text::DashboardByTool, &frame.tools);
+        let models = (Text::DashboardByModel, &frame.models);
+        let groups = match self.group {
+            Group::All => vec![tools, models],
+            Group::Tools => vec![tools],
+            Group::Models => vec![models],
         };
-        for row in ranked(rows, self.metric).into_iter().take(limit) {
-            let share = frame.share(self.metric, row.usage);
-            let fraction = share.unwrap_or_default().clamp(0.0, 1.0) as f32;
-            let share = share_text(share);
-            let value = match self.metric {
-                Metric::Tokens => units.compact_count(row.usage.tokens, language),
-                Metric::Cost => row.usage.known_cost().map_or_else(
-                    || "—".to_owned(),
-                    |cost| display.dashboard_cost(language, cost),
-                ),
-            };
-            let row_id = ui.make_persistent_id(("attribution-row", row.key.id()));
-            ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
-                ui.horizontal(|ui| {
-                    let width = ui.available_width();
-                    let name = egui::Button::new(
-                        RichText::new(&row.label).color(palette.tool_color(row.tool)),
-                    )
-                    .truncate();
-                    let button = ui.add_sized([width * 0.38, 20.0], name);
-                    button.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            true,
-                            format!("{} · {value} · {share}", row.label),
-                        )
-                    });
-                    let button = button.on_hover_text(&row.label);
-                    if button.clicked() {
-                        self.selected = Some(row.key.clone());
-                        self.opener = Some(button.id);
-                        self.focus_close = true;
-                    }
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .desired_width(width * 0.23)
-                            .desired_height(4.0)
-                            .fill(palette.tool_color(row.tool)),
-                    );
-                    ui.label(value);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small(share);
-                    });
-                })
-            });
+        let empty = groups.iter().all(|(_, rows)| rows.is_empty());
+        let both = groups.len() > 1;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut open = None;
+        for (heading, rows) in groups {
+            ui.add_space(12.0);
+            let heading = language.text(heading).to_uppercase();
+            let heading = bold(ui, heading).size(10.0);
+            ui.label(heading.color(palette.secondary));
+            ui.add_space(3.0);
+            if rows.is_empty() && frame.total != Some(0) {
+                ui.small(language.text(Text::UsageUnavailable));
+            }
+            if empty {
+                drawer::ghost_rows(ui, if both { 3 } else { 5 }, 26.0, drawer::ghost_bar_row);
+            }
+            let limit = if both { 6 } else { usize::MAX };
+            for row in ranked(rows, self.metric).into_iter().take(limit) {
+                let click = self.row(ui, frame, row, conversations, display);
+                if click.clicked() {
+                    open = Some((row.key.item(), click.id));
+                }
+            }
         }
+        open
+    }
+
+    fn row(
+        &self,
+        ui: &mut Ui,
+        frame: &Frame,
+        row: &Row,
+        conversations: Option<&ByTool<usize>>,
+        display: currency::Display,
+    ) -> egui::Response {
+        let language = desktop_locale::language(ui);
+        let palette = Palette::workspace(ui);
+        let share = frame.share(self.metric, row.usage);
+        let value = match self.metric {
+            Metric::Tokens => {
+                detail_tokens::Mode::read(ui).compact_count(row.usage.tokens, language)
+            }
+            Metric::Cost => row.usage.known_cost().map_or_else(
+                || "—".to_owned(),
+                |cost| display.dashboard_cost(language, cost),
+            ),
+        };
+        let color = row.color(palette);
+        let (mark, sessions) = match row.key {
+            Key::Tool(tool) => (
+                Mark::Tool(tool),
+                conversations.map_or(0, |counts| counts[tool.index()]),
+            ),
+            Key::Model(ref model) => (Mark::model(model, color), 0),
+        };
+        let note = match sessions {
+            0 => String::new(),
+            1 => language.text(Text::DashboardOneSession).to_owned(),
+            count => language
+                .text(Text::DashboardSessionCount)
+                .replace("{count}", &language.count(count as u128)),
+        };
+        let bar = BarRow {
+            mark,
+            label: &row.label,
+            note: &note,
+            fraction: share.unwrap_or_default() as f32,
+            color,
+            value: &value,
+            share: &share_text(share),
+        };
+        bar.button(ui, ("attribution-row", row.key.id()))
+            .on_hover_text(&row.label)
     }
 }
 
-fn share_text(share: Option<f64>) -> String {
+pub(super) fn share_text(share: Option<f64>) -> String {
     share.map_or_else(|| "—".to_owned(), |share| format!("{:.1}%", 100.0 * share))
 }
 
@@ -536,9 +456,10 @@ mod tests {
     }
 
     #[test]
-    fn ranking_changes_keep_the_row_identity_and_the_drawer_returns_focus() {
+    fn ranking_changes_keep_the_row_identity_and_name_the_opened_row() {
         let dir = tempfile::tempdir().unwrap();
         let display = currency::Settings::open(dir.path()).display();
+        let sessions = core_counts(1, 12);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut view = View::default();
@@ -546,15 +467,16 @@ mod tests {
         let first = Frame::new(Some(core_counts(280, 210)), None, &aliases);
         let reversed = Frame::new(Some(core_counts(180, 210)), None, &aliases);
         let mut run = |frame: &Frame, events: Vec<egui::Event>| {
+            let mut opened = None;
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
                 },
-                |ui| view.draw(ui, frame, display),
+                |ui| opened = view.draw(ui, frame, Some(&sessions), display),
             );
             output.textures_delta.clear();
-            output.platform_output.accesskit_update.unwrap()
+            (output.platform_output.accesskit_update.unwrap(), opened)
         };
         let find_button = |update: &TreeUpdate, prefix: &str| {
             let buttons: Vec<_> = update
@@ -569,9 +491,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("Missing {prefix:?} in {buttons:?}"))
                 .0
         };
-        let first_draw = run(&first, Vec::new());
-        let codex = find_button(&first_draw, "Codex ·");
-        let reordered = run(&reversed, Vec::new());
+        let (first_draw, _) = run(&first, Vec::new());
+        let codex = find_button(&first_draw, "Codex · 1 session ·");
+        find_button(&first_draw, "Claude Code · 12 sessions · 210 · 42.9%");
+        let (reordered, _) = run(&reversed, Vec::new());
         assert_eq!(find_button(&reordered, "Codex ·"), codex);
 
         let click = |target_node: NodeId| {
@@ -582,11 +505,9 @@ mod tests {
                 data: None,
             })
         };
-        run(&reversed, vec![click(codex)]);
-        let opened = run(&reversed, Vec::new());
-        let close = find_button(&opened, "Close");
-        assert_eq!(opened.focus, close);
-        let closed = run(&reversed, vec![click(close)]);
-        assert_eq!(closed.focus, codex);
+        let (_, opened) = run(&reversed, vec![click(codex)]);
+        let (item, control) = opened.unwrap();
+        assert_eq!(item, Item::Tool(Tool::Codex));
+        assert_eq!(control.accesskit_id(), codex);
     }
 }

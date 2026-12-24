@@ -2,10 +2,12 @@ use super::{
     Action, BenchmarkEvent, Pane, Period, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, desktop_locale, emit_benchmark,
 };
-use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Ui, pos2, vec2};
+use crate::desktop_look::rows;
+use eframe::egui::{self, Align, Layout, Rect, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 
 const ROW_HEIGHT: f32 = 32.0;
+const LABEL: f32 = 11.0;
 const BUTTON_SIZE: f32 = 26.0;
 const ACTION_GAP: f32 = 6.0;
 const ACTIONS_WIDTH: f32 = 4.0 * BUTTON_SIZE + 3.0 * ACTION_GAP;
@@ -85,20 +87,9 @@ pub(super) fn draw(
         (Pane::Trends, language.text(Text::Trends)),
         (Pane::Subscriptions, language.text(Text::Subscriptions)),
     ];
-    let label_font = FontId::proportional(11.0);
-    let measure = |ui: &Ui, text: &str, padding| {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), label_font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        }) + padding
-    };
     let date_widths: [f32; dashboard_dates::ORDER.len()] = std::array::from_fn(|index| {
         content.range_buttons.get(index).map_or(0.0, |&range| {
-            let label = dashboard_dates::label(range, language);
-            let letter_spacing = label.chars().count().saturating_sub(1) as f32 * 0.22;
-            measure(ui, label, 22.0 + letter_spacing).max(30.0)
+            rows::segment_width(ui, LABEL, dashboard_dates::label(range, language)).max(30.0)
         })
     });
     let date_sizes = date_widths.iter().sum::<f32>();
@@ -109,7 +100,7 @@ pub(super) fn draw(
     } else {
         0.0
     };
-    let pane_sizes = tabs.map(|(_, label)| measure(ui, label, 26.0));
+    let pane_sizes = tabs.map(|(_, label)| rows::segment_width(ui, LABEL, label) + 4.0);
     let total_tab_gaps = (tabs.len() - 1) as f32 * STRIP_GAP + 2.0 * STRIP_INSET;
     let pane_width = pane_sizes.iter().sum::<f32>() + total_tab_gaps;
     let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
@@ -177,26 +168,22 @@ pub(super) fn draw(
     let date_bounds = bounds.dates.shrink2(vec2(0.0, 0.5));
     let dates_visible = rendered_pane != Pane::Subscriptions && date_bounds.width() > 0.0;
     if dates_visible {
-        paint_strip(ui, date_bounds);
-        let mut ranges = scope(ui, "ranges", date_bounds.shrink2(vec2(STRIP_INSET, 0.0)));
+        rows::segment_strip(ui, date_bounds);
+        let mut ranges = scope(ui, "ranges", date_bounds.shrink(STRIP_INSET));
         egui::ScrollArea::horizontal()
             .id_salt("dashboard-range-strip")
             .min_scrolled_width(0.0)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut ranges, |ui| {
+                // A row starts at this height, so shorter would push the buttons down.
+                ui.spacing_mut().interact_size.y = date_bounds.height() - 2.0 * STRIP_INSET;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = STRIP_GAP;
                     for (&value, width) in content.range_buttons.iter().zip(date_widths) {
-                        let response = ui.add_sized(
-                            [width, BUTTON_SIZE - 1.0],
-                            egui::Button::selectable(
-                                *period == value,
-                                RichText::new(dashboard_dates::label(value, language))
-                                    .font(label_font.clone()),
-                            )
-                            .frame_when_inactive(false),
-                        );
+                        let label = dashboard_dates::label(value, language);
+                        let selected = *period == value;
+                        let response = rows::segment_button(ui, LABEL, label, selected, width);
                         if response.gained_focus() {
                             response.scroll_to_me(None);
                         }
@@ -207,33 +194,15 @@ pub(super) fn draw(
                 });
             });
     }
-    paint_strip(ui, bounds.panes);
+    rows::segment_strip(ui, bounds.panes);
     let mut navigation = scope(ui, "panes", bounds.panes.shrink2(vec2(STRIP_INSET, 0.0)));
     navigation.spacing_mut().item_spacing.x = STRIP_GAP;
     let scale =
         ((bounds.panes.width() - total_tab_gaps) / (pane_width - total_tab_gaps)).clamp(0.0, 1.0);
     for ((value, title), size) in tabs.into_iter().zip(pane_sizes) {
         let width = size * scale;
-        let selected = navigation
-            .allocate_ui_with_layout(
-                vec2(width, BUTTON_SIZE),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_sized(
-                        [width, BUTTON_SIZE],
-                        egui::Button::selectable(
-                            *pane == value,
-                            RichText::new(title).font(label_font.clone()),
-                        )
-                        .truncate()
-                        .frame_when_inactive(false),
-                    )
-                    .accessible_name(title)
-                    .clicked()
-                },
-            )
-            .inner;
-        if selected {
+        let selected = *pane == value;
+        if rows::segment_button(&mut navigation, LABEL, title, selected, width).clicked() {
             *pane = value;
         }
     }
@@ -300,17 +269,6 @@ pub(super) fn draw(
         }
     }
     refresh
-}
-
-fn paint_strip(ui: &Ui, rect: Rect) {
-    let color = ui.visuals().text_color();
-    ui.painter().rect(
-        rect,
-        9,
-        color.gamma_multiply(0.045),
-        egui::Stroke::new(1.0, color.gamma_multiply(0.085)),
-        egui::StrokeKind::Inside,
-    );
 }
 
 fn scope(ui: &mut Ui, label: &'static str, bounds: Rect) -> Ui {

@@ -3,6 +3,7 @@ use super::appearance::Palette;
 use super::{BenchmarkEvent, ChartDay, currency, emit_benchmark};
 use crate::calendar::{home_activity_month, home_activity_start};
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look;
 use crate::usage::{ByTool, ModelTrends, Tool};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Pos2, Rect, Ui};
@@ -445,7 +446,7 @@ impl View {
                             egui::pos2(cell.left(), grid_origin.y - CELL_GAP),
                             egui::Align2::LEFT_BOTTOM,
                             language.short_month(day.day),
-                            egui::FontId::proportional(9.0),
+                            desktop_look::font(ui, 9.0),
                             palette.secondary,
                         );
                     }

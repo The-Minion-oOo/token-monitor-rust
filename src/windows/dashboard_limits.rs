@@ -253,7 +253,7 @@ impl Panel {
 
     pub(super) fn draw(&self, ui: &mut Ui) {
         let palette = Palette::workspace(ui);
-        let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size);
+        let font = egui::TextStyle::Small.resolve(ui.style());
         let has_limits = self.groups.iter().any(Group::populated);
         let status = if has_limits {
             home::limits_heading(ui)

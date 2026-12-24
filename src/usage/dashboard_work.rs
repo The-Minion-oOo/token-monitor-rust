@@ -1,33 +1,106 @@
 use super::{
-    Calendar, Config, ProjectRoots, Projects, Session, TitleCache, agent_sources, project_entries,
-    read_projects, read_usage, session_source_roots,
+    ByTool, Calendar, Config, ProjectRoots, Projects, Session, TitleCache, Tool, agent_sources,
+    empty_tool_counts, project_entries, read_projects, read_usage, session_source_roots,
 };
 use crate::projects::{ProjectRange, ProjectReport};
-use crate::session_history::default_title;
-use std::collections::BTreeMap;
+use crate::session_activity::Setup;
+use crate::session_history::{GroupKind, group_sessions};
+use crate::transcripts::Sources;
 use std::sync::Arc;
 
 const TITLE_CANDIDATES: usize = 48;
-const RELATED_ROWS: usize = 6;
 
 pub struct WorkReport {
     pub(crate) projects: Arc<ProjectReport>,
     pub(crate) sessions: Vec<Row>,
+    /// The latest model and effort of each session.
+    pub(crate) setups: Vec<Setup>,
+    /// The rows of the session list, in no order.
+    pub(crate) entries: Vec<Entry>,
+    /// Sessions of each tool, without the ones that ran in the background.
+    pub(crate) conversations: ByTool<usize>,
     pub(super) more_titles: bool,
-    related: Vec<Vec<usize>>,
-}
-
-impl WorkReport {
-    pub(crate) fn related_sessions(&self, workspace: usize) -> impl Iterator<Item = &Row> {
-        self.related[workspace]
-            .iter()
-            .map(|&index| &self.sessions[index])
-    }
 }
 
 pub(crate) struct Row {
     pub(crate) session: Session,
     pub(crate) title: String,
+}
+
+/// One session, or the sessions that share a row.
+pub(crate) struct Entry {
+    pub(crate) kind: Option<GroupKind>,
+    /// Positions in `sessions`, the one that started the others first.
+    pub(crate) members: Vec<usize>,
+    /// What a group used together.
+    usage: Option<Session>,
+}
+
+impl WorkReport {
+    pub(crate) fn new(
+        projects: ProjectReport,
+        sessions: Vec<Session>,
+        mut sources: Sources,
+        more_titles: bool,
+    ) -> Self {
+        let (sessions, details): (Vec<_>, Vec<_>) = sessions
+            .into_iter()
+            .map(|mut session| {
+                let key = (session.tool, session.id.clone());
+                let source = sources.remove(&key).unwrap_or_default();
+                let title = source.title.or_else(|| session.metadata.title.take());
+                let title = title.unwrap_or_else(|| untitled(&session));
+                (Row { session, title }, (source.setup, source.review))
+            })
+            .unzip();
+        let rows = sessions.iter().map(|row| &row.session);
+        let entries: Vec<_> = group_sessions(rows, |row| details[row].1)
+            .into_iter()
+            .map(|(kind, members, usage)| Entry {
+                kind,
+                members,
+                usage,
+            })
+            .collect();
+        let mut conversations = empty_tool_counts();
+        for entry in &entries {
+            if matches!(entry.kind, None | Some(GroupKind::Subagents)) {
+                conversations[sessions[entry.members[0]].session.tool.index()] += 1;
+            }
+        }
+        Self {
+            projects: Arc::new(projects),
+            sessions,
+            setups: details.into_iter().map(|(setup, _)| setup).collect(),
+            entries,
+            conversations,
+            more_titles,
+        }
+    }
+
+    pub(crate) fn usage<'a>(&'a self, entry: &'a Entry) -> &'a Session {
+        let first = &self.sessions[entry.members[0]].session;
+        entry.usage.as_ref().unwrap_or(first)
+    }
+
+    pub(crate) fn tokens(&self, entry: &Entry) -> u64 {
+        let members = entry.members.iter();
+        members.map(|&row| self.sessions[row].session.total()).sum()
+    }
+
+    /// The project of a session, or of a group whose sessions share one.
+    pub(crate) fn project(&self, entry: &Entry) -> Option<&str> {
+        let project = |member: usize| {
+            let projects = &self.sessions[member].session.projects;
+            projects.first().map(String::as_str)
+        };
+        let mut members = entry.members.iter().map(|&member| project(member));
+        let first = members.next()?;
+        if entry.kind == Some(GroupKind::Subagents) {
+            return first;
+        }
+        first.filter(|_| members.all(|project| project == first))
+    }
 }
 
 pub(super) fn scan(
@@ -43,56 +116,229 @@ pub(super) fn scan(
     let folders = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
     let projects = read_projects(&report, &folders, calendar.day, range)?;
     let usage = read_usage(report, calendar.day, Some(&folders), None)?;
-    let candidates = &usage.sessions[..usage.sessions.len().min(TITLE_CANDIDATES)];
+    let (candidates, rest) = usage
+        .sessions
+        .split_at(usage.sessions.len().min(TITLE_CANDIDATES));
     let mut catalog = titles.scan(
         config,
         session_source_roots(config, agents, &cancelled),
         candidates,
         &cancelled,
     );
+    // Codex keeps its titles and reviews in one place, so every session can have them.
+    let rest = rest.iter().filter(|session| session.tool == Tool::Codex);
+    let rest = rest.map(|session| ((session.tool, session.id.clone()), Default::default()));
+    catalog.sources.extend(rest);
     titles.scan_detail_titles(config, &mut catalog, std::iter::empty(), &cancelled);
     if cancelled() {
         return Err("Dashboard work check stopped.");
     }
-    let sessions: Vec<_> = usage
-        .sessions
-        .into_iter()
-        .map(|mut session| {
-            let key = (session.tool, session.id.clone());
-            let title = catalog
-                .sources
-                .remove(&key)
-                .and_then(|source| source.title)
-                .or_else(|| session.metadata.title.take())
-                .unwrap_or_else(|| default_title(&session));
-            Row { session, title }
-        })
-        .collect();
-    let positions: BTreeMap<_, _> = sessions
-        .iter()
-        .enumerate()
-        .map(|(index, row)| ((row.session.tool, row.session.id.as_str()), index))
-        .collect();
-    let related = projects
-        .rows
-        .iter()
-        .map(|project| {
-            let mut rows: Vec<_> = project
-                .session_keys()
-                .filter_map(|key| positions.get(&key).copied())
-                .collect();
-            if rows.len() > RELATED_ROWS {
-                rows.select_nth_unstable(RELATED_ROWS);
-                rows.truncate(RELATED_ROWS);
-            }
-            rows.sort_unstable();
-            rows
-        })
-        .collect();
-    Ok(WorkReport {
-        projects: Arc::new(projects),
-        sessions,
-        more_titles: catalog.more_titles,
-        related,
+    Ok(WorkReport::new(
+        projects,
+        usage.sessions,
+        catalog.sources,
+        catalog.more_titles,
+    ))
+}
+
+/// A session without a title goes by its project, or the end of its ID.
+fn untitled(session: &Session) -> String {
+    session.projects.first().cloned().unwrap_or_else(|| {
+        let id = session.id.rsplit(['/', '\\']).next();
+        id.unwrap_or(&session.id).to_owned()
     })
+}
+
+/// A generated scan with a group of subagents, two reviews and a session in two folders.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use super::*;
+    use crate::transcripts::SessionSource;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    pub(crate) const NOW_MS: i64 = 1_780_000_000_000;
+
+    pub(crate) fn scan() -> (ProjectReport, Vec<Session>, Sources) {
+        let entry = |tool: &str, id: &str, model: &str, folder: &str, tokens: [u64; 4], cost| {
+            let [input, read, write, output] = tokens;
+            json!({
+                "client": tool, "sessionId": id, "model": model, "messageCount": 1,
+                "workspaceKey": folder, "workspaceLabel": folder, "cost": cost,
+                "input": input, "cacheRead": read, "cacheWrite": write, "output": output,
+            })
+        };
+        let time = |tool: &str, id: &str, minutes: i64, title: &str, parent: &str| {
+            json!({
+                "client": tool, "sessionId": id, "title": title, "parentSessionId": parent,
+                "lastActiveMs": NOW_MS - minutes * 60_000,
+            })
+        };
+        let codex = "gpt-5.4-codex";
+        let claude = "claude-sonnet-4-5";
+        let folders = ["C:/work/shop", "C:/work/docs"];
+        let paths = folders.map(|path| json!({"workspaceKey": path, "path": path}));
+        let entries = [
+            entry(
+                "codex",
+                "main",
+                codex,
+                folders[0],
+                [600, 1_200, 0, 200],
+                0.5,
+            ),
+            entry(
+                "codex",
+                "child",
+                codex,
+                folders[0],
+                [300, 600, 0, 100],
+                0.25,
+            ),
+            entry("codex", "review-1", codex, folders[0], [30, 0, 0, 10], 0.01),
+            entry("codex", "review-2", codex, folders[1], [50, 0, 0, 10], 0.02),
+            entry(
+                "claude",
+                "split",
+                claude,
+                folders[0],
+                [100, 700, 100, 100],
+                0.4,
+            ),
+            entry(
+                "claude",
+                "split",
+                claude,
+                folders[1],
+                [50, 350, 50, 50],
+                0.0,
+            ),
+            entry(
+                "claude",
+                "split",
+                "claude-haiku-4-5",
+                folders[1],
+                [40, 0, 0, 10],
+                0.1,
+            ),
+        ];
+        let sessions = [
+            time("codex", "main", 90, "Ship the basket page", ""),
+            time("codex", "child", 60, "Check the totals", "main"),
+            time("codex", "review-1", 50, "", ""),
+            time("codex", "review-2", 40, "", ""),
+            time("claude", "split", 30, "", ""),
+        ];
+        let data = json!({
+            "groupBy": super::super::SESSION_WORKSPACE_GROUP,
+            "entries": entries, "sessions": sessions, "workspaces": paths,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::fixture(dir.path());
+        let report =
+            |data: Value| -> super::super::Report { serde_json::from_value(data).unwrap() };
+        let folders = Projects::read(
+            &report(data.clone()),
+            &config,
+            &agent_sources::AgentRoots::default(),
+            &mut TitleCache::default(),
+            &mut ProjectRoots::new(&config),
+            &|| false,
+        );
+        let day = chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap();
+        let day = day.date_naive();
+        let projects = report(data.clone());
+        let projects = read_projects(&projects, &folders, day, ProjectRange::AllTime).unwrap();
+        let usage = read_usage(report(data), day, Some(&folders), None).unwrap();
+        let review = |id: &str| {
+            let source = SessionSource {
+                review: true,
+                ..Default::default()
+            };
+            ((Tool::Codex, id.to_owned()), source)
+        };
+        let sources = BTreeMap::from([review("review-1"), review("review-2")]);
+        (projects, usage.sessions, sources)
+    }
+
+    pub(crate) fn report() -> Arc<WorkReport> {
+        let (projects, sessions, sources) = scan();
+        Arc::new(WorkReport::new(projects, sessions, sources, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_history::{SessionIndex, SessionRange};
+    use crate::usage::HomeSession;
+
+    #[test]
+    fn the_list_home_and_the_dashboard_count_the_same_usage() {
+        let report = fixture::report();
+        let (projects, sessions, sources) = fixture::scan();
+        let home: u128 = sessions
+            .iter()
+            .map(|session| HomeSession::fixture(session, Default::default(), Default::default()))
+            .map(|session| session.tokens)
+            .sum();
+        let index = SessionIndex::new(sessions, sources);
+        let range = SessionRange::AllDates;
+        let list = index.period(range, projects.day);
+        assert_eq!(home, 4_650);
+        assert_eq!(list.total.tokens, home);
+        assert_eq!(projects.headline.tokens, home);
+        let cost = projects.headline.cost_usd.unwrap();
+        assert!((cost - list.total.cost_usd).abs() < 1e-9);
+        assert_eq!(projects.headline.unpriced_tokens, list.total.unpriced);
+
+        let listed = index.search("", None, range, projects.day, &Default::default());
+        let mut listed: Vec<_> = list
+            .list_rows(listed)
+            .into_iter()
+            .map(|row| {
+                list.groups.get(&row).map_or_else(
+                    || {
+                        let session = &index.rows[row].session;
+                        (session.id.clone(), None, session.total())
+                    },
+                    |group| {
+                        let head = &index.rows[group.members[0]].session;
+                        (head.id.clone(), Some(group.kind), group.tokens)
+                    },
+                )
+            })
+            .collect();
+        let mut shown: Vec<_> = report
+            .entries
+            .iter()
+            .map(|entry| {
+                let head = &report.sessions[entry.members[0]].session;
+                (head.id.clone(), entry.kind, report.tokens(entry))
+            })
+            .collect();
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        shown.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(shown, listed);
+        assert_eq!(
+            shown,
+            [
+                ("main".to_owned(), Some(GroupKind::Subagents), 3_000),
+                ("review-2".to_owned(), Some(GroupKind::Reviews), 100),
+                ("split".to_owned(), None, 1_550),
+            ]
+        );
+        for (tool, tokens) in Tool::ALL.into_iter().zip(projects.totals) {
+            let list = list.tools[tool.index()].map_or(0, |total| total.tokens);
+            assert_eq!(list, tokens, "{tool:?}");
+        }
+        // Reviews ran in the background, so they aren't conversations.
+        assert_eq!(report.conversations[Tool::Codex.index()], 1);
+        assert_eq!(report.conversations[Tool::Claude.index()], 1);
+        // The parent's folder speaks for its subagents. Reviews of two folders have none.
+        let projects = report.entries.iter().map(|entry| report.project(entry));
+        let mut projects: Vec<_> = projects.collect();
+        projects.sort_unstable();
+        assert_eq!(projects, [None, Some("docs"), Some("shop")]);
+    }
 }

@@ -1,7 +1,9 @@
 //! Installed system fonts for the desktop windows. A missing file keeps egui's own fonts.
 
 use eframe::egui::epaint::text::VariationCoords;
-use eframe::egui::{FontData, FontDefinitions, FontFamily, RichText, Ui};
+use eframe::egui::{
+    Context, FontData, FontDefinitions, FontFamily, FontId, RichText, Style, TextStyle, Ui,
+};
 use skrifa::MetadataProvider;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -9,21 +11,24 @@ use std::sync::Arc;
 
 const BOLD: &str = "bold";
 const DISPLAY: &str = "display";
+/// The Dashboard's text. Its bold text uses the display face.
+const SANS: &str = "sans";
 
 /// A file, the face inside it and a weight for variable fonts.
 struct Face(&'static str, u32, Option<f32>);
 
 #[cfg(windows)]
-const FACES: [(&str, &[Face]); 3] = [
+const FACES: [(&str, &[Face]); 4] = [
     ("interface", &[Face("consola.ttf", 0, None)]),
     (BOLD, &[Face("consolab.ttf", 0, None)]),
     (
         DISPLAY,
         &[Face("seguisb.ttf", 0, None), Face("segoeuib.ttf", 0, None)],
     ),
+    (SANS, &[Face("segoeui.ttf", 0, None)]),
 ];
 #[cfg(target_os = "macos")]
-const FACES: [(&str, &[Face]); 3] = [
+const FACES: [(&str, &[Face]); 4] = [
     (
         "interface",
         &[Face("SFNSMono.ttf", 0, None), Face("Menlo.ttc", 0, None)],
@@ -36,9 +41,10 @@ const FACES: [(&str, &[Face]); 3] = [
         ],
     ),
     (DISPLAY, &[Face("SFNS.ttf", 0, Some(500.0))]),
+    (SANS, &[Face("SFNS.ttf", 0, Some(400.0))]),
 ];
 #[cfg(target_os = "linux")]
-const FACES: [(&str, &[Face]); 3] = [
+const FACES: [(&str, &[Face]); 4] = [
     (
         "interface",
         &[
@@ -60,6 +66,13 @@ const FACES: [(&str, &[Face]); 3] = [
         &[
             Face("truetype/liberation/LiberationSans-Bold.ttf", 0, None),
             Face("truetype/dejavu/DejaVuSans-Bold.ttf", 0, None),
+        ],
+    ),
+    (
+        SANS,
+        &[
+            Face("truetype/liberation/LiberationSans-Regular.ttf", 0, None),
+            Face("truetype/dejavu/DejaVuSans.ttf", 0, None),
         ],
     ),
 ];
@@ -163,18 +176,41 @@ fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDef
     fonts
 }
 
-fn named(ui: &Ui, name: &str) -> FontFamily {
+fn named(ctx: &Context, name: &str) -> FontFamily {
     let family = FontFamily::Name(name.into());
-    if ui.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
+    if ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
         family
     } else {
         FontFamily::Proportional
     }
 }
 
+/// The window's text at `size`, for text that is painted.
+pub(crate) fn font(ui: &Ui, size: f32) -> FontId {
+    FontId::new(size, TextStyle::Body.resolve(ui.style()).family)
+}
+
+/// The window's bold text at `size`, for text that is painted.
+pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
+    let sans = matches!(font(ui, size).family, FontFamily::Name(name) if &*name == SANS);
+    FontId::new(size, named(ui, if sans { DISPLAY } else { BOLD }))
+}
+
+/// `style` with proportional text, which the Dashboard window uses.
+pub(crate) fn sans_style(ctx: &Context, style: &Style) -> Style {
+    let family = named(ctx, SANS);
+    let mut style = style.clone();
+    for font in style.text_styles.values_mut() {
+        font.family = family.clone();
+    }
+    style
+}
+
 /// Text in the real bold face. egui's own `strong` only changes the color.
 pub(crate) fn bold(ui: &Ui, text: impl Into<String>) -> RichText {
-    RichText::new(text).family(named(ui, BOLD)).strong()
+    RichText::new(text)
+        .family(bold_font(ui, 0.0).family)
+        .strong()
 }
 
 /// Large totals.
@@ -185,7 +221,7 @@ pub(crate) fn display(ui: &Ui, text: impl Into<String>) -> RichText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Context, FontId, RawInput};
+    use eframe::egui::RawInput;
 
     /// Lays out and draws text with `bytes` as the only font.
     fn draw(bytes: Vec<u8>) {
@@ -254,6 +290,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_window_with_the_sans_style_changes_its_faces() {
+        let ctx = Context::default();
+        ctx.set_fonts(definitions(None));
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            assert_eq!(font(ui, 12.0), FontId::proportional(12.0));
+            assert_eq!(bold_font(ui, 12.0).family, named(ui, BOLD));
+            let sans = sans_style(ui.ctx(), ui.style());
+            ui.set_style(sans);
+            assert_eq!(font(ui, 12.0).family, named(ui, SANS));
+            if font(ui, 12.0).family != FontFamily::Proportional {
+                assert_eq!(bold_font(ui, 12.0).family, named(ui, DISPLAY));
+            }
+        });
+        output.textures_delta.clear();
+    }
+
     /// Every symbol in the interface needs a glyph, whichever of the fonts are installed.
     #[test]
     fn interface_symbols_have_glyphs() {
@@ -272,6 +325,7 @@ mod tests {
                     FontFamily::Proportional,
                     FontFamily::Monospace,
                     named(ui, BOLD),
+                    named(ui, SANS),
                 ] {
                     let font = FontId::new(11.0, family);
                     let missing: String = "£¥·Σ–—’…‹›₩€₹↑→↓↺⇅−≈⌄◈◉●"

@@ -1,13 +1,15 @@
 use super::*;
 use crate::history::{DailyTotal, History};
-use crate::hub::history::dashboard::trends::TrendDays;
-use crate::hub::history::dashboard::trends::{TrendAmount, TrendDay, TrendSeries};
+use crate::hub::history::dashboard::trends::TrendSeries;
+pub(super) use crate::hub::history::dashboard::trends::{TrendAmount, TrendDay, TrendDays};
 use crate::usage::ModelUsage;
 use crate::windows::dashboard_window::{DeviceMode, RetainedTrends};
-use chrono::{Datelike, Days};
+use chrono::Days;
 use serde::Serialize;
 
-#[derive(PartialEq)]
+pub(super) const TOOL_UNAVAILABLE: &str = "Tool unavailable";
+
+#[derive(Clone, PartialEq)]
 pub(in crate::windows) struct Frame {
     pub scope: DeviceMode,
     pub today: NaiveDate,
@@ -55,9 +57,11 @@ impl LocalDays {
     }
 }
 
+/// Prices can be older than the tokens. What was used since has no price yet.
 fn amount(tokens: u64, price: Option<&ModelUsage>) -> TrendAmount {
-    let (usd, unpriced) = price.map_or((0.0, tokens), |price| {
-        (price.cost_usd, price.unpriced_tokens)
+    let known = price.and_then(|price| Some((price, tokens.checked_sub(price.tokens.total())?)));
+    let (usd, unpriced) = known.map_or((0.0, tokens), |(price, later)| {
+        (price.cost_usd, price.unpriced_tokens + later)
     });
     TrendAmount {
         tokens: tokens.into(),
@@ -66,12 +70,24 @@ fn amount(tokens: u64, price: Option<&ModelUsage>) -> TrendAmount {
     }
 }
 
+/// This PC's days with usage, in the form other devices report theirs.
+pub(super) fn local_days<'a>(
+    days: impl Iterator<Item = &'a ChartDay>,
+    models: Option<&ModelTrends>,
+) -> TrendDays {
+    days.filter(|day| day.total().is_some_and(|tokens| tokens > 0))
+        .filter_map(|day| {
+            let total = DailyTotal::new(day.date, day.tokens?);
+            Some((day.date, local_day(&total, models)))
+        })
+        .collect()
+}
+
 fn local_day(day: &DailyTotal, models: Option<&ModelTrends>) -> TrendDay {
     let model_counts = models.and_then(|report| report.days.get(&day.day));
     let prices = models
         .and_then(|report| report.pricing.as_ref())
-        .and_then(|reports| reports.get(&day.day))
-        .filter(|report| report.tool_totals() == day.tokens.map(u128::from));
+        .and_then(|reports| reports.get(&day.day));
     let mut total = TrendDay::default();
     for (tool, tokens) in Tool::ALL.into_iter().zip(day.tokens) {
         if tokens == 0 {
@@ -87,8 +103,7 @@ fn local_day(day: &DailyTotal, models: Option<&ModelTrends>) -> TrendDay {
         for (name, &tokens) in matching.into_iter().flatten() {
             let price = prices
                 .and_then(|report| report.models.get(&tool))
-                .and_then(|prices| prices.get(name))
-                .filter(|row| row.tokens.total() == tokens);
+                .and_then(|prices| prices.get(name));
             total
                 .models
                 .entry(name.clone())
@@ -100,125 +115,108 @@ fn local_day(day: &DailyTotal, models: Option<&ModelTrends>) -> TrendDay {
     total
 }
 
-pub(in crate::windows) struct Point<'a> {
+pub(super) struct Point<'a> {
     pub date: NaiveDate,
+    /// `None` when nothing was recorded.
     pub amount: Option<TrendAmount>,
     pub series: BTreeMap<&'a str, TrendAmount>,
-    pub recorded: bool,
+    /// Part of the usage has no name, so the filter can't tell whether it matches.
+    pub unnamed: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
 pub(in crate::windows) struct Evidence {
-    scope: DeviceMode,
-    by_model: bool,
-    pricing: bool,
-    candles: bool,
-    partial: bool,
-    chart_tokens: BTreeMap<NaiveDate, Option<u128>>,
-    ledger: Option<dashboard_trend_costs::LedgerPresentation>,
+    pub(super) scope: DeviceMode,
+    pub(super) by_model: bool,
+    pub(super) pricing: bool,
+    pub(super) candles: bool,
+    pub(super) partial: bool,
+    pub(super) chart_tokens: BTreeMap<NaiveDate, Option<u128>>,
+    pub(super) ledger: panel::LedgerPresentation,
 }
 
-fn series(day: &TrendDay, by_model: bool) -> &TrendSeries {
+pub(super) fn series(day: &TrendDay, by_model: bool) -> &TrendSeries {
     if by_model { &day.models } else { &day.tools }
 }
 
-fn project<'a>(
-    report: &'a RetainedTrends,
+/// The days in the chosen range, and the usage of the day before it.
+pub(super) fn project<'a>(
+    days: &'a TrendDays,
     today: NaiveDate,
     query: Query,
-    picks: &BTreeSet<&str>,
-) -> Vec<Point<'a>> {
+    picks: &BTreeSet<String>,
+) -> (Option<TrendAmount>, Vec<Point<'a>>) {
     let last = crate::hub::history::dashboard::trends::latest_producer_date(today);
-    let mut available = report.days.range(..=last);
+    let mut available = days.range(..=last);
     let Some((&oldest, _)) = available.next() else {
-        return Vec::new();
+        return Default::default();
     };
     let end = available
         .next_back()
         .map_or(oldest, |(&last, _)| last)
         .max(today);
-    let offset = match query.extended {
-        Some(ExtendedRange::All) => 369,
-        Some(range) => range.days() - 1,
-        None => match query.period {
-            Period::Week => u64::from(end.weekday().num_days_from_monday()),
-            Period::Last7 => 6,
-            _ => 29,
-        },
+    let count = match query.extended {
+        Some(ExtendedRange::All) => None,
+        Some(range) => Some(range.days()),
+        None if query.period == Period::Last7 => Some(7),
+        None => Some(30),
     };
-    let start = end
-        .checked_sub_days(Days::new(offset))
-        .unwrap_or(NaiveDate::MIN);
-    let start = if query.extended == Some(ExtendedRange::All) {
-        start.max(oldest)
-    } else {
-        start
-    };
+    let start = count.map_or(oldest, |count| {
+        end.checked_sub_days(Days::new(count - 1))
+            .unwrap_or(NaiveDate::MIN)
+    });
     let by_model = query.breakdown == TrendBreakdown::Model;
-    start
-        .iter_days()
-        .take_while(|&date| date <= end)
-        .map(|date| {
-            let mut point = Point {
-                date,
-                amount: None,
-                series: BTreeMap::new(),
-                recorded: false,
-            };
-            let Some(day) = report.days.get(&date) else {
-                return point;
-            };
-            point.recorded = true;
-            let series = series(day, by_model);
-            let unattributed = day
-                .total
-                .tokens
-                .saturating_sub(series.values().map(|row| row.tokens).sum());
-            for (key, &value) in series {
-                if picks.is_empty() || picks.contains(key.as_str()) {
-                    point
-                        .series
-                        .entry(series_label(key, by_model))
-                        .or_default()
-                        .add(value);
-                }
+    let point = |date| {
+        let mut point = Point {
+            date,
+            amount: None,
+            series: BTreeMap::new(),
+            unnamed: false,
+        };
+        let Some(day) = days.get(&date) else {
+            return point;
+        };
+        let mut sum = TrendAmount::default();
+        for (key, &value) in series(day, by_model) {
+            if picks.is_empty() || picks.contains(key) {
+                sum.add(value);
+                point
+                    .series
+                    .entry(series_label(key, by_model))
+                    .or_default()
+                    .add(value);
             }
-            if picks.is_empty() {
-                point.amount = Some(day.total);
-                let mut used = TrendAmount::default();
-                for value in point.series.values() {
-                    used.add(*value);
-                }
-                let residual = TrendAmount {
-                    tokens: unattributed,
-                    usd: (day.total.usd - used.usd).max(0.0),
-                    unpriced: day
-                        .total
-                        .unpriced
-                        .saturating_sub(used.unpriced)
-                        .min(unattributed),
+        }
+        if picks.is_empty() {
+            let tokens = day.total.tokens.saturating_sub(sum.tokens);
+            // Adding the parts again can leave a rounding error.
+            let usd = Some(day.total.usd - sum.usd).filter(|usd| *usd > 1e-9);
+            if tokens > 0 || usd.is_some() {
+                let title = if by_model {
+                    super::super::model_chart::UNAVAILABLE
+                } else {
+                    TOOL_UNAVAILABLE
                 };
-                if residual.tokens > 0 || residual.usd > 0.0 {
-                    let title = if by_model {
-                        super::super::model_chart::UNAVAILABLE
-                    } else {
-                        "Tool unavailable"
-                    };
-                    point.series.entry(title).or_default().add(residual);
-                }
-            } else if unattributed == 0 {
-                let mut amount = TrendAmount::default();
-                for value in point.series.values() {
-                    amount.add(*value);
-                }
-                point.amount = Some(amount);
+                point.series.entry(title).or_default().add(TrendAmount {
+                    tokens,
+                    usd: usd.unwrap_or_default(),
+                    unpriced: day.total.unpriced.saturating_sub(sum.unpriced).min(tokens),
+                });
             }
-            point
-        })
-        .collect()
+            sum = day.total;
+        } else {
+            let named: u128 = series(day, by_model).values().map(|row| row.tokens).sum();
+            point.unnamed = day.total.tokens > named;
+        }
+        point.amount = (!point.unnamed || !point.series.is_empty()).then_some(sum);
+        point
+    };
+    let before = start.pred_opt().and_then(|date| point(date).amount);
+    let points = start.iter_days().take_while(|&date| date <= end);
+    (before, points.map(point).collect())
 }
 
-fn partial_in_plot(report: &RetainedTrends, points: &[Point<'_>]) -> bool {
+pub(super) fn partial_in_plot(report: &RetainedTrends, points: &[Point<'_>]) -> bool {
     report.partial
         || points
             .first()
@@ -231,7 +229,7 @@ fn partial_in_plot(report: &RetainedTrends, points: &[Point<'_>]) -> bool {
             })
 }
 
-fn series_label(key: &str, by_model: bool) -> &str {
+pub(super) fn series_label(key: &str, by_model: bool) -> &str {
     if !by_model && let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.id() == key) {
         return tool.name();
     }
@@ -239,7 +237,7 @@ fn series_label(key: &str, by_model: bool) -> &str {
 }
 
 impl View {
-    fn report_scoped_evidence(&mut self, evidence: Evidence) {
+    pub(super) fn report_scoped_evidence(&mut self, evidence: Evidence) {
         if self.reported_scoped.as_ref() != Some(&evidence) {
             self.reported_scoped = Some(evidence.clone());
             emit_benchmark(BenchmarkEvent::ScopedTrends { evidence });
@@ -247,147 +245,7 @@ impl View {
     }
 
     pub(in crate::windows) fn draw_scoped(&mut self, ui: &mut Ui, frame: &Frame, benchmark: bool) {
-        egui::ScrollArea::vertical()
-            .id_salt("dashboard-trends")
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.draw_scoped_cards(ui, frame, benchmark));
-    }
-
-    fn draw_scoped_cards(&mut self, ui: &mut Ui, frame: &Frame, benchmark: bool) {
-        let mut card = data_card_frame(ui).begin(ui);
-        let inside = &mut card.content_ui;
-        inside.set_min_width(inside.available_width());
-        self.separate_toolbar(inside, &frame.aliases, benchmark, |axis, selected| {
-            let by_model = axis == TrendBreakdown::Model;
-            frame
-                .report
-                .iter()
-                .flat_map(|report| report.days.values())
-                .flat_map(|day| series(day, by_model).keys())
-                .chain(selected)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|key| {
-                    let label = if by_model {
-                        super::super::model_label(&frame.aliases, key)
-                    } else {
-                        series_label(key, false)
-                    };
-                    (label.to_owned(), key.clone())
-                })
-                .collect()
-        });
-        inside.add_space(8.0);
-        let by_model = self.breakdown == TrendBreakdown::Model;
-        let picks = if by_model {
-            self.controls.models.iter().map(String::as_str).collect()
-        } else {
-            self.controls.tools.iter().map(String::as_str).collect()
-        };
-        let points = frame.report.as_ref().map_or_else(Vec::new, |report| {
-            project(report, frame.today, self.query(), &picks)
-        });
-        let partial = frame
-            .report
-            .as_ref()
-            .is_some_and(|report| partial_in_plot(report, &points));
-        let mut evidence = benchmark.then(|| Evidence {
-            scope: frame.scope,
-            by_model,
-            pricing: self.controls.pricing,
-            candles: self.controls.graph == Graph::Candles,
-            partial,
-            chart_tokens: BTreeMap::new(),
-            ledger: None,
-        });
-        if partial {
-            inside.small("Some devices did not provide daily History.");
-        }
-        if points.is_empty() {
-            inside.small(if frame.report.is_some() {
-                "No recorded daily history."
-            } else {
-                "Device History is unavailable."
-            });
-            if let Some(evidence) = evidence {
-                self.report_scoped_evidence(evidence);
-            }
-            card.end(ui);
-            return;
-        }
-        let days: Vec<_> = points
-            .iter()
-            .map(|point| ChartDay {
-                date: point.date,
-                tokens: point.amount.map(|_| [0; Tool::ALL.len()]),
-            })
-            .collect();
-        let counts = points
-            .iter()
-            .map(|point| {
-                point
-                    .series
-                    .iter()
-                    .filter_map(|(&name, row)| (row.tokens > 0).then_some((name, row.tokens)))
-                    .collect()
-            })
-            .collect();
-        let incomplete = points.iter().map(|point| point.amount.is_none()).collect();
-        let palette = Palette::workspace(inside);
-        let chart = if by_model {
-            ModelChart::from_series(counts, palette, incomplete)
-        } else {
-            ModelChart::from_tool_series(counts, palette, incomplete)
-        };
-        if let Some(evidence) = &mut evidence {
-            evidence.chart_tokens = days
-                .iter()
-                .enumerate()
-                .map(|(i, day)| {
-                    (
-                        day.date,
-                        day.tokens
-                            .map(|_| chart.segments(i).map(|(_, _, tokens)| tokens).sum()),
-                    )
-                })
-                .collect();
-        }
-        let no_aliases = Aliases::default();
-        let aliases = if by_model {
-            &frame.aliases
-        } else {
-            &no_aliases
-        };
-        let prices = dashboard_trend_costs::scoped_prices(&points, &chart, by_model);
-        let mode = BarMode::Model(&chart, aliases);
-        if self.controls.pricing {
-            dashboard_trend_costs::price_panel(
-                inside,
-                &prices,
-                Some(&chart),
-                self.controls.graph,
-                by_model,
-                (aliases, frame.currency),
-            );
-        } else {
-            self.controls.plot(inside, &days, mode);
-        }
-        card.end(ui);
-        ui.add_space(8.0);
-        let ledger = dashboard_trend_costs::scoped_ledger(
-            ui,
-            &points,
-            &prices,
-            by_model,
-            (aliases, frame.currency, !picks.is_empty(), benchmark),
-        );
-        if !self.controls.pricing {
-            exact_counts(ui, &days, mode);
-        }
-        if let Some(mut evidence) = evidence {
-            evidence.ledger = ledger;
-            self.report_scoped_evidence(evidence);
-        }
+        self.draw_window(ui, Some(panel::Input::Devices(frame)), benchmark);
     }
 }
 
@@ -409,12 +267,12 @@ mod tests {
             partial: false,
             missing_detail: Arc::from([future]),
         };
-        let points = project(&report, today, Query::default(), &BTreeSet::new());
+        let (_, points) = project(&report.days, today, Query::default(), &BTreeSet::new());
         assert_eq!(points.last().unwrap().date, tomorrow);
         assert!(
             points
                 .iter()
-                .any(|point| point.date == today && point.recorded)
+                .any(|point| point.date == today && point.amount.is_some())
         );
         assert!(!points.iter().any(|point| point.date == future));
         assert!(!partial_in_plot(&report, &points));
@@ -456,25 +314,21 @@ mod tests {
             partial: false,
             missing_detail: Arc::default(),
         };
-        let all = project(&report, date, Query::default(), &BTreeSet::new());
+        let (_, all) = project(&report.days, date, Query::default(), &BTreeSet::new());
         let day = all.last().unwrap();
-        let counts = day
-            .series
-            .iter()
-            .map(|(&name, row)| (name, row.tokens))
-            .collect();
-        let chart =
-            ModelChart::from_tool_series(vec![counts], Palette::for_dark(true), vec![false]);
-        assert_eq!(chart.segments(0).count(), 6);
+        assert_eq!(day.series.len(), 6);
         assert_eq!(
-            chart.segments(0).map(|(_, _, tokens)| tokens).sum::<u128>(),
+            day.series
+                .values()
+                .map(|amount| amount.tokens)
+                .sum::<u128>(),
             7
         );
-        let only_unknown = project(
-            &report,
+        let (_, only_unknown) = project(
+            &report.days,
             date,
             Query::default(),
-            &BTreeSet::from(["new-tool"]),
+            &BTreeSet::from(["new-tool".to_owned()]),
         );
         assert_eq!(only_unknown.last().unwrap().amount, Some(one));
     }

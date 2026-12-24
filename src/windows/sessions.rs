@@ -1399,7 +1399,7 @@ fn short_time(time: DateTime<Local>, today: NaiveDate) -> String {
     time.format(format).to_string()
 }
 
-fn activity_name(state: State) -> &'static str {
+pub(super) fn activity_name(state: State) -> &'static str {
     match state {
         State::Idle => "Idle",
         State::Running => "Running",
@@ -1512,17 +1512,17 @@ fn row_id(row: &IndexedSession, grouped: bool) -> Option<Cow<'_, str>> {
 
 /// What a row shows while its session is live.
 #[derive(Clone, Copy, Default)]
-struct RowLive<'a> {
-    state: State,
-    context: Option<Context>,
+pub(super) struct RowLive<'a> {
+    pub(super) state: State,
+    pub(super) context: Option<Context>,
     /// The last context size, which the cache note still names.
     size: Option<Context>,
-    cache_minutes: Option<i64>,
-    setup: Option<&'a Setup>,
+    pub(super) cache_minutes: Option<i64>,
+    pub(super) setup: Option<&'a Setup>,
 }
 
 impl<'a> RowLive<'a> {
-    fn of(item: &'a HomeSession, now: DateTime<Utc>) -> Self {
+    pub(super) fn of(item: &'a HomeSession, now: DateTime<Utc>) -> Self {
         Self {
             state: item.state(now),
             context: item.context(now),
@@ -1590,7 +1590,7 @@ fn used_models(session: &Session) -> impl Iterator<Item = (&str, u64)> {
 }
 
 /// The latest model with the number of others, and the reasoning effort.
-fn model_text(session: &Session, setup: &Setup, aliases: &Aliases) -> String {
+pub(super) fn model_text(session: &Session, setup: &Setup, aliases: &Aliases) -> String {
     let count = used_models(session).count();
     let mut text = match &setup.model {
         Some(latest) => {
@@ -1864,7 +1864,7 @@ fn fading(ui: &Ui, at: egui::Pos2, width: f32, text: RichText) -> egui::Rect {
 }
 
 /// Draws the context meter, or the prompt cache once the context is quiet, up to `right`.
-fn paint_status(
+pub(super) fn paint_status(
     ui: &Ui,
     right_top: egui::Pos2,
     font: &egui::FontId,

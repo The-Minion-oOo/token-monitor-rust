@@ -1,6 +1,7 @@
 use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
 use super::dashboard_attribution;
+use super::dashboard_details::{self, Item};
 use super::dashboard_flow;
 use super::dashboard_history_summary::Summary;
 use super::dashboard_limits;
@@ -10,6 +11,7 @@ use super::{
     dashboard_work, data_card, format_rate, home, model_chart,
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{bold, rows};
 use crate::desktop_ui::compact_tokens;
 use crate::hub::history::dashboard::DerivedRange;
 use crate::projects::{Project, ProjectReport};
@@ -42,6 +44,7 @@ pub(super) struct Overview {
     reported_attribution: Option<(Period, dashboard_attribution::Frame)>,
     attribution: dashboard_attribution::View,
     work: dashboard_work::View,
+    details: dashboard_details::View,
     reported_work: Option<(Period, dashboard_work::Evidence)>,
     reported_lower_band: Option<(Period, LowerBandLayout)>,
     flow: dashboard_flow::View,
@@ -64,12 +67,8 @@ impl Overview {
         self.activity.leave();
     }
 
-    pub(super) fn close_attribution(&mut self) {
-        self.attribution.close_detail();
-    }
-
-    pub(super) fn close_work(&mut self) {
-        self.work.clear();
+    pub(super) fn close_drawer(&mut self) {
+        self.details.clear();
     }
 
     pub(super) fn close_flow(&mut self) {
@@ -81,32 +80,34 @@ impl Overview {
     }
 
     fn stage_controls(&mut self, ui: &mut Ui, stage: Stage, metric: Metric) {
+        let language = desktop_locale::language(ui);
+        let stages = [
+            (Stage::Flow, Text::DashboardActivityFlow),
+            (Stage::Activity3d, Text::DashboardActivity3d),
+            (Stage::Activity2d, Text::DashboardActivity2d),
+        ]
+        .map(|(value, label)| (value, language.text(label)));
+        let metrics = [
+            (Metric::Tokens, Text::DashboardActivityTokens),
+            (Metric::Cost, Text::DashboardActivityCost),
+        ]
+        .map(|(value, label)| (value, language.text(label)));
+        let (mut stage, mut metric) = (stage, metric);
         ui.horizontal_wrapped(|ui| {
-            for (value, label) in [
-                (Stage::Flow, Text::DashboardActivityFlow),
-                (Stage::Activity3d, Text::DashboardActivity3d),
-                (Stage::Activity2d, Text::DashboardActivity2d),
-            ] {
-                if ui
-                    .selectable_label(value == stage, desktop_locale::text(ui, label))
-                    .clicked()
-                {
-                    self.requested_stage = Some(value);
-                }
+            let mut width = rows::segments_width(ui, 10.0, stages.map(|(_, name)| name));
+            let activity = stage.is_activity();
+            if activity {
+                let title = language.text(Text::DashboardActivityTitle);
+                ui.label(bold(ui, title).size(12.0));
+                width += rows::segments_width(ui, 10.0, metrics.map(|(_, name)| name))
+                    + ui.spacing().item_spacing.x;
             }
-            if stage.is_activity() {
-                ui.separator();
-                for (value, label) in [
-                    (Metric::Tokens, Text::DashboardActivityTokens),
-                    (Metric::Cost, Text::DashboardActivityCost),
-                ] {
-                    if ui
-                        .selectable_label(value == metric, desktop_locale::text(ui, label))
-                        .clicked()
-                    {
-                        self.requested_metric = Some(value);
-                    }
-                }
+            rows::push_right(ui, width);
+            if activity && rows::segments(ui, 10.0, &mut metric, &metrics) {
+                self.requested_metric = Some(metric);
+            }
+            if rows::segments(ui, 10.0, &mut stage, &stages) {
+                self.requested_stage = Some(stage);
             }
         });
     }
@@ -300,6 +301,11 @@ impl TrayApp {
             quota: self.quota,
             history_summary,
             attribution,
+            aliases: if standalone {
+                self.model_settings.aliases.clone()
+            } else {
+                Default::default()
+            },
             activity: None,
             work: None,
             work_error: false,
@@ -429,6 +435,8 @@ pub(super) struct OverviewFrame {
     quota: Option<crate::tray_quota::Observation>,
     history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
+    /// Model names for the lower panels and the drawer.
+    aliases: super::model_settings::Aliases,
     pub(super) activity: Option<Arc<activity_stage::Frame>>,
     pub(super) work: Option<Arc<crate::usage::WorkReport>>,
     pub(super) work_error: bool,
@@ -467,6 +475,7 @@ impl PartialEq for OverviewFrame {
             quota,
             history_summary,
             attribution,
+            aliases,
             activity,
             work,
             work_error,
@@ -489,6 +498,7 @@ impl PartialEq for OverviewFrame {
             && self.quota == *quota
             && self.history_summary == *history_summary
             && self.attribution == *attribution
+            && self.aliases == *aliases
             && same_report(&self.activity, activity)
             && same_report(&self.work, work)
             && self.work_error == *work_error
@@ -592,8 +602,24 @@ impl OverviewFrame {
             }
         }
         let mut open = None;
-        let mut work_open = None;
+        let mut drawer_open = None;
         let mut open_limits = false;
+        let work_data = dashboard_work::Data {
+            report: self.work.as_ref(),
+            error: self.work_error,
+            totals: self.by_tool,
+            range_cost: self.cost,
+            parts: self.separate_parts,
+            attribution: self.attribution.as_ref(),
+            live: &self.home_sessions,
+            current: flow_is_current,
+            rate: active_rate
+                .filter(|_| flow_is_current)
+                .map(|rate| rate.tokens_per_second),
+            aliases: &self.aliases,
+            display: self.currency,
+            now,
+        };
         egui::ScrollArea::vertical()
             .id_salt("dashboard-overview")
             .auto_shrink([false, false])
@@ -629,7 +655,6 @@ impl OverviewFrame {
                             let metric = preferences.activity_metric.unwrap_or_default();
                             overview.stage_controls(ui, stage, metric);
                             if stage.is_activity() {
-                                ui.strong(desktop_locale::text(ui, Text::DashboardActivityTitle));
                                 if let Some(activity) = &self.activity {
                                     overview.activity.draw(
                                         ui,
@@ -665,38 +690,16 @@ impl OverviewFrame {
                                     .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
                                     .inner;
                                 if let Some((key, opener)) = clicked {
-                                    match key {
-                                        dashboard_flow::Key::Device => {
-                                            overview.work.open_flow_detail(
-                                                period,
-                                                dashboard_work::Detail::Device,
-                                                opener,
-                                            )
-                                        }
-                                        dashboard_flow::Key::Workspace(key) => {
-                                            overview.work.open_flow_detail(
-                                                period,
-                                                dashboard_work::Detail::Workspace(key),
-                                                opener,
-                                            )
-                                        }
-                                        dashboard_flow::Key::Session(tool, id) => {
-                                            work_open = Some((tool, id))
-                                        }
-                                        dashboard_flow::Key::Tool(tool) => {
-                                            overview.attribution.open_flow_detail(
-                                                dashboard_attribution::Key::Tool(tool),
-                                                opener,
-                                            )
-                                        }
-                                        dashboard_flow::Key::Model(model) => {
-                                            overview.attribution.open_flow_detail(
-                                                dashboard_attribution::Key::Model(model),
-                                                opener,
-                                            )
-                                        }
-                                        dashboard_flow::Key::Unclassified => (),
-                                    }
+                                    use dashboard_flow::Key;
+                                    let item = match key {
+                                        Key::Device => Some(Item::Device),
+                                        Key::Workspace(key) => Some(Item::Workspace(key)),
+                                        Key::Session(tool, id) => Some(Item::Session(tool, id)),
+                                        Key::Tool(tool) => Some(Item::Tool(tool)),
+                                        Key::Model(model) => Some(Item::Model(model)),
+                                        Key::Unclassified => None,
+                                    };
+                                    drawer_open = item.map(|item| (item, opener));
                                 }
                                 if let Some(evidence) = evidence
                                     && overview.reported_flow.as_ref().is_none_or(
@@ -790,23 +793,19 @@ impl OverviewFrame {
                     ui.add_space(14.0);
                     let work = &mut overview.work;
                     let attribution = &mut overview.attribution;
+                    let mut attribution_open = None;
                     lower_band::centered(ui, |ui| {
                         let areas = lower_band::draw(
                             ui,
                             |ui| {
-                                let data = dashboard_work::Data {
-                                    report: self.work.as_deref(),
-                                    error: self.work_error,
-                                    totals: self.by_tool,
-                                    range_cost: self.cost,
-                                    live: &self.home_sessions,
-                                    now,
-                                };
-                                work_open = work.draw(ui, period, data, self.currency);
+                                drawer_open = work.draw(ui, &work_data).or(drawer_open.take());
                             },
                             |ui| {
                                 if let Some(frame) = &self.attribution {
-                                    attribution.draw(ui, frame, self.currency);
+                                    let counts =
+                                        self.work.as_ref().map(|report| &report.conversations);
+                                    attribution_open =
+                                        attribution.draw(ui, frame, counts, self.currency);
                                 }
                             },
                         );
@@ -822,6 +821,7 @@ impl OverviewFrame {
                             }
                         }
                     });
+                    drawer_open = attribution_open.or(drawer_open.take());
                     if benchmark && let Some(report) = &self.work {
                         let evidence =
                             dashboard_work::Evidence::from_report(report, &self.home_sessions, now);
@@ -852,14 +852,17 @@ impl OverviewFrame {
                     overview.reported_attribution = Some((period, attribution.clone()));
                 }
             });
-        work_open
-            .map(|(tool, id)| Destination::Session(tool, id, period.session_range()))
-            .or_else(|| {
-                open.map(|(tool, id)| {
-                    Destination::Session(tool, id, crate::session_history::SessionRange::AllDates)
-                })
-            })
-            .or(open_limits.then_some(Destination::Limits))
+        if preferences.is_some() {
+            if let Some((item, opener)) = drawer_open {
+                overview.details.open(item, opener);
+            }
+            let rows = &overview.work.rows;
+            overview.details.draw(ui, &work_data, rows);
+        }
+        open.map(|(tool, id)| {
+            Destination::Session(tool, id, crate::session_history::SessionRange::AllDates)
+        })
+        .or(open_limits.then_some(Destination::Limits))
     }
 }
 
@@ -929,7 +932,7 @@ fn range_token_parts(
     parts
 }
 
-fn token_anatomy(total: u128, [input, read, write, output]: [u128; 4]) -> [u128; 5] {
+pub(super) fn token_anatomy(total: u128, [input, read, write, output]: [u128; 4]) -> [u128; 5] {
     total
         .checked_sub(input + read + write + output)
         .map_or([0, 0, 0, 0, total], |unclassified| {

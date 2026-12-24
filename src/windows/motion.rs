@@ -123,17 +123,24 @@ pub(super) fn count(
     }
 }
 
+/// Every window counts its time from its own start.
+fn view_opened(ctx: &Context) -> Id {
+    Id::unique("view-opened").with(ctx.viewport_id())
+}
+
 /// Lets the bars of the view that just opened grow from nothing.
 pub(super) fn open_view(ctx: &Context) {
     let now = ctx.input(|input| input.time);
-    ctx.data_mut(|data| data.insert_temp(Id::unique("view-opened"), now));
+    let id = view_opened(ctx);
+    ctx.data_mut(|data| data.insert_temp(id, now));
 }
 
 /// The length of a bar, from 0 to 1. It grows as its view opens and follows new values.
 pub(super) fn bar(ui: &Ui, key: impl Hash + std::fmt::Debug, length: f32, animated: bool) -> f32 {
     let id = ui.scope_id().with(("bar", key));
     let length = tween(ui, id, f64::from(length), GROW, ease_bar, animated);
-    let opened = ui.data(|data| data.get_temp::<f64>(Id::unique("view-opened")));
+    let opened = view_opened(ui.ctx());
+    let opened = ui.data(|data| data.get_temp::<f64>(opened));
     let age = opened.map_or(1.0, |opened| (ui.input(|input| input.time) - opened) / GROW);
     if !animated || age >= 1.0 {
         return length as f32;

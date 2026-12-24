@@ -2,7 +2,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{icons, rows};
+use crate::desktop_look::{self, icons, rows};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -83,7 +83,7 @@ impl Summary {
                 ui.painter()
                     .layout_no_wrap(
                         language.text(*label).to_owned(),
-                        egui::FontId::proportional(10.0),
+                        desktop_look::font(ui, 10.0),
                         palette.secondary,
                     )
                     .size()

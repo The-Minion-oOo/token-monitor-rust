@@ -63,41 +63,6 @@ impl<'a> ModelChart<'a> {
         Self::from_daily(daily, palette, Vec::new())
     }
 
-    pub(super) fn from_series(
-        daily: Vec<Counts<'a>>,
-        palette: Palette,
-        incomplete: Vec<bool>,
-    ) -> Self {
-        Self::from_daily(daily, palette, incomplete)
-    }
-
-    pub(super) fn from_tool_series(
-        daily: Vec<Counts<'a>>,
-        palette: Palette,
-        incomplete: Vec<bool>,
-    ) -> Self {
-        let labels: BTreeSet<_> = daily.iter().flat_map(|day| day.keys().copied()).collect();
-        let legend: Vec<_> = labels
-            .into_iter()
-            .map(|name| (name, palette.named_tool_color(name)))
-            .collect();
-        let parts = daily
-            .iter()
-            .map(|day| {
-                legend
-                    .iter()
-                    .map(|(name, _)| day.get(name).copied().unwrap_or_default())
-                    .collect()
-            })
-            .collect();
-        Self {
-            legend,
-            parts,
-            daily,
-            incomplete,
-        }
-    }
-
     pub(super) fn filtered(&self, models: &BTreeSet<String>, palette: Palette) -> Self {
         let daily = self
             .daily

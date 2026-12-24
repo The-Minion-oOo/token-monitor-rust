@@ -1,4 +1,5 @@
 use super::{fading_line, jump_mark, section_open, text_column, tool_mark};
+use crate::desktop_locale::phrase;
 use crate::desktop_look::{bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::State;
@@ -7,6 +8,7 @@ use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
+    sessions::{RowLive, activity_name, paint_status},
     surface::client_animations_enabled,
 };
 use chrono::{DateTime, Utc};
@@ -130,7 +132,14 @@ pub(in crate::windows) fn show(
     }
     if let Some(expiry) = rows
         .iter()
-        .filter_map(|row| row.expires_after(now))
+        .filter_map(|row| {
+            // A quiet row shows no cache minutes.
+            if row.state(now) != State::Idle || row.finished(now) {
+                row.changes_after(now)
+            } else {
+                row.expires_after(now)
+            }
+        })
         .chain(
             processes
                 .values()
@@ -205,6 +214,63 @@ fn unmeasured_row(
     .then(|| Open::ClaudeProcess(id.to_owned()))
 }
 
+/// An open ring while a session runs, two bars while it waits, a check in a ring
+/// once its turn ends, and a dot after that.
+pub(in crate::windows) fn state_mark(
+    ui: &Ui,
+    center: egui::Pos2,
+    state: State,
+    finished: bool,
+    palette: Palette,
+) {
+    let paint = ui.painter();
+    match state {
+        State::Running => running_ring(ui, center, palette.text, client_animations_enabled()),
+        State::Waiting => {
+            for x in [-1.4, 1.4] {
+                paint.vline(
+                    center.x + x,
+                    center.y - 2.9..=center.y + 2.9,
+                    egui::Stroke::new(1.0, palette.warning),
+                );
+            }
+        }
+        State::Idle if finished => {
+            let mark = egui::Rect::from_center_size(center, egui::Vec2::splat(11.0));
+            icons::paint(paint, icons::LINKED, mark, palette.secondary);
+        }
+        State::Idle => {
+            paint.circle_filled(center, 2.1, palette.secondary.gamma_multiply(0.5));
+        }
+    }
+}
+
+pub(in crate::windows) fn state_name(state: State, finished: bool) -> Option<&'static str> {
+    match state {
+        State::Idle => finished.then_some("Finished"),
+        state => Some(activity_name(state)),
+    }
+}
+
+/// The latest model with the number of others, and the reasoning effort.
+fn model_line(row: &HomeSession, aliases: &Aliases) -> String {
+    let model = match (&row.model, &row.setup.model) {
+        (Some(only), _) => model_label(aliases, only).to_owned(),
+        (None, Some(latest)) if row.model_count > 1 => {
+            let latest = model_label(aliases, latest);
+            format!("{latest} +{}", row.model_count - 1)
+        }
+        (None, _) if row.model_count > 1 => format!("{} models", row.model_count),
+        (None, _) => String::new(),
+    };
+    [Some(model), row.setup.effort.clone()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &HomeSession,
@@ -245,23 +311,16 @@ fn session_row(
         palette.text,
     );
     let state_marker = egui::pos2(bounds.left() + 21.0, marker_y);
-    let paint = ui.painter();
-    match state {
-        State::Running => running_ring(ui, state_marker, palette.text, client_animations_enabled()),
-        State::Waiting => {
-            for x in [-1.4, 1.4] {
-                paint.line_segment(
-                    [
-                        state_marker + egui::vec2(x, -2.9),
-                        state_marker + egui::vec2(x, 2.9),
-                    ],
-                    egui::Stroke::new(1.0, palette.warning),
-                );
-            }
-        }
-        State::Idle => {
-            paint.circle_filled(state_marker, 2.1, palette.secondary.gamma_multiply(0.5));
-        }
+    let finished = row.finished(now);
+    state_mark(ui, state_marker, state, finished, palette);
+    if let Some(name) = state_name(state, finished) {
+        let name = phrase(ui, name);
+        ui.interact(
+            egui::Rect::from_center_size(state_marker, egui::Vec2::splat(10.0)),
+            ui.scope_id().with(("home-session-state", tool.index(), id)),
+            egui::Sense::hover(),
+        )
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
     }
     let right = bounds.right();
     let count_left = right - font.size * 4.7;
@@ -289,23 +348,20 @@ fn session_row(
         egui::Align::Max,
     );
     if active {
-        let model_count = (row.model_count > 1).then(|| format!("{} models", row.model_count));
-        let model = row
-            .model
-            .as_deref()
-            .map(|model| model_label(aliases, model))
-            .or(model_count.as_deref())
-            .unwrap_or_default();
+        let model = model_line(row, aliases);
         let details = match (model.is_empty(), age.is_empty()) {
             (false, false) => format!("{model} · {age}"),
-            (false, true) => model.to_owned(),
+            (false, true) => model,
             (true, _) => age,
         };
         let lower = top.translate(egui::vec2(0.0, height));
+        let small = egui::FontId::monospace(font.size - 1.0);
+        let status_top = egui::pos2(right, lower.center().y - small.size * 0.6);
+        let status = paint_status(ui, status_top, &small, RowLive::of(row, now), palette);
         text_column(
             ui,
             lower,
-            bounds.left() + 17.0..right,
+            bounds.left() + 17.0..status.map_or(right, |status| status.left() - 6.0),
             &details,
             &font,
             palette.secondary,
@@ -439,7 +495,87 @@ mod tests {
             assert_ne!(label(0), label(wait));
         }
     }
+    use crate::session_activity::{Context, Live, Setup};
     use crate::usage::{Session, Tokens};
+
+    #[test]
+    fn rows_mark_each_state_and_show_context_or_cache_while_live() {
+        let now = Utc::now();
+        let row = |id: &str, title: &str, state, finished, tokens: Option<u64>| {
+            let count = |input| Tokens {
+                input,
+                ..Tokens::default()
+            };
+            let session = Session {
+                tool: Tool::Claude,
+                id: id.into(),
+                last_active_ms: Some(now.timestamp_millis()),
+                tokens: count(70),
+                models: [
+                    ("model-a".to_owned(), count(40)),
+                    ("model-b".to_owned(), count(30)),
+                ]
+                .into(),
+                projects: Default::default(),
+                local_cost: Default::default(),
+                native_total: None,
+                recorded_calls: None,
+                metadata: crate::usage::SessionMetadata {
+                    title: Some(title.into()),
+                    ..Default::default()
+                },
+            };
+            let setup = Setup {
+                model: Some("model-b".into()),
+                effort: Some("high".into()),
+            };
+            let live = Live {
+                state,
+                finished,
+                context: tokens.map(|tokens| Context {
+                    tokens,
+                    window: 200_000,
+                }),
+                cache_ends_ms: Some(now.timestamp_millis() + 290_000),
+                ..Live::default()
+            };
+            HomeSession::fixture(&session, setup, live)
+        };
+        let rows = [
+            row("a", "Sort shelves", State::Running, false, Some(150_000)),
+            row("b", "Paint gate", State::Waiting, false, None),
+            row("c", "Count crates", State::Idle, true, Some(20_000)),
+        ];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(320.0);
+            show(ui, &rows, &BTreeMap::new(), &Aliases::default(), 5);
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let mut marks: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Image)
+            .filter_map(|(_, node)| node.label())
+            .collect();
+        marks.sort_unstable();
+        assert_eq!(marks, ["Finished", "Running", "Waiting for you"]);
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|draw| match &draw.shape {
+                egui::epaint::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"model-b +1 · high"), "{texts:?}");
+        assert!(texts.contains(&"75%"), "{texts:?}");
+        assert!(texts.contains(&"Cache 5m"), "{texts:?}");
+        // The finished row keeps its single line.
+        assert!(!texts.contains(&"10%"), "{texts:?}");
+    }
 
     #[test]
     fn home_limit_keeps_newer_and_older_unmeasured_active_sessions() {

@@ -1,6 +1,7 @@
 use super::graph::{Details, Key, Node};
 use super::{Data, Palette, detail_tokens};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{bold_font, font, icons};
 use crate::session_activity::State;
 use crate::usage::Tool;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Stroke, Ui};
@@ -195,7 +196,7 @@ pub(super) fn draw(
         row(title_x, inner.right(), title_center, 14.0),
         &node.label,
         &count,
-        (11.5, palette.text),
+        (bold_font(ui, 11.5), palette.text),
         &[],
     );
     let meta_center = title_center + 17.0;
@@ -204,7 +205,7 @@ pub(super) fn draw(
         row(inner.left(), inner.right(), meta_center, META_HEIGHT),
         left,
         right,
-        (10.0, palette.secondary),
+        (font(ui, 10.0), palette.secondary),
         marks,
     );
     if height == HUB_HEIGHT {
@@ -235,9 +236,17 @@ fn row(left: f32, right: f32, center: f32, height: f32) -> Rect {
     )
 }
 
-fn text_pair(ui: &Ui, row: Rect, left: &str, right: &str, style: (f32, Color32), marks: &[Tool]) {
-    let painter = ui.painter_at(row);
-    let font = FontId::proportional(style.0);
+fn text_pair(
+    ui: &Ui,
+    row: Rect,
+    left: &str,
+    right: &str,
+    style: (FontId, Color32),
+    marks: &[Tool],
+) {
+    // Descenders may reach below a tight row.
+    let painter = ui.painter_at(row.expand2(egui::vec2(0.0, 3.0)));
+    let font = style.0;
     let right_width = if right.is_empty() {
         0.0
     } else {
@@ -255,7 +264,7 @@ fn text_pair(ui: &Ui, row: Rect, left: &str, right: &str, style: (f32, Color32),
     let shown_marks = marks.len().min((available.max(0.0) / 12.0) as usize);
     for (index, &tool) in marks.iter().take(shown_marks).enumerate() {
         let center = egui::pos2(row.left() + 4.0 + index as f32 * 12.0, row.center().y);
-        super::super::home::tool_mark(ui, center, tool, palette.tool_color(tool));
+        super::super::home::tool_mark(ui, center, tool, palette.text);
     }
     let mark_width = shown_marks as f32 * 12.0;
     let available = available - mark_width;
@@ -277,34 +286,11 @@ fn text_pair(ui: &Ui, row: Rect, left: &str, right: &str, style: (f32, Color32),
 }
 
 fn device_mark(ui: &Ui, center: Pos2, color: Color32) {
-    let painter = ui.painter();
-    let stroke = Stroke::new(0.9, color);
-    painter.rect_stroke(
-        Rect::from_center_size(center - egui::vec2(0.0, 1.0), egui::vec2(10.0, 7.0)),
-        2,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(-3.0, 4.0),
-            center + egui::vec2(3.0, 4.0),
-        ],
-        stroke,
-    );
+    let place = Rect::from_center_size(center, egui::Vec2::splat(11.0));
+    icons::paint(ui.painter(), icons::DEVICE, place, color);
 }
 
 fn workspace_mark(ui: &Ui, center: Pos2, color: Color32) {
-    let path = [
-        (-5., 4.),
-        (-5., -4.),
-        (-1., -4.),
-        (1., -2.),
-        (5., -2.),
-        (5., 4.),
-        (-5., 4.),
-    ]
-    .map(|(x, y)| center + egui::vec2(x, y));
-    ui.painter()
-        .add(egui::Shape::line(path.to_vec(), Stroke::new(0.9, color)));
+    let place = Rect::from_center_size(center, egui::Vec2::splat(11.0));
+    icons::paint(ui.painter(), icons::PROJECTS, place, color);
 }

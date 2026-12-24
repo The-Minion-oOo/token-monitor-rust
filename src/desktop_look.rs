@@ -5,7 +5,9 @@ pub(crate) mod icons;
 pub(crate) mod rows;
 
 use eframe::egui::{Color32, Context, Id, Rect, Shape, Stroke, Theme, Ui};
-pub(crate) use fonts::{bold, definitions, display};
+pub(crate) use fonts::{bold, definitions, display, font};
+#[cfg(windows)]
+pub(crate) use fonts::{bold_font, sans_style};
 pub(crate) use icons::paint;
 
 /// The theme colors that the shared controls use.
@@ -87,7 +89,7 @@ mod tests {
     use super::Look;
     use eframe::egui::{Context, RawInput};
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread;
     use std::time::Duration;
@@ -104,20 +106,34 @@ mod tests {
                 }
             });
         }
+        let looks = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&looks);
         let (send, done) = mpsc::channel();
         // A blocked frame never returns, so it can't run on the test's own thread.
         thread::spawn(move || {
             let mut output = ctx.run_ui(RawInput::default(), |ui| {
                 for _ in 0..20_000 {
                     Look::of(ui);
+                    count.fetch_add(1, Ordering::Relaxed);
                 }
             });
             output.textures_delta.clear();
             let _ = send.send(());
         });
-        let finished = done.recv_timeout(Duration::from_secs(8));
+        // A busy computer can take long, but only a blocked frame stops counting.
+        let mut before = None;
+        let blocked = loop {
+            if done.recv_timeout(Duration::from_secs(8)).is_ok() {
+                break false;
+            }
+            let now = Some(looks.load(Ordering::Relaxed));
+            if now == before {
+                break true;
+            }
+            before = now;
+        };
         stop.store(true, Ordering::Relaxed);
-        assert!(finished.is_ok(), "the frame is blocked");
+        assert!(!blocked, "the frame is blocked");
     }
 
     /// The methods that hold egui's lock while their closure runs.
