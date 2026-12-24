@@ -5,7 +5,7 @@ use super::{
     home::{ActiveDaysRange, jump_mark},
 };
 use crate::calendar::home_activity_start;
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::{self, Look, bold, icons};
 use crate::desktop_ui::Compact;
 use crate::usage::ActivityDayPrice;
@@ -79,32 +79,36 @@ impl HomeActivity {
             .partition_point(|day| day.date < home_activity_start(today));
         let days = &self.days[days..];
         ui.horizontal(|ui| {
-            section_label(ui, "ACTIVITY", palette.text);
+            section_label(ui, "Activity", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 jump_mark(ui, icons::TRENDS, palette.secondary);
                 let label = match self.count(days, range) {
-                    Some((ActiveDaysRange::AllTime, count)) => format!("{count} active days"),
-                    Some((ActiveDaysRange::Last12Months, count)) => {
-                        format!("{count} active days in the last 12 months")
+                    Some((ActiveDaysRange::AllTime, count)) => {
+                        fill(ui, "{count} active days", &[("count", &count)])
                     }
-                    None => "Open calendar".into(),
+                    Some((ActiveDaysRange::Last12Months, count)) => fill(
+                        ui,
+                        "{count} active days in the last 12 months",
+                        &[("count", &count)],
+                    ),
+                    None => phrase(ui, "Open calendar").into(),
                 };
                 open = ui
                     .add(
                         egui::Button::new(RichText::new(label).size(10.0).color(palette.secondary))
                             .frame(false),
                     )
-                    .on_hover_text("Open activity calendar")
+                    .on_hover_text(phrase(ui, "Open activity calendar"))
                     .clicked();
             });
         });
         if let Some(warning) = self.warning {
-            ui.small(RichText::new(warning).color(palette.warning));
+            ui.small(RichText::new(phrase(ui, warning)).color(palette.warning));
         }
         if !self.ready && !self.loading && self.peak == 0 {
-            ui.small("No recorded usage");
+            ui.small(phrase(ui, "No recorded usage"));
         } else if self.peak == 0 && self.loading {
-            ui.small("Checking activity…");
+            ui.small(phrase(ui, "Checking activity…"));
         }
         if let Some(date) = draw_grid(ui, days, metric, palette) {
             *selected = (date != today).then_some(date);
@@ -135,9 +139,10 @@ impl HomeActivity {
     pub(super) fn trend(&self, ui: &mut Ui, exact: bool) -> bool {
         let palette = Palette::workspace(ui);
         ui.horizontal(|ui| {
-            section_label(ui, "TREND", palette.text);
+            section_label(ui, "Trend", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let peak = format!("Peak {}", compact(ui.ctx()).count(self.peak));
+                let peak = compact(ui.ctx()).count(self.peak);
+                let peak = fill(ui, "Peak {value}", &[("value", &peak)]);
                 ui.label(RichText::new(peak).small().color(palette.secondary));
             });
         });
@@ -148,7 +153,7 @@ impl HomeActivity {
             } else {
                 self.warning.unwrap_or("No recorded usage")
             };
-            ui.small(RichText::new(status).color(palette.secondary));
+            ui.small(RichText::new(phrase(ui, status)).color(palette.secondary));
             return false;
         }
         draw_trend(ui, &points, palette, exact)
@@ -156,7 +161,11 @@ impl HomeActivity {
 }
 
 fn section_label(ui: &mut Ui, text: &str, color: Color32) {
-    ui.label(bold(ui, text).size(11.0).color(color));
+    ui.label(
+        bold(ui, phrase(ui, text).to_uppercase())
+            .size(11.0)
+            .color(color),
+    );
 }
 
 pub(super) fn tile_level(total: u128, peak: u128) -> usize {
@@ -229,7 +238,7 @@ fn draw_grid(
                 egui::WidgetInfo::labeled(
                     egui::Role::Region,
                     true,
-                    "Activity over the last 12 calendar months",
+                    language.phrase("Activity over the last 12 calendar months"),
                 )
             });
             if layout.has_focus() {
@@ -539,6 +548,83 @@ mod tests {
     use super::*;
     use crate::desktop_locale::Language;
     use crate::desktop_ui::Units;
+
+    #[test]
+    fn activity_shows_no_english_in_another_language() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let day = |date| ChartDay {
+            date,
+            tokens: Some(crate::usage::core_counts(120, 0)),
+        };
+        let used = HomeActivity::new(vec![day(today)], true, false, None, Some(3));
+        let lost = Some("Some retained activity days could not be read.");
+        let lost = HomeActivity::new(Vec::new(), false, false, lost, None);
+        let reading = HomeActivity::new(Vec::new(), false, true, None, None);
+        let shown = |language| {
+            let ctx = egui::Context::default();
+            desktop_locale::Settings::open(root.path(), &ctx, true).choose(language, &ctx);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 1200.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    for activity in [&used, &lost, &reading] {
+                        ui.push_id(
+                            activity.ready as usize + activity.loading as usize * 2,
+                            |ui| {
+                                for range in
+                                    [ActiveDaysRange::AllTime, ActiveDaysRange::Last12Months]
+                                {
+                                    ui.push_id(range as usize, |ui| {
+                                        let tokens = CalendarMetric::Tokens;
+                                        activity.grid(ui, today, &mut None, range, tokens);
+                                    });
+                                }
+                                activity.trend(ui, false);
+                            },
+                        );
+                    }
+                });
+                output.textures_delta.clear();
+                texts.clear();
+                texts.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                }));
+            }
+            texts
+        };
+        let english = shown(Language::English);
+        for wanted in [
+            "ACTIVITY",
+            "3 active days",
+            "Open calendar",
+            "Checking activity…",
+        ] {
+            assert!(
+                english.iter().any(|text| text == wanted),
+                "{wanted}: {english:?}"
+            );
+        }
+        for language in Language::CHOICES {
+            if matches!(language, Language::System | Language::English) {
+                continue;
+            }
+            for text in shown(language) {
+                let words = text
+                    .chars()
+                    .filter(|letter| letter.is_ascii_lowercase())
+                    .count();
+                assert!(
+                    words < 4 || !english.contains(&text),
+                    "{language:?}: {text}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn heatmap_cost_uses_only_prices_matching_the_displayed_day() {

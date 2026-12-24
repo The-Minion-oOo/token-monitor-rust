@@ -1,5 +1,6 @@
 use super::super::{limit_settings::account_label, profile_json};
 use super::history::Account;
+use crate::desktop_locale::{fill, phrase};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -122,6 +123,15 @@ impl Profiles {
         }
     }
 
+    /// The label as the page shows it. A saved name stays as it was typed.
+    fn shown(&self, ui: &Ui, choice: Choice) -> String {
+        let label = match choice {
+            Choice::Default => phrase(ui, self.label(choice)),
+            Choice::Saved(_) => self.label(choice),
+        };
+        account_label(ui.ctx(), label).into_owned()
+    }
+
     pub fn select(&mut self, choice: Choice) {
         if self.home(choice).is_some() {
             self.intent = Some(choice);
@@ -197,19 +207,20 @@ impl Profiles {
 
     pub fn ui(&mut self, ui: &mut Ui, pending: bool, reading: bool) -> Option<Action> {
         let mut action = None;
-        let active = account_label(ui.ctx(), self.label(self.active())).into_owned();
-        egui::CollapsingHeader::new(format!("Codex accounts · {active}"))
+        let active = self.shown(ui, self.active());
+        let title = fill(ui, "Codex accounts · {active}", &[("active", &active)]);
+        egui::CollapsingHeader::new(title)
             .id_salt("codex-accounts")
             .show(ui, |ui| {
                 ui.add_enabled_ui(!pending, |ui| {
                     let mut selected = None;
-                    egui::ComboBox::from_label("Limits profile")
+                    egui::ComboBox::from_label(phrase(ui, "Limits profile"))
                         .selected_text(active)
                         .show_ui(ui, |ui| {
                             for choice in std::iter::once(Choice::Default)
                                 .chain((0..self.saved.profiles.len()).map(Choice::Saved))
                             {
-                                let label = account_label(ui.ctx(), self.label(choice));
+                                let label = self.shown(ui, choice);
                                 if ui
                                     .selectable_label(choice == self.active(), label)
                                     .clicked()
@@ -224,43 +235,57 @@ impl Profiles {
                     if let Some((choice, account)) = &self.preview {
                         let name = account.preview_name.as_deref().unwrap_or(&account.label);
                         let name = account_label(ui.ctx(), name);
-                        let profile = account_label(ui.ctx(), self.label(*choice));
-                        ui.label(format!("Use {name} for {profile}?"));
+                        let profile = self.shown(ui, *choice);
+                        ui.label(fill(
+                            ui,
+                            "Use {name} for {profile}?",
+                            &[("name", &name), ("profile", &profile)],
+                        ));
                         ui.horizontal(|ui| {
                             if ui
-                                .add_enabled(!reading, egui::Button::new("Confirm switch"))
+                                .add_enabled(
+                                    !reading,
+                                    egui::Button::new(phrase(ui, "Confirm switch")),
+                                )
                                 .clicked()
                             {
                                 action = Some(Action::Confirm);
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(phrase(ui, "Cancel")).clicked() {
                                 self.cancel();
                             }
                         });
                     } else if let Some(choice) = self.intent {
-                        let profile = account_label(ui.ctx(), self.label(choice));
-                        ui.label(format!("Check and use {profile} for Codex limits?"));
+                        let profile = self.shown(ui, choice);
+                        ui.label(fill(
+                            ui,
+                            "Check and use {profile} for Codex limits?",
+                            &[("profile", &profile)],
+                        ));
                         ui.horizontal(|ui| {
                             if ui
-                                .add_enabled(!reading, egui::Button::new("Check profile"))
+                                .add_enabled(
+                                    !reading,
+                                    egui::Button::new(phrase(ui, "Check profile")),
+                                )
                                 .clicked()
                             {
                                 self.intent = None;
                                 action = Some(Action::Check(choice));
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(phrase(ui, "Cancel")).clicked() {
                                 self.intent = None;
                             }
                         });
                     }
-                    ui.collapsing("Add an existing Codex profile", |ui| {
-                        let label = ui.label("Profile name");
+                    ui.collapsing(phrase(ui, "Add an existing Codex profile"), |ui| {
+                        let label = ui.label(phrase(ui, "Profile name"));
                         ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(48))
                             .labelled_by(label.id);
-                        let label = ui.label("Full Codex profile folder path");
+                        let label = ui.label(phrase(ui, "Full Codex profile folder path"));
                         ui.add(egui::TextEdit::singleline(&mut self.draft_path).char_limit(4096))
                             .labelled_by(label.id);
-                        if ui.button("Save profile").clicked() {
+                        if ui.button(phrase(ui, "Save profile")).clicked() {
                             let profile = Profile {
                                 label: self.draft_label.clone(),
                                 home: self.draft_path.trim().into(),
@@ -278,10 +303,10 @@ impl Profiles {
                     });
                 });
                 if pending {
-                    ui.label("Checking the selected Codex profile…");
+                    ui.label(phrase(ui, "Checking the selected Codex profile…"));
                 }
                 if let Some(message) = self.message {
-                    ui.small(message);
+                    ui.small(phrase(ui, message));
                 }
             });
         action

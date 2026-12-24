@@ -130,7 +130,7 @@ impl Row<'_> {
         let count = metrics.add(count);
         if let Some(tokens) = self.tokens.filter(|_| mode.enabled()) {
             mode.decorate(&metrics, count, || format_tokens(tokens))
-                .on_hover_text(mode.hint());
+                .on_hover_text(mode.hint(ui));
         }
         metrics.add(egui::Label::new(cost).truncate().selectable(false));
 

@@ -7,7 +7,7 @@ use super::{
     Period, SessionView, detail_tokens, format_tokens, home, motion, overflow_text,
     scroll_offset_for_row,
 };
-use crate::desktop_locale::{self, Text, fill, phrase};
+use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::rows::{self, Side};
 use crate::desktop_look::{
     Look, icons,
@@ -359,19 +359,21 @@ impl SessionView {
             self.invalidate_results();
         }
         if let Some(error) = self.error {
-            ui.label(error);
+            ui.label(phrase(ui, error));
             if self.index.is_some() {
                 let palette = Palette::workspace(ui);
                 ui.label(
-                    RichText::new("Showing the last session results.").color(palette.secondary),
+                    RichText::new(phrase(ui, "Showing the last session results."))
+                        .color(palette.secondary),
                 );
             }
         } else if self.loading {
-            ui.label(if self.index.is_some() {
+            let status = if self.index.is_some() {
                 "Refreshing session history…"
             } else {
                 "Reading session history…"
-            });
+            };
+            ui.label(phrase(ui, status));
         }
     }
 
@@ -412,7 +414,7 @@ impl SessionView {
             self.search_controls(ui);
             let total = self.period.as_ref().map(|(_, _, report)| report.total);
             if total.is_some_and(|total| total.has_missing_usage) {
-                ui.small("Some sessions have unavailable usage.");
+                ui.small(phrase(ui, "Some sessions have unavailable usage."));
             }
         }
         if !self.in_details()
@@ -423,11 +425,17 @@ impl SessionView {
             tool_subtotal(ui, tool, selected, report.total, currency);
         }
         if self.home_target_missing {
-            ui.small("The session selected on Home is no longer available.");
+            ui.small(phrase(
+                ui,
+                "The session selected on Home is no longer available.",
+            ));
         }
         let index = self.index.as_ref()?;
         if index.retained_limited {
-            ui.small("Only part of the retained session archive is shown.");
+            ui.small(phrase(
+                ui,
+                "Only part of the retained session archive is shown.",
+            ));
         }
         let scope = (self.range, today);
         let changed = self.filtered_day != Some(today);
@@ -527,9 +535,13 @@ impl SessionView {
         let mut pending = Vec::new();
         if !self.claude_processes.is_empty() && self.tool.is_none_or(|tool| tool == Tool::Claude) {
             let lowercase = query.to_lowercase();
+            let language = desktop_locale::language(ui);
             for (id, process, state) in self.pending_claude(scope.1, now_ms) {
-                let title =
-                    home::session_rows::claude_process_title(id, process.source.title.as_deref());
+                let title = home::session_rows::claude_process_title(
+                    language,
+                    id,
+                    process.source.title.as_deref(),
+                );
                 if lowercase.is_empty() || {
                     let visible_id = if is_conversation_uuid(id) { id } else { "" };
                     let searchable =
@@ -570,7 +582,7 @@ impl SessionView {
             ui.ctx().request_repaint_after(expiry);
         }
         if index.more_titles && !self.loading {
-            ui.label("Reading saved session titles…");
+            ui.label(phrase(ui, "Reading saved session titles…"));
         }
         if count == 0 && !query.is_empty() {
             let language = desktop_locale::language(ui);
@@ -585,7 +597,7 @@ impl SessionView {
                 ui.ctx().request_repaint();
             }
         } else if count == 0 {
-            let label = "No sessions in this date range.";
+            let label = phrase(ui, "No sessions in this date range.");
             ui.small(RichText::new(label).color(palette.secondary));
         } else if !query.is_empty() {
             // The list shows this itself, so only a screen reader hears the number.
@@ -804,7 +816,9 @@ impl SessionView {
             };
             ui.small(RichText::new(caption).color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(price) = session_cost(currency, &group.usage) {
+                if let Some(price) =
+                    session_cost(desktop_locale::language(ui), currency, &group.usage)
+                {
                     ui.small(RichText::new(format!(" · {price}")).color(palette.text));
                 }
                 let mode = detail_tokens::Mode::read(ui);
@@ -906,7 +920,8 @@ impl SessionView {
         let title = self
             .live_claude_detail(now_ms)
             .and_then(|process| process.source.title.as_deref());
-        let title = home::session_rows::claude_process_title(id, title);
+        let language = desktop_locale::language(ui);
+        let title = home::session_rows::claude_process_title(language, id, title);
         let back = session_detail_heading(ui, &title, "Sessions", None);
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
@@ -932,7 +947,7 @@ impl SessionView {
                 ui.small(phrase(ui, activity_name(state)));
             }
         }
-        ui.label("Tokens unavailable until usage is recorded.");
+        ui.label(phrase(ui, "Tokens unavailable until usage is recorded."));
         let source = process.and_then(|process| process.source.transcript.as_ref());
         let status = match (source, self.turns.as_ref()) {
             (None, _) if process.is_some_and(|process| !process.source_search_complete) => {
@@ -950,7 +965,7 @@ impl SessionView {
             (_, Some(Ok(turns))) if turns.rows.is_empty() => "No recorded replies yet.",
             (_, Some(Ok(_))) => "Waiting for recorded usage to refresh.",
         };
-        ui.small(status);
+        ui.small(phrase(ui, status));
     }
 
     fn detail(
@@ -980,7 +995,8 @@ impl SessionView {
         let order =
             (!row.is_retained() && matches!(turns, Some(Ok(_))) && !self.prompts.groups.is_empty())
                 .then_some(&mut self.prompts_by_tokens);
-        let title = session_title(row, scope.0, &models.aliases);
+        let language = desktop_locale::language(ui);
+        let title = session_title(language, row, scope.0, &models.aliases);
         let back =
             session_detail_heading(ui, &title, back_to.as_deref().unwrap_or("Sessions"), order);
         if std::mem::take(&mut self.focus_details) {
@@ -1007,7 +1023,7 @@ impl SessionView {
                 return;
             }
             let usage = row.usage(scope.0).0;
-            let model = model_text(usage, &row.setup, &models.aliases);
+            let model = model_text(language, usage, &row.setup, &models.aliases);
             let time = compact_activity(usage, scope.1);
             let note = [Some(model).filter(|model| !model.is_empty()), time];
             let note = note.into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -1021,11 +1037,15 @@ impl SessionView {
                 if let Some(day) = day {
                     ui.small(day.to_string());
                 }
-                detail_tokens::range_total(ui, tokens, "retained tokens in this range", false);
+                let caption = phrase(ui, "retained tokens in this range");
+                detail_tokens::range_total(ui, tokens, caption, false);
             } else {
-                ui.small("No retained usage in this date range.");
+                ui.small(phrase(ui, "No retained usage in this date range."));
             }
-            ui.small("Cost, token categories, and replies are unavailable for retained usage.");
+            ui.small(phrase(
+                ui,
+                "Cost, token categories, and replies are unavailable for retained usage.",
+            ));
             return;
         }
         let (tokens, measured, unavailable) = if let Some(Ok(turns)) = turns {
@@ -1061,7 +1081,7 @@ impl SessionView {
                         "Per-turn token data is unavailable for this session.",
                     ));
                 } else if unavailable {
-                    ui.small("Partial usage in this date range.");
+                    ui.small(phrase(ui, "Partial usage in this date range."));
                 }
                 show_turns(
                     ui,
@@ -1079,7 +1099,7 @@ impl SessionView {
                 ui.label(phrase(ui, "Transcript not found on this machine."));
             }
             None => {
-                ui.label("Reading turn usage…");
+                ui.label(phrase(ui, "Reading turn usage…"));
             }
         }
     }
@@ -1121,7 +1141,7 @@ fn session_detail_heading(
     let sort_width = rows::text_width(ui, label) + 28.0 + ui.spacing().item_spacing.x;
     let sort = |ui: &mut Ui, by_tokens: &mut bool| {
         if rows::text_button(ui, icons::SORT, Side::Left, label, color)
-            .on_hover_text("Change prompt order")
+            .on_hover_text(phrase(ui, "Change prompt order"))
             .clicked()
         {
             *by_tokens = !*by_tokens;
@@ -1243,9 +1263,9 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
                 },
             );
             let (icon, label) = if copied {
-                (icons::CHECK, "Copied")
+                (icons::CHECK, phrase(ui, "Copied"))
             } else {
-                (icons::COPY, "Copy session ID")
+                (icons::COPY, phrase(ui, "Copy session ID"))
             };
             let copy = rows::icon_button(ui, icon, label);
             if copy.clicked() {
@@ -1263,6 +1283,7 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
 }
 
 fn cost_text(
+    language: Language,
     currency: currency::Display,
     usd: f64,
     tokens: u128,
@@ -1273,7 +1294,7 @@ fn cost_text(
         if unpriced == 0 {
             amount
         } else {
-            format!("{amount} partial")
+            language.fill("{amount} partial", &[("amount", &amount)])
         }
     })
 }
@@ -1285,7 +1306,7 @@ fn session_totals_summary(
     palette: Palette,
     scoped: Option<(u128, bool)>,
 ) {
-    let label = RichText::new("Session totals")
+    let label = RichText::new(phrase(ui, "Session totals"))
         .small()
         .color(palette.secondary);
     egui::CollapsingHeader::new(label)
@@ -1297,10 +1318,10 @@ fn session_totals_summary(
                 } else {
                     "recorded tokens in this range"
                 };
-                detail_tokens::range_total(ui, tokens, caption, true);
+                detail_tokens::range_total(ui, tokens, phrase(ui, caption), true);
                 ui.separator();
             }
-            ui.small("All dates");
+            ui.small(phrase(ui, "All dates"));
             session_usage(ui, session, aliases);
         });
 }
@@ -1310,17 +1331,27 @@ fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
         detail_tokens::metric(ui, model_label(aliases, model), tokens.total());
     }
     ui.separator();
-    detail_tokens::metric(ui, "Input", session.tokens.input);
-    detail_tokens::metric(ui, "Output", session.tokens.output);
-    detail_tokens::metric(ui, "Cache read", session.tokens.cache_read);
-    detail_tokens::metric(ui, "Cache write", session.tokens.cache_write);
-    if session.tokens.reasoning != 0 {
-        detail_tokens::metric(ui, "Reasoning", session.tokens.reasoning);
+    let tokens = session.tokens;
+    for (label, count) in [
+        ("Input", tokens.input),
+        ("Output", tokens.output),
+        ("Cache read", tokens.cache_read),
+        ("Cache write", tokens.cache_write),
+        ("Reasoning", tokens.reasoning),
+    ] {
+        if count != 0 || label != "Reasoning" {
+            detail_tokens::metric(ui, phrase(ui, label), count);
+        }
     }
 }
 
-fn session_cost(currency: currency::Display, session: &Session) -> Option<String> {
+fn session_cost(
+    language: Language,
+    currency: currency::Display,
+    session: &Session,
+) -> Option<String> {
     cost_text(
+        language,
         currency,
         session.local_cost.usd,
         session.total().into(),
@@ -1367,10 +1398,12 @@ fn session_cache_label(session: &Session) -> Option<String> {
     cache_hit_label(session.tokens)
 }
 
-fn call_label(session: &Session) -> Option<String> {
+fn call_label(language: Language, session: &Session) -> Option<String> {
     let count = session.recorded_calls.filter(|count| *count > 0)?;
-    let unit = if count == 1 { "call" } else { "calls" };
-    Some(format!("{} {unit}", format_tokens(count)))
+    Some(match count {
+        1 => language.phrase("1 call").to_owned(),
+        count => language.fill("{count} calls", &[("count", &format_tokens(count))]),
+    })
 }
 
 struct SessionRowLayout {
@@ -1458,7 +1491,8 @@ fn claude_process_row(
     let id = ui.make_persistent_id(("session-result", Tool::Claude.index(), id));
     let response = ui.interact(area, id, egui::Sense::click());
     let status = phrase(ui, activity_name(state));
-    let name = format!("{title} · {status} · Tokens unavailable");
+    let tokens = phrase(ui, "Tokens unavailable");
+    let name = format!("{title} · {status} · {tokens}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     if response.hovered() {
         ui.painter().rect_filled(area, 8, palette.card);
@@ -1619,7 +1653,12 @@ fn used_models(session: &Session) -> impl Iterator<Item = (&str, u64)> {
 }
 
 /// The latest model with the number of others, and the reasoning effort.
-pub(super) fn model_text(session: &Session, setup: &Setup, aliases: &Aliases) -> String {
+pub(super) fn model_text(
+    language: Language,
+    session: &Session,
+    setup: &Setup,
+    aliases: &Aliases,
+) -> String {
     let count = used_models(session).count();
     let mut text = match &setup.model {
         Some(latest) => {
@@ -1631,7 +1670,7 @@ pub(super) fn model_text(session: &Session, setup: &Setup, aliases: &Aliases) ->
                 others => format!("{label} +{others}"),
             }
         }
-        None if count > 1 => format!("{count} models"),
+        None if count > 1 => language.fill("{count} models", &[("count", &count)]),
         None => used_models(session)
             .next()
             .map_or("", |(name, _)| model_label(aliases, name))
@@ -1704,11 +1743,28 @@ fn tool_and_model(tool: &str, model: &str) -> String {
     }
 }
 
-fn session_title(row: &IndexedSession, range: SessionRange, aliases: &Aliases) -> String {
-    if row.titled {
-        return row.title.clone();
+/// A session with a source title, or a retained one, which the index names in English.
+fn shown_title(language: Language, row: &IndexedSession) -> Cow<'_, str> {
+    let tool = row.session.tool.name();
+    if row.is_retained() && row.title == format!("Retained {tool} session") {
+        language
+            .fill("Retained {tool} session", &[("tool", &tool)])
+            .into()
+    } else {
+        row.title.as_str().into()
     }
-    let model = model_text(row.usage(range).0, &row.setup, aliases);
+}
+
+fn session_title(
+    language: Language,
+    row: &IndexedSession,
+    range: SessionRange,
+    aliases: &Aliases,
+) -> String {
+    if row.titled {
+        return shown_title(language, row).into_owned();
+    }
+    let model = model_text(language, row.usage(range).0, &row.setup, aliases);
     tool_and_model(row.session.provider_name(), &model)
 }
 
@@ -1716,7 +1772,12 @@ fn group_title(ui: &Ui, head: &IndexedSession, group: &SessionGroup, aliases: &A
     match group.kind {
         GroupKind::Subagents if head.titled => head.title.clone(),
         GroupKind::Subagents => {
-            let model = model_text(&group.usage, &head.setup, aliases);
+            let model = model_text(
+                desktop_locale::language(ui),
+                &group.usage,
+                &head.setup,
+                aliases,
+            );
             tool_and_model(head.session.provider_name(), &model)
         }
         kind => phrase(ui, kind.name()).to_owned(),
@@ -1756,7 +1817,9 @@ fn row_text(
 ) -> RowText {
     use RowLine::{Activity, Text as Line};
 
-    let time = || compact_activity(usage, view.today).unwrap_or_else(|| row.activity.clone());
+    let time = || {
+        compact_activity(usage, view.today).unwrap_or_else(|| phrase(ui, &row.activity).to_owned())
+    };
     let plain = |title: String, lines| RowText {
         title,
         lines,
@@ -1784,7 +1847,7 @@ fn row_text(
         return plain(title, [Line(latest), Line(count)]);
     }
     let setup = view.live.setup.unwrap_or(&row.setup);
-    let model = model_text(usage, setup, aliases);
+    let model = model_text(desktop_locale::language(ui), usage, setup, aliases);
     let id = || {
         let id = session_detail_id(row.session.tool, &row.session.id, None);
         Line(id.unwrap_or_default().into_owned())
@@ -1811,9 +1874,9 @@ fn row_text(
         .first()
         .filter(|_| view.group.is_none() && view.page.is_none() && !row.title_hidden);
     let title = if row.titled {
-        Some(&row.title)
+        Some(shown_title(desktop_locale::language(ui), row))
     } else {
-        project
+        project.map(|name| Cow::Borrowed(name.as_str()))
     };
     let Some(title) = title else {
         return RowText {
@@ -1832,7 +1895,7 @@ fn row_text(
     RowText {
         model_line: Some(1),
         count,
-        ..plain(title.clone(), [Line(line), Activity])
+        ..plain(title.into_owned(), [Line(line), Activity])
     }
 }
 
@@ -1970,6 +2033,7 @@ fn tool_subtotal(
     let share = (known && total.tokens > 0)
         .then(|| share_text(selected.tokens as f64 / total.tokens as f64, 0.005));
     let price = cost_text(
+        desktop_locale::language(ui),
         currency,
         selected.cost_usd,
         selected.tokens,
@@ -2009,6 +2073,7 @@ fn session_row(
     view: RowView<'_>,
 ) -> egui::Response {
     let palette = Palette::workspace(ui);
+    let language = desktop_locale::language(ui);
     let color = palette.tool_color(row.session.tool);
     let live = view.live;
     let (day, tokens, session) = match view.group {
@@ -2040,24 +2105,24 @@ fn session_row(
         .then(|| compact_activity(session, view.today))
         .flatten()
         .or(retained_date)
-        .unwrap_or_else(|| row.activity.clone());
+        .unwrap_or_else(|| phrase(ui, &row.activity).to_owned());
     let subagent = row.session.metadata.parent.is_some() && view.page.is_none();
     let activity = if subagent {
         format!("{} · {time}", phrase(ui, "Subagent"))
     } else {
         time
     };
-    let calls = call_label(session);
+    let calls = call_label(language, session);
     let cache = if retained {
         None
     } else {
         session_cache_label(session)
     };
     let speed = speed_label(session);
-    let price = session_cost(currency, session);
+    let price = session_cost(language, currency, session);
     let has_usage = session.usage_available();
     let amount = if has_usage {
-        mode.count(tokens, desktop_locale::language(ui))
+        mode.count(tokens, language)
     } else {
         "—".to_owned()
     };
@@ -2072,13 +2137,13 @@ fn session_row(
         say(phrase(ui, state));
     }
     if has_usage {
-        say(&format!("{} tokens", format_tokens(tokens)));
+        say(&desktop_locale::tokens_label(ui, tokens));
     } else {
-        say("Tokens unavailable");
+        say(phrase(ui, "Tokens unavailable"));
     }
     say(&activity);
     if retained {
-        say("Retained usage");
+        say(phrase(ui, "Retained usage"));
     }
     let members = view
         .group
@@ -2087,7 +2152,7 @@ fn session_row(
         say(part);
     }
     if let Some(cache) = &cache {
-        say(&format!("{cache} cache hit"));
+        say(&fill(ui, "{percent} cache hit", &[("percent", cache)]));
     }
     if let Some(context) = live.context {
         say(&session_settings::context_text(ui, context));
@@ -2123,7 +2188,7 @@ fn session_row(
         );
         let value = ui.interact(count, id.with("tokens"), egui::Sense::click());
         mode.decorate(ui, value, || format_tokens(tokens))
-            .on_hover_text(mode.hint());
+            .on_hover_text(mode.hint(ui));
     }
     if response.hovered() {
         ui.painter().rect_filled(area, 8, palette.card);
@@ -2278,24 +2343,28 @@ fn show_turns(
     groups: &mut PromptRows,
 ) {
     let palette = Palette::workspace(ui);
+    let language = desktop_locale::language(ui);
     let mismatch = session.usage_available()
         && !turns.rows.iter().any(|turn| turn.unavailable)
         && turns.total != u128::from(session.total());
     if !turns.complete {
-        ui.label("Some turn records could not be read.");
+        ui.label(phrase(ui, "Some turn records could not be read."));
     } else if mismatch && groups.other.is_none() {
-        ui.label("Recorded turns do not add up to the session total.");
+        ui.label(phrase(
+            ui,
+            "Recorded turns do not add up to the session total.",
+        ));
     }
     let partial = matches!(groups.pricing, ReplyPricing::Share { partial: true, .. });
     if let Some((tokens, price)) = groups.other {
         let mode = detail_tokens::Mode::read(ui);
-        let count = mode.count(tokens, desktop_locale::language(ui));
+        let count = mode.count(tokens, language);
         let mut line = fill(
             ui,
             "Subagents and other usage · {count} tokens",
             &[("count", &count)],
         );
-        if let Some(price) = detail_price_text(currency, price, partial) {
+        if let Some(price) = detail_price_text(language, currency, price, partial) {
             let _ = write!(line, " · {price}");
         }
         ui.label(RichText::new(line).small().color(palette.secondary))
@@ -2342,7 +2411,7 @@ fn show_turns(
                                 }
                                 _ => "Reported reply cost",
                             };
-                            let price = detail_price_text(currency, price, partial)
+                            let price = detail_price_text(language, currency, price, partial)
                                 .map(|text| (text, phrase(ui, origin)));
                             ui.scope_builder(
                                 egui::UiBuilder::new().scope_id(egui::Id::unique((
@@ -2361,12 +2430,13 @@ fn show_turns(
                     let expanded = groups.is_expanded(group.source);
                     let prompt = &turns.groups[group.source];
                     ui.horizontal(|ui| {
-                        let title = prompt.title.as_deref().unwrap_or("(session start)");
+                        let title = prompt.title.as_deref();
+                        let title = title.unwrap_or(phrase(ui, "(session start)"));
                         let mode = detail_tokens::Mode::read(ui);
-                        let display = || mode.count(group.tokens, desktop_locale::language(ui));
+                        let display = || mode.count(group.tokens, language);
                         let amount = match (group.measured, group.unavailable) {
-                            (false, _) => "Tokens unavailable".to_owned(),
-                            (true, true) => format!("{} partial", display()),
+                            (false, _) => phrase(ui, "Tokens unavailable").to_owned(),
+                            (true, true) => fill(ui, "{amount} partial", &[("amount", &display())]),
                             (true, false) => display(),
                         };
                         let amount_width = ui
@@ -2463,34 +2533,33 @@ fn show_turns(
                         });
                     });
                     ui.horizontal(|ui| {
-                        let count = if group.reply_count == 1 {
-                            "1 turn".into()
-                        } else {
-                            format!("{} turns", group.reply_count)
+                        let counted = |count: usize, one, many| match count {
+                            1 => phrase(ui, one).to_owned(),
+                            count => fill(ui, many, &[("count", &count)]),
                         };
-                        let count = match group.replies.len() - group.reply_count {
-                            0 => count,
-                            1 => format!("{count} · 1 usage entry"),
-                            other => format!("{count} · {other} usage entries"),
-                        };
-                        let count = match group.tool_count {
-                            0 => count,
-                            1 => format!("{count} · 1 tool"),
-                            n => format!("{count} · {n} tools"),
-                        };
+                        let mut count = counted(group.reply_count, "1 turn", "{count} turns");
+                        let entries = group.replies.len() - group.reply_count;
+                        for (number, one, many) in [
+                            (entries, "1 usage entry", "{count} usage entries"),
+                            (group.tool_count, "1 tool", "{count} tools"),
+                        ] {
+                            if number > 0 {
+                                let _ = write!(count, " · {}", counted(number, one, many));
+                            }
+                        }
                         let count = if let Some(time) = group.first_reply_at {
                             let time = time.with_timezone(&Local);
                             format!("{} · {count}", short_time(time, Local::now().date_naive()))
                         } else {
                             count
                         };
-                        let mut price = detail_price_text(currency, group.price, partial);
+                        let mut price = detail_price_text(language, currency, group.price, partial);
                         if (!turns.complete || group.unavailable || mismatch)
                             && groups.pricing == ReplyPricing::Reported
                             && group.price.1 == 0
                             && let Some(value) = &mut price
                         {
-                            value.push_str(" from recorded rows");
+                            *value = fill(ui, "{price} from recorded rows", &[("price", value)]);
                         }
                         ui.horizontal(|ui| {
                             ui.with_layout(
@@ -2539,6 +2608,7 @@ fn show_turns(
 }
 
 fn detail_price_text(
+    language: Language,
     currency: currency::Display,
     (usd, unpriced): (Option<f64>, u128),
     partial: bool,
@@ -2548,13 +2618,16 @@ fn detail_price_text(
         return usd.map(|usd| {
             let amount = currency.cost(usd, 0, 0);
             if partial {
-                format!("{amount} partial")
+                language.fill("{amount} partial", &[("amount", &amount)])
             } else {
                 amount
             }
         });
     }
-    let missing = format!("{} unpriced tokens", format_tokens(unpriced));
+    let missing = language.fill(
+        "{count} unpriced tokens",
+        &[("count", &format_tokens(unpriced))],
+    );
     Some(match usd.filter(|usd| *usd > 0.0) {
         Some(usd) => format!("{} + {missing}", currency.cost(usd, 0, 0)),
         None => format!("— ({missing})"),
@@ -2566,18 +2639,24 @@ fn detail_price_label(ui: &mut Ui, price: &str, palette: Palette) -> egui::Respo
         .on_hover_text(price)
 }
 
-fn reply_counts(turn: &Turn, count: impl Fn(u128) -> String) -> String {
-    let mut counts = format!(
-        "in {} · out {} · cache {}",
-        count(turn.input.into()),
-        count(turn.output.into()),
-        count(u128::from(turn.cache_read) + u128::from(turn.cache_write)),
+fn reply_counts(language: Language, turn: &Turn, count: impl Fn(u128) -> String) -> String {
+    let cache = u128::from(turn.cache_read) + u128::from(turn.cache_write);
+    let mut counts = language.fill(
+        "in {input} · out {output} · cache {cache}",
+        &[
+            ("input", &count(turn.input.into())),
+            ("output", &count(turn.output.into())),
+            ("cache", &count(cache)),
+        ],
     );
-    if turn.input_debit > 0 {
-        counts.push_str(&format!(" · debit −{}", count(turn.input_debit.into())));
-    }
-    if turn.reasoning > 0 {
-        counts.push_str(&format!(" · reason {}", count(turn.reasoning.into())));
+    for (text, tokens) in [
+        ("debit −{count}", turn.input_debit),
+        ("reason {count}", turn.reasoning),
+    ] {
+        if tokens > 0 {
+            let text = language.fill(text, &[("count", &count(tokens.into()))]);
+            let _ = write!(counts, " · {text}");
+        }
     }
     counts
 }
@@ -2616,7 +2695,7 @@ fn reply_ui(
             right,
             |ui| {
                 if turn.unavailable {
-                    ui.label("Tokens unavailable");
+                    ui.label(phrase(ui, "Tokens unavailable"));
                 } else {
                     let total = turn.total();
                     mode.label(
@@ -2628,8 +2707,10 @@ fn reply_ui(
                 ui.with_layout(left, |ui| {
                     let label = turn
                         .operation
-                        .map(|operation| operation.label().to_owned())
-                        .unwrap_or_else(|| format!("AI Reply #{number}"));
+                        .map(|operation| language.phrase(operation.label()).to_owned())
+                        .unwrap_or_else(|| {
+                            language.fill("AI Reply #{number}", &[("number", &number)])
+                        });
                     let note = turn_note(turn, aliases);
                     let label = egui::Label::new(RichText::new(label).monospace()).truncate();
                     let label = ui.add(label);
@@ -2640,23 +2721,26 @@ fn reply_ui(
             },
         );
         let counts_id = ui.scope_id().with("reply-token-categories");
-        let counts =
-            (!turn.unavailable).then(|| reply_counts(turn, |tokens| mode.count(tokens, language)));
+        let counts = (!turn.unavailable)
+            .then(|| reply_counts(language, turn, |tokens| mode.count(tokens, language)));
         let show_counts = |ui: &mut Ui, counts: &str| {
             ui.scope_builder(
                 egui::UiBuilder::new().scope_id(counts_id).layout(left),
                 |ui| {
-                    let exact = reply_counts(turn, format_tokens);
-                    let note = format!(
-                        "{exact}\nCache read {} · cache write {}\n{}",
-                        format_tokens(turn.cache_read),
-                        format_tokens(turn.cache_write),
-                        if turn.reasoning_separate {
-                            "Reasoning is counted separately from output."
-                        } else {
-                            "Reasoning is included in output when recorded."
-                        },
+                    let exact = reply_counts(language, turn, format_tokens);
+                    let cache = language.fill(
+                        "Cache read {read} · cache write {write}",
+                        &[
+                            ("read", &format_tokens(turn.cache_read)),
+                            ("write", &format_tokens(turn.cache_write)),
+                        ],
                     );
+                    let reasoning = language.phrase(if turn.reasoning_separate {
+                        "Reasoning is counted separately from output."
+                    } else {
+                        "Reasoning is included in output when recorded."
+                    });
+                    let note = format!("{exact}\n{cache}\n{reasoning}");
                     let label =
                         egui::Label::new(RichText::new(counts).small().color(palette.secondary))
                             .truncate();
@@ -4231,7 +4315,7 @@ mod tests {
             ((None, 0), false, None),
         ] {
             assert_eq!(
-                detail_price_text(currency, price, partial).as_deref(),
+                detail_price_text(Language::English, currency, price, partial).as_deref(),
                 expected
             );
         }
@@ -4250,15 +4334,23 @@ mod tests {
         detailed.output = 234_567;
         detailed.cache_read = 555_555;
         detailed.reasoning = 2_931;
-        let priced = detail_price_text(currency, (Some(0.0016), 0), false).unwrap();
+        let priced =
+            detail_price_text(Language::English, currency, (Some(0.0016), 0), false).unwrap();
         let long =
             "999,999,999.999999 USD for recorded turns and 999,999 unpriced tokens ".repeat(8);
         for turn in [&turn, &detailed] {
-            let unpriced = detail_price_text(currency, (None, turn.total()), false).unwrap();
-            let mixed =
-                detail_price_text(currency, (Some(12345.678901), 987_654_321), false).unwrap();
+            let unpriced =
+                detail_price_text(Language::English, currency, (None, turn.total()), false)
+                    .unwrap();
+            let mixed = detail_price_text(
+                Language::English,
+                currency,
+                (Some(12345.678901), 987_654_321),
+                false,
+            )
+            .unwrap();
             let expected_total = format_tokens(turn.total());
-            let expected_counts = reply_counts(turn, format_tokens);
+            let expected_counts = reply_counts(Language::English, turn, format_tokens);
             for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
                 for width in [340.0, 900.0] {
                     for price in [
@@ -4347,8 +4439,9 @@ mod tests {
         first.model = Some("fixture-model".into());
         first.reported_cost = Some(12345.6789);
         first.tools = vec!["Read".into(), "Compare inventory".into()];
-        let counts = reply_counts(&first, format_tokens);
-        let price = detail_price_text(currency, (first.reported_cost, 0), false).unwrap();
+        let counts = reply_counts(Language::English, &first, format_tokens);
+        let price = detail_price_text(Language::English, currency, (first.reported_cost, 0), false)
+            .unwrap();
         let mut second = Turn::default();
         second.input = 13;
         let turns = Turns {

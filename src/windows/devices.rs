@@ -9,7 +9,7 @@ use super::hub_receiver::{AGE_REFRESH, synced};
 use super::page_header::Headline;
 use super::project_rows::{self, Row};
 use super::{Page, Period, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
-use crate::desktop_locale::{self, Text, phrase};
+use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons};
 use crate::desktop_ui::format_tokens;
@@ -345,7 +345,11 @@ impl View {
                 expanded,
                 quiet: device.stale,
                 spans: &[(color, 0.0..share as f32)],
-                name: format!("{}, {count} tokens, {cost}", device.name),
+                name: format!(
+                    "{}, {}, {cost}",
+                    device.name,
+                    fill(ui, "{count} tokens", &[("count", &count)])
+                ),
                 description: Some(&about),
             }
             .show(ui, ("device", &device.id));

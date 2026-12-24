@@ -1,6 +1,6 @@
-use super::{fading_line, jump_mark, section_open, text_column, tool_mark};
-use crate::desktop_locale::phrase;
-use crate::desktop_look::{bold, icons};
+use super::{fading_line, section_open, text_column, tool_mark, usage_lines};
+use crate::desktop_locale::{Language, Text, fill, language, phrase, text};
+use crate::desktop_look::icons;
 use crate::session_activity::State;
 use crate::transcripts::is_conversation_uuid;
 use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
@@ -24,14 +24,19 @@ pub(in crate::windows) enum Open {
     ClaudeProcess(String),
 }
 
-pub(in crate::windows) fn claude_process_title(id: &str, title: Option<&str>) -> String {
+pub(in crate::windows) fn claude_process_title(
+    language: Language,
+    id: &str,
+    title: Option<&str>,
+) -> String {
     if let Some(title) = title {
         return title.to_owned();
     }
+    let name = language.phrase("Claude Code session");
     if is_conversation_uuid(id) {
-        format!("Claude Code session · {}", &id[..8])
+        format!("{name} · {}", &id[..8])
     } else {
-        "Claude Code session".to_owned()
+        name.to_owned()
     }
 }
 
@@ -108,28 +113,18 @@ pub(in crate::windows) fn show(
         .iter()
         .filter(|(_, state)| *state == State::Running)
         .count();
-    let heading = ui.horizontal(|ui| {
-        ui.label(bold(ui, "SESSIONS").color(ui.visuals().strong_text_color()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            jump_mark(ui, icons::SESSIONS, palette.secondary);
-            if running != 0 {
-                ui.small(
-                    RichText::new(format!("{running} running"))
-                        .monospace()
-                        .color(palette.secondary),
-                );
-            }
-        });
-    });
+    let note = (running != 0).then(|| fill(ui, "{count} running", &[("count", &running)]));
+    let title = text(ui, Text::Sessions);
+    let heading = usage_lines::heading(ui, title, note.as_deref(), icons::SESSIONS);
     let mut open = section_open(
         ui,
-        heading.response.rect,
+        heading,
         "home-sessions-list",
-        "Open Sessions",
+        phrase(ui, "Open Sessions"),
     )
     .then_some(Open::List);
     if rows.is_empty() && active.is_empty() {
-        ui.small(RichText::new("No recent sessions.").color(palette.secondary));
+        usage_lines::empty(ui, phrase(ui, "No sessions in this period"));
         return open;
     }
     if let Some(expiry) = rows
@@ -173,7 +168,11 @@ pub(in crate::windows) fn show(
         let size = egui::vec2(ui.available_width(), 11.0);
         let (gap, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         fading_line(ui, gap.x_range(), gap.center().y);
-        ui.small(RichText::new("Recent").monospace().color(palette.secondary));
+        ui.small(
+            RichText::new(phrase(ui, "Recent"))
+                .monospace()
+                .color(palette.secondary),
+        );
     }
     for (row, _) in recent {
         if let PreviewRow::Recorded(row) = row
@@ -192,12 +191,8 @@ fn unmeasured_row(
     state: State,
     palette: Palette,
 ) -> Option<Open> {
-    let name = claude_process_title(id, process.source.title.as_deref());
-    let status = if state == State::Waiting {
-        "Waiting"
-    } else {
-        "Running"
-    };
+    let name = claude_process_title(language(ui), id, process.source.title.as_deref());
+    let status = phrase(ui, activity_name(state));
     let heading = ui.horizontal(|ui| {
         let (mark, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
         tool_mark(ui, mark.center(), Tool::Claude, palette.text);
@@ -211,7 +206,7 @@ fn unmeasured_row(
         ui,
         heading.response.rect,
         ("home-session", Tool::Claude.index(), id),
-        &format!("{name} · {status} · Tokens unavailable"),
+        &format!("{name} · {status} · {}", phrase(ui, "Tokens unavailable")),
     )
     .then(|| Open::ClaudeProcess(id.to_owned()))
 }
@@ -255,14 +250,16 @@ pub(in crate::windows) fn state_name(state: State, finished: bool) -> Option<&'s
 }
 
 /// The latest model with the number of others, and the reasoning effort.
-fn model_line(row: &HomeSession, aliases: &Aliases) -> String {
+fn model_line(language: Language, row: &HomeSession, aliases: &Aliases) -> String {
     let model = match (&row.model, &row.setup.model) {
         (Some(only), _) => model_label(aliases, only).to_owned(),
         (None, Some(latest)) if row.model_count > 1 => {
             let latest = model_label(aliases, latest);
             format!("{latest} +{}", row.model_count - 1)
         }
-        (None, _) if row.model_count > 1 => format!("{} models", row.model_count),
+        (None, _) if row.model_count > 1 => {
+            language.fill("{count} models", &[("count", &row.model_count)])
+        }
         (None, _) => String::new(),
     };
     [Some(model), row.setup.effort.clone()]
@@ -358,7 +355,7 @@ fn session_row(
         egui::Align::Max,
     );
     if active {
-        let model = model_line(row, aliases);
+        let model = model_line(language(ui), row, aliases);
         // Without details its mark already says that it just did something.
         let age = Some(age).filter(|age| detailed || age != UNDER_A_MINUTE);
         let age = age.unwrap_or_default();

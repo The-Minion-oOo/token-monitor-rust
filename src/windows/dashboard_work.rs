@@ -240,8 +240,12 @@ impl Rows {
         entry: &WorkEntry,
     ) -> (Option<RowLive<'a>>, String) {
         let usage = report.usage(entry);
+        let language = desktop_locale::language(ui);
         if !matches!(entry.kind, None | Some(GroupKind::Subagents)) {
-            return (None, model_text(usage, &Setup::default(), data.aliases));
+            return (
+                None,
+                model_text(language, usage, &Setup::default(), data.aliases),
+            );
         }
         let head = entry.members[0];
         let item = self.live(data, head);
@@ -252,7 +256,7 @@ impl Rows {
         let latest = live.and_then(|live| live.setup);
         let latest = latest.filter(|setup| **setup != Setup::default());
         let setup = latest.unwrap_or(&report.setups[head]);
-        (live, model_text(usage, setup, data.aliases))
+        (live, model_text(language, usage, setup, data.aliases))
     }
 
     pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {

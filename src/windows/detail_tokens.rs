@@ -127,7 +127,7 @@ impl Mode {
                 .sense(egui::Sense::click()),
         );
         self.decorate(ui, response, exact)
-            .on_hover_text(self.hint())
+            .on_hover_text(self.hint(ui))
     }
 
     pub(super) fn decorate(
@@ -160,12 +160,15 @@ impl Mode {
         response
     }
 
-    pub(super) fn hint(self) -> &'static str {
-        if self.exact {
-            "Show compact counts"
-        } else {
-            "Show exact counts"
-        }
+    pub(super) fn hint(self, ui: &Ui) -> &'static str {
+        desktop_locale::phrase(
+            ui,
+            if self.exact {
+                "Click for compact units"
+            } else {
+                "Click for exact count"
+            },
+        )
     }
 }
 

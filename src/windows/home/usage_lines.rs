@@ -6,9 +6,14 @@ use crate::windows::{appearance::Palette, detail_tokens, overflow_text, project_
 use eframe::egui::{self, RichText, Ui};
 
 /// The name of a section with its view's icon at the end, after an optional note.
-pub(in crate::windows) fn heading(ui: &mut Ui, title: &str, note: Option<&str>, icon: icons::Icon) {
+pub(in crate::windows) fn heading(
+    ui: &mut Ui,
+    title: &str,
+    note: Option<&str>,
+    icon: icons::Icon,
+) -> egui::Rect {
     let quiet = Palette::workspace(ui).secondary;
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let title = bold(ui, title.to_uppercase());
         ui.label(title.color(ui.visuals().strong_text_color()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -18,6 +23,7 @@ pub(in crate::windows) fn heading(ui: &mut Ui, title: &str, note: Option<&str>, 
             }
         });
     });
+    row.response.rect
 }
 
 /// Why a section has no lines.

@@ -356,7 +356,12 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
             model: report.setups[row].model.clone(),
             effort: None,
         };
-        model_text(&report.sessions[row].session, &setup, data.aliases)
+        model_text(
+            language,
+            &report.sessions[row].session,
+            &setup,
+            data.aliases,
+        )
     };
     let first = entry.members[0];
     let alike = |same: &dyn Fn(usize) -> bool| entry.members.iter().all(|&row| same(row));

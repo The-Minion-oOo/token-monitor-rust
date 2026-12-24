@@ -2,7 +2,7 @@ use super::activity_home::HomeActivity;
 use super::appearance::{Palette, TextSize, muted};
 use super::dashboard_trends::ExtendedRange;
 use super::{BenchmarkEvent, ChartDay, data_card, emit_benchmark, saved_tokens, snapshot_totals};
-use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_locale::{self, Language, Text, phrase};
 use crate::history::{self, DailyTotal, History};
 use crate::usage::{ActivityReport, Snapshot, Tool};
 use chrono::{Datelike, NaiveDate};
@@ -177,15 +177,12 @@ impl ActivityView {
             .iter()
             .filter(|day| day.total().unwrap_or(0) > 0)
             .count();
-        ui.heading("Activity calendar");
-        ui.label(
-            RichText::new(format!(
-                "{} – {}",
-                first.format("%b %-d, %Y"),
-                today.format("%b %-d, %Y")
-            ))
-            .color(muted(ui)),
-        );
+        ui.heading(phrase(ui, "Activity calendar"));
+        let [from, to] = [first, today].map(|day| match desktop_locale::language(ui) {
+            Language::English => day.format("%b %-d, %Y").to_string(),
+            language => language.date(day),
+        });
+        ui.label(RichText::new(format!("{from} – {to}")).color(muted(ui)));
         ui.add_space(9.0);
         data_card(ui, |ui| {
             ui.columns(3, |columns| {
@@ -194,6 +191,7 @@ impl ActivityView {
                     ("Longest streak", longest),
                     ("Active days", active),
                 ]) {
+                    let label = phrase(column, label);
                     column.label(
                         RichText::new(label)
                             .size(11.0 * scale)
@@ -207,20 +205,20 @@ impl ActivityView {
         let incomplete = (saved && self.retained_active_dates.is_none())
             .then_some("Some saved days could not be read. Older counts may be incomplete.");
         if let Some(warning) = self.warning.or(incomplete) {
-            ui.label(RichText::new(warning).color(palette.warning));
+            ui.label(RichText::new(phrase(ui, warning)).color(palette.warning));
         }
         if self.loading {
-            ui.label(RichText::new("Checking activity…").color(muted(ui)));
+            ui.label(RichText::new(phrase(ui, "Checking activity…")).color(muted(ui)));
         }
         ui.add_space(9.0);
         activity_grid(ui, &days, &mut selected, scale);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Less").small().color(muted(ui)));
+            ui.label(RichText::new(phrase(ui, "Less")).small().color(muted(ui)));
             for color in (0..5).map(|level| palette.activity(level)) {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 2.0, color);
             }
-            ui.label(RichText::new("More").small().color(muted(ui)));
+            ui.label(RichText::new(phrase(ui, "More")).small().color(muted(ui)));
         });
         ui.add_space(8.0);
         let index = (selected - first).num_days() as usize;
@@ -249,7 +247,7 @@ impl ActivityView {
                     }
                 });
             } else {
-                ui.label(RichText::new("No recorded usage").color(muted(ui)));
+                ui.label(RichText::new(phrase(ui, "No recorded usage")).color(muted(ui)));
             }
         });
         self.selected = (selected != today).then_some(selected);
@@ -321,7 +319,8 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
     }
     for row in 0..rows {
         let y = rect.top() + row as f32 * (row_height + 4.0);
-        for (weekday, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
+        let names = phrase(ui, "Mon Tue Wed Thu Fri Sat Sun").split(' ');
+        for (weekday, name) in names.enumerate().step_by(2) {
             ui.painter().text(
                 egui::pos2(
                     rect.left(),
@@ -345,7 +344,7 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
             ui.painter().text(
                 egui::pos2(x.min(rect.right() - 23.0 * scale), y),
                 egui::Align2::LEFT_TOP,
-                day.date.format("%b"),
+                language.short_month(day.date),
                 egui::FontId::proportional(11.0 * scale),
                 palette.secondary,
             );
