@@ -1,6 +1,9 @@
+use crate::desktop_locale::{fill, phrase};
+use crate::desktop_look::bold;
+use crate::desktop_look::rows::{card_with, fold_row, menu_with, note, row_end, text_width};
 use crate::outbound::Policy;
 use crate::profile_json;
-use eframe::egui::{self, Context, Ui, ViewportId};
+use eframe::egui::{Context, Ui, ViewportId};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, LINK, RETRY_AFTER};
 use semver::Version;
@@ -277,56 +280,61 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
+        card_with(ui, "App updates", "GitHub releases", |ui| self.card_ui(ui));
+    }
+
+    fn card_ui(&mut self, ui: &mut Ui) {
         let pending = self.pending.is_some();
         ui.add_enabled_ui(!pending, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Release channel");
-                let mut channel = self.channel;
-                egui::ComboBox::from_id_salt("release-channel")
-                    .selected_text(channel.label())
-                    .show_ui(ui, |ui| {
-                        for option in [Channel::Stable, Channel::Preview] {
-                            ui.selectable_value(&mut channel, option, option.label());
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                self.select(channel);
+                ui.label(bold(ui, concat!("v", env!("CARGO_PKG_VERSION"))));
+                let check = phrase(ui, "Check for updates");
+                row_end(ui, text_width(ui, check) + 20.0, |ui| {
+                    if ui.button(check).clicked() {
+                        self.check(ui.ctx());
+                    }
+                });
             });
-            if ui.button("Check for updates").clicked() {
-                self.check(ui.ctx());
-            }
+            let mut channel = self.channel;
+            menu_with(ui, "Release channel", channel.label(), |ui| {
+                for option in [Channel::Stable, Channel::Preview] {
+                    ui.selectable_value(&mut channel, option, phrase(ui, option.label()));
+                }
+            });
+            self.select(channel);
         });
         if self.save_failed {
-            ui.label("Could not save the release channel. Choose it again to retry.");
+            note(
+                ui,
+                "Could not save the release channel. Choose it again to retry.",
+            );
         }
         if pending {
-            ui.label("Checking for updates…");
+            note(ui, "Checking for updates…");
             return;
         }
         match &self.report {
             None => {}
-            Some(Err(error)) => {
-                ui.label(error.label());
-            }
-            Some(Ok(None)) => {
-                ui.label("No published releases in this channel.");
-            }
+            Some(Err(error)) => note(ui, error.label()),
+            Some(Ok(None)) => note(ui, "No published releases in this channel."),
             Some(Ok(Some(latest))) => {
                 let newer = Version::parse(INSTALLED)
                     .is_ok_and(|installed| latest.version.cmp_precedence(&installed).is_gt());
                 let message = if newer {
-                    format!("Update available · {}", latest.tag)
+                    "Update available · {tag}"
                 } else {
-                    format!("Up to date · Latest {}", latest.tag)
+                    "Up to date · Latest {tag}"
                 };
-                ui.label(message);
+                note(ui, fill(ui, message, &[("tag", &latest.tag)]));
                 if !latest.notes.is_empty() {
-                    ui.collapsing("Release notes preview", |ui| {
-                        ui.label(&latest.notes);
+                    fold_row(ui, "Release notes preview", "", None, |ui| {
+                        note(ui, &latest.notes);
                     });
                 }
-                ui.hyperlink_to("View release notes", format!("{RELEASES}/{}", latest.tag));
+                ui.hyperlink_to(
+                    phrase(ui, "View release notes"),
+                    format!("{RELEASES}/{}", latest.tag),
+                );
             }
         }
     }

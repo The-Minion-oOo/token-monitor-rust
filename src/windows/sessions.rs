@@ -2,7 +2,7 @@ use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::{
-    Period, SessionView, chrome, detail_tokens, format_tokens, home, home_dates,
+    Period, SessionView, chrome, detail_tokens, format_tokens, home, home_dates, home_dates_width,
     scroll_offset_for_row,
 };
 use crate::desktop_locale;
@@ -160,7 +160,8 @@ impl SessionView {
 
     pub(super) fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
         let mut period = self.selected_period();
-        chrome.home_header(ui, |ui| home_dates(ui, &mut period));
+        let width = home_dates_width(ui);
+        chrome.home_header(ui, width, |ui| home_dates(ui, &mut period));
         let range = period.session_range();
         if self.range != range {
             self.range = range;
@@ -2973,10 +2974,10 @@ mod tests {
         }
         let currency = currency::Settings::open(fixture.path()).display();
         for (rows, expected) in [
-            (&turns[..], Some("$0.25 USD + 100 unpriced tokens")),
+            (&turns[..], Some("$0.2500 + 100 unpriced tokens")),
             (&turns[1..2], None),
             (&turns[2..3], Some("— (100 unpriced tokens)")),
-            (&turns[3..], Some("$0.00 USD")),
+            (&turns[3..], Some("$0.0000")),
         ] {
             let (usd, unpriced) = group_price(rows, &models, None);
             assert_eq!(

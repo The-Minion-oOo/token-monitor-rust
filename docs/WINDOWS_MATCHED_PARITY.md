@@ -21,7 +21,7 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
 | Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. Search, filter placement and the session row still differ. |
 | Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
-| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | Section density, icons, and controls differ. Subscriptions and Plugins have separate Javis sections. |
+| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. The Javis tool and provider lists are still missing. [Current captures](#windows-settings-look) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
 | Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
 
@@ -1466,7 +1466,6 @@ Rust keeps its extra source folders, the CatPaw switch, and a range for each exp
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
 - Javis lists the tools it found in WSL. Rust shows only the switch.
 - Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
-- The Rust text in this section is in English for every language setting.
 
 I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:
 
@@ -1499,7 +1498,6 @@ These parts are still different:
 - The other tools in Rust are checked by hand and have no switch here.
 - Javis can search providers and drag them into order. Rust orders its views in **Main** and the Dashboard providers in the Dashboard settings.
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
-- The Rust text in this section is in English for every language setting.
 
 **Open Codex limits** and **Open Claude Code limits** go to each page. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
 
@@ -1525,8 +1523,7 @@ These parts are still different:
 - Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
 - Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
 - Javis can keep the list on a Hub and compare it with other devices. Rust keeps it in the local profile.
-- Dates use YYYY-MM-DD in Rust, and amounts include the currency code.
-- The Rust text in this section is in English for every language setting.
+- Dates use YYYY-MM-DD in Rust, and plan prices include the currency code.
 
 **Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
 
@@ -1558,3 +1555,35 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 | Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
 
 The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
+
+## Windows Settings look
+
+I compared Settings and the main window with the Javis v0.108.0 styles and with captures of Javis v0.109.0. Both apps used the same generated usage in isolated profiles, at 480 × 900 with the text at the same size. The Rust window had **Glass** at 100, so the background was opaque.
+
+| Theme | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Light | ![Javis General settings in Light mode](assets/windows-matched/look-general-javis.jpg) | ![Rust General settings in Light mode](assets/windows-matched/look-general-rust.jpg) |
+| Dark | ![Javis Appearance settings in Dark mode](assets/windows-matched/look-appearance-javis.jpg) | ![Rust Appearance settings in Dark mode](assets/windows-matched/look-appearance-rust.jpg) |
+
+- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, damaged, or larger than 32 MiB, the app uses the fonts it had before. No font files were added.
+- Icons are drawn from the same open icon sets as Javis, and a few are his own. The app’s third-party notices list where each one came from, with the Token Monitor license.
+- Each section uses the same cards, switches, segmented choices, menus, and muted notes. **Models and pricing** is now part of **Collection**. The Discord application ID is under **Application ID and details**.
+- **Main Window**, **Edge**, **Bubble**, and **Tray** share one row, and the dot shows which surface is on.
+- Estimated costs use four decimals below $10 and no currency code, as in Javis. An estimate too small for that shows `$0.0000` as in Javis, with the amount in its tooltip. Exports and the prices you enter for plans and top-ups are unchanged. [Display currency](WINDOWS_DISPLAY_CURRENCY.md)
+- **Refresh** appears beside the Settings button when the pointer or keyboard focus reaches it, and stays there while Settings is open.
+
+These parts are still different:
+
+- Collection has no per-tool **Track** list, search, or health summary, and AI Tool Limits lists only Codex and Claude Code.
+- Main has 13 views, where Javis has 10 in another order. Home sections have no options of their own or vendor colors.
+- Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
+- General has no automatic download or update status, and About has no star button.
+- **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
+- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
+- Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
+
+Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. The tray menu, its hover text, and the other pages still have some English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
+
+The ring beside a running session moves ten steps a second, where Javis moves it 30. It turns only while the window has focus and the row is on screen, because each step draws the whole window again. It holds still in the background, when Settings covers it, and when Windows animations are off.
+
+For a capture with a generated profile, start the app with `--benchmark` and send `capture <full path>.png` on standard input. The app saves its own frame, so the window can stay behind others or on another desktop. It only writes new files.

@@ -14,7 +14,7 @@ The Windows build shows usage history and estimated costs, including per-model b
 
 - **Explore your usage.** Filter sessions by date and tool, find a title, and inspect the recorded replies. Review daily trends, projects, models, and streaks. [Sessions](docs/WINDOWS_SESSIONS_VISUAL.md) · [Dashboard](docs/WINDOWS_DASHBOARD.md) · [Projects and Activity](docs/WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)
 - **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Check usage from the Edge Dock or bubble, open the window with a shortcut, or start in the tray at sign-in. [Windows Home](docs/WINDOWS_HOME.md) · [Windows Settings](docs/WINDOWS_SETTINGS_LIMITS_VISUAL.md) · [Tray](docs/WINDOWS_TRAY_READOUTS.md) · [Edge Dock](docs/WINDOWS_EDGE_DOCK.md) · [Floating bubble](docs/WINDOWS_FLOATING_BUBBLE.md) · [Shortcuts and sign-in](docs/WINDOWS_SHORTCUTS.md)
-- **Choose a desktop language.** Open **Settings → General → Language** in the current Windows build. Preview 5, macOS, and Linux use **Settings → Language**. Choose **System language** to follow your desktop preference. Some detailed dialogs and system menus are still in English.
+- **Choose a desktop language.** Open **Settings → General → Interface language** in the current Windows build. Preview 5, macOS, and Linux use **Settings → Language**. Choose **System language** to follow your desktop preference. Some pages, dialogs, and system menus are still in English.
 - **Try an import from Token Monitor.** Open **Import from Token Monitor** in Settings. On Windows it’s under **Import**. Preview the language, display size, and archived daily tokens, then create a separate Rust profile to view **Imported daily usage**. Live usage is still collected from the tools’ own logs.
 - **Manage usage and costs.** Choose which local folders to scan, set model prices and display currency, and save CSV or JSON exports manually or on a schedule. [Collection](docs/WINDOWS_COLLECTION.md) · [Model pricing](docs/WINDOWS_MODEL_PRICING.md) · [Display currency](docs/WINDOWS_DISPLAY_CURRENCY.md) · [Manual exports](docs/WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](docs/WINDOWS_SCHEDULED_EXPORTS.md)
 - **Run the Hub separately.** Start a console Hub on Linux or Windows. Connect the desktop app or use the headless agent to collect usage on another machine. [Standalone Hub](docs/STANDALONE_HUB.md) · [Headless agent](docs/HEADLESS_AGENT.md)
@@ -32,7 +32,7 @@ On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.s
 
 The macOS build reads local Codex and Claude Code usage for Today, This Month, and All Time. The bundle includes the pinned Tokscale scanner. [macOS checklist](docs/PARITY_CHECKLIST.md#14-macos-desktop)
 
-In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at Login shows the status reported by macOS.
+In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at login shows the status reported by macOS.
 
 The optional Notch Panel shows running and waiting Codex sessions. Auto uses the camera housing on a supported Mac display and a pill on displays without one.
 
@@ -56,7 +56,7 @@ On Linux x64, build the desktop app with `cargo build --release --locked --featu
 
 The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from local Codex and Claude Code logs. The scanner cache lives under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](docs/PARITY_CHECKLIST.md#15-linux-desktop)
 
-Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actions. On X11, **Hide to tray** is available while the tray is connected. On Wayland, restore the window with the desktop's window controls. Turn on **Start at Login** to run the app when you sign in. If you move the AppImage, open it from its new location, then turn **Start at Login** off and back on. Starting from the login entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
+Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actions. On X11, **Hide to tray** is available while the tray is connected. On Wayland, restore the window with the desktop's window controls. Turn on **Start at login** to run the app when you sign in. If you move the AppImage, open it from its new location, then turn **Start at login** off and back on. Starting from the login entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
 
 In **Settings**, choose the theme and zoom, or save a Hub address and token. The token is stored in the desktop keyring. **Test connection** checks the saved token without sharing usage. Unlock the desktop keyring before saving or testing a token. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
 

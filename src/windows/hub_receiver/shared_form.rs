@@ -1,3 +1,4 @@
+use crate::desktop_locale::phrase;
 use crate::hub::shared_settings::{Kind, PROVIDERS, RATES};
 use eframe::egui::{self, ComboBox, Grid, TextEdit, Ui};
 use serde_json::{Map, Value, json};
@@ -150,7 +151,7 @@ impl Form {
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         match self {
             Self::Aliases { grouping, rows } => {
-                ComboBox::from_label("Model alias grouping")
+                ComboBox::from_label(phrase(ui, "Model alias grouping"))
                     .selected_text(grouping.as_str())
                     .show_ui(ui, |ui| {
                         for (value, name) in [
@@ -158,7 +159,7 @@ impl Form {
                             ("duplicates", "Duplicates"),
                             ("prefix", "Prefix"),
                         ] {
-                            ui.selectable_value(grouping, value.to_owned(), name);
+                            ui.selectable_value(grouping, value.to_owned(), phrase(ui, name));
                         }
                     });
                 let mut remove = None;
@@ -167,7 +168,7 @@ impl Form {
                         ui.horizontal_wrapped(|ui| {
                             text(ui, model, "Model ID", 150.0);
                             text(ui, alias, "Alias", 150.0);
-                            if ui.small_button("Remove").clicked() {
+                            if ui.small_button(phrase(ui, "Remove")).clicked() {
                                 remove = Some(index);
                             }
                         })
@@ -177,26 +178,29 @@ impl Form {
                     rows.remove(index);
                 }
                 if ui
-                    .add_enabled(rows.len() < 4096, egui::Button::new("Add alias"))
+                    .add_enabled(
+                        rows.len() < 4096,
+                        egui::Button::new(phrase(ui, "Add alias")),
+                    )
                     .clicked()
                 {
                     rows.push(Default::default());
                 }
             }
             Self::Pricing(rows) => {
-                ui.label("USD per million tokens");
+                ui.label(phrase(ui, "USD per million tokens"));
                 let mut remove = None;
                 for (index, row) in rows.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             text(ui, &mut row.model, "Model ID", 165.0);
-                            if ui.small_button("Remove").clicked() {
+                            if ui.small_button(phrase(ui, "Remove")).clicked() {
                                 remove = Some(index);
                             }
                         });
                         Grid::new("rates").num_columns(2).show(ui, |ui| {
                             for (&label, value) in RATE_LABELS.iter().zip(&mut row.values) {
-                                let label = ui.label(label);
+                                let label = ui.label(phrase(ui, label));
                                 text(ui, value, "Per million", 95.0).labelled_by(label.id);
                                 ui.end_row();
                             }
@@ -208,7 +212,10 @@ impl Form {
                     rows.remove(index);
                 }
                 if ui
-                    .add_enabled(rows.len() < 4096, egui::Button::new("Add model rate"))
+                    .add_enabled(
+                        rows.len() < 4096,
+                        egui::Button::new(phrase(ui, "Add model rate")),
+                    )
                     .clicked()
                 {
                     rows.push(Rate::default());
@@ -219,7 +226,7 @@ impl Form {
                 for (index, group) in groups.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ComboBox::from_label("Provider")
+                            ComboBox::from_label(phrase(ui, "Provider"))
                                 .selected_text(&group.provider)
                                 .show_ui(ui, |ui| {
                                     for &provider in PROVIDERS {
@@ -244,7 +251,7 @@ impl Form {
                 if let Some(&provider) = PROVIDERS
                     .iter()
                     .find(|&&name| groups.iter().all(|group| group.provider != name))
-                    && ui.button("Add provider").clicked()
+                    && ui.button(phrase(ui, "Add provider")).clicked()
                 {
                     groups.push(Group {
                         provider: provider.to_owned(),
@@ -336,17 +343,20 @@ impl Group {
                     {
                         row.has_plan = true;
                     }
-                    ui.checkbox(&mut row.ordered, "Order");
-                    if ui.add_enabled(index > 0, egui::Button::new("Up")).clicked() {
+                    ui.checkbox(&mut row.ordered, phrase(ui, "Order"));
+                    if ui
+                        .add_enabled(index > 0, egui::Button::new(phrase(ui, "Up")))
+                        .clicked()
+                    {
                         moved = Some((index, index - 1));
                     }
                     if ui
-                        .add_enabled(index + 1 < size, egui::Button::new("Down"))
+                        .add_enabled(index + 1 < size, egui::Button::new(phrase(ui, "Down")))
                         .clicked()
                     {
                         moved = Some((index, index + 1));
                     }
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(phrase(ui, "Remove")).clicked() {
                         remove = Some(index);
                     }
                 })
@@ -358,7 +368,10 @@ impl Group {
             self.rows.swap(first, second);
         }
         if ui
-            .add_enabled(self.rows.len() < 200, egui::Button::new("Add account"))
+            .add_enabled(
+                self.rows.len() < 200,
+                egui::Button::new(phrase(ui, "Add account")),
+            )
             .clicked()
         {
             self.rows.push(Account {

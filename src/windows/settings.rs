@@ -1,11 +1,12 @@
 use super::appearance::Palette;
-use super::dashboard_backdrop::Background;
-use super::settings_rows::card;
 use super::{
     BenchmarkEvent, Page, PluginPageAction, TrayApp, UsageView, collection_settings::Change,
     emit_benchmark, frame_window, model_settings,
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::rows::{self, card, fold_card};
+use crate::desktop_look::{Look, bold, icons};
 use crate::desktop_plugins;
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
@@ -18,7 +19,6 @@ pub(super) enum Section {
     Appearance,
     Collection,
     Limits,
-    Status,
     Plugins,
     Subscriptions,
     Sync,
@@ -34,12 +34,30 @@ pub(super) enum WindowSection {
     Tray,
 }
 
+impl Section {
+    fn icon(self) -> icons::Icon {
+        match self {
+            Self::General => icons::GENERAL,
+            Self::Main => icons::MAIN,
+            Self::Window => icons::WINDOW,
+            Self::Appearance => icons::APPEARANCE,
+            Self::Collection => icons::COLLECTION,
+            Self::Limits => icons::LIMITS,
+            Self::Plugins => icons::PLUGINS,
+            Self::Subscriptions => icons::SUBSCRIPTIONS,
+            Self::Sync => icons::SYNC,
+            Self::Import => icons::IMPORT,
+        }
+    }
+}
+
 impl WindowSection {
-    const TABS: [(Self, Text); 4] = [
-        (Self::Main, Text::MainWindow),
-        (Self::EdgeDock, Text::EdgeDock),
-        (Self::Bubble, Text::FloatingBubble),
-        (Self::Tray, Text::Tray),
+    /// Each tab with its accessible name and the short name it shows.
+    const TABS: [(Self, Text, Text); 4] = [
+        (Self::Main, Text::MainWindow, Text::MainWindow),
+        (Self::EdgeDock, Text::EdgeDock, Text::EdgeShort),
+        (Self::Bubble, Text::FloatingBubble, Text::BubbleShort),
+        (Self::Tray, Text::Tray, Text::TrayShort),
     ];
 }
 
@@ -48,7 +66,6 @@ pub(super) struct Navigation {
     section: Option<Section>,
     scroll_to: Option<Section>,
     window: WindowSection,
-    models: bool,
 }
 
 impl Default for Navigation {
@@ -58,7 +75,6 @@ impl Default for Navigation {
             section: None,
             scroll_to: None,
             window: WindowSection::default(),
-            models: false,
         }
     }
 }
@@ -103,25 +119,19 @@ impl TrayApp {
         if self.page != Page::Settings {
             return;
         }
-        egui::Panel::bottom("settings-usage")
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)))
-            .show(ui, |ui| self.workspace_total(ui));
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
-        let translucent = self.chrome.window_background() != Background::Solid;
         let previous = self.settings.section;
         let scroll_to = self.settings.scroll_to.take();
-        let count = format!("{} views shown", self.workspace_views.visible().count());
+        let count = self.workspace_views.summary(language);
         let theme = self.appearance.summary(language);
-        let limits = self.limit_settings.summary();
+        let limits = self.limit_settings.summary(language);
         let billing = self
             .billing
             .lock()
             .expect("Billing")
-            .settings_summary(self.currency.billing_rates());
-        let sync = self.sync_summary();
+            .settings_summary(self.currency.billing_rates(), language);
+        let sync = self.sync_summary(language);
         let sections = [
             (
                 Section::General,
@@ -144,7 +154,11 @@ impl TrayApp {
                 language.text(Text::Collection),
                 "Sources, models and export",
             ),
-            (Section::Limits, "AI Tool Limits", limits.as_str()),
+            (
+                Section::Limits,
+                language.phrase("AI Tool Limits"),
+                limits.as_str(),
+            ),
             (
                 Section::Subscriptions,
                 language.text(Text::Subscriptions),
@@ -157,92 +171,89 @@ impl TrayApp {
                 self.plugins.summary(),
             ),
             (
-                Section::Status,
-                language.text(Text::Status),
-                "Providers and refresh",
-            ),
-            (
                 Section::Import,
-                "Import",
+                language.phrase("Import"),
                 "Token Monitor settings and usage",
             ),
         ];
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                let line = egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.28));
-                egui::Frame::new()
-                    .corner_radius(9)
-                    .stroke(line)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let last = sections.len() - 1;
-                        for (index, (section, title, summary)) in sections.into_iter().enumerate() {
-                            if index != 0 {
-                                ui.separator();
-                            }
-                            let expanded = self.settings.section == Some(section);
-                            let background =
-                                translucent.then(|| ui.painter().add(egui::Shape::Noop));
-                            let header = section_header(
-                                ui,
-                                section,
-                                title,
-                                summary,
-                                expanded,
-                                palette,
-                                translucent,
-                            );
-                            if scroll_to == Some(section) {
-                                header.scroll_to_me(None);
-                            }
-                            if header.clicked() {
-                                self.settings.section = (!expanded).then_some(section);
-                                self.settings.scroll_to = self.settings.section;
-                                self.sync_settings_navigation();
-                                if self.settings.section != Some(Section::Sync)
-                                    && let Some(settings) = &mut self.android_sync
-                                {
-                                    settings.conceal();
-                                }
-                            }
-                            let expanded = self.settings.section == Some(section);
-                            let mut bounds = header.rect;
-                            if expanded {
-                                let body = egui::Frame::new().inner_margin(12);
-                                let body = if translucent {
-                                    body
-                                } else {
-                                    body.fill(palette.card)
-                                };
-                                let body = body.show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    ui.set_min_width(ui.available_width());
-                                    self.settings_content(ui, frame, section);
-                                });
-                                bounds = bounds.union(body.response.rect);
-                            }
-                            if let Some(background) = background {
-                                let top = if index == 0 { 9 } else { 0 };
-                                let bottom = if index == last { 9 } else { 0 };
-                                ui.painter().set(
-                                    background,
-                                    egui::Shape::rect_filled(
-                                        bounds,
-                                        egui::CornerRadius {
-                                            nw: top,
-                                            ne: top,
-                                            sw: bottom,
-                                            se: bottom,
-                                        },
-                                        palette.surface_fill(if expanded { 140 } else { 89 }),
-                                    ),
-                                );
-                            }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let last = sections.len() - 1;
+                for (index, (section, title, summary)) in sections.into_iter().enumerate() {
+                    let expanded = self.settings.section == Some(section);
+                    let background = ui.painter().add(egui::Shape::Noop);
+                    let id = ui.make_persistent_id(("settings-section", section));
+                    let title = bold(ui, title);
+                    let height = (egui::TextStyle::Body.resolve(ui.style()).size + 32.0).max(43.0);
+                    let badge = if section == Section::Plugins {
+                        "Experimental"
+                    } else {
+                        ""
+                    };
+                    let icon = Some(section.icon());
+                    let header =
+                        rows::disclosure(ui, id, icon, title, badge, summary, expanded, height);
+                    if scroll_to == Some(section) {
+                        header.scroll_to_me(None);
+                    }
+                    if header.clicked() {
+                        self.settings.section = (!expanded).then_some(section);
+                        self.settings.scroll_to = self.settings.section;
+                        self.sync_settings_navigation();
+                        if self.settings.section != Some(Section::Sync)
+                            && let Some(settings) = &mut self.android_sync
+                        {
+                            settings.conceal();
                         }
-                    });
+                    }
+                    let expanded = self.settings.section == Some(section);
+                    let mut bounds = header.rect;
+                    if expanded {
+                        let margin = egui::Margin {
+                            left: 11,
+                            right: 11,
+                            top: 16,
+                            bottom: 6,
+                        };
+                        let body = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                            rows::style(ui);
+                            ui.set_min_width(ui.available_width());
+                            self.settings_content(ui, frame, section);
+                        });
+                        bounds = bounds.union(body.response.rect);
+                    }
+                    let [top, bottom] = [index == 0, index == last].map(|end| 12 * u8::from(end));
+                    let corners = egui::CornerRadius {
+                        nw: top,
+                        ne: top,
+                        sw: bottom,
+                        se: bottom,
+                    };
+                    let line = egui::Stroke::new(1.0, Look::of(ui).line(0.14));
+                    let fill = palette.surface_fill(if expanded { 140 } else { 89 });
+                    let painter = ui.painter();
+                    painter.set(
+                        background,
+                        egui::epaint::RectShape::new(
+                            bounds,
+                            corners,
+                            fill,
+                            line,
+                            egui::StrokeKind::Inside,
+                        ),
+                    );
+                    if expanded {
+                        painter.hline(bounds.x_range(), header.rect.bottom(), line);
+                    }
+                }
             });
+        if ui.available_height() > 90.0 {
+            ui.add_space(8.0);
+            self.workspace_total(ui);
+        }
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {
                 self.plugins.leave_settings();
@@ -271,7 +282,6 @@ impl TrayApp {
             Section::Import => self.import.ui(ui, |profile| {
                 crate::desktop_import::launch(profile, None, self.import_scanner.as_deref())
             }),
-            Section::Status => self.provider_status.settings(ui),
             Section::Plugins => {
                 if let Some(PluginPageAction::Choose) = self.plugins.windows_settings(ui)
                     && let Some(path) =
@@ -281,57 +291,44 @@ impl TrayApp {
                 }
             }
             Section::General => {
-                if self.language.ui(ui)
-                    && let Some(status) = self.language.evidence()
-                {
-                    emit_benchmark(BenchmarkEvent::DesktopLanguage {
-                        status: status.clone(),
-                    });
-                }
-                ui.separator();
-                self.startup.ui(ui);
-                ui.separator();
+                card(ui, "Preferences", |ui| {
+                    if self.language.ui(ui)
+                        && let Some(status) = self.language.evidence()
+                    {
+                        emit_benchmark(BenchmarkEvent::DesktopLanguage {
+                            status: status.clone(),
+                        });
+                    }
+                    self.startup.ui(ui);
+                });
+                self.release_check.ui(ui);
                 let language = desktop_locale::language(ui);
-                ui.heading(language.text(Text::Integrations));
-                ui.strong("Discord Rich Presence");
-                let today = self.discord_today();
-                self.discord.settings(ui, today);
-                ui.separator();
+                card(ui, language.text(Text::Integrations), |ui| {
+                    let today = self.discord_today();
+                    self.discord.settings(ui, today);
+                });
                 let proxy_saved = self
                     .advanced_settings
                     .ui(ui, |ui| self.codex_limits.proxy_ui(ui));
                 if proxy_saved {
                     self.hub_receiver.reconnect(ui.ctx());
                 }
-                ui.separator();
-                ui.heading(language.text(Text::About));
-                ui.label(concat!("Token Monitor Rust v", env!("CARGO_PKG_VERSION")));
-                self.release_check.ui(ui);
-                ui.horizontal_wrapped(|ui| {
-                    ui.hyperlink_to(
-                        "GitHub",
-                        "https://github.com/The-Minion-oOo/token-monitor-rust",
-                    );
-                    ui.hyperlink_to(
-                        language.text(Text::ReportIssue),
-                        "https://github.com/The-Minion-oOo/token-monitor-rust/issues/new/choose",
-                    );
-                    self.support_report.toggle(ui);
-                });
-                self.support_report
-                    .ui(ui, || self.collection_settings.config());
+                rows::frame(ui, |ui| self.about_ui(ui, language));
             }
             Section::Main => {
-                self.workspace_views.ui(ui, &mut self.model_settings);
-                ui.separator();
                 let had_limits = self.home_settings.show_limits();
-                if let Some(range) = self.home_settings.ui(ui) {
-                    self.period = self.home_settings.visible_range(range);
-                }
-                ui.separator();
-                self.home_settings.date_tab_settings(ui, &mut self.period);
-                ui.separator();
-                self.currency.ui(ui);
+                let models = &mut self.model_settings;
+                self.workspace_views.ui(ui, models, |ui, view| {
+                    if view == Page::ProviderStatus {
+                        self.provider_status.settings(ui);
+                    } else if let Some(range) = self.home_settings.ui(ui) {
+                        self.period = self.home_settings.visible_range(range);
+                    }
+                });
+                card(ui, "Stats & currency", |ui| {
+                    self.home_settings.date_tab_settings(ui, &mut self.period);
+                    self.currency.ui(ui);
+                });
                 if had_limits != self.home_settings.show_limits() {
                     self.sync_quota_sources();
                 }
@@ -380,16 +377,13 @@ impl TrayApp {
                 }
             }
             Section::Appearance => {
+                let owner = super::frame_window(frame).unwrap_or_default();
                 self.appearance
-                    .ui(ui, super::frame_window(frame).unwrap_or_default());
+                    .ui(ui, owner, |ui| self.home_settings.live_rate_setting(ui));
             }
             Section::Collection => {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.settings.models, false, "Sources and export");
-                    ui.selectable_value(&mut self.settings.models, true, "Models");
-                });
-                ui.separator();
-                if self.settings.models {
+                self.collection_ui(ui, frame);
+                fold_card(ui, "Models and pricing", "", None, |ui| {
                     let reports = self
                         .lifetime
                         .iter()
@@ -399,28 +393,34 @@ impl TrayApp {
                         model_settings::Change::Alias => self.session_view.filtered_day = None,
                         model_settings::Change::Price => self.refresh_model_costs(),
                     }
-                } else {
-                    self.collection_ui(ui, frame);
-                }
+                });
             }
             Section::Limits => {
                 if self.limit_settings.ui(ui) {
                     self.sync_limit_settings(ui.ctx());
                 }
-                ui.separator();
                 let saved = self.limit_settings.saved();
-                if ui
-                    .add_enabled(saved.codex, egui::Button::new("Open Codex limits"))
-                    .clicked()
-                {
-                    self.set_page(Page::CodexLimits, ui.ctx());
-                }
-                if ui
-                    .add_enabled(saved.claude, egui::Button::new("Open Claude Code limits"))
-                    .clicked()
-                {
-                    self.set_page(Page::ClaudeLimits, ui.ctx());
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            saved.codex,
+                            egui::Button::new(phrase(ui, "Open Codex limits")),
+                        )
+                        .clicked()
+                    {
+                        self.set_page(Page::CodexLimits, ui.ctx());
+                    }
+                    if ui
+                        .add_enabled(
+                            saved.claude,
+                            egui::Button::new(phrase(ui, "Open Claude Code limits")),
+                        )
+                        .clicked()
+                    {
+                        self.set_page(Page::ClaudeLimits, ui.ctx());
+                    }
+                });
+                ui.add_space(5.0);
             }
             Section::Sync => self.sync_ui(ui),
             Section::Subscriptions => {
@@ -429,21 +429,54 @@ impl TrayApp {
                 if open_top_ups {
                     self.set_page(Page::TopUps, ui.ctx());
                 }
-                ui.separator();
-                if ui.button("Open subscriptions").clicked() {
-                    self.set_page(Page::Subscriptions, ui.ctx());
-                }
-                if ui.button("Open top-ups and balances").clicked() {
-                    self.set_page(Page::TopUps, ui.ctx());
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(phrase(ui, "Open subscriptions")).clicked() {
+                        self.set_page(Page::Subscriptions, ui.ctx());
+                    }
+                    if ui.button(phrase(ui, "Open top-ups and balances")).clicked() {
+                        self.set_page(Page::TopUps, ui.ctx());
+                    }
+                });
+                ui.add_space(5.0);
             }
         }
+    }
+
+    fn about_ui(&mut self, ui: &mut Ui, language: desktop_locale::Language) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+            super::paint_app_icon(ui.painter(), rect.shrink(2.0));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(bold(ui, "Token Monitor Rust").size(12.0));
+                rows::note(ui, concat!("v", env!("CARGO_PKG_VERSION")));
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for (icon, name, page) in [
+                (icons::GLOBE, "GitHub", ""),
+                (
+                    icons::BUG,
+                    language.text(Text::ReportIssue),
+                    "/issues/new/choose",
+                ),
+            ] {
+                if ui.add(rows::link(icon, name)).clicked() {
+                    let url =
+                        "https://github.com/The-Minion-oOo/token-monitor-rust".to_owned() + page;
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+            self.support_report.toggle(ui);
+        });
+        self.support_report
+            .ui(ui, || self.collection_settings.config());
     }
 
     fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let change = self.collection_settings.ui(ui);
         self.change_collection(change, ui.ctx());
-        ui.separator();
         self.export.ui(
             ui,
             super::frame_window(frame).unwrap_or_default(),
@@ -491,35 +524,13 @@ impl TrayApp {
 fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]) -> WindowSection {
     use egui::{Align, EventFilter, FocusDirection, Key, Layout, Modifiers, Role, UiBuilder};
 
-    const TAB_HEIGHT: f32 = 52.0;
+    const TAB_HEIGHT: f32 = 54.0;
     let language = desktop_locale::language(ui);
     let tabs = WindowSection::TABS;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let spacing = ui.spacing().item_spacing.x;
+    let spacing = 5.0;
+    ui.spacing_mut().item_spacing.x = spacing;
     let available = ui.available_width();
-    let label_width = ui
-        .fonts_mut(|fonts| {
-            tabs.map(|(_, key)| {
-                fonts
-                    .layout_no_wrap(
-                        language.text(key).into(),
-                        font.clone(),
-                        egui::Color32::WHITE,
-                    )
-                    .size()
-                    .x
-            })
-        })
-        .into_iter()
-        .fold(0.0_f32, f32::max);
-    let minimum = (label_width + 18.0).max(82.0);
-    let columns = [4.0, 2.0, 1.0]
-        .into_iter()
-        .find(|count| available >= count * minimum + (count - 1.0) * spacing)
-        .unwrap_or(1.0);
-    let width = ((available - (columns - 1.0) * spacing) / columns)
-        .floor()
-        .max(1.0);
+    let width = ((available - 3.0 * spacing) / 4.0).max(1.0);
     let base = ui.make_persistent_id("window-surface");
     let tab_id = |section| base.with(section);
     let mut focus = None;
@@ -530,10 +541,10 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(bounds)
-            .layout(Layout::left_to_right(Align::Center).with_main_wrap(true))
+            .layout(Layout::left_to_right(Align::Center))
             .accessibility_role(Role::TabList),
         |ui| {
-            for (index, (section, key)) in tabs.into_iter().enumerate() {
+            for (index, (section, key, short)) in tabs.into_iter().enumerate() {
                 let label = language.text(key);
                 let id = tab_id(section);
                 let active = selected == section;
@@ -579,13 +590,12 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
                 if response.clicked() {
                     focus = Some(section);
                 }
-                paint_window_tab(ui, section, label, &response, active, &font);
+                paint_window_tab(ui, section, language.text(short), &response, active);
                 if let Some(on) = surfaces[index] {
-                    let palette = Palette::workspace(ui);
                     let color = if on {
-                        palette.accent
+                        Palette::workspace(ui).success()
                     } else {
-                        palette.secondary.gamma_multiply(0.4)
+                        Look::of(ui).line(0.32)
                     };
                     let center = rect.right_top() + egui::vec2(-7.0, 7.0);
                     ui.painter().circle_filled(center, 2.5, color);
@@ -593,6 +603,7 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
             }
         },
     );
+    ui.add_space(5.0);
     if let Some(section) = focus {
         ui.memory_mut(|memory| {
             memory.move_focus(FocusDirection::None);
@@ -608,143 +619,55 @@ fn paint_window_tab(
     label: &str,
     response: &egui::Response,
     selected: bool,
-    font: &egui::FontId,
 ) {
-    let visuals = ui.style().interact_selectable(response, selected);
-    let border = if response.has_focus() {
-        egui::Stroke::new(1.5, Palette::workspace(ui).accent)
-    } else {
-        visuals.bg_stroke
-    };
-    let rect = response.rect;
-    let painter = ui.painter_at(rect);
-    painter.rect(
-        rect,
-        8,
-        visuals.weak_bg_fill,
-        border,
-        egui::StrokeKind::Inside,
-    );
-    let color = visuals.text_color();
-    let center = egui::pos2(rect.center().x, rect.top() + 16.0);
-    let display = egui::Rect::from_center_size(center, egui::vec2(24.0, 16.0));
-    painter.rect_stroke(
-        display,
-        3,
-        egui::Stroke::new(1.0, color),
-        egui::StrokeKind::Inside,
-    );
-    let (offset, size) = match section {
-        WindowSection::Main => ((0.0, 0.0), (12.0, 8.0)),
-        WindowSection::EdgeDock => ((9.0, 0.0), (2.5, 10.0)),
-        WindowSection::Bubble => ((6.0, 1.0), (5.0, 5.0)),
-        WindowSection::Tray => ((6.0, 5.0), (6.0, 2.5)),
-    };
-    let mark = egui::Rect::from_center_size(
-        center + egui::vec2(offset.0, offset.1),
-        egui::vec2(size.0, size.1),
-    );
-    painter.rect_filled(mark, 2, color);
-    painter.text(
-        egui::pos2(rect.center().x, rect.top() + 37.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        font.clone(),
-        color,
-    );
-}
+    use egui::{Align2, Rect, Stroke, StrokeKind, pos2, vec2};
 
-fn section_header(
-    ui: &mut Ui,
-    section: Section,
-    title: &str,
-    summary: &str,
-    expanded: bool,
-    palette: Palette,
-    translucent: bool,
-) -> egui::Response {
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let height = (font.size + 22.0).max(40.0);
-    let id = ui.make_persistent_id(("settings-section", section));
-    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
-    let mut response = ui.interact(rect, id, egui::Sense::click());
-    let clicked = response.clicked();
-    let expanded = expanded ^ clicked;
-    if clicked {
-        response.mark_changed();
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::DisclosureTriangle,
-            ui.is_enabled(),
-            format!("{title} · {summary}"),
-        )
-    });
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_expanded(expanded);
-    });
-    let highlighted = response.has_focus() || response.hovered();
-    if highlighted || (expanded && !translucent) {
-        let fill = if translucent {
-            ui.visuals().widgets.inactive.weak_bg_fill
+    let look = Look::of(ui);
+    let rect = response.rect;
+    let painter = ui.painter_at(rect.expand(1.0));
+    let (fill, border, color, mark, screen) = if selected {
+        let border = look.tint(look.accent, 0.55);
+        let fill = look.tint(look.accent, 0.12);
+        (fill, border, look.text, look.accent, border)
+    } else {
+        let fill = if response.hovered() {
+            look.overlay(0.06)
         } else {
-            palette.card
+            look.surface(0.2)
         };
-        ui.painter().rect_filled(rect.shrink(1.0), 4, fill);
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            4,
-            egui::Stroke::new(1.0, palette.accent),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let painter = ui.painter();
-    let label = egui::WidgetText::from(RichText::new(title).strong().monospace());
-    let detail_width = ((rect.width() - 56.0) * 0.43).clamp(0.0, 150.0);
-    let title = label.into_galley(
+        let mark = look.tint(look.text, 0.68);
+        (fill, look.line(0.18), look.muted, mark, look.line(0.34))
+    };
+    let border = if response.has_focus() {
+        Stroke::new(2.0, look.accent)
+    } else {
+        Stroke::new(1.0, border)
+    };
+    painter.rect(rect, 10, fill, border, StrokeKind::Inside);
+    let display = Rect::from_min_size(rect.center_top() + vec2(-17.0, 8.0), vec2(34.0, 22.0));
+    let taskbar = Rect::from_min_max(pos2(display.left(), display.bottom() - 4.0), display.max);
+    painter.rect_filled(display, 4, look.line(0.06));
+    painter.rect_filled(taskbar, 2, look.line(0.16));
+    painter.rect_stroke(display, 4, Stroke::new(1.0, screen), StrokeKind::Inside);
+    let (center, size) = match section {
+        WindowSection::Main => ((17.0, 12.0), (18.0, 10.0)),
+        WindowSection::EdgeDock => ((31.0, 13.0), (4.0, 14.0)),
+        WindowSection::Bubble => ((17.0, 11.0), (13.0, 5.0)),
+        WindowSection::Tray => ((25.0, 19.5), (11.0, 2.0)),
+    };
+    let mark_rect = Rect::from_center_size(display.min + center.into(), size.into());
+    painter.rect_filled(mark_rect, 2, mark);
+    let size = egui::TextStyle::Small.resolve(ui.style()).size + 0.25;
+    let text = egui::WidgetText::from(RichText::new(label).size(size).color(color));
+    let text = text.into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
-        (rect.width() - 50.0 - detail_width).max(0.0),
-        egui::TextStyle::Monospace,
+        rect.width() - 6.0,
+        egui::TextStyle::Small,
     );
-    let center = rect.center().y;
-    let title_size = title.size();
-    painter.galley(
-        egui::pos2(rect.left() + 12.0, center - title_size.y / 2.0),
-        title,
-        palette.text,
-    );
-    let detail = egui::WidgetText::from(RichText::new(summary).small().color(palette.secondary))
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            detail_width,
-            egui::TextStyle::Small,
-        );
-    painter.galley(
-        egui::pos2(
-            rect.right() - detail.size().x - 28.0,
-            center - detail.size().y / 2.0,
-        ),
-        detail,
-        palette.secondary,
-    );
-    let midpoint = egui::pos2(rect.right() - 14.0, center);
-    let direction = if expanded { -1.0 } else { 1.0 };
-    let edges = [
-        midpoint + egui::vec2(-3.5, -2.0 * direction),
-        midpoint + egui::vec2(0.0, 2.0 * direction),
-        midpoint + egui::vec2(3.5, -2.0 * direction),
-    ];
-    let stroke = egui::Stroke::new(1.2, palette.secondary);
-    painter.line_segment([edges[0], edges[1]], stroke);
-    painter.line_segment([edges[1], edges[2]], stroke);
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
-    response
+    let text_rect =
+        Align2::CENTER_CENTER.anchor_size(pos2(rect.center().x, rect.bottom() - 12.5), text.size());
+    painter.galley(text_rect.min, text, color);
 }
 
 #[cfg(test)]
@@ -839,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn window_tabs_use_the_top_row_and_wrap_at_compact_width() {
+    fn window_tabs_share_one_row_at_compact_width() {
         for width in [760.0, 340.0] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -870,12 +793,7 @@ mod tests {
             let main = top("Main Window");
             assert!(main < 24.0, "Main tab at {main} for width {width}");
             assert_eq!(top("Edge Dock"), main);
-            let tray = top("Tray");
-            if width == 760.0 {
-                assert_eq!(tray, main);
-            } else {
-                assert!((52.0..64.0).contains(&(tray - main)));
-            }
+            assert_eq!(top("Tray"), main);
         }
     }
 }

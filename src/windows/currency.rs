@@ -1,9 +1,10 @@
 mod feed;
 
-use super::{appearance::muted, profile_json};
-use crate::desktop_locale::{Language, Text};
+use super::profile_json;
+use crate::desktop_locale::{self, Language, Text, fill, phrase};
+use crate::desktop_look::rows::{menu_with, note, text_edit};
 use chrono::{DateTime, NaiveDate, Utc};
-use eframe::egui::{self, Context, RichText, Ui};
+use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -157,7 +158,9 @@ impl Display {
     }
 
     pub(super) fn dashboard_cost(self, language: Language, usd: f64) -> String {
-        let amount = usd * self.rate;
+        // Javis settles on six decimals before he picks the precision.
+        let exact = usd * self.rate;
+        let amount = fixed(exact, 6).parse().unwrap_or(exact);
         let minimum = if self.currency.code == "USD" {
             10.0
         } else {
@@ -173,6 +176,18 @@ impl Display {
             self.currency.symbol,
             language.decimal(fixed(amount, digits)),
         )
+    }
+
+    /// The amount behind a price that `dashboard_cost` rounds to zero, to two figures.
+    pub(super) fn hidden_amount(self, language: Language, usd: f64) -> Option<String> {
+        let amount = usd * self.rate;
+        let digits = if self.currency.digits > 0 { 4 } else { 0 };
+        let zero = fixed(amount, digits).parse() == Ok(0.0);
+        (amount > 0.0 && zero).then(|| {
+            let places = (1.0 - amount.log10().floor()).min(20.0) as usize;
+            let amount = language.decimal(format!("{amount:.places$}"));
+            format!("{}{amount}", self.currency.symbol)
+        })
     }
 
     pub(super) fn compact_dashboard_cost(
@@ -197,41 +212,15 @@ impl Display {
         if usd == 0.0 && unpriced > 0 && unpriced == tokens {
             return language.text(Text::NoPricing).into();
         }
-        let amount = usd * self.rate;
-        if self.currency.code == "USD" || !amount.is_finite() {
-            // Keep the existing Windows precision for small USD estimates.
-            return match usd {
-                cost if cost > 0.0 && cost < 0.000001 => language.text(Text::LessThan).replace(
-                    "{amount}",
-                    &format!("${} USD", language.decimal("0.000001".into())),
-                ),
-                cost if cost > 0.0 && cost < 0.01 => format!(
-                    "${} USD",
-                    language.decimal(format!("{cost:.6}").trim_end_matches('0').to_owned()),
-                ),
-                cost => format!("${} USD", language.decimal(format!("{cost:.2}"))),
-            };
-        }
-        let amount = fixed(amount, 6).parse::<f64>().unwrap_or(amount);
-        let digits = if self.currency.digits == 0 || amount >= 1.0 {
-            self.currency.digits
-        } else {
-            4
-        };
-        format!(
-            "{}{} {}",
-            self.currency.symbol,
-            language.decimal(fixed(amount, digits)),
-            self.currency.code
-        )
+        self.dashboard_cost(language, usd)
     }
 
-    pub(super) fn source_label(self) -> String {
+    pub(super) fn source_label(self, language: Language) -> String {
         let label = match self.source {
-            Source::Usd => return "Costs in USD".into(),
-            Source::Manual => "Manual rate".into(),
-            Source::Saved(day) => format!("Downloaded rate · {day}"),
-            Source::Initial => "Built-in estimate".into(),
+            Source::Usd => return language.phrase("Costs in USD").into(),
+            Source::Manual => language.phrase("Manual rate").into(),
+            Source::Saved(day) => language.fill("Downloaded rate · {day}", &[("day", &day)]),
+            Source::Initial => language.phrase("Built-in estimate").into(),
         };
         format!("{label} · 1 USD = {} {}", self.rate, self.currency.code)
     }
@@ -481,22 +470,16 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        ui.heading("Display currency");
         let previous = self.draft.code;
-        ui.horizontal(|ui| {
-            ui.label("Currency");
-            egui::ComboBox::from_id_salt("currency")
-                .selected_text(self.draft.code)
-                .show_ui(ui, |ui| {
-                    for currency in CURRENCIES {
-                        if ui
-                            .selectable_label(self.draft.code == currency.code, currency.code)
-                            .clicked()
-                        {
-                            self.draft = currency;
-                        }
-                    }
-                });
+        menu_with(ui, "Currency", previous, |ui| {
+            for currency in CURRENCIES {
+                if ui
+                    .selectable_label(previous == currency.code, currency.code)
+                    .clicked()
+                {
+                    self.draft = currency;
+                }
+            }
         });
         if self.draft.code != previous {
             self.input = self
@@ -506,13 +489,16 @@ impl Settings {
                 .map_or_else(String::new, ToString::to_string);
         }
         if self.draft.code != "USD" {
-            ui.add_space(8.0);
-            let rate_label = ui.label(format!("Manual exchange rate to {}", self.draft.code));
+            let rate_label = ui.label(fill(
+                ui,
+                "Manual exchange rate to {currency}",
+                &[("currency", &self.draft.code)],
+            ));
             ui.horizontal(|ui| {
                 ui.label("1 USD =");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.input)
-                        .hint_text("Automatic")
+                    text_edit(&mut self.input)
+                        .hint_text(phrase(ui, "Automatic"))
                         .desired_width(115.0)
                         .char_limit(32),
                 )
@@ -520,25 +506,26 @@ impl Settings {
                 ui.label(self.draft.code);
             });
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Save currency").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(phrase(ui, "Save currency")).clicked() {
                 self.message = Some(self.save().unwrap_or_else(|error| error));
             }
             if ui
                 .add_enabled(
                     self.automatic() && self.pending.is_none(),
-                    egui::Button::new("Refresh rates"),
+                    egui::Button::new(phrase(ui, "Refresh rates")),
                 )
                 .clicked()
             {
                 self.refresh(ui.ctx());
             }
         });
-        ui.add_space(10.0);
-        ui.label(RichText::new(self.display().source_label()).color(muted(ui)));
+        note(
+            ui,
+            self.display().source_label(desktop_locale::language(ui)),
+        );
         if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(muted(ui)));
+            note(ui, message);
         }
     }
 }
@@ -558,19 +545,38 @@ mod tests {
     }
 
     #[test]
-    fn matches_reference_rounding_without_changing_existing_usd_labels() {
+    fn matches_reference_rounding() {
         for (code, rate, usd, expected) in [
-            ("USD", 1.0, 0.003, "$0.003 USD"),
-            ("EUR", 0.9, 3.0, "€2.70 EUR"),
-            ("EUR", 1.0, 1.125, "€1.13 EUR"),
-            ("EUR", 0.25, 3.0, "€0.7500 EUR"),
-            ("JPY", 155.5, 3.0, "JP¥467 JPY"),
-            ("KRW", 1380.0, 0.0005, "₩1 KRW"),
+            ("USD", 1.0, 0.003, "$0.0030"),
+            ("EUR", 0.9, 3.0, "€2.70"),
+            ("EUR", 1.0, 1.125, "€1.13"),
+            ("EUR", 0.25, 3.0, "€0.7500"),
+            ("JPY", 155.5, 3.0, "JP¥467"),
+            ("KRW", 1380.0, 0.0005, "₩1"),
+            // Six decimals first, so these round up twice.
+            ("USD", 1.0, 0.0000496, "$0.0001"),
+            ("JPY", 1.0, 0.4999996, "JP¥1"),
+            ("USD", 1.0, 9.9999996, "$10.00"),
+            ("USD", 1.0, 0.0000494, "$0.0000"),
+            ("JPY", 155.5, 0.003, "JP¥0"),
         ] {
             assert_eq!(view(code, rate).cost(usd, 400, 0), expected);
         }
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 400), "No pricing available");
-        assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000 EUR");
+        assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000");
+        for (code, rate, usd, expected) in [
+            ("USD", 1.0, 0.0000494, Some("$0.000049")),
+            ("USD", 1.0, 0.0000000012, Some("$0.0000000012")),
+            ("JPY", 155.5, 0.003, Some("JP¥0.47")),
+            ("USD", 1.0, 0.00006, None),
+            ("USD", 1.0, 0.0, None),
+            ("JPY", 155.5, 3.0, None),
+        ] {
+            let hidden = view(code, rate).hidden_amount(Language::English, usd);
+            assert_eq!(hidden.as_deref(), expected, "{code} {usd}");
+        }
+        let spanish = view("USD", 1.0).hidden_amount(Language::Spanish, 0.00001);
+        assert_eq!(spanish.unwrap(), "$0,000010");
     }
 
     #[test]
@@ -609,7 +615,7 @@ mod tests {
         // The first save after the file is readable loads it for review.
         assert!(settings.save().is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
-        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70 EUR");
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70");
 
         fs::write(&path, "{\"overrides\":{\"EUR\":0.9}").unwrap();
         let corrupt = fs::read(&path).unwrap();
@@ -650,7 +656,7 @@ mod tests {
         settings.input = "0.9".into();
         settings.save().unwrap();
         let mut settings = Settings::open(&root);
-        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70 EUR");
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70");
         assert!(!settings.automatic());
         settings.input = "NaN".into();
         assert!(settings.save().is_err());
@@ -666,11 +672,8 @@ mod tests {
         assert_eq!(settings.saved.cache.as_ref().unwrap().fetched_at, yesterday);
         settings.finish(Err(()));
         assert!(settings.automatic());
-        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.25 EUR");
-        assert_eq!(
-            Settings::open(&root).display().cost(3.0, 400, 0),
-            "€2.25 EUR"
-        );
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.25");
+        assert_eq!(Settings::open(&root).display().cost(3.0, 400, 0), "€2.25");
         fs::remove_file(settings.path).unwrap();
         fs::remove_dir(root).unwrap();
     }

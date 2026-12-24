@@ -1,11 +1,13 @@
 use super::account_sync::{AccountSync, Request as AccountRequest};
 use super::shared_form::Form;
+use crate::desktop_locale::{fill, phrase};
 use crate::hub::shared_settings::{Document, Kind};
 use crate::hub_client::{Connection, SettingsOutcome, SettingsRequest, State, Status};
 use eframe::egui::{CollapsingHeader, ComboBox, Context, Ui};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt::Display;
 
 use super::super::{BenchmarkEvent, emit_benchmark, model_settings};
 
@@ -109,20 +111,20 @@ impl SharedSettingsView {
         models: &mut model_settings::Settings,
     ) -> model_settings::Change {
         let mut local_change = model_settings::Change::None;
-        CollapsingHeader::new("Shared settings").show(ui, |ui| {
+        CollapsingHeader::new(phrase(ui, "Shared settings")).show(ui, |ui| {
             let before = self.kind;
-            ComboBox::from_label("Shared setting")
-                .selected_text(name(self.kind))
+            ComboBox::from_label(phrase(ui, "Shared setting"))
+                .selected_text(phrase(ui, name(self.kind)))
                 .show_ui(ui, |ui| {
                     for kind in Kind::ALL {
-                        ui.selectable_value(&mut self.kind, kind, name(kind));
+                        ui.selectable_value(&mut self.kind, kind, phrase(ui, name(kind)));
                     }
                 });
             if before != self.kind {
                 self.note = None;
             }
             let kind = self.kind;
-            if ui.button("Read from Hub").clicked() {
+            if ui.button(phrase(ui, "Read from Hub")).clicked() {
                 self.active = true;
                 self.request(connection, kind, None);
             }
@@ -131,32 +133,31 @@ impl SharedSettingsView {
                 .as_ref()
                 .filter(|(pending, _, _)| *pending == kind);
             if waiting.is_some() {
-                ui.label("Waiting for the Hub…");
+                ui.label(phrase(ui, "Waiting for the Hub…"));
             }
             if let Some(note) = self.note {
-                ui.label(note);
+                ui.label(phrase(ui, note));
             }
             let Some(editor) = self.editors.get_mut(&kind) else {
                 return;
             };
-            ui.label(format!("Revision {}", editor.document.revision));
+            let gaps: [(&str, &dyn Display); 1] = [("revision", &editor.document.revision)];
+            ui.label(fill(ui, "Revision {revision}", &gaps));
             if let Some(newer) = &editor.newer {
-                ui.label(format!(
-                    "The Hub has revision {}. Review it before saving.",
-                    newer.revision
-                ));
-                ui.collapsing("Current Hub values", |ui| {
+                let text = "The Hub has revision {revision}. Review it before saving.";
+                ui.label(fill(ui, text, &[("revision", &newer.revision)]));
+                ui.collapsing(phrase(ui, "Current Hub values"), |ui| {
                     let mut view = Form::read(kind, &newer.value);
                     ui.add_enabled_ui(false, |ui| view.ui(ui));
                 });
                 let mut replace = false;
                 let mut rebase = false;
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Load current values").clicked() {
+                    if ui.button(phrase(ui, "Load current values")).clicked() {
                         replace = true;
                     }
                     if ui
-                        .button("Keep draft and review against current revision")
+                        .button(phrase(ui, "Keep draft and review against current revision"))
                         .clicked()
                     {
                         rebase = true;
@@ -180,7 +181,10 @@ impl SharedSettingsView {
                     if ui
                         .add_enabled(
                             save_allowed,
-                            eframe::egui::Button::new("Load Windows entries into draft"),
+                            eframe::egui::Button::new(phrase(
+                                ui,
+                                "Load Windows entries into draft",
+                            )),
                         )
                         .clicked()
                     {
@@ -193,7 +197,10 @@ impl SharedSettingsView {
                     if ui
                         .add_enabled(
                             save_allowed && available,
-                            eframe::egui::Button::new("Copy saved Hub entries to Windows"),
+                            eframe::egui::Button::new(phrase(
+                                ui,
+                                "Copy saved Hub entries to Windows",
+                            )),
                         )
                         .clicked()
                     {
@@ -208,7 +215,10 @@ impl SharedSettingsView {
                 });
             }
             if ui
-                .add_enabled(save_allowed, eframe::egui::Button::new("Save to Hub"))
+                .add_enabled(
+                    save_allowed,
+                    eframe::egui::Button::new(phrase(ui, "Save to Hub")),
+                )
                 .clicked()
             {
                 let base = editor.document.revision;

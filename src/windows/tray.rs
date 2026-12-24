@@ -2,9 +2,10 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
     chrome::{Chrome, WindowMode},
     currency, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings, profile_json,
-    settings_rows::{card, choices, hero, menu, note, surface, switch_row},
     surface::Rect,
 };
+use crate::desktop_locale::phrase;
+use crate::desktop_look::rows::{card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
@@ -325,11 +326,11 @@ impl Settings {
             self.save(next);
         }
         if let Some(message) = self.message {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
-        ui.label("Live preview");
+        ui.label(phrase(ui, "Live preview"));
         if rows.is_empty() {
-            ui.monospace("Icon only");
+            ui.monospace(phrase(ui, "Icon only"));
         }
         for row in rows {
             ui.monospace(row);
@@ -613,9 +614,9 @@ impl Surface {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, chrome: &mut Chrome) -> bool {
         let quota = self.shows_quota();
         let mut presence = self.presence();
-        let mut summary = String::from(self.settings.label());
+        let mut summary = String::from(phrase(ui, self.settings.label()));
         if presence.tray_only {
-            summary.push_str(" · Tray-only mode");
+            summary = format!("{summary} · {}", phrase(ui, "Tray-only mode"));
         }
         hero(
             ui,
@@ -640,7 +641,7 @@ impl Surface {
             self.set_presence(presence);
         }
         if let Some(message) = self.settings.presence_message {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
         quota != self.shows_quota()
     }
@@ -1172,7 +1173,7 @@ mod tests {
 
     #[test]
     fn window_settings_follow_the_tray_icon() {
-        use super::super::settings_rows::drawn;
+        use crate::desktop_look::rows::drawn;
 
         let root = tempfile::tempdir().unwrap();
         let mut chrome = Chrome::open(root.path(), &Context::default());
@@ -1216,7 +1217,7 @@ mod tests {
         };
         assert_eq!(
             rows(Some([0; Tool::ALL.len()]), Some(&report)),
-            ["Today · 0 tokens · $0.00 USD"]
+            ["Today · 0 tokens · $0.0000"]
         );
         let priced = ModelReport {
             tools: BTreeMap::from([(
@@ -1235,7 +1236,7 @@ mod tests {
         };
         assert_eq!(
             rows(Some(crate::usage::core_counts(100, 0)), Some(&priced)),
-            ["Today · 100 tokens · $0.05 USD (partial)"]
+            ["Today · 100 tokens · $0.0500 (partial)"]
         );
     }
 

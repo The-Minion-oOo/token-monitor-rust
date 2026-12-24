@@ -1,4 +1,5 @@
 use super::{jump_mark, section_open, text_column, tool_mark};
+use crate::desktop_look::{bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ModelReport, Tool};
 use crate::windows::{
@@ -85,10 +86,9 @@ pub(in crate::windows) fn show(
     let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size + 1.0);
     let panel = ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            ui.small(RichText::new("MODELS").strong().monospace());
+            ui.label(bold(ui, "MODELS").color(ui.visuals().strong_text_color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                jump_mark(ui, palette.secondary);
+                jump_mark(ui, icons::MODELS, palette.secondary);
             });
         });
         let Some(report) = report else {
@@ -111,7 +111,7 @@ pub(in crate::windows) fn show(
                 row.tool,
                 palette.text,
             );
-            let right = rect.right() - 8.0;
+            let right = rect.right();
             let share_left = right - font.size * 3.1;
             let count_left = share_left - font.size * 5.7;
             text_column(

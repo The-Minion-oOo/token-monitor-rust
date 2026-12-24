@@ -1,5 +1,7 @@
 use super::super::{Period, date_tab_label};
 use crate::desktop_locale;
+use crate::desktop_locale::phrase;
+use crate::desktop_look::{Look, rows::note};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Deserializer};
 
@@ -133,11 +135,11 @@ pub(super) fn edit(
     let focus = ui.data_mut(|data| data.remove_temp::<Option<Period>>(focus_key).flatten());
     let mut change = None;
 
-    ui.heading("Date tabs");
-    ui.label("Choose 3 to 6 tabs. Drag or use Alt+Left and Alt+Right to reorder.");
+    ui.label(phrase(ui, "Date tabs"));
     for visible in [true, false] {
-        ui.label(if visible { "Shown" } else { "Available" });
+        note(ui, if visible { "Shown" } else { "Available" });
         ui.horizontal_wrapped(|ui| {
+            tab_style(ui);
             let candidates = if visible { shown } else { &Period::HOME };
             for &period in candidates {
                 if !visible && shown.contains(&period) {
@@ -194,7 +196,11 @@ pub(super) fn edit(
         });
     }
 
-    if !saved.is_empty() && ui.button("Reset date tabs").clicked() {
+    note(
+        ui,
+        "Choose 3 to 6 tabs. Drag or use Alt+Left and Alt+Right to reorder.",
+    );
+    if !saved.is_empty() && ui.button(phrase(ui, "Reset date tabs")).clicked() {
         change = Some(Edit::Reset);
     }
     let change = change?;
@@ -206,6 +212,26 @@ pub(super) fn edit(
     ui.data_mut(|data| data.insert_temp(focus_key, Some(focus)));
     Some(next)
 }
+
+/// Round chips. The shown ones are filled.
+fn tab_style(ui: &mut Ui) {
+    let look = Look::of(ui);
+    let spacing = ui.spacing_mut();
+    spacing.button_padding = egui::vec2(8.0, 5.0);
+    spacing.interact_size.y = 24.0;
+    let visuals = ui.visuals_mut();
+    visuals.selection.bg_fill = look.overlay(0.12);
+    visuals.selection.stroke.color = look.text;
+    let widgets = &mut visuals.widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.corner_radius = 255.into();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

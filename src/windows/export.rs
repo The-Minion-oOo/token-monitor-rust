@@ -1,12 +1,12 @@
 mod schedule;
 
-use super::{
-    ChartDay, Period, RangeUsage, UsageView, atomic_file, collection_settings::note, format_tokens,
-};
+use super::{ChartDay, Period, RangeUsage, UsageView, atomic_file};
+use crate::desktop_locale::{phrase, tokens_label};
+use crate::desktop_look::rows::{button_row, card, menu_with, note};
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
-use eframe::egui::{self, Context, Ui};
-use schedule::{Schedule, choose_folder};
+use eframe::egui::{Context, Ui};
+use schedule::{SELECT_FOLDER, Schedule, choose_folder};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io;
@@ -438,25 +438,21 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, home: Period, data: UsageView<'_>) {
-        ui.heading("Data export");
+        card(ui, "Data export", |ui| self.card_ui(ui, owner, home, data));
+    }
+
+    fn card_ui(&mut self, ui: &mut Ui, owner: HWND, home: Period, data: UsageView<'_>) {
         self.schedule.ui(ui, owner);
         let mut selected = self.period.unwrap_or(home);
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Manual export range");
-            egui::ComboBox::from_id_salt("export-range")
-                .selected_text(selected.label())
-                .show_ui(ui, |ui| {
-                    for period in Period::HOME {
-                        if ui
-                            .selectable_value(&mut selected, period, period.label())
-                            .clicked()
-                        {
-                            self.period = Some(period);
-                        }
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+        menu_with(ui, "Manual export range", selected.label(), |ui| {
+            for period in Period::HOME {
+                if ui
+                    .selectable_value(&mut selected, period, phrase(ui, period.label()))
+                    .clicked()
+                {
+                    self.period = Some(period);
+                }
+            }
         });
         let (days, range) = data.selected_range(selected);
         if let Some(totals) = range.totals {
@@ -470,7 +466,8 @@ impl Settings {
             } else {
                 "Costs unavailable"
             };
-            note(ui, format!("{} tokens · {price}", format_tokens(tokens)));
+            let count = tokens_label(ui, tokens);
+            note(ui, format!("{count} · {}", phrase(ui, price)));
         } else {
             note(ui, "Usage is unavailable for this range.");
         }
@@ -482,23 +479,13 @@ impl Settings {
         let label = match remaining {
             Some((saved, left)) => {
                 ui.ctx().request_repaint_after(left);
-                if saved {
-                    "Exported ✓"
-                } else {
-                    "Export failed"
-                }
+                if saved { "Exported" } else { "Export failed" }
             }
             None => "Manual export…",
         };
-        let clicked = ui
-            .horizontal_wrapped(|ui| {
-                note(ui, "CSV / JSON");
-                ui.add_enabled(available, egui::Button::new(label))
-                    .clicked()
-            })
-            .inner;
+        let clicked = button_row(ui, "CSV / JSON", label, available).clicked();
         if clicked && let Some(export) = UsageExport::new(selected, data.today, &days, range) {
-            match choose_folder(owner) {
+            match choose_folder(owner, phrase(ui, SELECT_FOLDER)) {
                 Ok(folder) => {
                     self.message = None;
                     if let Some(folder) = folder {

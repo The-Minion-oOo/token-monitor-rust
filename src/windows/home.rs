@@ -3,11 +3,12 @@ pub(super) mod model_rows;
 pub(super) mod session_rows;
 
 use super::{
-    Period,
-    activity_stage::Metric,
-    appearance::{Palette, muted},
-    atomic_file, limit_settings, ordered_rows, profile_json,
+    Period, activity_stage::Metric, appearance::Palette, atomic_file, limit_settings, ordered_rows,
+    profile_json,
 };
+use crate::desktop_locale::phrase;
+use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
+use crate::desktop_look::{Look, bold, icons, paint};
 use crate::{
     desktop_locale::{self, Text},
     tray_quota::{Observation, Window, duration_label},
@@ -21,7 +22,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FILE_LIMIT: u64 = 8 * 1024;
-const LIMITS_RIGHT_PADDING: f32 = 8.0;
 
 pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisplay) -> bool {
     let palette = Palette::workspace(ui);
@@ -30,16 +30,11 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisp
     let small = egui::TextStyle::Small.resolve(ui.style()).size;
     let font = egui::FontId::monospace(small);
     let panel = ui.vertical(|ui| {
-        ui.add_space(7.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("LIMITS")
-                    .font(font.clone())
-                    .color(palette.secondary),
-            );
+            ui.label(bold(ui, "LIMITS").color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(LIMITS_RIGHT_PADDING);
-                jump_mark(ui, palette.secondary);
+                jump_mark(ui, icons::LIMITS, palette.secondary);
                 let status = if populated {
                     desktop_locale::Language::English.text(limits_heading(ui))
                 } else {
@@ -148,14 +143,10 @@ pub(super) fn section_open(
         .clicked()
 }
 
-fn jump_mark(ui: &mut Ui, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-    let arrow = rect.shrink(1.5);
-    let stroke = egui::Stroke::new(0.8, color);
-    let paint = ui.painter();
-    paint.line_segment([arrow.left_bottom(), arrow.right_top()], stroke);
-    paint.line_segment([arrow.left_top(), arrow.right_top()], stroke);
-    paint.line_segment([arrow.right_top(), arrow.right_bottom()], stroke);
+/// The view a heading opens.
+pub(super) fn jump_mark(ui: &mut Ui, icon: icons::Icon, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+    paint(ui.painter(), icon, rect, color);
 }
 
 fn text_column(
@@ -324,8 +315,8 @@ impl LimitRow {
             ui.put(rect, label);
         };
         let left = row.left() + INDENT;
-        let reading = reading.min((row.width() - LIMITS_RIGHT_PADDING).max(0.0));
-        let reading_left = row.right() - reading - LIMITS_RIGHT_PADDING;
+        let reading = reading.min(row.width());
+        let reading_left = row.right() - reading;
         let available = reading_left - GAP - left;
         let name = name.min(available.max(0.0));
         let reset = reset.min((available - name - GAP).max(0.0));
@@ -347,11 +338,7 @@ impl LimitRow {
             egui::Align::Max,
         );
         let (track_left, track_right, track_top) = if stacked {
-            (
-                left,
-                row.right() - LIMITS_RIGHT_PADDING,
-                row.top() + height + 1.0,
-            )
+            (left, row.right(), row.top() + height + 1.0)
         } else {
             (meter_left, reading_left - GAP, row.center().y - 2.0)
         };
@@ -410,28 +397,64 @@ fn limit_countdown(remaining: TimeDelta) -> String {
 }
 
 pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
-    for (name_width, opacity) in [(92.0, 0.10), (68.0, 0.05)] {
+    for (last, name_width, strength) in [(false, 92.0, 1.0), (true, 68.0, 0.43)] {
+        let height = if last { 34.0 } else { (small + 40.0).max(53.0) };
         let (row, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), (small + 40.0).max(52.0)),
+            egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
-        let shade = palette.text.gamma_multiply(opacity);
         let paint = ui.painter();
-        let right = row.width() - LIMITS_RIGHT_PADDING;
-        for (x, width, height, y) in [
-            (1.0, 6.0, 6.0, 10.0),
-            (17.0, name_width, 7.0, 10.0),
-            (17.0, 48.0, 6.0, 32.0),
-            (81.0, (right - 123.0).max(0.0), 4.0, 33.0),
-            (right - 34.0, 34.0, 6.0, 32.0),
+        let right = row.width();
+        for (x, width, height, y, opacity) in [
+            (2.0, 6.0, 6.0, 7.0, 0.28),
+            (18.0, name_width, 7.0, 8.0, 0.19),
+            (18.0, 48.0, 6.0, 30.0, 0.19),
+            (82.0, (right - 124.0).max(0.0), 4.0, 30.0, 0.16),
+            (right - 34.0, 34.0, 7.0, 30.0, 0.19),
         ] {
             paint.rect_filled(
                 egui::Rect::from_min_size(row.min + egui::vec2(x, y), egui::vec2(width, height)),
-                2.0,
-                shade,
+                3.0,
+                palette.text.gamma_multiply(opacity * strength),
             );
         }
+        if !last {
+            fading_line(ui, row.x_range(), row.top() + 48.0);
+        }
     }
+}
+
+/// The hairline between two sections.
+pub(super) fn rule(ui: &mut Ui) {
+    let size = egui::vec2(ui.available_width(), 13.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let line = egui::Stroke::new(1.0, Look::of(ui).line(0.13));
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
+}
+
+/// A hairline inside a section, which fades out at both ends.
+fn fading_line(ui: &Ui, x: egui::Rangef, y: f32) {
+    let line = Look::of(ui).line(0.13);
+    let mut mesh = egui::Mesh::default();
+    for (index, (at, color)) in [
+        (0.0, egui::Color32::TRANSPARENT),
+        (0.15, line),
+        (0.85, line),
+        (1.0, egui::Color32::TRANSPARENT),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = x.min + x.span() * at;
+        mesh.colored_vertex(egui::pos2(x, y), color);
+        mesh.colored_vertex(egui::pos2(x, y + 1.0), color);
+        if index > 0 {
+            let next = index as u32 * 2;
+            mesh.add_triangle(next - 2, next - 1, next);
+            mesh.add_triangle(next, next - 1, next + 1);
+        }
+    }
+    ui.painter().add(mesh);
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -590,6 +613,7 @@ pub(super) struct Settings {
     unreadable: bool,
     message: Option<&'static str>,
     date_tabs_save_failed: bool,
+    live_rate_save_failed: bool,
 }
 
 impl Settings {
@@ -606,6 +630,7 @@ impl Settings {
             unreadable,
             message: None,
             date_tabs_save_failed: false,
+            live_rate_save_failed: false,
         }
     }
 
@@ -655,22 +680,16 @@ impl Settings {
             let language = desktop_locale::language(ui);
             let saved = self.middle_range();
             let mut choice = None;
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Default middle date tab");
-                egui::ComboBox::from_id_salt("home-default-middle-date")
-                    .selected_text(language.text(saved.title()))
-                    .show_ui(ui, |ui| {
-                        for period in Period::MIDDLE {
-                            if ui
-                                .selectable_label(period == saved, language.text(period.title()))
-                                .clicked()
-                            {
-                                choice = Some(period);
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
+            let title = language.text(saved.title());
+            menu_with(ui, "Default middle date tab", title, |ui| {
+                for period in Period::MIDDLE {
+                    if ui
+                        .selectable_label(period == saved, language.text(period.title()))
+                        .clicked()
+                    {
+                        choice = Some(period);
+                    }
+                }
             });
             if let Some(period) = choice {
                 self.date_tabs_save_failed = self.set_middle_date_tab(period, selected).is_err();
@@ -680,7 +699,7 @@ impl Settings {
             self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
         }
         if self.date_tabs_save_failed {
-            ui.label(RichText::new("Could not save date tabs. Try again.").color(muted(ui)));
+            note(ui, "Could not save date tabs. Try again.");
         }
     }
 
@@ -773,77 +792,85 @@ impl Settings {
         self.saved.session_rows
     }
 
+    /// The live rate switch, which Appearance shows with the other usage settings.
+    pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
+        let mut show_live_rate = self.saved.show_live_rate;
+        if switch_row(ui, "Show live token rate", &mut show_live_rate) {
+            let layout = Layout {
+                show_live_rate,
+                ..self.saved.clone()
+            };
+            self.live_rate_save_failed = self.unreadable || layout.save(&self.path).is_err();
+            if !self.live_rate_save_failed {
+                self.draft.show_live_rate = show_live_rate;
+                self.saved = layout;
+            }
+        }
+        if self.live_rate_save_failed {
+            note(ui, "Could not save the live token rate setting. Try again.");
+        }
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft.clone();
-        ui.heading("Home layout");
-        let range = ui
-            .horizontal_wrapped(|ui| {
-                let label = ui.label("Default usage range");
-                egui::ComboBox::from_id_salt("home-default-range")
-                    .selected_text(self.draft.default_range.label())
-                    .show_ui(ui, |ui| {
-                        for period in Period::HOME {
-                            ui.selectable_value(
-                                &mut self.draft.default_range,
-                                period,
-                                period.label(),
-                            );
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id)
-            })
-            .inner;
-        ui.checkbox(&mut self.draft.show_limits, "Show Codex limits");
-        ui.add_enabled_ui(self.draft.show_limits, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Limits display");
-                for (mode, name) in [
-                    (LimitDisplay::Default, "Default"),
-                    (LimitDisplay::Text, "Text"),
-                    (LimitDisplay::Bars, "Progress bars"),
-                ] {
-                    ui.selectable_value(&mut self.draft.limit_display, mode, name);
+        let range = menu_with(
+            ui,
+            "Default usage range",
+            self.draft.default_range.label(),
+            |ui| {
+                for period in Period::HOME {
+                    ui.selectable_value(
+                        &mut self.draft.default_range,
+                        period,
+                        phrase(ui, period.label()),
+                    );
                 }
-            });
+            },
+        );
+        switch_row(ui, "Show Codex limits", &mut self.draft.show_limits);
+        ui.add_enabled_ui(self.draft.show_limits, |ui| {
+            let modes = [
+                (LimitDisplay::Default, "Default"),
+                (LimitDisplay::Text, "Text"),
+                (LimitDisplay::Bars, "Progress bars"),
+            ];
+            choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
         });
-        ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Trend point values");
-            ui.selectable_value(&mut self.draft.show_exact_trend_tokens, false, "Compact");
-            ui.selectable_value(&mut self.draft.show_exact_trend_tokens, true, "Exact");
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Active days");
-            ui.selectable_value(
-                &mut self.draft.active_days_range,
-                ActiveDaysRange::AllTime,
-                "All Time",
-            );
-            ui.selectable_value(
-                &mut self.draft.active_days_range,
-                ActiveDaysRange::Last12Months,
-                "Last 12 Months",
-            );
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Heatmap color");
-            ui.selectable_value(&mut self.draft.heatmap_metric, Metric::Cost, "Cost");
-            ui.selectable_value(&mut self.draft.heatmap_metric, Metric::Tokens, "Tokens");
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (title, rows) in [
-                ("Model rows", &mut self.draft.model_rows),
-                ("Session rows", &mut self.draft.session_rows),
-            ] {
-                let label = ui.label(title);
+        choices(
+            ui,
+            "Trend tooltip tokens",
+            &mut self.draft.show_exact_trend_tokens,
+            &[(false, "Compact"), (true, "Exact")],
+        );
+        let ranges = [
+            (ActiveDaysRange::AllTime, "All time"),
+            (ActiveDaysRange::Last12Months, "Last 12 months"),
+        ];
+        choices(
+            ui,
+            "Active days range",
+            &mut self.draft.active_days_range,
+            &ranges,
+        );
+        let metrics = [(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")];
+        choices(
+            ui,
+            "Heatmap color",
+            &mut self.draft.heatmap_metric,
+            &metrics,
+        );
+        for (title, rows) in [
+            ("Model rows", &mut self.draft.model_rows),
+            ("Session rows", &mut self.draft.session_rows),
+        ] {
+            row(ui, title, None, 40.0, |ui, title| {
                 ui.add(egui::DragValue::new(rows).range(1..=HOME_MAX_ROWS))
-                    .labelled_by(label.id);
-            }
-        });
-        ui.add_space(9.0);
-        ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
+                    .labelled_by(title);
+            });
+        }
+        ui.add_space(6.0);
+        note(ui, "Visible sections in display order");
         let labels = self.draft.order.map(Section::label);
         if let Some((from, to)) = ordered_rows::edit(ui, labels, Some(&mut self.draft.hidden)) {
             self.draft.move_row(from, to);
@@ -851,12 +878,12 @@ impl Settings {
         if self.draft != previous {
             self.message = None;
         }
-        ui.add_space(10.0);
+        ui.add_space(4.0);
         let mut new_range = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let save = ui.add_enabled(
                 self.draft != self.saved || self.unreadable,
-                egui::Button::new("Save layout"),
+                egui::Button::new(phrase(ui, "Save layout")),
             );
             if save.clicked() {
                 match self.draft.save(&self.path) {
@@ -873,10 +900,11 @@ impl Settings {
                     Err(_) => self.message = Some("Could not save the Home layout. Try again."),
                 }
             }
-            if ui.button("Reset defaults").clicked() {
+            if ui.button(phrase(ui, "Reset defaults")).clicked() {
                 self.draft = Layout {
                     middle_range: self.saved.middle_range,
                     date_tabs: self.saved.date_tabs.clone(),
+                    show_live_rate: self.saved.show_live_rate,
                     ..Layout::default()
                 };
                 self.message = None;
@@ -886,7 +914,7 @@ impl Settings {
             .unreadable
             .then_some("Home settings could not be read. Save a layout to replace them."))
         {
-            ui.label(RichText::new(message).color(muted(ui)));
+            note(ui, message);
         }
         new_range
     }

@@ -6,15 +6,16 @@ use super::{
     Action,
     appearance::{Palette, TextSize},
     compact_tokens, currency, dispatch, format_tokens, limit_settings, ordered_rows, profile_json,
-    settings_rows::{card, choices, hero, menu, surface, switch_row},
     snapshot_totals,
     surface::{Display, Rect, displays},
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
 use crate::tray_quota::Observation;
 use crate::usage::{ByTool, ModelReport, Snapshot, Tool};
 use chrono::{Local, Utc};
-use eframe::egui::{self, Context, Ui};
+use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, RAIL_HEIGHT, Scales};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -104,17 +105,8 @@ impl Size {
 
 /// Returns whether the pointer still holds the slider.
 fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) -> bool {
-    ui.horizontal(|ui| {
-        let title = ui.label(label);
-        ui.add(
-            egui::Slider::new(percent, Size::CUSTOM)
-                .step_by(5.0)
-                .suffix("%"),
-        )
-        .labelled_by(title.id)
-        .dragged()
-    })
-    .inner
+    let (_, response) = slider(ui, label, None, percent, Size::CUSTOM, 5.0);
+    response.is_some_and(|response| response.dragged())
 }
 
 #[derive(Clone, Copy)]
@@ -373,7 +365,9 @@ impl Dock {
             ui,
             title,
             "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it.",
-            &format!("{} · {}", mode.label(), next.edge.label()),
+            &[mode.label(), next.edge.label()]
+                .map(|text| phrase(ui, text))
+                .join(" · "),
             &mut next.enabled,
         );
         surface(ui, next.enabled, |ui| {
@@ -428,10 +422,10 @@ impl Dock {
             ui.ctx().request_repaint();
         }
         if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
         if self.unavailable {
-            ui.label("Could not open the Edge Dock window.");
+            ui.label(phrase(ui, "Could not open the Edge Dock window."));
         }
         if self.enabled() {
             card(ui, "Local Codex quota", |ui| {
@@ -519,7 +513,7 @@ impl Dock {
             cards[0].push(format!("{} tokens", format_tokens(snapshot.total)));
             cards[0].extend(tool_rows(snapshot_totals(snapshot)));
             if let Some(report) = model_report.filter(|report| report.matches_today(snapshot)) {
-                let (label, unpriced) =
+                let (label, _, unpriced) =
                     super::estimated_cost(report, currency, super::Language::English);
                 cards[0].push(if unpriced > 0 && unpriced < u128::from(snapshot.total) {
                     format!("{label} (partial)")
@@ -591,6 +585,7 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui;
     use serde_json::json;
 
     #[test]
@@ -690,7 +685,7 @@ mod tests {
 
     #[test]
     fn dependent_rows_appear_only_with_the_choice_that_uses_them() {
-        use super::super::settings_rows::drawn;
+        use crate::desktop_look::rows::drawn;
 
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();

@@ -1,5 +1,8 @@
+use super::appearance::Palette;
 use super::secret_clipboard;
-use super::settings_rows::{card, menu, note, switch_row};
+use crate::desktop_locale::{self, Language, fill, phrase};
+use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
+use crate::desktop_look::{Look, icons};
 use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use crate::profile_json;
@@ -167,28 +170,25 @@ fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
     Err(io::Error::from_raw_os_error(result as i32))
 }
 
-fn address_label(address: Ipv4Addr) -> String {
+fn address_label(address: Ipv4Addr, language: Language) -> String {
     if address.is_loopback() {
-        return format!("{address} (this PC only)");
+        return language.fill("{address} (this PC only)", &[("address", &address)]);
     }
     if is_tailscale(address) {
-        return format!("{address} (Tailscale range)");
+        return language.fill("{address} (Tailscale range)", &[("address", &address)]);
     }
     address.to_string()
 }
 
-fn start_error(error: &io::Error, port: u16) -> String {
+fn start_error(error: &io::Error) -> &'static str {
     match error.kind() {
-        io::ErrorKind::AddrInUse => {
-            return format!("Port {port} already in use. Choose another port.");
-        }
+        io::ErrorKind::AddrInUse => "Port {port} already in use. Choose another port.",
         io::ErrorKind::AddrNotAvailable => {
             "That address is unavailable. Refresh and choose a current address."
         }
         io::ErrorKind::PermissionDenied => "Windows did not allow a Hub on that address and port.",
         _ => "Could not start the Hub. Check the address and regenerate the secret.",
     }
-    .to_owned()
 }
 
 pub struct AndroidSync {
@@ -200,7 +200,9 @@ pub struct AndroidSync {
     port: String,
     addresses: Vec<Ipv4Addr>,
     addresses_unavailable: bool,
-    message: Option<(bool, String)>,
+    message: Option<(bool, &'static str)>,
+    /// The port a message is about.
+    tried_port: u16,
     retry: Option<(Instant, Duration)>,
     revealed_secret: Option<Zeroizing<String>>,
     confirm_reset: bool,
@@ -225,7 +227,8 @@ impl AndroidSync {
             port: String::new(),
             addresses: Vec::new(),
             addresses_unavailable: false,
-            message: message.map(|message| (true, message.to_owned())),
+            message: message.map(|message| (true, message)),
+            tried_port: 0,
             retry: None,
             revealed_secret: None,
             confirm_reset: false,
@@ -272,7 +275,7 @@ impl AndroidSync {
         wait: Duration,
     ) -> Option<Hub> {
         self.retry = None;
-        let port = self.saved.as_ref()?.address.port();
+        self.tried_port = self.saved.as_ref()?.address.port();
         match opened.and_then(|(listener, settings)| Hub::start_on(listener, settings)) {
             Ok(hub) => {
                 self.message = None;
@@ -281,9 +284,9 @@ impl AndroidSync {
             Err(error) => {
                 let message = if error.kind() == io::ErrorKind::AddrNotAvailable {
                     self.retry = Some((Instant::now() + wait, wait));
-                    "The saved address is not available yet. The Hub starts when it is.".to_owned()
+                    "The saved address is not available yet. The Hub starts when it is."
                 } else {
-                    start_error(&error, port)
+                    start_error(&error)
                 };
                 self.message = Some((true, message));
                 None
@@ -339,7 +342,7 @@ impl AndroidSync {
     /// panel, even if an earlier session used it.
     pub fn host(&mut self, hub: &mut Option<Hub>) {
         if let Err(message) = self.recover() {
-            self.message = Some((true, message.to_owned()));
+            self.message = Some((true, message));
             return;
         }
         self.reset_draft();
@@ -361,14 +364,11 @@ impl AndroidSync {
     }
 
     pub fn turn_off(&mut self, hub: &mut Option<Hub>) {
-        self.message = self
-            .stop(hub)
-            .err()
-            .map(|message| (true, message.to_owned()));
+        self.message = self.stop(hub).err().map(|message| (true, message));
     }
 
     /// A running Hub keeps serving until the new address is open and saved.
-    fn start(&mut self, hub: &mut Option<Hub>) -> Result<(), String> {
+    fn start(&mut self, hub: &mut Option<Hub>) -> Result<(), &'static str> {
         let address = self.address.ok_or("Choose a local address first.")?;
         let port = self
             .port
@@ -384,6 +384,7 @@ impl AndroidSync {
             dpapi::protect(secret.as_bytes(), None)
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
+        self.tried_port = port;
         let next = SavedPairing {
             version: SETTINGS_VERSION,
             enabled: true,
@@ -397,7 +398,7 @@ impl AndroidSync {
         if hub.is_some()
             && let Err(error) = &opened
         {
-            return Err(start_error(error, port));
+            return Err(start_error(error));
         }
         next.save(&self.path)
             .map_err(|_| "Could not save the Hub settings. Try again.")?;
@@ -485,10 +486,7 @@ impl AndroidSync {
         let stored = saved.save(&self.path).is_ok();
         if !stored {
             saved.accept_titles = !accept;
-            self.message = Some((
-                true,
-                "Could not save the Hub permission. Try again.".to_owned(),
-            ));
+            self.message = Some((true, "Could not save the Hub permission. Try again."));
         }
         // Turning titles off takes effect even when the profile can't be written.
         if let Some(hub) = hub.filter(|_| stored || !accept) {
@@ -506,13 +504,24 @@ impl AndroidSync {
     /// Returns true when the Hub starts.
     pub fn ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) -> bool {
         let mut started = false;
-        card(ui, "", |ui| {
+        let palette = Palette::workspace(ui);
+        let failed = matches!(self.message, Some((true, _)));
+        let color = match hub {
+            Some(_) => palette.success(),
+            None if failed => ui.visuals().error_fg_color,
+            None => palette.secondary,
+        };
+        rows::node(ui, icons::HOST, Some(color), |ui| {
             match hub.as_ref() {
                 Some(hub) => {
-                    ui.strong(format!("Listening on port {}", hub.address.port()));
+                    let port = hub.address.port();
+                    ui.label(rows::heading(
+                        ui,
+                        fill(ui, "Listening on port {port}", &[("port", &port)]),
+                    ));
                 }
                 None if self.message.is_none() => {
-                    ui.strong("Hub stopped");
+                    ui.label(rows::heading(ui, phrase(ui, "Hub stopped")));
                 }
                 None => {}
             }
@@ -521,52 +530,57 @@ impl AndroidSync {
                 ui,
                 "Quitting Token Monitor stops the Hub for every connected device.",
             );
-            if let Some(hub) = hub.as_ref() {
-                address_ui(ui, hub);
-            }
-            self.secret_ui(ui, hub.as_ref());
-            let addresses = self.addresses.iter().copied().map(address_label);
-            let selected = self.address.map(address_label).unwrap_or_default();
-            if let Some(index) = menu(ui, "Address", &selected, addresses) {
-                self.address = self.addresses.get(index).copied();
-            }
-            if self.addresses_unavailable {
-                note(
-                    ui,
-                    "Windows could not list network addresses. Try refreshing.",
-                );
-            }
-            ui.horizontal(|ui| {
-                let label = ui.label("Port");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.port)
-                        .desired_width(80.0)
-                        .char_limit(5),
-                )
-                .labelled_by(label.id);
-                let save = egui::Button::new("Save");
-                if ui
-                    .add_enabled(hub.is_none() || self.changed(), save)
-                    .clicked()
-                {
-                    self.save(hub);
-                    started = hub.is_some();
-                }
-                if ui.button("Refresh addresses").clicked() {
-                    self.refresh_addresses();
-                }
-            });
+        });
+        rule(ui);
+        if let Some(hub) = hub.as_ref() {
+            address_ui(ui, hub);
+        }
+        self.secret_ui(ui, hub.as_ref());
+        let language = desktop_locale::language(ui);
+        let label = |address| address_label(address, language);
+        let addresses = self.addresses.iter().copied().map(label);
+        let selected = self.address.map(label).unwrap_or_default();
+        if let Some(index) = menu(ui, "Address", &selected, addresses) {
+            self.address = self.addresses.get(index).copied();
+        }
+        if self.addresses_unavailable {
             note(
                 ui,
-                "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
+                "Windows could not list network addresses. Try refreshing.",
             );
+        }
+        rows::row(ui, "Port", None, 84.0, |ui, title| {
+            let port = rows::text_edit(&mut self.port)
+                .desired_width(68.0)
+                .align(egui::Align2::RIGHT_CENTER)
+                .char_limit(5);
+            ui.add(port).labelled_by(title);
+        });
+        note(
+            ui,
+            "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
+        );
+        ui.add_space(3.0);
+        rows::actions(ui, |ui| {
+            let ready = hub.is_none() || self.changed();
+            if ui
+                .add_enabled(ready, egui::Button::new(phrase(ui, "Save")))
+                .clicked()
+            {
+                self.save(hub);
+                started = hub.is_some();
+            }
+            if ui.button(phrase(ui, "Refresh addresses")).clicked() {
+                self.refresh_addresses();
+            }
         });
         started
     }
 
     pub fn message_ui(&self, ui: &mut Ui) {
         if let Some((error, message)) = &self.message {
-            let text = RichText::new(message);
+            let port = [("port", &self.tried_port as &dyn std::fmt::Display)];
+            let text = RichText::new(fill(ui, message, &port));
             ui.label(if *error {
                 text.color(if ui.visuals().dark_mode {
                     Color32::LIGHT_RED
@@ -583,50 +597,60 @@ impl AndroidSync {
         let Some(saved) = &self.saved else {
             return;
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Shared Secret");
-            // Text selected in the window would be copied like any other text.
+        note(ui, "Shared Secret");
+        ui.horizontal(|ui| {
             let secret = self.revealed_secret.as_ref();
             let secret = secret.map_or("••••••••", |secret| secret.as_str());
-            ui.add(egui::Label::new(RichText::new(secret).monospace()).selectable(false));
+            let buttons = 3.0 * (28.0 + ui.spacing().item_spacing.x);
+            rows::value(ui, secret, (ui.available_width() - buttons).max(60.0));
+            let mut button = |icon, label| {
+                let button = rows::field_button(ui, icon, label);
+                button.on_hover_text(phrase(ui, label)).clicked()
+            };
             let shown = self.revealed_secret.is_some();
-            let toggle = ui.button(if shown { "Hide" } else { "Show" }).clicked();
-            let copy = ui.button("Copy secret").clicked();
+            let toggle = if shown {
+                button(icons::HIDE, "Hide")
+            } else {
+                button(icons::SHOW, "Show")
+            };
+            let copy = button(icons::COPY, "Copy secret");
+            let regenerate = button(icons::RESET, "Regenerate");
             if toggle && shown {
                 self.revealed_secret = None;
             } else if toggle || copy {
                 match saved.secret() {
                     Ok(secret) if copy => {
                         if secret_clipboard::copy(&secret).is_err() {
-                            self.message =
-                                Some((true, "Could not copy the secret. Try again.".to_owned()));
+                            self.message = Some((true, "Could not copy the secret. Try again."));
                         }
                     }
                     Ok(secret) => self.revealed_secret = Some(secret),
                     Err(_) => {
                         self.message = Some((
                             true,
-                            "Windows could not read this secret. Regenerate it to pair again."
-                                .to_owned(),
+                            "Windows could not read this secret. Regenerate it to pair again.",
                         ));
                     }
                 }
             }
-            if ui.button("Regenerate").clicked() {
+            if regenerate {
                 self.revealed_secret = None;
                 self.confirm_reset = true;
             }
         });
         if self.confirm_reset {
-            ui.label("A new secret disconnects paired devices. Pair them again with it.");
-            ui.horizontal(|ui| {
-                if ui.button("Regenerate secret").clicked() {
+            ui.label(phrase(
+                ui,
+                "A new secret disconnects paired devices. Pair them again with it.",
+            ));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(phrase(ui, "Regenerate secret")).clicked() {
                     self.message = Some(match self.rotate(hub) {
-                        Ok(()) => (false, "Shared secret regenerated.".to_owned()),
-                        Err(message) => (true, message.to_owned()),
+                        Ok(()) => (false, "Shared secret regenerated."),
+                        Err(message) => (true, message),
                     });
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(phrase(ui, "Cancel")).clicked() {
                     self.confirm_reset = false;
                 }
             });
@@ -643,18 +667,31 @@ fn address_ui(ui: &mut Ui, hub: &Hub) {
             "Only apps on this PC can connect. Choose a LAN or Tailscale address below for other devices.",
         );
     } else {
-        ui.label("Other devices connect with:");
+        note(ui, "Other devices connect with:");
     }
+    let look = Look::of(ui);
     let mut row = |url: String| {
-        ui.horizontal_wrapped(|ui| {
-            ui.monospace(&url);
-            if ui
-                .button("Copy")
-                .on_hover_text(format!("Copy {url}"))
-                .clicked()
-            {
-                ui.ctx().copy_text(url);
-            }
+        let frame = egui::Frame::new()
+            .fill(look.overlay(0.05))
+            .stroke(egui::Stroke::new(1.0, look.line(0.18)))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(7, 4));
+        frame.show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let copy = rows::named_icon_button(ui, icons::COPY, "Copy");
+                    let copy = copy
+                        .on_hover_text(fill(ui, "Copy {url}", &[("url", &url)]))
+                        .clicked();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(&url).truncate());
+                    });
+                    if copy {
+                        ui.ctx().copy_text(url);
+                    }
+                });
+            });
         });
     };
     row(format!("http://{}", hub.address));
@@ -730,7 +767,7 @@ mod tests {
 
     #[test]
     fn hosting_starts_on_this_pc_and_reports_a_port_in_use() {
-        use crate::windows::settings_rows::drawn;
+        use crate::desktop_look::rows::drawn;
 
         let profile = profile();
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
@@ -842,8 +879,9 @@ mod tests {
                 SocketAddr::from(SavedPairing::load(&path).unwrap().address),
                 first
             );
-            let message = format!("Port {port} already in use. Choose another port.");
+            let message = "Port {port} already in use. Choose another port.";
             assert_eq!(sync.message, Some((true, message)));
+            assert_eq!(sync.tried_port, port);
         }
         drop((taken, same_port));
 
@@ -870,7 +908,7 @@ mod tests {
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
         sync.host(&mut hub);
         assert!(hub.is_none() && !sync.enabled());
-        assert_eq!(sync.message, Some((true, LOCKED.to_owned())));
+        assert_eq!(sync.message, Some((true, LOCKED)));
         drop(locked);
         sync.host(&mut hub);
         assert!(hub.is_some());

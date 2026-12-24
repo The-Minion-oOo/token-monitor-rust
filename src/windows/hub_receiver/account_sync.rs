@@ -1,3 +1,4 @@
+use crate::desktop_locale::phrase;
 use crate::hub::shared_settings::{Document, Kind};
 use crate::hub_client::{SettingsOutcome, Status};
 use crate::windows::profile_json;
@@ -240,7 +241,7 @@ impl AccountSync {
             return;
         }
         let editor_id = self.editor_id(provider, key);
-        eframe::egui::CollapsingHeader::new("Shared account label")
+        eframe::egui::CollapsingHeader::new(phrase(ui, "Shared account label"))
             .id_salt(editor_id)
             .show(ui, |ui| {
                 let draft = self.edit_draft(provider, key);
@@ -248,12 +249,12 @@ impl AccountSync {
                     eframe::egui::TextEdit::singleline(&mut draft.text)
                         .id(editor_id.with("label"))
                         .char_limit(256)
-                        .hint_text("Account label"),
+                        .hint_text(phrase(ui, "Account label")),
                 );
                 if ui
                     .add_enabled(
                         draft.text != draft.original,
-                        eframe::egui::Button::new("Save label"),
+                        eframe::egui::Button::new(phrase(ui, "Save label")),
                     )
                     .clicked()
                 {
@@ -266,7 +267,7 @@ impl AccountSync {
                     }
                 }
                 if let Some(note) = self.note {
-                    ui.small(note);
+                    ui.small(phrase(ui, note));
                 }
             });
     }

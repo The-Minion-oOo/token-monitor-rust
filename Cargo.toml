@@ -6,7 +6,7 @@ rust-version = "1.95"
 default-run = "token-monitor-rust"
 
 [features]
-linux-desktop = ["dep:eframe", "dep:ksni", "dep:quick-xml", "dep:raw-window-handle", "dep:rustix", "dep:secret-service", "dep:zbus", "dep:zeroize"]
+linux-desktop = ["dep:eframe", "dep:ksni", "dep:quick-xml", "dep:raw-window-handle", "dep:rustix", "dep:secret-service", "dep:skrifa", "dep:zbus", "dep:zeroize"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -35,6 +35,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }
 quick-xml = { version = "0.41", features = ["serialize"] }
 raw-window-handle = "0.6"
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
 tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -44,6 +45,7 @@ quick-xml = { version = "0.41", features = ["serialize"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 rustix = { version = "1.1", features = ["fs", "process"], optional = true }
 secret-service = { version = "5.2", optional = true, default-features = false, features = ["rt-tokio-crypto-rust"] }
+skrifa = { version = "0.49", optional = true, default-features = false, features = ["std"] }
 socket2 = { version = "0.6", features = ["all"] }
 zbus = { version = "5", optional = true, default-features = false, features = ["tokio"] }
 zeroize = { version = "1.9", optional = true }

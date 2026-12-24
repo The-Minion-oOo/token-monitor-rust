@@ -69,7 +69,7 @@ pub(super) fn roaming_app_data() -> Option<PathBuf> {
     known_folder(&FOLDERID_RoamingAppData).or_else(|| env_path("APPDATA"))
 }
 
-fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut raw = std::ptr::null_mut();
     // The system returns a caller-owned, NUL-terminated UTF-16 path.
     let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };

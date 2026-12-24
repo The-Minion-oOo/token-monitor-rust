@@ -1,10 +1,11 @@
-use super::appearance::muted;
 use super::profile_json::{read, write};
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::rows;
 use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
 use crate::transcripts::Turn;
 use crate::usage::{ModelReport, OTHER_MODELS, shared_model_label};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, MapAccess, Visitor},
@@ -311,24 +312,22 @@ impl Settings {
 
     pub(super) fn ranking_ui(&mut self, ui: &mut Ui) {
         let language = desktop_locale::language(ui);
-        ui.label(language.text(Text::ModelRanking));
-        ui.horizontal_wrapped(|ui| {
-            for (by_cost, label) in [(false, Text::RankTokens), (true, Text::RankCost)] {
-                if ui
-                    .radio(self.rank_by_cost == by_cost, language.text(label))
-                    .clicked()
-                {
-                    self.set_ranking(by_cost);
-                }
-            }
-            if (self.rank_by_cost || self.ranking_error.is_some())
-                && ui.button(language.text(Text::ResetModelRanking)).clicked()
-            {
-                self.set_ranking(false);
-            }
-        });
+        let mut by_cost = self.rank_by_cost;
+        let undo = (self.rank_by_cost || self.ranking_error.is_some())
+            .then(|| language.text(Text::ResetModelRanking));
+        let options = [
+            (false, language.text(Text::RankTokens)),
+            (true, language.text(Text::RankCost)),
+        ];
+        let title = language.text(Text::ModelRanking);
+        let (chosen, reset) = rows::choices_with_reset(ui, title, undo, &mut by_cost, &options);
+        if reset {
+            self.set_ranking(false);
+        } else if chosen {
+            self.set_ranking(by_cost);
+        }
         if let Some(error) = self.ranking_error() {
-            ui.small(error);
+            rows::note(ui, error);
         }
     }
 
@@ -390,6 +389,12 @@ impl Settings {
             cost += count as f64 * rate(index)?;
         }
         cost.is_finite().then_some(cost)
+    }
+
+    #[cfg(test)]
+    pub(super) fn edit(&mut self, model: &str) {
+        self.model = model.into();
+        self.load_model().unwrap();
     }
 
     fn load_model(&mut self) -> Result<(), &'static str> {
@@ -480,7 +485,6 @@ impl Settings {
         ui: &mut Ui,
         reports: impl Iterator<Item = &'a ModelReport>,
     ) -> Change {
-        ui.heading("Model pricing");
         let saved = self.saved_models.get_or_insert_with(|| {
             read::<Pricing>(&self.pricing_path)
                 .map(|pricing| pricing.models.into_keys().collect())
@@ -494,27 +498,23 @@ impl Settings {
             .filter(|model| *model != OTHER_MODELS && shared_model_label(model) == *model)
             .collect();
         let mut select = None;
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("pricing-model")
-                .selected_text("Choose a model")
-                .show_ui(ui, |ui| {
-                    for &model in &suggestions {
-                        if ui.selectable_label(self.model == model, model).clicked() {
-                            select = Some(model.to_owned());
-                        }
-                    }
-                });
+        rows::menu_with(ui, "Model pricing", "Choose a model", |ui| {
+            for &model in &suggestions {
+                if ui.selectable_label(self.model == model, model).clicked() {
+                    select = Some(model.to_owned());
+                }
+            }
         });
         if let Some(model) = select {
             self.model = model;
             self.message = self.load_model().err();
         }
-        let model_label = ui.label("Model ID");
-        ui.horizontal(|ui| {
+        let model_label = ui.label(phrase(ui, "Model ID"));
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut self.model)
-                        .hint_text("Model ID")
+                    rows::text_edit(&mut self.model)
+                        .hint_text(phrase(ui, "Model ID"))
                         .desired_width(220.0)
                         .char_limit(96),
                 )
@@ -524,7 +524,7 @@ impl Settings {
                 self.editor = None;
                 self.message = None;
             }
-            if ui.button("Load model").clicked() {
+            if ui.button(phrase(ui, "Load model")).clicked() {
                 self.message = self.load_model().err();
             }
         });
@@ -532,48 +532,41 @@ impl Settings {
         let mut rates = None;
         if let Some(editor) = &mut self.editor {
             ui.add_space(8.0);
-            let name_label = ui.label("Model display name");
-            ui.horizontal(|ui| {
+            let name_label = ui.label(phrase(ui, "Model display name"));
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut editor.alias)
-                        .hint_text("Display name")
+                    rows::text_edit(&mut editor.alias)
+                        .hint_text(phrase(ui, "Display name"))
                         .desired_width(200.0)
                         .char_limit(64),
                 )
                 .labelled_by(name_label.id);
                 alias = ui
-                    .button("Save name")
-                    .on_hover_text("Leave blank to use the model ID.")
+                    .button(phrase(ui, "Save name"))
+                    .on_hover_text(phrase(ui, "Leave blank to use the model ID."))
                     .clicked();
             });
             ui.add_space(10.0);
-            ui.label(RichText::new("USD per million tokens").color(muted(ui)));
+            rows::note(ui, "USD per million tokens");
             egui::Grid::new("model-rate-fields")
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
                     for ((name, _, _), field) in RATES.iter().zip(&mut editor.rates) {
-                        let rate_label = ui.label(*name);
-                        ui.add(
-                            egui::TextEdit::singleline(field)
-                                .desired_width(95.0)
-                                .char_limit(32),
-                        )
-                        .labelled_by(rate_label.id);
+                        let rate_label = ui.label(phrase(ui, name));
+                        ui.add(rows::text_edit(field).desired_width(95.0).char_limit(32))
+                            .labelled_by(rate_label.id);
                         ui.end_row();
                     }
                 });
-            ui.label(
-                RichText::new("Blank uses Tokscale’s default behavior. Zero is free.")
-                    .color(muted(ui)),
-            );
-            ui.horizontal(|ui| {
-                if ui.button("Save rates").clicked() {
+            rows::note(ui, "Blank uses Tokscale’s default behavior. Zero is free.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(phrase(ui, "Save rates")).clicked() {
                     rates = Some(false);
                 }
                 if ui
                     .add_enabled(
                         editor.original_rates.is_some(),
-                        egui::Button::new("Remove custom rates"),
+                        egui::Button::new(phrase(ui, "Remove custom rates")),
                     )
                     .clicked()
                 {
@@ -593,7 +586,7 @@ impl Settings {
             self.message = Some(result.unwrap_or_else(|error| error));
         }
         if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(muted(ui)));
+            rows::note(ui, message);
         }
         if saved { change } else { Change::None }
     }

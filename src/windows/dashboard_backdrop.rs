@@ -369,12 +369,14 @@ fn set_attribute(window: HWND, name: i32, value: i32) -> bool {
     }
 }
 
+/// Lets the material cover the window. It reaches in from the side only, because Windows
+/// draws its own caption buttons behind the app's wherever the frame has a top margin.
 fn extend_frame(window: HWND, size: i32) -> bool {
     let margins = MARGINS {
         cxLeftWidth: size,
-        cxRightWidth: size,
-        cyTopHeight: size,
-        cyBottomHeight: size,
+        cxRightWidth: 0,
+        cyTopHeight: 0,
+        cyBottomHeight: 0,
     };
     unsafe { DwmExtendFrameIntoClientArea(window, &margins) >= 0 }
 }
@@ -382,7 +384,7 @@ fn extend_frame(window: HWND, size: i32) -> bool {
 fn show_system_backdrop(window: HWND, kind: Surface) -> bool {
     let value = kind.dwm_type();
     set_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, value)
-        && extend_frame(window, -1)
+        && extend_frame(window, i32::from(i16::MAX))
         && dwm_type(window) == Some(value)
 }
 
@@ -449,7 +451,7 @@ fn set_accent(window: HWND, call: CompositionApi) -> bool {
         DeleteObject(region);
         result >= 0
     };
-    enabled && extend_frame(window, -1) && accent_policy(window, call, true)
+    enabled && extend_frame(window, i32::from(i16::MAX)) && accent_policy(window, call, true)
 }
 
 fn clear_accent(window: HWND) -> bool {

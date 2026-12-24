@@ -1,16 +1,16 @@
 mod catalog;
 mod system;
 
+use crate::desktop_look::rows;
 use crate::profile_json;
 pub(crate) use catalog::Text;
 use chrono::{Datelike, NaiveDate};
-use eframe::egui::{self, Context, FontData, FontDefinitions, FontFamily, Ui};
+use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum Language {
@@ -76,7 +76,29 @@ impl Language {
     }
 
     pub(crate) const fn text(self, key: Text) -> &'static str {
-        key.translations()[match self {
+        key.translations()[self.column()]
+    }
+
+    pub(crate) fn phrase(self, text: &str) -> &str {
+        let column = self.column();
+        if column == 0 {
+            return text;
+        }
+        let found = catalog::PHRASES.binary_search_by_key(&text, |row| row[0]);
+        found.map_or(text, |row| catalog::PHRASES[row][column])
+    }
+
+    pub(crate) fn fill(self, text: &str, gaps: &[(&str, &dyn Display)]) -> String {
+        let mut text = self.phrase(text).to_owned();
+        for (name, value) in gaps {
+            text = text.replace(&format!("{{{name}}}"), &value.to_string());
+        }
+        text
+    }
+
+    /// Where the catalog keeps this language.
+    const fn column(self) -> usize {
+        match self {
             Self::System | Self::English => 0,
             Self::TraditionalChinese => 1,
             Self::SimplifiedChinese => 2,
@@ -84,7 +106,7 @@ impl Language {
             Self::Japanese => 4,
             Self::Portuguese => 5,
             Self::Spanish => 6,
-        }]
+        }
     }
 
     fn from_preference(tag: &str) -> Option<Self> {
@@ -263,6 +285,21 @@ pub(crate) fn text(ui: &Ui, key: Text) -> &'static str {
     language(ui).text(key)
 }
 
+/// `text` in the chosen language. English without a translation stays as it is.
+pub(crate) fn phrase<'a>(ui: &Ui, text: &'a str) -> &'a str {
+    language(ui).phrase(text)
+}
+
+/// A [`phrase`] with its `{named}` gaps filled in.
+pub(crate) fn fill(ui: &Ui, text: &str, gaps: &[(&str, &dyn Display)]) -> String {
+    language(ui).fill(text, gaps)
+}
+
+pub(crate) fn tokens_label(ui: &Ui, count: impl Display) -> String {
+    let count = language(ui).count(count);
+    fill(ui, "{count} tokens", &[("count", &count)])
+}
+
 #[derive(Default, Deserialize, Serialize)]
 struct Saved {
     language: Language,
@@ -272,6 +309,7 @@ pub(crate) struct Settings {
     path: PathBuf,
     choice: Language,
     active: Language,
+    fonts: bool,
     unavailable: bool,
     save_error: bool,
     benchmark: bool,
@@ -291,6 +329,7 @@ impl Settings {
             path,
             choice: Language::default(),
             active: Language::default(),
+            fonts: false,
             unavailable,
             save_error: false,
             benchmark,
@@ -306,22 +345,11 @@ impl Settings {
         } else {
             choice
         };
-        if next != self.active && (next.font().is_some() || self.active.font().is_some()) {
-            let mut definitions = FontDefinitions::default();
-            if let Some(font) = next.font() {
-                let id = "desktop-translations".to_owned();
-                definitions
-                    .font_data
-                    .insert(id.clone(), Arc::new(FontData::from_static(font)));
-                for family in [FontFamily::Proportional, FontFamily::Monospace] {
-                    definitions
-                        .families
-                        .entry(family)
-                        .or_default()
-                        .push(id.clone());
-                }
-            }
-            ctx.set_fonts(definitions);
+        if !self.fonts
+            || next != self.active && (next.font().is_some() || self.active.font().is_some())
+        {
+            ctx.set_fonts(crate::desktop_look::definitions(next.font()));
+            self.fonts = true;
         }
         self.choice = choice;
         self.active = next;
@@ -345,26 +373,22 @@ impl Settings {
 
     pub(crate) fn ui(&mut self, ui: &mut Ui) -> bool {
         let right_edge = ui.clip_rect().right();
-        let row = ui.horizontal_wrapped(|ui| {
-            ui.label(self.active.text(Text::Language));
-            let mut choice = self.choice;
-            ui.add_enabled_ui(!self.unavailable, |ui| {
-                egui::ComboBox::from_id_salt("desktop-language-choice")
-                    .selected_text(choice.label(self.active))
-                    .show_ui(ui, |ui| {
-                        for option in Language::CHOICES {
-                            ui.selectable_value(&mut choice, option, option.label(self.active));
-                        }
-                    });
+        let mut choice = self.choice;
+        let row = ui.add_enabled_ui(!self.unavailable, |ui| {
+            let selected = choice.label(self.active);
+            rows::menu_with(ui, self.active.text(Text::Language), selected, |ui| {
+                for option in Language::CHOICES {
+                    ui.selectable_value(&mut choice, option, option.label(self.active));
+                }
             });
-            if choice != self.choice {
-                self.choose(choice, ui.ctx());
-            }
         });
+        if choice != self.choice {
+            self.choose(choice, ui.ctx());
+        }
         if self.unavailable {
-            ui.small("Could not read the desktop language setting.");
+            rows::note(ui, "Could not read the desktop language setting.");
         } else if self.save_error {
-            ui.small("Could not save the desktop language.");
+            rows::note(ui, "Could not save the desktop language.");
         }
         if !self.benchmark {
             return false;
@@ -448,6 +472,25 @@ mod tests {
     }
 
     #[test]
+    fn phrases_are_sorted_and_keep_their_gaps() {
+        assert!(catalog::PHRASES.is_sorted_by(|a, b| a[0] < b[0]));
+        let gaps = |text: &str| {
+            let mut gaps: Vec<_> = text
+                .split('{')
+                .skip(1)
+                .map(|part| part.split('}').next().unwrap().to_owned())
+                .collect();
+            gaps.sort();
+            gaps
+        };
+        for row in catalog::PHRASES {
+            for text in row {
+                assert_eq!(gaps(text), gaps(row[0]), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn translated_controls_and_dates_have_glyphs() {
         let profile = tempfile::tempdir().unwrap();
         let date = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
@@ -461,7 +504,9 @@ mod tests {
             let mut output = ctx.run_ui(RawInput::default(), |ui| {
                 let body = FontId::proportional(15.0);
                 let mono = FontId::monospace(15.0);
-                for value in catalog::ALL_TEXT.iter().map(|key| selected.text(*key)) {
+                let phrases = catalog::PHRASES.iter().map(|row| row[selected.column()]);
+                let labels = catalog::ALL_TEXT.iter().map(|key| selected.text(*key));
+                for value in labels.chain(phrases) {
                     assert!(
                         ui.fonts_mut(|fonts| fonts.has_glyphs(&body, value)),
                         "{} {value}",

@@ -7,6 +7,7 @@ mod windows_settings;
 #[cfg(windows)]
 pub(crate) use quota_alerts::Reading as QuotaReading;
 
+use crate::desktop_locale::phrase;
 use crate::plugin_package::{self, QUOTA_ALERTS_DIGEST, Report, Surface, ViewMode};
 use crate::profile_json;
 use eframe::egui::{self, Context, Ui};
@@ -281,9 +282,9 @@ impl Plugins {
 
     fn settings_feedback(&mut self, ui: &mut Ui) {
         if let Some(message) = self.settings_error {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
-        if !self.valid_settings && ui.button("Reload plugin settings").clicked() {
+        if !self.valid_settings && ui.button(phrase(ui, "Reload plugin settings")).clicked() {
             self.reload();
         }
     }

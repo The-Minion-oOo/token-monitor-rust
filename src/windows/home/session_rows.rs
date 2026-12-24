@@ -1,4 +1,5 @@
-use super::{jump_mark, section_open, text_column, tool_mark};
+use super::{fading_line, jump_mark, section_open, text_column, tool_mark};
+use crate::desktop_look::{bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::State;
 use crate::transcripts::is_conversation_uuid;
@@ -6,11 +7,13 @@ use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
+    surface::client_animations_enabled,
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::f32::consts::TAU;
 use std::time::Duration;
 
 pub(in crate::windows) enum Open {
@@ -102,10 +105,9 @@ pub(in crate::windows) fn show(
         .filter(|(_, state)| *state == State::Running)
         .count();
     let heading = ui.horizontal(|ui| {
-        ui.small(RichText::new("SESSIONS").strong().monospace());
+        ui.label(bold(ui, "SESSIONS").color(ui.visuals().strong_text_color()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(8.0);
-            jump_mark(ui, palette.secondary);
+            jump_mark(ui, icons::SESSIONS, palette.secondary);
             if running != 0 {
                 ui.small(
                     RichText::new(format!("{running} running"))
@@ -157,7 +159,9 @@ pub(in crate::windows) fn show(
         }
     }
     if !active.is_empty() && !recent.is_empty() {
-        ui.separator();
+        let size = egui::vec2(ui.available_width(), 11.0);
+        let (gap, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        fading_line(ui, gap.x_range(), gap.center().y);
         ui.small(RichText::new("Recent").monospace().color(palette.secondary));
     }
     for (row, _) in recent {
@@ -243,9 +247,7 @@ fn session_row(
     let state_marker = egui::pos2(bounds.left() + 21.0, marker_y);
     let paint = ui.painter();
     match state {
-        State::Running => {
-            paint.circle_stroke(state_marker, 3.1, egui::Stroke::new(0.9, palette.text));
-        }
+        State::Running => running_ring(ui, state_marker, palette.text, client_animations_enabled()),
         State::Waiting => {
             for x in [-1.4, 1.4] {
                 paint.line_segment(
@@ -261,7 +263,7 @@ fn session_row(
             paint.circle_filled(state_marker, 2.1, palette.secondary.gamma_multiply(0.5));
         }
     }
-    let right = bounds.right() - 8.0;
+    let right = bounds.right();
     let count_left = right - font.size * 4.7;
     let title_right = if active {
         count_left - 7.0
@@ -324,6 +326,31 @@ fn session_row(
         .then(|| Open::Session(*tool, id.clone()))
 }
 
+/// An open ring that turns while the row is in view and the window has focus. Every step
+/// draws the whole window again, so it takes ten a second and rests behind another window.
+fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: bool) {
+    const TURN: f64 = 1.4;
+    const STEPS: f64 = 14.0;
+    let shown = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
+    let front = ui.input(|input| input.focused && input.viewport().visible() != Some(false));
+    let step = if front && animated && ui.is_rect_visible(shown) {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(TURN / STEPS));
+        (ui.input(|input| input.time) / TURN * STEPS).floor() % STEPS
+    } else {
+        0.0
+    };
+    let start = (step / STEPS) as f32 * TAU;
+    let points = (0..=20)
+        .map(|index| {
+            let angle = start + TAU * 0.8 * index as f32 / 20.0;
+            center + egui::Vec2::angled(angle) * 3.4
+        })
+        .collect();
+    let line = egui::Stroke::new(1.0, color);
+    ui.painter().add(egui::Shape::line(points, line));
+}
+
 fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     let Some(stamp) = value else {
         return String::new();
@@ -357,6 +384,48 @@ fn next_age(stamp: i64, now_ms: i64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_running_ring_only_turns_in_view_of_the_front_window() {
+        let wait = |focused, covered, minimized, y, animated| {
+            let ctx = egui::Context::default();
+            let mut wait = Duration::MAX;
+            // The first frames settle the fonts and layout.
+            for _ in 0..20 {
+                let mut input = egui::RawInput {
+                    focused,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 100.0),
+                    )),
+                    ..Default::default()
+                };
+                let root = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                root.minimized = Some(minimized);
+                root.occluded = Some(covered);
+                let mut output = ctx.run_ui(input, |ui| {
+                    let scroll = egui::ScrollArea::vertical().vertical_scroll_offset(0.0);
+                    scroll.show(ui, |ui| {
+                        ui.set_height(900.0);
+                        running_ring(ui, egui::pos2(50.0, y), egui::Color32::BLACK, animated);
+                    });
+                });
+                output.textures_delta.clear();
+                wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            wait
+        };
+        assert!(wait(true, false, false, 50.0, true) <= Duration::from_millis(100));
+        for (state, wait) in [
+            ("unfocused", wait(false, false, false, 50.0, true)),
+            ("covered", wait(true, true, false, 50.0, true)),
+            ("minimised", wait(true, false, true, 50.0, true)),
+            ("scrolled out", wait(true, false, false, 500.0, true)),
+            ("reduced motion", wait(true, false, false, 50.0, false)),
+        ] {
+            assert_eq!(wait, Duration::MAX, "{state}");
+        }
+    }
 
     #[test]
     fn session_ages_redraw_exactly_when_the_label_changes() {

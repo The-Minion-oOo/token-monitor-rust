@@ -264,13 +264,16 @@ impl Panel {
             ui.strong(desktop_locale::text(ui, Text::Limits));
             ui.label(RichText::new(desktop_locale::text(ui, status)).color(palette.secondary));
         });
-        if has_limits {
-            for group in self.groups.iter().filter(|group| group.populated()) {
-                group.draw(ui, &font, palette, self.highlight);
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width() - 8.0);
+            if has_limits {
+                for group in self.groups.iter().filter(|group| group.populated()) {
+                    group.draw(ui, &font, palette, self.highlight);
+                }
+            } else {
+                home::quota_placeholders(ui, font.size, palette);
             }
-        } else {
-            home::quota_placeholders(ui, font.size, palette);
-        }
+        });
     }
 }
 

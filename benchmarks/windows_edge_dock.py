@@ -83,7 +83,7 @@ def check_rust(root, command, displays, secondary, check_order):
             wait_event(process, events, None, initial_state)
             placed, readings = initial['dockplacement'], initial['dockreadouts']
             verify_placement(placed, displays, edged, primary, auto_hide)
-            assert readings['cards'][0] == ['400 tokens', 'Codex · 140 tokens', 'Claude Code · 260 tokens', '$0.003 USD']
+            assert readings['cards'][0] == ['400 tokens', 'Codex · 140 tokens', 'Claude Code · 260 tokens', '$0.0030']
             assert readings['cards'][2] == ['5h 65% left', '7d 80% left'] and len(readings['cards'][1]) == 2
             if check_order:
                 assert readings['order'] == order, readings
@@ -91,7 +91,7 @@ def check_rust(root, command, displays, secondary, check_order):
             send_command(process, 'hide')
             events.wait(mark, hidden={})
             append_turn(prior)
-            updated = wait_event(process, events, 'dockreadouts', lambda item: item['rail'] == ['660', '2', '65%'] and item['cards'][0][-1] == '$0.00476 USD')
+            updated = wait_event(process, events, 'dockreadouts', lambda item: item['rail'] == ['660', '2', '65%'] and item['cards'][0][-1] == '$0.0048')
             if check_order:
                 assert updated['order'] == order, updated
             send_command(process, 'quit')

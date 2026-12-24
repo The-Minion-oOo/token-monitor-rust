@@ -4,11 +4,12 @@ use super::{
     Action, BenchmarkEvent, Period, UsageView,
     appearance::Palette,
     compact_tokens, currency, dispatch, emit_benchmark, profile_json,
-    settings_rows::{card, choices, hero, menu, surface},
     surface::{Rect, px},
     tray::DISPLAY_LABELS,
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::rows::{card, choices, hero, menu, surface};
 use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -301,7 +302,9 @@ impl Bubble {
             ui,
             title,
             "Collapse the widget into a slim draggable mini-window; click it to reopen.",
-            &format!("{} · {label}", next.trigger.label()),
+            &[next.trigger.label(), label]
+                .map(|text| phrase(ui, text))
+                .join(" · "),
             &mut next.enabled,
         );
         surface(ui, next.enabled, |ui| {
@@ -314,7 +317,10 @@ impl Bubble {
                     next.set_display(DISPLAYS[index]);
                 }
                 if ui
-                    .add_enabled(next.position.is_some(), Button::new("Reset position"))
+                    .add_enabled(
+                        next.position.is_some(),
+                        Button::new(phrase(ui, "Reset position")),
+                    )
                     .clicked()
                 {
                     next.position = None;
@@ -332,7 +338,7 @@ impl Bubble {
                 .unreadable
                 .then_some("Could not read saved floating bubble settings."))
         } {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
     }
 

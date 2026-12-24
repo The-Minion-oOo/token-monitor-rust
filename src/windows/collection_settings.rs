@@ -1,10 +1,11 @@
-use super::{
-    appearance::muted,
-    profile_json::{self, Stored},
-};
+use super::profile_json::{self, Stored};
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
+use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_look::rows::{
+    button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
+};
 use crate::usage::{Config, FullScan, Tool};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -252,89 +253,79 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Change {
         let mut change = Change::None;
-        let mut next = self.saved.value.clone();
-        ui.heading("Usage collection");
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Collection frequency");
-            egui::ComboBox::from_id_salt("collection_cadence")
-                .selected_text(next.cadence.label())
-                .show_ui(ui, |ui| {
-                    for cadence in Cadence::CHOICES {
-                        ui.selectable_value(&mut next.cadence, cadence, cadence.label())
-                            .on_hover_text(cadence.description());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-        });
-        note(ui, next.cadence.description());
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Trend scan interval");
-            egui::ComboBox::from_id_salt("collection_trend_interval")
-                .selected_text(format!("{}m", next.trend_minutes))
-                .show_ui(ui, |ui| {
-                    for minutes in TREND_MINUTES {
-                        ui.selectable_value(
-                            &mut next.trend_minutes,
-                            minutes,
-                            format!("{minutes}m"),
-                        );
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Full scan");
+        let shown = self.saved.value.clone();
+        let mut next = shown.clone();
+        card(ui, "Usage collection", |ui| {
+            let cadence = next.cadence.label();
+            menu_with(ui, "Collection frequency", cadence, |ui| {
+                for cadence in Cadence::CHOICES {
+                    ui.selectable_value(&mut next.cadence, cadence, phrase(ui, cadence.label()))
+                        .on_hover_text(phrase(ui, cadence.description()));
+                }
+            });
+            note(ui, next.cadence.description());
+            let language = desktop_locale::language(ui);
+            let label = |minutes| language.fill("{n}m", &[("n", &minutes)]);
+            let interval = label(next.trend_minutes);
+            menu_with(ui, "Trend scan interval", &interval, |ui| {
+                for minutes in TREND_MINUTES {
+                    ui.selectable_value(&mut next.trend_minutes, minutes, label(minutes));
+                }
+            });
             let running = self.scan == Scan::Running;
             let label = if running { "Scanning…" } else { "Start scan" };
-            if ui.add_enabled(!running, egui::Button::new(label)).clicked() {
+            if button_row(ui, "Full scan", label, !running).clicked() {
                 self.scan = Scan::Running;
                 change = Change::FullScan;
             }
-        });
-        note(
-            ui,
-            "Rescan all usage on this device after importing or correcting older records.",
-        );
-        if let Scan::Finished(outcome) = self.scan {
             note(
                 ui,
-                match outcome {
-                    FullScan::Done => "Scan complete.",
-                    FullScan::HistoryFailed => {
-                        "Usage updated. Trends could not be refreshed. Try again."
-                    }
-                    FullScan::Failed => {
-                        "Scan could not complete. Check that the app collects usage on this device, then try again."
-                    }
-                },
+                "Rescan all usage on this device after importing or correcting older records.",
             );
-        }
-        ui.separator();
-        ui.heading("WSL");
-        ui.checkbox(&mut next.scan_wsl, "Scan tools inside WSL");
-        note(
-            ui,
-            "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
-        );
-        ui.separator();
-        ui.heading("Data retention");
-        ui.checkbox(&mut next.preserve_deleted, "Preserve deleted session usage");
-        note(
-            ui,
-            "Keep session totals and observed daily activity after source tools delete or clear sessions. The archive keeps up to 400 days.",
-        );
-        if self.archive_ui(ui) {
-            change = Change::ClearArchive;
-        }
-        ui.separator();
-        ui.heading("Extra sources");
-        ui.checkbox(&mut next.catpaw, "Collect CatPaw usage");
-        if self.save(|profile| *profile = next) {
-            change = Change::Restart;
-        }
-        if self.folders_ui(ui) {
+            if let Scan::Finished(outcome) = self.scan {
+                note(
+                    ui,
+                    match outcome {
+                        FullScan::Done => "Scan complete.",
+                        FullScan::HistoryFailed => {
+                            "Usage updated. Trends could not be refreshed. Try again."
+                        }
+                        FullScan::Failed => {
+                            "Scan could not complete. Check that the app collects usage on this device, then try again."
+                        }
+                    },
+                );
+            }
+        });
+        card(ui, "WSL", |ui| {
+            switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
+            note(
+                ui,
+                "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
+            );
+        });
+        card(ui, "Data retention", |ui| {
+            switch_row(
+                ui,
+                "Preserve deleted session usage",
+                &mut next.preserve_deleted,
+            );
+            note(
+                ui,
+                "Keep session totals and observed daily activity after source tools delete or clear sessions. The archive keeps up to 400 days.",
+            );
+            if self.archive_ui(ui) {
+                change = Change::ClearArchive;
+            }
+        });
+        card(ui, "Extra sources", |ui| {
+            switch_row(ui, "Collect CatPaw usage", &mut next.catpaw);
+            if self.folders_ui(ui) {
+                change = Change::Restart;
+            }
+        });
+        // Adding a folder above can load newer settings, which an untouched copy must not replace.
+        if next != shown && self.save(|profile| *profile = next) {
             change = Change::Restart;
         }
         if let Some(message) = self.saved.message {
@@ -345,35 +336,35 @@ impl Settings {
 
     /// Returns true once clearing the archive is confirmed.
     fn archive_ui(&mut self, ui: &mut Ui) -> bool {
-        if !self.saved.value.preserve_deleted {
-            note(ui, "Preservation paused; retained data is kept");
-        } else if let Some(count) = self.retained {
-            if count == 0 {
-                note(ui, "No archived sessions currently retained");
-            } else {
-                note(ui, format!("Archived sessions currently retained: {count}"));
+        let retained = if !self.saved.value.preserve_deleted {
+            "Preservation paused; retained data is kept".into()
+        } else {
+            match self.retained {
+                None => String::new(),
+                Some(0) => "No archived sessions currently retained".into(),
+                Some(count) => fill(
+                    ui,
+                    "Archived sessions currently retained: {count}",
+                    &[("count", &count)],
+                ),
             }
-        }
+        };
         if self.clear == Clear::Confirming {
+            note(ui, &retained);
             ui.label(
-                "Clear the retained session usage of every set of folders and time zone? This cannot be undone.",
+                phrase(ui, "Clear the retained session usage of every set of folders and time zone? This cannot be undone."),
             );
             return ui
                 .horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(phrase(ui, "Cancel")).clicked() {
                         self.clear = Clear::Idle;
                     }
-                    ui.button("Clear").clicked()
+                    ui.button(phrase(ui, "Clear")).clicked()
                 })
                 .inner;
         }
-        if ui
-            .add_enabled(
-                self.clear != Clear::Running,
-                egui::Button::new("Clear retained data"),
-            )
-            .clicked()
-        {
+        let ready = self.clear != Clear::Running;
+        if button_row_as(ui, "retained", &retained, "Clear retained data", ready).clicked() {
             self.clear = Clear::Confirming;
         }
         if self.clear == Clear::Failed {
@@ -387,7 +378,7 @@ impl Settings {
 
     fn folders_ui(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
-        ui.label("Cursor account exports")
+        ui.label(phrase(ui, "Cursor account exports"))
             .on_hover_text(self.base.cursor_cache.display().to_string());
         if let Some(message) = self.base.cursor_error {
             note(ui, message);
@@ -399,26 +390,28 @@ impl Settings {
             ui,
             "Default Codex and Claude Code folders are always included.",
         );
-        egui::ComboBox::from_id_salt("collection_tool")
-            .selected_text(self.tool.name())
-            .show_ui(ui, |ui| {
-                for tool in [Tool::Codex, Tool::Claude] {
-                    ui.selectable_value(&mut self.tool, tool, tool.name());
-                }
-            });
-        let folder_label = ui.label("Extra source folder");
+        menu_with(ui, "Tool", self.tool.name(), |ui| {
+            for tool in [Tool::Codex, Tool::Claude] {
+                ui.selectable_value(&mut self.tool, tool, tool.name());
+            }
+        });
+        let folder_label = ui.label(phrase(ui, "Extra source folder"));
+        let hint = phrase(ui, "Full folder path");
+        let button = text_width(ui, phrase(ui, "Add folder")) + 28.0;
+        let width = (ui.available_width() - button).max(100.0);
+        let fits = hint_fits(ui, hint, width);
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.input)
-                    .hint_text("Full folder path")
-                    .desired_width((ui.available_width() - 86.0).max(100.0))
+                text_edit(&mut self.input)
+                    .hint_text(if fits { hint } else { "" })
+                    .desired_width(width)
                     .char_limit(4096),
             )
             .labelled_by(folder_label.id);
             if ui
                 .add_enabled(
                     !self.input.trim().is_empty(),
-                    egui::Button::new("Add folder"),
+                    egui::Button::new(phrase(ui, "Add folder")),
                 )
                 .clicked()
             {
@@ -428,12 +421,15 @@ impl Settings {
                 }
             }
         });
+        if !fits {
+            note(ui, hint);
+        }
         let mut remove = None;
         for (&tool, folders) in &self.saved.value.extra_roots {
             ui.label(tool.name());
             for (index, path) in folders.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(phrase(ui, "Remove")).clicked() {
                         remove = Some((tool, index));
                     }
                     let label = path.display().to_string();
@@ -452,11 +448,6 @@ impl Settings {
         }
         changed
     }
-}
-
-pub(super) fn note(ui: &mut Ui, text: impl Into<String>) {
-    let color = muted(ui);
-    ui.label(RichText::new(text).small().color(color));
 }
 
 fn clean_path(path: &Path) -> Result<PathBuf, &'static str> {
@@ -604,7 +595,9 @@ pub(super) mod tests {
         let (target, node) = tree
             .nodes
             .iter()
-            .filter(|(_, node)| node.label() == Some(name))
+            .filter(|(_, node)| {
+                node.label() == Some(name) && node.role() != egui::accesskit::Role::Label
+            })
             .min_by(|(_, a), (_, b)| {
                 let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
                 top(a).total_cmp(&top(b))

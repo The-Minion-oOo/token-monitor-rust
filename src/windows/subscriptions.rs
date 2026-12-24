@@ -1,9 +1,10 @@
 use super::{
     BenchmarkEvent,
     billing_calendar::{Entry, Kind, Origin},
-    collection_settings::note,
     currency, emit_benchmark, limit_settings, profile_json,
 };
+use crate::desktop_locale::{self, Language, fill, phrase};
+use crate::desktop_look::rows::{frame, menu_with, note, switch_row, text_edit};
 use crate::usage::Tool;
 use chrono::{Datelike, Local, Months, NaiveDate};
 use eframe::egui::{self, Ui};
@@ -127,15 +128,15 @@ impl Plan {
     }
 
     /// The plan, its price and the next date, as in "Plus · $20.00 USD / mo · renews 2026-03-31".
-    fn details(&self, ctx: &egui::Context, today: NaiveDate) -> String {
+    fn details(&self, ctx: &egui::Context, language: Language, today: NaiveDate) -> String {
         let price = currency::recorded_price(&self.currency, self.hundredths);
         let unit = match self.interval {
-            Interval::Month => "mo",
-            Interval::Year => "yr",
+            Interval::Month => language.phrase("mo"),
+            Interval::Year => language.phrase("yr"),
         };
-        let every = match self.count {
+        let every = match &self.count {
             1 => unit.to_owned(),
-            count => format!("{count} {unit}"),
+            count => language.fill("{count} {unit}", &[("count", count), ("unit", &unit)]),
         };
         let mut parts = Vec::new();
         if !self.name.is_empty() {
@@ -143,9 +144,9 @@ impl Plan {
         }
         parts.push(format!("{price} / {every}"));
         if let Some(renewal) = self.renewal(today) {
-            parts.push(format!("renews {renewal}"));
+            parts.push(language.fill("renews {date}", &[("date", &renewal)]));
         } else if let Some(end) = self.coverage_end() {
-            parts.push(format!("ends {end}"));
+            parts.push(language.fill("ends {date}", &[("date", &end)]));
         }
         parts.join(" · ")
     }
@@ -305,46 +306,33 @@ impl Draft {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Provider");
-            egui::ComboBox::from_id_salt("subscription-provider")
-                .selected_text(self.tool.name())
-                .show_ui(ui, |ui| {
-                    for tool in [Tool::Codex, Tool::Claude] {
-                        ui.selectable_value(&mut self.tool, tool, tool.name());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+        menu_with(ui, "Provider", self.tool.name(), |ui| {
+            for tool in [Tool::Codex, Tool::Claude] {
+                ui.selectable_value(&mut self.tool, tool, tool.name());
+            }
         });
         text(ui, "Account", &mut self.account, 64);
         hinted(ui, "Plan name", &mut self.name, 64, "optional, e.g. Plus");
         hinted(ui, "Amount", &mut self.price, 32, "0.00");
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Currency");
-            egui::ComboBox::from_id_salt("subscription-currency")
-                .selected_text(self.currency.as_str())
-                .show_ui(ui, |ui| {
-                    for code in currency::codes() {
-                        ui.selectable_value(&mut self.currency, code.into(), code);
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+        let currency = self.currency.clone();
+        menu_with(ui, "Currency", &currency, |ui| {
+            for code in currency::codes() {
+                ui.selectable_value(&mut self.currency, code.into(), code);
+            }
         });
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Interval");
+            let label = ui.label(phrase(ui, "Interval"));
             ui.add(egui::DragValue::new(&mut self.count).range(1..=24))
                 .labelled_by(label.id);
-            ui.selectable_value(&mut self.interval, Interval::Month, "Month");
-            ui.selectable_value(&mut self.interval, Interval::Year, "Year");
+            ui.selectable_value(&mut self.interval, Interval::Month, phrase(ui, "Month"));
+            ui.selectable_value(&mut self.interval, Interval::Year, phrase(ui, "Year"));
         });
         hinted(ui, "First charge", &mut self.first_charge, 10, "YYYY-MM-DD");
         note(
             ui,
             "The date money first left your account. A free trial start does not count.",
         );
-        if ui.checkbox(&mut self.auto_renew, "Auto-renews").changed() {
+        if switch_row(ui, "Auto-renews", &mut self.auto_renew) {
             self.custom_date.clear();
         }
         let (label, help) = if self.auto_renew {
@@ -363,7 +351,10 @@ impl Draft {
         if self.auto_renew && !self.custom_date.trim().is_empty() {
             let mut reanchor = self.renewal_move == RenewalMove::Reanchor;
             if ui
-                .checkbox(&mut reanchor, "Use this date for later renewals")
+                .checkbox(
+                    &mut reanchor,
+                    phrase(ui, "Use this date for later renewals"),
+                )
                 .changed()
             {
                 self.renewal_move = if reanchor {
@@ -381,11 +372,11 @@ pub(super) fn text(ui: &mut Ui, name: &str, value: &mut String, length: usize) {
 }
 
 fn hinted(ui: &mut Ui, name: &str, value: &mut String, length: usize, hint: &str) {
-    let label = ui.label(name);
+    let label = ui.label(phrase(ui, name));
     ui.add(
-        egui::TextEdit::singleline(value)
+        text_edit(value)
             .char_limit(length)
-            .hint_text(hint),
+            .hint_text(phrase(ui, hint)),
     )
     .labelled_by(label.id);
 }
@@ -630,18 +621,18 @@ impl Subscriptions {
         let owner = self.owner;
         let can_edit = self.owner.is_none_or(|owner| owner == viewport);
         if !can_edit {
-            ui.small("An edit is open in the other window.");
+            ui.small(phrase(ui, "An edit is open in the other window."));
         }
         let today = self.today();
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(60));
-        ui.heading("Subscriptions");
+        ui.heading(phrase(ui, "Subscriptions"));
         let monthly = self.monthly_usd(today, settings, None);
         if self.readable {
             let amount = monthly.map(|usd| settings.display().cost(usd, 0, 0));
             ui.label(amount.map_or_else(
-                || "Monthly equivalent unavailable".into(),
-                |amount| format!("Monthly equivalent  {amount}"),
+                || phrase(ui, "Monthly equivalent unavailable").into(),
+                |amount| format!("{}  {amount}", phrase(ui, "Monthly equivalent")),
             ));
         }
         self.problem_ui(ui, can_edit);
@@ -649,7 +640,7 @@ impl Subscriptions {
             && ui
                 .add_enabled(
                     can_edit && self.readable,
-                    egui::Button::new("Add subscription"),
+                    egui::Button::new(phrase(ui, "Add subscription")),
                 )
                 .clicked()
         {
@@ -660,37 +651,36 @@ impl Subscriptions {
             .id_salt("subscriptions")
             .show(ui, |ui| {
                 if self.plans.is_empty() && self.editor.is_none() && self.readable {
-                    ui.label("No subscriptions yet");
+                    ui.label(phrase(ui, "No subscriptions yet"));
                 }
                 for (index, plan) in self.plans.iter().enumerate() {
                     ui.separator();
                     ui.label(plan.label(ui.ctx()));
                     let value = currency::recorded_price(&plan.currency, plan.hundredths);
-                    ui.label(format!(
-                        "{value} every {} {}",
-                        plan.count,
-                        plan.interval.name(plan.count)
-                    ));
+                    let unit = phrase(ui, plan.interval.name(plan.count));
+                    let gaps: [(&str, &dyn std::fmt::Display); 3] =
+                        [("price", &value), ("count", &plan.count), ("unit", &unit)];
+                    ui.label(fill(ui, "{price} every {count} {unit}", &gaps));
                     if let Some(renewal) = plan.renewal(today) {
-                        ui.label(format!("Next renewal {renewal}"));
+                        ui.label(format!("{} {renewal}", phrase(ui, "Next renewal")));
                     } else if let Some(end) = plan.coverage_end() {
                         let status = if plan.active(today) {
                             "Coverage ends"
                         } else {
                             "Ended"
                         };
-                        ui.label(format!("{status} {end}"));
+                        ui.label(format!("{} {end}", phrase(ui, status)));
                     }
                     ui.push_id(index, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             if ui
-                                .add_enabled(can_edit, egui::Button::new("Edit"))
+                                .add_enabled(can_edit, egui::Button::new(phrase(ui, "Edit")))
                                 .clicked()
                             {
                                 edit = Some(index);
                             }
                             if ui
-                                .add_enabled(can_edit, egui::Button::new("Remove"))
+                                .add_enabled(can_edit, egui::Button::new(phrase(ui, "Remove")))
                                 .clicked()
                             {
                                 self.owner = Some(viewport);
@@ -730,13 +720,15 @@ impl Subscriptions {
 
     fn problem_ui(&mut self, ui: &mut Ui, can_edit: bool) {
         if let Some(message) = self.message {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
         if self.reload_needed
             && can_edit
             && self.editor.is_none()
             && self.remove.is_none()
-            && ui.button("Reload saved subscriptions").clicked()
+            && ui
+                .button(phrase(ui, "Reload saved subscriptions"))
+                .clicked()
         {
             match Self::read(&self.path) {
                 Ok(plans) => {
@@ -806,29 +798,36 @@ impl Subscriptions {
             let editing = matches!(self.editor, Some((Some(open), _)) if open == index);
             let armed = self.armed.is_some_and(|(row, _)| row == index);
             ui.push_id(index, |ui| {
-                let plan = &self.plans[index];
-                ui.label(plan.title(ui.ctx()));
-                note(ui, plan.details(ui.ctx(), today));
-                ui.add_enabled_ui(can_edit, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(if editing { "Cancel" } else { "Edit" }).clicked() {
-                            edit = Some(index);
-                        }
-                        let label = if armed {
-                            "Click again to delete"
-                        } else {
-                            "Delete"
-                        };
-                        if ui.button(label).clicked() {
-                            delete = Some(index);
-                        }
+                frame(ui, |ui| {
+                    let plan = &self.plans[index];
+                    ui.label(plan.title(ui.ctx()));
+                    note(
+                        ui,
+                        plan.details(ui.ctx(), desktop_locale::language(ui), today),
+                    );
+                    ui.add_enabled_ui(can_edit, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(phrase(ui, if editing { "Cancel" } else { "Edit" }))
+                                .clicked()
+                            {
+                                edit = Some(index);
+                            }
+                            let label = if armed {
+                                "Click again to delete"
+                            } else {
+                                "Delete"
+                            };
+                            if ui.button(phrase(ui, label)).clicked() {
+                                delete = Some(index);
+                            }
+                        });
                     });
-                });
-                if editing {
-                    self.inline_editor(ui);
-                }
+                    if editing {
+                        self.inline_editor(ui);
+                    }
+                })
             });
-            ui.separator();
         }
         if let Some(index) = edit {
             if matches!(self.editor, Some((Some(open), _)) if open == index) {
@@ -874,7 +873,7 @@ impl Subscriptions {
         let owner = self.owner;
         let can_edit = self.readable && owner.is_none_or(|owner| owner == viewport);
         let adding = matches!(self.editor, Some((None, _)));
-        let button = egui::Button::new("Add subscription").selected(adding);
+        let button = egui::Button::new(phrase(ui, "Add subscription")).selected(adding);
         if ui.add_enabled(can_edit, button).clicked() {
             if adding {
                 self.cancel_edit();
@@ -892,19 +891,20 @@ impl Subscriptions {
         let Some((index, mut draft)) = self.editor.take() else {
             return;
         };
-        let (save, cancel) = ui
-            .group(|ui| {
-                draft.ui(ui);
-                if let Some(message) = self.message {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                }
-                ui.horizontal(|ui| {
-                    let save = ui.button(save_label(index)).clicked();
-                    (save, index.is_some() && ui.button("Cancel").clicked())
-                })
-                .inner
+        let (save, cancel) = frame(ui, |ui| {
+            draft.ui(ui);
+            if let Some(message) = self.message {
+                ui.colored_label(ui.visuals().error_fg_color, phrase(ui, message));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let save = ui.button(phrase(ui, save_label(index))).clicked();
+                (
+                    save,
+                    index.is_some() && ui.button(phrase(ui, "Cancel")).clicked(),
+                )
             })
-            .inner;
+            .inner
+        });
         self.finish_edit(ui.ctx(), index, draft, save, cancel);
     }
 
@@ -953,21 +953,22 @@ impl Subscriptions {
         if let Some((index, mut draft)) = self.editor.take() {
             let response =
                 egui::Modal::new(egui::Id::unique("subscription-editor")).show(ui.ctx(), |ui| {
-                    ui.heading(if index.is_some() {
+                    let title = if index.is_some() {
                         "Edit subscription"
                     } else {
                         "Add subscription"
-                    });
+                    };
+                    ui.heading(phrase(ui, title));
                     egui::ScrollArea::vertical()
                         .max_height((ui.ctx().viewport_rect().height() - 130.0).max(80.0))
                         .show(ui, |ui| draft.ui(ui));
                     if let Some(message) = self.message {
-                        ui.label(message);
+                        ui.label(phrase(ui, message));
                     }
                     ui.horizontal(|ui| {
                         (
-                            ui.button(save_label(index)).clicked(),
-                            ui.button("Cancel").clicked(),
+                            ui.button(phrase(ui, save_label(index))).clicked(),
+                            ui.button(phrase(ui, "Cancel")).clicked(),
                         )
                     })
                     .inner
@@ -977,14 +978,16 @@ impl Subscriptions {
         } else if let Some(index) = self.remove {
             let response =
                 egui::Modal::new(egui::Id::unique("subscription-remove")).show(ui.ctx(), |ui| {
-                    ui.label(format!(
-                        "Remove the saved plan for {}?",
-                        self.plans[index].label(ui.ctx())
+                    let plan = self.plans[index].label(ui.ctx());
+                    ui.label(fill(
+                        ui,
+                        "Remove the saved plan for {plan}?",
+                        &[("plan", &plan)],
                     ));
                     ui.horizontal(|ui| {
                         (
-                            ui.button("Remove subscription").clicked(),
-                            ui.button("Cancel").clicked(),
+                            ui.button(phrase(ui, "Remove subscription")).clicked(),
+                            ui.button(phrase(ui, "Cancel")).clicked(),
                         )
                     })
                     .inner
@@ -1141,7 +1144,12 @@ mod tests {
         let today = date("2026-02-10").unwrap();
         let mut draft = draft("Personal", "20");
         let ctx = egui::Context::default();
-        let details = |draft: &Draft| draft.plan(today).unwrap().details(&ctx, today);
+        let details = |draft: &Draft| {
+            draft
+                .plan(today)
+                .unwrap()
+                .details(&ctx, Language::English, today)
+        };
         assert_eq!(details(&draft), "$20.00 USD / mo · renews 2026-02-28");
         draft.name = "Plus".into();
         draft.count = 3;

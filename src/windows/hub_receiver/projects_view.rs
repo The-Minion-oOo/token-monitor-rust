@@ -1,8 +1,9 @@
+use crate::desktop_locale::{phrase, tokens_label};
 use crate::hub::projects::ProjectReport;
 use crate::hub_client::{Connection, ProjectRange, ProjectReply, ProjectRequest, State, Status};
 use eframe::egui::{CollapsingHeader, ComboBox, Ui};
 
-use super::super::{BenchmarkEvent, emit_benchmark, format_tokens};
+use super::super::{BenchmarkEvent, emit_benchmark};
 
 #[derive(Default)]
 pub(super) struct ProjectsView {
@@ -14,20 +15,20 @@ pub(super) struct ProjectsView {
 
 impl ProjectsView {
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        CollapsingHeader::new("Hub projects").show(ui, |ui| {
+        CollapsingHeader::new(phrase(ui, "Hub projects")).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ComboBox::from_label("Project date range")
-                    .selected_text(self.range.label())
+                ComboBox::from_label(phrase(ui, "Project date range"))
+                    .selected_text(phrase(ui, self.range.label()))
                     .show_ui(ui, |ui| {
                         for range in [
                             ProjectRange::Today,
                             ProjectRange::Month,
                             ProjectRange::AllTime,
                         ] {
-                            ui.selectable_value(&mut self.range, range, range.label());
+                            ui.selectable_value(&mut self.range, range, phrase(ui, range.label()));
                         }
                     });
-                if ui.button("Show Hub projects").clicked() {
+                if ui.button(phrase(ui, "Show Hub projects")).clicked() {
                     self.select(self.range);
                     ui.ctx().request_repaint();
                 }
@@ -40,13 +41,13 @@ impl ProjectsView {
                 .as_ref()
                 .filter(|(request, _)| request.1 == self.range)
             else {
-                ui.label("Reading Hub projects…");
+                ui.label(phrase(ui, "Reading Hub projects…"));
                 return;
             };
             match result {
                 Ok(report) => show(ui, report),
                 Err(message) => {
-                    ui.label(*message);
+                    ui.label(phrase(ui, message));
                 }
             }
         });
@@ -96,7 +97,7 @@ impl ProjectsView {
 
 fn show(ui: &mut Ui, report: &ProjectReport) {
     if report.rows.is_empty() {
-        ui.label("No shared projects for this range.");
+        ui.label(phrase(ui, "No shared projects for this range."));
     } else {
         let mut rows: Vec<_> = report.rows.values().collect();
         rows.sort_by(|left, right| {
@@ -112,16 +113,16 @@ fn show(ui: &mut Ui, report: &ProjectReport) {
                 for project in &rows[range] {
                     ui.horizontal(|ui| {
                         ui.strong(&project.label);
-                        ui.label(format!(
-                            "{} tokens · ${:.4}",
-                            format_tokens(project.tokens),
-                            project.cost_usd
-                        ));
+                        let tokens = tokens_label(ui, project.tokens);
+                        ui.label(format!("{tokens} · ${:.4}", project.cost_usd));
                     });
                 }
             });
     }
     if report.incomplete {
-        ui.label("Some devices have not shared a complete project report.");
+        ui.label(phrase(
+            ui,
+            "Some devices have not shared a complete project report.",
+        ));
     }
 }
