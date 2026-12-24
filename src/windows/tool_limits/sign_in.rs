@@ -13,6 +13,8 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 
+mod hermes;
+
 const FILE_LIMIT: u64 = 1024 * 1024;
 const OPENCODE: &str = "https://opencode.ai";
 
@@ -42,7 +44,10 @@ fn variables(source: Source) -> &'static [&'static str] {
 pub(super) fn reads(source: Source) -> bool {
     use web::Provider::{WorkBuddyCn, WorkBuddyInternational};
     !variables(source).is_empty()
-        || matches!(source, Source::Web(WorkBuddyCn | WorkBuddyInternational))
+        || matches!(
+            source,
+            Source::Hermes | Source::Web(WorkBuddyCn | WorkBuddyInternational)
+        )
 }
 
 pub(super) fn read(source: Source) -> Result<Credential, Error> {
@@ -90,7 +95,7 @@ fn grok_account_with(environment: &Environment) -> Result<AccountIdentity, Error
 }
 
 /// What a signed token says about itself.
-fn claims(token: &str) -> Option<Document> {
+pub(super) fn claims(token: &str) -> Option<Document> {
     let mut parts = token.split('.');
     let mut part = || {
         let bytes = URL_SAFE_NO_PAD.decode(parts.next()?).ok()?;
@@ -121,6 +126,7 @@ fn read_with(source: Source, environment: &Environment) -> Result<Credential, Er
         Source::OpenCode => return usable(source, opencode(&set, home)?),
         Source::Cline => (cline(&cline_file(&set, home)?)?, String::new()),
         Source::Factory => (factory(&home()?.join(".factory/.env"))?, String::new()),
+        Source::Hermes => (hermes::token(&set, &home()?)?, String::new()),
         Source::Web(web) => workbuddy(web, &set, home)?,
         _ => return Err(Error::NoSignIn),
     };
@@ -168,7 +174,7 @@ fn matches_region(source: Source, set: &dyn Fn(&str) -> Option<String>) -> bool 
 }
 
 /// A parsed file whose text is cleared, because these files also hold other credentials.
-struct Document(Value);
+pub(super) struct Document(pub(super) Value);
 
 impl Drop for Document {
     fn drop(&mut self) {

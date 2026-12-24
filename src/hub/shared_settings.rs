@@ -22,6 +22,7 @@ pub(crate) const PROVIDERS: &[&str] = &[
     "claude",
     "codex",
     "opencode",
+    "hermes",
     "cursor",
     "antigravity",
     "cline",

@@ -53,6 +53,7 @@ The other tools need a saved credential or a sign-in that is already on this com
 | OpenCode Go | `TOKEN_MONITOR_OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, the Go key or Console sign-in in OpenCode 2.x’s `opencode.db` (or the file `OPENCODE_DB` names), or the Go key in `auth.json` |
 | Cline | `CLINE_API_KEY`, `CLINEPASS_API_KEY`, or the sign-in in Cline’s `providers.json` |
 | Factory Droid | `FACTORY_API_KEY`, also from `~/.factory/.env` |
+| Hermes | The Nous Portal sign-in in the `auth.json` of Hermes Agent’s folder, or the copy its profiles share. **Run hermes auth add nous** appears when there is none, and **Open Hermes** when Hermes has to renew it |
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
 | DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
 
@@ -79,6 +80,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 | MiniMax API balance | International or China API key | What is left to spend, with vouchers |
 | Antigravity | Native `agy.exe` 1.5.22 or later | Available CLI quota pools |
 | Grok CLI | Native `grok.exe` 2.0 or later, signed in with its newer account | Weekly or monthly allowance and the plan |
+| Hermes Agent | Its own Nous Portal sign-in. No credential can be pasted | Daily, weekly and monthly limits with top-up credits, or the monthly credits and what is left to spend |
 | Muse Code | Native `muse.exe` 1.4.13 or later | Session and weekly allowance |
 
 [OpenCode Go usage](https://opencode.ai/docs/console/go/#usage) · [Factory organization API](https://docs.factory.com/api-reference/organization) · [DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) · [MiniMax Token Plan](https://platform.minimax.io/subscribe/token-plan) · [Antigravity CLI](https://antigravity.google/docs/cli/reference/) · [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/muse/limits.js)

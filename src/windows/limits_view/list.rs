@@ -595,17 +595,12 @@ fn tag(account: &Account) -> ((&'static str, Level), Level) {
         Status::Ready => ("Live", Level::Good),
         Status::Idle => ("", Level::Quiet),
         Status::Pending => ("Checking…", Level::Quiet),
-        Status::NotSetUp => (
-            tool_limits::credential_action(account.provider.id(), status)
-                .unwrap_or(status_text(status)),
-            Level::Quiet,
-        ),
-        Status::Rejected => (
-            tool_limits::credential_action(account.provider.id(), status)
-                .unwrap_or(status_text(status)),
-            Level::Warning,
-        ),
-        _ => (status_text(status), Level::Warning),
+        _ => {
+            let action = tool_limits::credential_action(account.provider.id(), status);
+            let quiet = status == Status::NotSetUp;
+            let level = if quiet { Level::Quiet } else { Level::Warning };
+            (action.unwrap_or(status_text(status)), level)
+        }
     };
     ((text, level), level)
 }
@@ -628,13 +623,13 @@ fn sources(entry: &Entry) -> Vec<&'static str> {
             "CLI"
         } else if tool_limits::takes_key(check) {
             "API key"
-        } else {
+        } else if tool_limits::takes_credential(check) {
             "Web"
+        } else {
+            "OAuth"
         };
-        for source in [
-            Some(source),
-            tool_limits::reads_a_sign_in(check).then_some("Environment variable"),
-        ] {
+        let found = tool_limits::reads_a_sign_in(check) && tool_limits::takes_credential(check);
+        for source in [Some(source), found.then_some("Environment variable")] {
             sources.extend(source.filter(|source| !sources.contains(source)));
         }
     }

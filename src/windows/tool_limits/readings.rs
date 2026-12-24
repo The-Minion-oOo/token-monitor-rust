@@ -135,9 +135,7 @@ pub(super) fn parse(
         }
         Source::Antigravity => antigravity(&body)?,
         Source::Grok => {
-            let named = body["plan"].as_str().map(str::trim);
-            let named = named.filter(|plan| (1..=64).contains(&plan.chars().count()));
-            plan = named.map(Into::into);
+            plan = body["plan"].as_str().and_then(plan_name);
             vec![grok(&body)?]
         }
         Source::Muse => {
@@ -146,6 +144,7 @@ pub(super) fn parse(
             rows
         }
         Source::Copilot
+        | Source::Hermes
         | Source::AlibabaTeam
         | Source::KiroReport
         | Source::TypeSafeReport
@@ -576,7 +575,21 @@ fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
     positive_epoch(ms).map(Some)
 }
 
-fn label(value: &Value) -> Option<&str> {
+/// `pro_trial` as `Pro Trial`. A name from a provider is shown, so it has to be short.
+pub(super) fn plan_name(name: &str) -> Option<String> {
+    let words = name.split(['_', '-', ' ']).filter(|word| !word.is_empty());
+    let words = words.map(|word| {
+        let mut letters = word.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect::<String>()
+    });
+    let name = words.collect::<Vec<_>>().join(" ");
+    let shown = !name.is_empty() && name.len() <= 80 && !name.contains('@');
+    let shown = shown && !name.chars().any(char::is_control);
+    shown.then_some(name)
+}
+
+pub(super) fn label(value: &Value) -> Option<&str> {
     value.as_str().filter(|value| {
         !value.trim().is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
     })

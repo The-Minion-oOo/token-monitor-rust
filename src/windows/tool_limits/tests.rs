@@ -800,6 +800,9 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
         ("cursor", Status::NotSetUp, Some("Add credential")),
         ("cursor", Status::Unavailable, None),
         ("muse", Status::NotSetUp, None),
+        ("hermes", Status::NotSetUp, Some("Run hermes auth add nous")),
+        ("hermes", Status::SignedOut, Some("Open Hermes")),
+        ("cline", Status::SignedOut, None),
         ("kiro", Status::NotSetUp, None),
     ] {
         assert_eq!(credential_action(id, status), action, "{id}");

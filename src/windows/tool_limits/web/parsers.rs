@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Error, workspace_id};
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, shown, usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -95,19 +95,6 @@ pub(super) fn devin_plan(body: &Value) -> Option<String> {
         return Some("Teams".into());
     }
     plan_name(name)
-}
-
-/// `pro_trial` as `Pro Trial`. A name from a provider is shown, so it has to be short.
-fn plan_name(name: &str) -> Option<String> {
-    let words = name.split(['_', '-', ' ']).filter(|word| !word.is_empty());
-    let words = words.map(|word| {
-        let mut letters = word.chars();
-        let first = letters.next().into_iter().flat_map(char::to_uppercase);
-        first.chain(letters).collect::<String>()
-    });
-    let name = words.collect::<Vec<_>>().join(" ");
-    let shown = !name.is_empty() && name.len() <= 80 && !name.chars().any(char::is_control);
-    shown.then_some(name)
 }
 
 /// `organization` is known by its ID, not by its name.

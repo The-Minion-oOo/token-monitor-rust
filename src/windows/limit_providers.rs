@@ -54,13 +54,14 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
     }
 }
 
-pub(super) const CATALOG: [Entry; 36] = [
+pub(super) const CATALOG: [Entry; 37] = [
     Entry {
         settings_label: "Claude Code",
         ..entry(CLAUDE, "Claude", &[])
     },
     entry(CODEX, "Codex", &[]),
     entry("opencode", "OpenCode", &["opencode", "opencode-console"]),
+    entry("hermes", "Hermes", &["hermes"]),
     entry("cursor", "Cursor", &["cursor"]),
     cli("antigravity", "Antigravity", &["antigravity"]),
     entry("cline", "Cline", &["cline"]),
@@ -557,7 +558,7 @@ mod tests {
         let ids: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
         assert_eq!(
             ids.join(" "),
-            "claude codex opencode cursor antigravity cline factory kimi grok copilot zed \
+            "claude codex opencode hermes cursor antigravity cline factory kimi grok copilot zed \
              commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
              mistral gemini typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
              hark opendesign thirdparty"

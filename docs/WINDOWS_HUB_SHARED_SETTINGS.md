@@ -16,7 +16,7 @@ You can save an edit while that Hub reconnects. The app keeps the edit across a 
 
 ## Shared labels in Tool quotas
 
-Connect to a saved Hub, open **Settings → AI Tool Limits**, and turn on Antigravity, Grok, Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, WorkBuddy Personal, or Command Code. After a verified result, its row offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
+Connect to a saved Hub, open **Settings → AI Tool Limits**, and turn on Antigravity, Grok, Hermes, Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, WorkBuddy Personal, or Command Code. After a verified result, its row offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
 
 Use **Shared settings → Account labels** to order the two Ark plans. An order saved from another desktop applies to the current result without checking the provider again. Pending edits for these providers carry over across restarts and need a build that supports provider labels. [Provider label and order replay](../benchmarks/windows_hub_provider_labels.py)
 

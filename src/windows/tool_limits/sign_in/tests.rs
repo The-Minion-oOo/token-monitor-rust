@@ -297,6 +297,93 @@ fn a_grok_account_stays_the_same_when_its_token_is_renewed() {
     assert_eq!(account(&computer, "opaque"), Err(Error::NoSignIn));
 }
 
+/// A token of this person, issued and ending at these seconds.
+fn hermes_token(person: &str, issued: i64, ends: i64) -> String {
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let claims = part(json!({"sub": person, "iat": issued, "exp": ends}));
+    format!("{}.{claims}.fixture", part(json!({"alg": "RS256"})))
+}
+
+#[test]
+fn hermes_uses_the_sign_in_of_its_profile_and_never_a_refresh_token() {
+    let later = Utc::now().timestamp() + 3600;
+    let token = |person, issued| hermes_token(person, issued, later);
+    let nous = |token: &str| json!({"providers": {"nous": {"access_token": token, "refresh_token": "once"}}});
+    let native = "AppData/Local/hermes/auth.json";
+    let mut computer = Computer::new();
+    assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
+    let (first, second) = (token("one", 1), token("two", 1));
+    computer.write(".hermes/auth.json", nous(&second));
+    assert_eq!(computer.key(Source::Hermes), Ok(second.clone()));
+    computer.write(native, nous(&first));
+    assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+
+    // A profile has its own sign-in, or the one of the folder it belongs to.
+    let home = |path: &str| computer.home.path().join(path).display().to_string();
+    let profile = home("AppData/Local/hermes/profiles/work");
+    let other = home("elsewhere/profiles/work");
+    computer.variables.insert("HERMES_HOME", profile);
+    assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+    computer.write(
+        "AppData/Local/hermes/profiles/work/auth.json",
+        nous(&second),
+    );
+    assert_eq!(computer.key(Source::Hermes), Ok(second.clone()));
+    computer.variables.insert("HERMES_HOME", other);
+    assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
+    computer.write("elsewhere/auth.json", nous(&first));
+    assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+    computer.variables.insert("HERMES_HOME", "~/.hermes".into());
+    assert_eq!(computer.key(Source::Hermes), Ok(second));
+
+    // A guest has no plan, and keeps the folder from using another account.
+    computer.write(
+        ".hermes/auth.json",
+        json!({"providers": {"nous": {"auth_method": "anonymous"}}}),
+    );
+    computer.write(
+        ".hermes/shared/nous_auth.json",
+        json!({"access_token": first}),
+    );
+    assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
+    let ended = Utc::now().timestamp() + 30;
+    computer.write(".hermes/auth.json", nous(&hermes_token("one", 1, ended)));
+    computer.write(".hermes/shared/nous_auth.json", json!({}));
+    assert_eq!(computer.key(Source::Hermes), Err(Error::Unauthorized));
+}
+
+#[test]
+fn hermes_takes_a_newer_shared_sign_in_only_for_the_same_account() {
+    let later = Utc::now().timestamp() + 3600;
+    let token = |person, issued| hermes_token(person, issued, later);
+    let computer = Computer::new();
+    let shared = "AppData/Local/hermes/shared/nous_auth.json";
+    let own = token("one", 5);
+    let entry = |token: &str, priority| json!({"access_token": token, "auth_type": "oauth", "priority": priority});
+    let pool = json!([{"access_token": "key", "auth_type": "api_key"}, entry(&token("two", 9), 2), entry(&own, 1)]);
+    computer.write(
+        "AppData/Local/hermes/auth.json",
+        json!({"credential_pool": {"nous": pool}}),
+    );
+    assert_eq!(computer.key(Source::Hermes), Ok(own.clone()));
+    let renewed = token("one", 6);
+    for (copy, expected) in [
+        (json!({"access_token": renewed}), &renewed),
+        (json!({"access_token": token("two", 6)}), &own),
+        (json!({"access_token": token("one", 4)}), &own),
+        (
+            json!({"access_token": token("two", 6), "renewal": {"access_token": renewed}}),
+            &renewed,
+        ),
+    ] {
+        computer.write(shared, copy);
+        assert_eq!(computer.key(Source::Hermes).as_ref(), Ok(expected));
+    }
+    computer.write("AppData/Local/hermes/auth.json", json!({}));
+    computer.write(shared, json!({"access_token": renewed}));
+    assert_eq!(computer.key(Source::Hermes), Ok(renewed));
+}
+
 #[test]
 fn cline_and_factory_read_their_own_files() {
     let computer = Computer::new();

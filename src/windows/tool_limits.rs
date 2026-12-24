@@ -1,6 +1,7 @@
 mod alibaba_team;
 mod cli;
 mod copilot;
+mod hermes;
 mod kiro;
 mod readings;
 mod sign_in;
@@ -63,6 +64,7 @@ enum Source {
     ZaiTeam,
     Antigravity,
     Grok,
+    Hermes,
     Muse,
     ThirdParty(third_party::Mode),
     Web(web::Provider),
@@ -149,6 +151,9 @@ pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str
         // The two reports are pasted each time, and a CLI has its own sign-in.
         _ if matches!(source, Source::KiroReport | Source::TypeSafeReport) => None,
         _ if source.local_command().is_some() => None,
+        Status::NotSetUp if source == Source::Hermes => Some("Run hermes auth add nous"),
+        // Hermes renews its own sign-in.
+        Status::SignedOut if source == Source::Hermes => Some("Open Hermes"),
         Status::Rejected if key => Some("Update API key"),
         Status::Rejected => Some("Update credential"),
         Status::NotSetUp if key => Some("Add API key"),
@@ -256,6 +261,7 @@ const PROVIDERS: &[Provider] = &[
         Source::Web(web::Provider::Grok),
     ),
     Provider::new("grok-cli", "Grok CLI", Source::Grok),
+    Provider::new("hermes", "Hermes Agent", Source::Hermes),
     Provider::new("gemini", "Gemini app", Source::Web(web::Provider::Gemini)),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
@@ -587,6 +593,7 @@ impl Source {
                 request.ok_or(Error::Invalid)?.check(key, cancel)
             }
             Self::Copilot => copilot::check(key, cancel),
+            Self::Hermes => hermes::check(key, cancel),
             _ => check(self, key, &credential.team, cancel),
         }
     }
@@ -622,7 +629,7 @@ impl Credential {
                 valid_key(&self.key) && self.third_party.request(mode).is_some()
             }
             Source::ZaiTeam => source.accepts_key(&self.key) && self.team.valid(),
-            Source::Copilot => source.accepts_key(&self.key),
+            Source::Copilot | Source::Hermes => source.accepts_key(&self.key),
             _ => source.endpoint().is_some() && source.accepts_key(&self.key),
         }
     }
@@ -904,7 +911,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
 /// Where a reading of this check comes from.
 pub(super) fn source_name(id: &str) -> &'static str {
     match Provider::find(id).map(|provider| provider.source) {
-        Some(Source::Copilot) => "OAuth",
+        Some(Source::Copilot | Source::Hermes) => "OAuth",
         Some(Source::KiroReport | Source::TypeSafeReport) | None => "Local",
         Some(source) if source.local_command().is_some() => "CLI",
         Some(Source::Web(_)) => "Web",
@@ -915,7 +922,9 @@ pub(super) fn source_name(id: &str) -> &'static str {
 /// Whether a credential can be saved for this check.
 pub(super) fn takes_credential(id: &str) -> bool {
     report(id).is_none()
-        && Provider::find(id).is_some_and(|provider| provider.source.local_command().is_none())
+        && Provider::find(id).is_some_and(|provider| {
+            provider.source != Source::Hermes && provider.source.local_command().is_none()
+        })
 }
 
 /// Whether this check sends an API key and not a web session.
