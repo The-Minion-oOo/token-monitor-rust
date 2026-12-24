@@ -2483,6 +2483,7 @@ impl Collector {
                             background_interrupted()
                                 || show_home.load(Ordering::Relaxed) != home_rows
                         };
+                        let running = wsl::RunningDistributions::default();
                         let projects = |sessions, deadline| {
                             let cancelled = || cancelled() || Instant::now() >= deadline;
                             Projects::of_sessions(
@@ -2491,12 +2492,13 @@ impl Collector {
                                 &agents,
                                 &mut titles,
                                 &mut project_roots,
-                                &wsl::RunningDistributions::default(),
+                                &running,
                                 &cancelled,
                             )
                         };
                         let limit = usize::from(home_rows);
-                        let preview = home.update(&config, Utc::now(), limit, projects, cancelled);
+                        let preview =
+                            home.update(&config, Utc::now(), limit, &running, projects, cancelled);
                         // A finished preview is shown even if newer usage is waiting by now.
                         if let Some(rows) = preview
                             && Calendar::read().as_ref().ok() == Some(&*calendar)

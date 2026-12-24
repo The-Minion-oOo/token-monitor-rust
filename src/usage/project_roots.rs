@@ -635,7 +635,7 @@ mod tests {
         let known = [key("known")].into_iter();
         let mut sources = fixture
             .titles
-            .scan_home(&fixture.config, known, || false)
+            .scan_home(&fixture.config, known, &Default::default(), || false)
             .sources;
         let stopped = std::cell::Cell::new(false);
         sources.insert(key("missing"), SessionSource::default());

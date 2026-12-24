@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::project_roots::Project;
+use super::wsl::RunningDistributions;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::session_activity::{Context, Live, Reading, Setup, State};
 use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
@@ -221,6 +222,8 @@ pub(super) struct HomeSessions {
     lease_poll_at: Option<Instant>,
     retries: u8,
     last_published: SessionPreviews,
+    /// Usage was collected since the last lookup.
+    new_usage: bool,
 }
 
 impl HomeSessions {
@@ -241,6 +244,7 @@ impl HomeSessions {
             .take(usize::from(HOME_MAX_ROWS))
             .map(HomeSession::new)
             .collect();
+        self.new_usage = true;
         let now_ms = Utc::now().timestamp_millis();
         self.extra_live_today = snapshot
             .sessions
@@ -290,6 +294,7 @@ impl HomeSessions {
         config: &Config,
         now: DateTime<Utc>,
         limit: usize,
+        running: &RunningDistributions,
         projects: impl FnOnce(Sources, Instant) -> BTreeMap<Key, Arc<Project>>,
         cancelled: impl Fn() -> bool,
     ) -> Option<SessionPreviews> {
@@ -321,11 +326,12 @@ impl HomeSessions {
             }
         } else if due {
             self.lookup_keys = keys;
-            let catalog = self
-                .titles
-                .scan_home(config, self.lookup_keys.iter().cloned(), || {
-                    cancelled() || Instant::now() >= title_deadline
-                });
+            self.new_usage = false;
+            let catalog =
+                self.titles
+                    .scan_home(config, self.lookup_keys.iter().cloned(), running, || {
+                        cancelled() || Instant::now() >= title_deadline
+                    });
             let mut previous = std::mem::replace(&mut self.sources, catalog.sources);
             // Keep metadata only for current keys and revalidate files before opening them.
             if catalog.more_titles || cancelled() {
@@ -363,6 +369,14 @@ impl HomeSessions {
                     let known = previous.remove(&row.key);
                     let reading = if cancelled() || Instant::now() >= activity_deadline {
                         known
+                    } else if !due && running.must_list(&transcript.path) {
+                        // The next lookup lists the distributions anyway.
+                        if self.new_usage {
+                            self.retry_at = self.next_lookup;
+                        }
+                        known
+                    } else if !running.reaches(&transcript.path) {
+                        None
                     } else {
                         transcript.live(now, known.as_ref()).ok()
                     };
@@ -705,7 +719,14 @@ mod tests {
         let mut home = HomeSessions::default();
         let mut running = |config: &Config| {
             let shown = home
-                .update(config, Utc::now(), 5, |_, _| BTreeMap::new(), || false)
+                .update(
+                    config,
+                    Utc::now(),
+                    5,
+                    &Default::default(),
+                    |_, _| BTreeMap::new(),
+                    || false,
+                )
                 .unwrap_or_default();
             (shown.claude.len(), home.retry_at().is_some())
         };
@@ -743,7 +764,9 @@ mod tests {
             stopped.set(true);
             BTreeMap::new()
         };
-        let preview = home.update(&config, now, 5, search, || stopped.get());
+        let preview = home.update(&config, now, 5, &Default::default(), search, || {
+            stopped.get()
+        });
         assert_eq!(shown(preview), [title.clone(), (State::Running, None)]);
 
         let project = Project {
@@ -752,13 +775,52 @@ mod tests {
         };
         let found = |_, _| BTreeMap::from([(key.clone(), Arc::new(project))]);
         let named = [title, (State::Running, Some("harbor-web".to_owned()))];
-        let preview = home.update(&config, now, 5, found, || false);
+        let preview = home.update(&config, now, 5, &Default::default(), found, || false);
         assert_eq!(shown(preview), named);
         // Neither the next update nor a later look at the titles asks for it again.
         let again = |_, _| panic!("asked again");
-        assert_eq!(shown(home.update(&config, now, 5, again, || false)), named);
+        assert_eq!(
+            shown(home.update(&config, now, 5, &Default::default(), again, || false)),
+            named
+        );
         home.next_lookup = None;
-        assert_eq!(shown(home.update(&config, now, 5, again, || false)), named);
+        assert_eq!(
+            shown(home.update(&config, now, 5, &Default::default(), again, || false)),
+            named
+        );
+    }
+
+    #[test]
+    fn a_transcript_in_a_stopped_distribution_is_not_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let today = Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![codex_session(&config, now, 1, 1, "task_started")],
+        };
+        let mut home = HomeSessions::default();
+        let update = |home: &mut HomeSessions, running: &RunningDistributions| {
+            home.today(&today);
+            home.update(&config, now, 5, running, |_, _| BTreeMap::new(), || false);
+            home.readings.len()
+        };
+        assert_eq!(update(&mut home, &Default::default()), 1);
+        assert!(home.retry_at.is_none());
+
+        // Between two lookups, the distributions aren't listed for this alone.
+        let running = RunningDistributions::without(&config.codex_home);
+        assert_eq!(update(&mut home, &running), 1);
+        assert!(running.must_list(&config.codex_home));
+        assert!(home.retry_at.is_some() && home.retry_at == home.next_lookup);
+
+        home.next_lookup = None;
+        assert_eq!(update(&mut home, &running), 0);
+        assert!(!running.must_list(&config.codex_home));
+        // The files found by the lookup before are not opened either.
+        home.next_lookup = Some(Instant::now() + LOOKUP_RETRY);
+        assert_eq!(update(&mut home, &running), 0);
     }
 
     #[test]
@@ -778,7 +840,7 @@ mod tests {
                 count = sources.len();
                 BTreeMap::new()
             };
-            home.update(&config, now, 5, search, || false);
+            home.update(&config, now, 5, &Default::default(), search, || false);
             count
         };
         home.today(&today);
@@ -860,7 +922,7 @@ mod tests {
                 &|| false,
             )
         };
-        let shown = home.update(&config, now, 1, projects, || false);
+        let shown = home.update(&config, now, 1, &Default::default(), projects, || false);
         let shown = shown.unwrap().recorded;
         let read: Vec<_> = shown
             .iter()

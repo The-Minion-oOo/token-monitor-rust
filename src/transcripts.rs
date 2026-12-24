@@ -40,7 +40,7 @@ pub(crate) fn ordinary(meta: &Metadata) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transcript {
     pub tool: Tool,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     root: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
@@ -433,7 +433,8 @@ impl TitleCache {
         if sessions.iter().any(|s| s.tool == Tool::OpenCode) {
             opencode::add_sources(config, sessions, sources, &cancelled);
         }
-        if !self.scan_roots(roots, &mut catalog, Walk::Details, &cancelled) {
+        let running = RunningDistributions::default();
+        if !self.scan_roots(roots, &mut catalog, Walk::Details, &running, &cancelled) {
             return catalog;
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
@@ -470,6 +471,7 @@ impl TitleCache {
         &mut self,
         config: &Config,
         keys: impl Iterator<Item = (Tool, String)>,
+        running: &RunningDistributions,
         cancelled: impl Fn() -> bool,
     ) -> Catalog {
         let mut catalog = Catalog {
@@ -486,6 +488,7 @@ impl TitleCache {
             config.roots().filter(|(tool, _)| tool.is_core()),
             &mut catalog,
             Walk::Home,
+            running,
             &cancelled,
         );
         catalog.more_titles |= !complete;
@@ -497,6 +500,7 @@ impl TitleCache {
         roots: impl Iterator<Item = (Tool, PathBuf)>,
         catalog: &mut Catalog,
         purpose: Walk,
+        running: &RunningDistributions,
         cancelled: &impl Fn() -> bool,
     ) -> bool {
         let sources = &mut catalog.sources;
@@ -512,7 +516,7 @@ impl TitleCache {
             let Some(transcript) = &mut source.transcript else {
                 continue;
             };
-            if !transcript.refresh_stamp() {
+            if !running.reaches(&transcript.path) || !transcript.refresh_stamp() {
                 continue;
             }
             if key.0 == Tool::Claude {
@@ -528,7 +532,6 @@ impl TitleCache {
             .filter(|source| source.transcript.is_none())
             .count();
         let mut scanned = walk.visited;
-        let running = RunningDistributions::default();
         'roots: for (tool, dir) in roots.filter(|(_, dir)| running.reaches(dir)) {
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
@@ -670,7 +673,7 @@ impl TitleCache {
             }
             !exists
         });
-        self.read_folders(&mut catalog.sources, cancelled);
+        self.read_folders(&mut catalog.sources, running, cancelled);
         let missing = |sources: &Sources| -> BTreeSet<_> {
             let missing = sources.iter().filter(|(_, row)| row.transcript.is_none());
             missing.map(|(key, _)| key.clone()).collect()
@@ -680,12 +683,12 @@ impl TitleCache {
         if !unknown.is_subset(&self.without_transcript) {
             let tools: BTreeSet<_> = unknown.iter().map(|(tool, _)| *tool).collect();
             let roots = roots().filter(|(tool, _)| tools.contains(tool));
-            self.scan_roots(roots, &mut catalog, Walk::Locate, cancelled);
+            self.scan_roots(roots, &mut catalog, Walk::Locate, running, cancelled);
             dsh::add_sources(config, &mut catalog.sources, cancelled);
             if !cancelled() {
                 self.without_transcript.extend(missing(&catalog.sources));
             }
-            self.read_folders(&mut catalog.sources, cancelled);
+            self.read_folders(&mut catalog.sources, running, cancelled);
         }
         keys.into_iter()
             .filter_map(|key| {
@@ -696,10 +699,16 @@ impl TitleCache {
     }
 
     /// Reads the folders of the transcripts and keeps the sessions without one.
-    fn read_folders(&mut self, sources: &mut Sources, cancelled: &impl Fn() -> bool) {
+    fn read_folders(
+        &mut self,
+        sources: &mut Sources,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) {
         sources.retain(|key, source| {
             if !cancelled()
                 && let Some(transcript) = &source.transcript
+                && running.reaches(&transcript.path)
                 && let Ok(folder) = working_folder(transcript)
             {
                 let known = (transcript.clone(), folder);
@@ -1978,7 +1987,7 @@ mod tests {
         // Each pass stops after about one source's folder list.
         let mut pass = || {
             let checks = std::cell::Cell::new(0);
-            titles.scan_home(&config, keys.iter().cloned(), || {
+            titles.scan_home(&config, keys.iter().cloned(), &Default::default(), || {
                 checks.set(checks.get() + 1);
                 checks.get() > 60
             })
@@ -2025,10 +2034,11 @@ mod tests {
         // Each pass stops within one file, and one session is written to in between.
         for _ in 0..20 {
             let checks = std::cell::Cell::new(0);
-            let catalog = titles.scan_home(&config, keys.iter().cloned(), || {
-                checks.set(checks.get() + 1);
-                checks.get() > 60
-            });
+            let catalog =
+                titles.scan_home(&config, keys.iter().cloned(), &Default::default(), || {
+                    checks.set(checks.get() + 1);
+                    checks.get() > 60
+                });
             named = keys
                 .iter()
                 .filter(|key| catalog.sources[key].title == Some(format!("Title {}", key.1)))
@@ -2065,7 +2075,12 @@ mod tests {
         ] {
             let key = (tool, id.clone());
             let read = |titles: &mut TitleCache| {
-                let catalog = titles.scan_home(&config, [key.clone()].into_iter(), || false);
+                let catalog = titles.scan_home(
+                    &config,
+                    [key.clone()].into_iter(),
+                    &Default::default(),
+                    || false,
+                );
                 let named = catalog.sources[&key].title.as_deref() == Some("Generated");
                 (named, catalog.more_titles)
             };
@@ -2200,7 +2215,12 @@ mod tests {
         let text = rows.map(|row| row.to_string()).join("\n") + "\n";
         fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
         let key = (Tool::Claude, id.to_owned());
-        let catalog = TitleCache::default().scan_home(&config, [key.clone()].into_iter(), || false);
+        let catalog = TitleCache::default().scan_home(
+            &config,
+            [key.clone()].into_iter(),
+            &Default::default(),
+            || false,
+        );
         let source = &catalog.sources[&key];
         assert_eq!(source.title.as_deref(), Some("Generated name"));
         assert_eq!(source.setup.model.as_deref(), Some("claude-opus-4-7"));
@@ -2225,7 +2245,12 @@ mod tests {
         let mut cache = TitleCache::default();
         let mut settings = |text: String| {
             fs::write(&path, text).unwrap();
-            let catalog = cache.scan_home(&config, [key.clone()].into_iter(), || false);
+            let catalog = cache.scan_home(
+                &config,
+                [key.clone()].into_iter(),
+                &Default::default(),
+                || false,
+            );
             let setup = catalog.sources[&key].setup.clone();
             (setup.model.unwrap(), setup.effort.unwrap())
         };

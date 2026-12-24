@@ -585,16 +585,35 @@ pub(super) fn distribution_name(path: &Path) -> Option<&str> {
 /// The running distributions, listed once when a WSL path first needs them. Opening a path in a
 /// stopped distribution would start it.
 #[derive(Default)]
-pub(crate) struct RunningDistributions(OnceCell<Vec<String>>);
+pub(crate) struct RunningDistributions {
+    names: OnceCell<Vec<String>>,
+    /// A local folder that stands for one in a stopped distribution.
+    #[cfg(test)]
+    stopped: Option<PathBuf>,
+}
 
 impl RunningDistributions {
     pub(crate) fn reaches(&self, path: &Path) -> bool {
+        #[cfg(test)]
+        if self.stands_for_stopped(path) {
+            self.names.get_or_init(Vec::new);
+            return false;
+        }
         distribution_name(path).is_none_or(|requested| {
-            self.0
+            self.names
                 .get_or_init(|| running_distros().unwrap_or_default())
                 .iter()
                 .any(|current| current.eq_ignore_ascii_case(requested))
         })
+    }
+
+    /// Whether `reaches` would list the distributions now.
+    pub(super) fn must_list(&self, path: &Path) -> bool {
+        #[cfg(test)]
+        if self.stands_for_stopped(path) {
+            return self.names.get().is_none();
+        }
+        self.names.get().is_none() && distribution_name(path).is_some()
     }
 
     /// Whether a folder is on this PC, so opening it can't wait for a network share.
@@ -608,13 +627,27 @@ impl RunningDistributions {
 
     #[cfg(test)]
     pub(in crate::usage) fn fixture(names: &[&str]) -> Self {
-        Self(
-            names
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect::<Vec<_>>()
-                .into(),
-        )
+        let names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+        Self {
+            names: names.into(),
+            stopped: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without(folder: &Path) -> Self {
+        Self {
+            names: OnceCell::new(),
+            stopped: Some(folder.canonicalize().unwrap()),
+        }
+    }
+
+    #[cfg(test)]
+    fn stands_for_stopped(&self, path: &Path) -> bool {
+        self.stopped.as_ref().is_some_and(|stopped| {
+            path.canonicalize()
+                .is_ok_and(|path| path.starts_with(stopped))
+        })
     }
 }
 
