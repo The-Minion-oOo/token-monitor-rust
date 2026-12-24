@@ -43,9 +43,10 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use project_roots::{ProjectRoots, Projects};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::io::{self, BufReader, Read};
 use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -920,13 +921,16 @@ impl Config {
         source_paths::opencode_databases(&self.scanner_home)
     }
 
+    /// Extra folders and `wsl_paths` for the scanner, which would start a stopped distribution.
     fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
+        let running = wsl::RunningDistributions::default();
         let mut value = self
             .extra_roots
             .iter()
             .flat_map(|(&tool, paths)| {
                 paths
                     .iter()
+                    .filter(|path| running.reaches(path))
                     .map(move |path| format!("{}:{}", tool.scanner_id(), path.display()))
             })
             .collect::<Vec<_>>()
@@ -1537,6 +1541,26 @@ fn run_scanner(
         .map_err(|_| UNREADABLE_OUTPUT)
 }
 
+/// The scanner opens the folders that these variables name, and that starts a stopped
+/// distribution. It gets a missing folder instead, because without the variable it would read
+/// the default one.
+fn hide_stopped_folders(
+    command: &mut Command,
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+    missing: &Path,
+    running: &wsl::RunningDistributions,
+) {
+    let set = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
+    let stopped: Vec<_> = inherited
+        .filter(|(name, _)| command.get_envs().all(|(own, _)| own != name))
+        .chain(set)
+        .filter(|(_, value)| !running.reaches(Path::new(value)))
+        .collect();
+    command.envs(stopped.into_iter().map(|(name, _)| (name, missing)));
+}
+
 /// Runs the scanner while `read` takes its output on another thread.
 fn read_scanner<T: Send + 'static>(
     config: &Config,
@@ -1550,7 +1574,7 @@ fn read_scanner<T: Send + 'static>(
         return Err("The scanner stopped before returning a report.");
     }
     let extra = config.scan_path_env(wsl.scan_paths());
-    let mut child = command
+    command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
         .env("CODEX_HOME", &config.codex_home)
@@ -1558,7 +1582,14 @@ fn read_scanner<T: Send + 'static>(
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .env("TOKSCALE_EXTRA_DIRS", extra)
         .env_remove(crate::hub::SECRET_ENV)
-        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"))
+        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+    hide_stopped_folders(
+        &mut command,
+        std::env::vars_os(),
+        &config.cache.join("stopped-distribution"),
+        &wsl::RunningDistributions::default(),
+    );
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -3178,7 +3209,9 @@ fn update_watches(
 ) -> bool {
     let mut desired = BTreeMap::new();
     let mut reachable_roots = true;
-    for root in roots {
+    // Watching a folder in a stopped distribution would start it.
+    let running = wsl::RunningDistributions::default();
+    for root in roots.iter().filter(|root| running.reaches(root)) {
         if let Some(parent) = root.ancestors().skip(1).find(|parent| parent.is_dir()) {
             desired
                 .entry(parent.to_path_buf())
@@ -3190,7 +3223,7 @@ fn update_watches(
             desired.insert(root.clone(), RecursiveMode::Recursive);
         }
     }
-    if codex_db_dir.is_dir() {
+    if running.reaches(codex_db_dir) && codex_db_dir.is_dir() {
         desired
             .entry(codex_db_dir.to_path_buf())
             .or_insert(RecursiveMode::NonRecursive);
@@ -3259,6 +3292,39 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scanner_gets_no_folder_of_a_stopped_distribution() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        // Tests see every distribution as stopped.
+        let stopped = PathBuf::from(r"\\wsl.localhost\Stopped\home\test\sessions");
+        let local = root.path().join("sessions");
+        config.extra_roots = [(Tool::Codex, vec![stopped, local.clone()])].into();
+        let paths = config.scan_path_env(None);
+        assert_eq!(paths, format!("codex:{}", local.display()));
+
+        let hermes = |distribution: &str| format!(r"\\wsl.localhost\{distribution}\home\test");
+        let mut command = Command::new("scanner");
+        command.env("CODEX_HOME", hermes("Stopped"));
+        let inherited = [
+            ("HERMES_HOME", hermes("Stopped")),
+            ("DSH_HOME", hermes("Started")),
+        ];
+        hide_stopped_folders(
+            &mut command,
+            inherited
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into())),
+            Path::new("missing"),
+            &wsl::RunningDistributions::fixture(&["Started"]),
+        );
+        let changed: BTreeMap<_, _> = command.get_envs().collect();
+        let missing = Some(std::ffi::OsStr::new("missing"));
+        assert_eq!(changed.len(), 2);
+        assert_eq!(changed[std::ffi::OsStr::new("HERMES_HOME")], missing);
+        assert_eq!(changed[std::ffi::OsStr::new("CODEX_HOME")], missing);
+    }
 
     #[test]
     fn a_restart_leaves_a_hung_worker_and_its_folders_alone() {

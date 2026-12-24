@@ -2,7 +2,7 @@
 
 Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. [Tool list](WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
 
-Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Both tools still read their default locations. Each extra folder includes its subfolders.
+Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Both tools still read their default locations. Each extra folder includes its subfolders. A folder inside WSL is only opened while its distribution is running, so live totals leave it out while the distribution is stopped.
 
 ![Current Collection section and source controls.](assets/windows-settings-collection.jpg)
 

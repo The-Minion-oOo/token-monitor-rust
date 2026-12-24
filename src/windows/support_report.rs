@@ -137,7 +137,7 @@ impl Measured {
         let mut sources = BTreeMap::<_, [i64; 2]>::new();
         for (tool, path) in config.roots() {
             let [found, checked] = sources.entry(tool).or_default();
-            *found += i64::from(path.is_dir());
+            *found += i64::from(crate::usage::wsl::path_is_available(&path) && path.is_dir());
             *checked += 1;
         }
         thread::sleep(CPU_SAMPLE.saturating_sub(begun.elapsed()));

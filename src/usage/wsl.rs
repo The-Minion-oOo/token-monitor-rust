@@ -605,7 +605,7 @@ impl RunningDistributions {
     }
 
     #[cfg(test)]
-    pub(super) fn fixture(names: &[&str]) -> Self {
+    pub(in crate::usage) fn fixture(names: &[&str]) -> Self {
         Self(
             names
                 .iter()

@@ -1,3 +1,4 @@
+use super::wsl::{RunningDistributions, path_is_available};
 use super::{Config, Tool};
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
 use std::collections::BTreeSet;
@@ -159,17 +160,31 @@ fn tool_roots(home: &Path, catpaw: bool) -> Vec<(Tool, PathBuf)> {
 /// The tools with a source folder or file on this device. It only looks at names, but a
 /// network folder can be slow, so call it from a worker.
 pub(crate) fn installed_tools(config: &Config) -> BTreeSet<Tool> {
-    let filled = |path: &PathBuf| path.read_dir().is_ok_and(|mut dir| dir.next().is_some());
+    find_tools(config, &RunningDistributions::default(), holds_sessions)
+}
+
+fn find_tools(
+    config: &Config,
+    running: &RunningDistributions,
+    holds_sessions: impl Fn(&Path) -> bool,
+) -> BTreeSet<Tool> {
+    let filled = |path: &Path| path.read_dir().is_ok_and(|mut dir| dir.next().is_some());
     let caches = [
         (Tool::Amp, config.amp_exports.clone()),
         (Tool::Antigravity, config.antigravity_cache.clone()),
     ];
     let mut found: BTreeSet<_> = known_roots(config)
-        .filter(|(_, path)| holds_sessions(path))
-        .chain(caches.into_iter().filter(|(_, path)| filled(path)))
+        .filter(|(_, path)| running.reaches(path) && holds_sessions(path))
+        .chain(
+            caches
+                .into_iter()
+                .filter(|(_, path)| running.reaches(path) && filled(path)),
+        )
         .map(|(tool, _)| tool)
         .collect();
-    if has_cursor_exports(config.cursor_cache.clone()).unwrap_or(false) {
+    if running.reaches(&config.cursor_cache)
+        && has_cursor_exports(config.cursor_cache.clone()).unwrap_or(false)
+    {
         found.insert(Tool::Cursor);
     }
     found
@@ -403,6 +418,9 @@ fn prime_roots(home: &Path) -> Vec<PathBuf> {
 }
 
 fn prime_session_setting(path: &Path) -> Option<Option<String>> {
+    if !path_is_available(path) {
+        return None;
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
@@ -807,6 +825,32 @@ mod tests {
         fs::create_dir_all(&logs).unwrap();
         assert!(!holds_sessions(&logs));
         assert!(holds_sessions(logs.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_stopped_distribution_is_never_opened_to_look_for_tools() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(folder.path());
+        let stopped = PathBuf::from(r"\\wsl.localhost\Stopped\home\test\zed");
+        let started = PathBuf::from(r"\\wsl$\Started\home\test\goose");
+        config.extra_roots = [
+            (Tool::Zed, vec![stopped.clone()]),
+            (Tool::Goose, vec![started.clone()]),
+        ]
+        .into();
+        config.cursor_cache.clone_from(&stopped);
+        config.amp_exports.clone_from(&stopped);
+        let opened = std::cell::RefCell::new(Vec::new());
+        let found = find_tools(
+            &config,
+            &RunningDistributions::fixture(&["Started"]),
+            |path| {
+                opened.borrow_mut().push(path.to_owned());
+                path == started || path == stopped
+            },
+        );
+        assert_eq!(found, [Tool::Goose].into());
+        assert!(!opened.borrow().contains(&stopped));
     }
 
     #[test]

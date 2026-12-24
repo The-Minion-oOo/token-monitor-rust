@@ -1,3 +1,4 @@
+use super::wsl::RunningDistributions;
 use super::{Config, Tool};
 use crate::transcripts::ordinary;
 use serde_json::Value;
@@ -69,7 +70,10 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
     let home = &config.scanner_home;
     let memory = home.join(".omo/memory");
     let home_projects = home.join(".omo/agent/projects");
-    let fixed: BTreeSet<_> = fixed_roots(config).collect();
+    let running = RunningDistributions::default();
+    let fixed: BTreeSet<_> = fixed_roots(config)
+        .filter(|(_, root)| running.reaches(root))
+        .collect();
     let senpi = |(tool, root): &(Tool, PathBuf)| (*tool == Tool::Senpi).then(|| root.clone());
     let roots: Vec<_> = fixed.iter().filter_map(senpi).collect();
 
@@ -85,7 +89,7 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
                 && let Some(cwd) = header["cwd"]
                     .as_str()
                     .map(PathBuf::from)
-                    .filter(|cwd| cwd.is_absolute())
+                    .filter(|cwd| cwd.is_absolute() && running.reaches(cwd))
             {
                 projects.insert(cwd);
             }
