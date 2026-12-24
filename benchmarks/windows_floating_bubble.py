@@ -51,14 +51,14 @@ def run_case(root, command, display_count, position, show_tokens, period=None, s
         tokens = initial_tokens + (260 if updated else 0)
         cost = initial_cost + (added_cost if updated else 0)
         compact = str(tokens) if tokens < 1000 else f'{tokens / 1000:.1f}K'
-        paired = not (show_tokens and show_cost) or event.get('label') == f'{compact} · ${cost:.4f}'
+        paired = not (show_tokens and show_cost) or event.get('label') == f'{compact} · ${cost:.2f}'
         return (
             paired
             and event['show_tokens'] == show_tokens
             and event.get('show_cost', False) == show_cost
             and event.get('period', legacy_period) == expected_period
             and event['tokens'] == (tokens if show_tokens else None)
-            and event.get('cost') == (f'${cost:.4f}' if show_cost else None)
+            and event.get('cost') == (f'${cost:.2f}' if show_cost else None)
         )
 
     actual = []

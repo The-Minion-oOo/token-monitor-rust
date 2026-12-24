@@ -1608,7 +1608,7 @@ mod tests {
         };
         assert_eq!(
             rows(Some([0; Tool::ALL.len()]), Some(&report)),
-            ["Today · 0 tokens · $0.0000"]
+            ["Today · 0 tokens · $0.00"]
         );
         let priced = ModelReport {
             tools: BTreeMap::from([(
@@ -1628,7 +1628,7 @@ mod tests {
         };
         assert_eq!(
             rows(Some(crate::usage::core_counts(100, 0)), Some(&priced)),
-            ["Today · 100 tokens · $0.0500 (partial)"]
+            ["Today · 100 tokens · $0.05 (partial)"]
         );
     }
 

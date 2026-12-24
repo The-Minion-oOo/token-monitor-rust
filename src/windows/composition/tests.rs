@@ -106,7 +106,7 @@ fn a_partial_cost_is_not_shown_as_complete() {
         };
         texts(&reader.resolve(Drawn::Custom, &[item.clone()], true).parts).remove(0)
     };
-    with_facts(None, |facts| assert_eq!(cost(facts), "$12.3"));
+    with_facts(None, |facts| assert_eq!(cost(facts), "$12.34"));
     with_partial_facts(|facts| assert_eq!(cost(facts), "--"));
 }
 
@@ -118,7 +118,7 @@ fn counts_and_costs_follow_the_chosen_units() {
     let currency = currency::Settings::open(root.path()).display();
     for (units, count, cost, short) in [
         (Units::Western, "1.2M", "$1.2K", "$34.6K"),
-        (Units::Localized, "124万", "$1235", "$3.46万"),
+        (Units::Localized, "124万", "$1,234.50", "$3.46万"),
     ] {
         let compact = Compact {
             units,
@@ -136,6 +136,9 @@ fn counts_and_costs_follow_the_chosen_units() {
         });
         assert_eq!(currency.layout_cost(1_234.5, false, None, compact), cost);
         assert_eq!(currency.short_cost(34_567.0, compact), short);
+        // The dock rail has no room for more.
+        assert_eq!(currency.short_cost(1_234.5, compact), "$1235");
+        assert_eq!(currency.short_cost(1.005, compact), "$1.01");
     }
 }
 
@@ -148,9 +151,9 @@ fn a_short_cost_keeps_the_chosen_decimals() {
         currency.layout_cost(usd, false, Some(digits), Compact { units, language })
     };
     for (usd, digits, western, localized) in [
-        (999.996, 2, "$1000.00", "$1000.00"),
-        (1_234.5, 0, "$1K", "$1235"),
-        (1_234.5, 2, "$1.23K", "$1234.50"),
+        (999.996, 2, "$1,000.00", "$1,000.00"),
+        (1_234.5, 0, "$1K", "$1,235"),
+        (1_234.5, 2, "$1.23K", "$1,234.50"),
         (12_000.0, 3, "$12.000K", "$1.200万"),
         (999_600.0, 0, "$1M", "$100万"),
         (2_500_000_000.0, 1, "$2.5B", "$25.0億"),
@@ -184,7 +187,7 @@ fn every_item_reads_its_own_metric() {
     };
     let all_time = |row: &mut Row| row.period = TokenPeriod::AllTime;
     assert_eq!(with(Style::Tokens, &all_time), "1.2M");
-    assert_eq!(with(Style::Cost, &all_time), "$12.3");
+    assert_eq!(with(Style::Cost, &all_time), "$12.34");
     let whole = |row: &mut Row| {
         row.period = TokenPeriod::AllTime;
         row.decimals = Some(0);

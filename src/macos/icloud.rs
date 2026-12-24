@@ -1,5 +1,6 @@
 mod store;
 
+use crate::desktop_locale::Language;
 use crate::desktop_ui::format_tokens;
 use crate::desktop_usage::Reports;
 use crate::profile_json;
@@ -263,7 +264,7 @@ impl Sync {
                 "—".to_owned()
             } else {
                 let partial = if total.unpriced > 0 { "+" } else { "" };
-                format!("${:.2}{partial}", total.cost)
+                format!("${}{partial}", Language::English.money(total.cost, 2))
             };
         ui.label(format!("{} tokens · {cost}", format_tokens(total.tokens)));
         if self.current.waiting || summary.delayed {

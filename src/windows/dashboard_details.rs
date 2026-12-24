@@ -1035,7 +1035,7 @@ mod tests {
         page.escape();
         page.click("Devices");
         page.click("This device · 42 tok/s · Windows · 4.7K · 100%");
-        for text in ["42 tok/s", "Windows", "$1.2800"] {
+        for text in ["42 tok/s", "Windows", "$1.28"] {
             assert!(page.shows(text), "{text}");
         }
     }

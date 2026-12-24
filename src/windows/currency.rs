@@ -185,36 +185,25 @@ impl Display {
 
     /// A total for a headline: whole units with grouped thousands.
     pub(super) fn whole_cost(self, language: Language, usd: f64) -> String {
-        let units = fixed(usd * self.rate, 0);
-        format!("{}{}", self.currency.symbol, language.count(units))
+        self.amount(language, usd, 0)
     }
 
     pub(super) fn dashboard_cost(self, language: Language, usd: f64) -> String {
-        // Javis settles on six decimals before he picks the precision.
-        let exact = usd * self.rate;
-        let amount = fixed(exact, 6).parse().unwrap_or(exact);
-        let minimum = if self.currency.code == "USD" {
-            10.0
-        } else {
-            1.0
-        };
-        let digits = if self.currency.digits > 0 && amount.abs() < minimum {
-            4
-        } else {
-            self.currency.digits
-        };
-        format!(
-            "{}{}",
-            self.currency.symbol,
-            language.decimal(fixed(amount, digits)),
-        )
+        self.amount(language, usd, self.currency.digits)
+    }
+
+    fn amount(self, language: Language, usd: f64, digits: u32) -> String {
+        let amount = language.money(usd * self.rate, digits);
+        format!("{}{amount}", self.currency.symbol)
     }
 
     /// The amount behind a price that `dashboard_cost` rounds to zero, to two figures.
     pub(super) fn hidden_amount(self, language: Language, usd: f64) -> Option<String> {
         let amount = usd * self.rate;
-        let digits = if self.currency.digits > 0 { 4 } else { 0 };
-        let zero = fixed(amount, digits).parse() == Ok(0.0);
+        let zero = Language::English
+            .money(amount, self.currency.digits)
+            .parse()
+            == Ok(0.0);
         (amount > 0.0 && zero).then(|| {
             let places = (1.0 - amount.log10().floor()).min(20.0) as usize;
             let amount = language.decimal(format!("{amount:.places$}"));
@@ -233,7 +222,10 @@ impl Display {
         let text = Some(amount)
             .filter(|amount| *amount >= 10_000.0)
             .and_then(|amount| compact.amount(amount))
-            .unwrap_or_else(|| fixed(amount, self.currency.digits.min(digits)));
+            .unwrap_or_else(|| match self.currency.digits.min(digits) {
+                2 => Language::English.money(amount, 2),
+                digits => fixed(amount, digits),
+            });
         format!("{}{text}", self.currency.symbol)
     }
 
@@ -254,11 +246,8 @@ impl Display {
         if let Some(text) = short {
             return format!("{}{text}", self.currency.symbol);
         }
-        match digits {
-            Some(digits) => format!("{}{}", self.currency.symbol, fixed(amount, digits.into())),
-            None if full => self.dashboard_cost(Language::English, usd),
-            None => self.short_cost(usd, compact),
-        }
+        let digits = digits.map_or(self.currency.digits, u32::from);
+        self.amount(Language::English, usd, digits)
     }
 
     pub(super) fn compact_dashboard_cost(self, usd: f64, compact: Compact) -> String {
@@ -630,28 +619,31 @@ mod tests {
     #[test]
     fn matches_reference_rounding() {
         for (code, rate, usd, expected) in [
-            ("USD", 1.0, 0.003, "$0.0030"),
+            ("USD", 1.0, 0.125, "$0.13"),
             ("EUR", 0.9, 3.0, "€2.70"),
             ("EUR", 1.0, 1.125, "€1.13"),
-            ("EUR", 0.25, 3.0, "€0.7500"),
+            ("EUR", 0.25, 3.0, "€0.75"),
             ("JPY", 155.5, 3.0, "JP¥467"),
             ("KRW", 1380.0, 0.0005, "₩1"),
+            ("USD", 1.0, 1_234.5, "$1,234.50"),
+            ("JPY", 158.0, 185.386, "JP¥29,291"),
             // Six decimals first, so these round up twice.
-            ("USD", 1.0, 0.0000496, "$0.0001"),
+            ("USD", 1.0, 0.0049996, "$0.01"),
+            ("USD", 1.0, 1.005, "$1.01"),
             ("JPY", 1.0, 0.4999996, "JP¥1"),
             ("USD", 1.0, 9.9999996, "$10.00"),
-            ("USD", 1.0, 0.0000494, "$0.0000"),
+            ("USD", 1.0, 0.0049994, "$0.00"),
             ("JPY", 155.5, 0.003, "JP¥0"),
         ] {
             assert_eq!(view(code, rate).cost(usd, 400, 0), expected);
         }
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 400), "No pricing available");
-        assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000");
+        assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.00");
         for (code, rate, usd, expected) in [
             ("USD", 1.0, 0.0000494, Some("$0.000049")),
             ("USD", 1.0, 0.0000000012, Some("$0.0000000012")),
             ("JPY", 155.5, 0.003, Some("JP¥0.47")),
-            ("USD", 1.0, 0.00006, None),
+            ("USD", 1.0, 0.0049996, None),
             ("USD", 1.0, 0.0, None),
             ("JPY", 155.5, 3.0, None),
         ] {

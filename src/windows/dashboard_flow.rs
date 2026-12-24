@@ -869,8 +869,7 @@ mod tests {
         let split = &split.unwrap().session;
         let mut page = Page::new(Some(report.projects.totals));
         page.report = Some(Arc::clone(&report));
-        for (used, shown, hidden) in [(None, "≈$0.5000", "76%"), (Some(76), "76%", "≈$0.5000")]
-        {
+        for (used, shown, hidden) in [(None, "≈$0.50", "76%"), (Some(76), "76%", "≈$0.50")] {
             let live = Live {
                 state: State::Waiting,
                 context: used.map(|tokens| Context {
@@ -890,7 +889,7 @@ mod tests {
             let texts = texts(&output);
             let has = |value: &str| texts.iter().any(|text| text == value);
             assert!(has(shown) && !has(hidden), "{texts:?}");
-            assert!(has("2 background runs") && !has("$0.0300"), "{texts:?}");
+            assert!(has("2 background runs") && !has("$0.03"), "{texts:?}");
             assert!(has("gpt-5.4-codex · 1 subagents"), "{texts:?}");
         }
     }

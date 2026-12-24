@@ -1,3 +1,4 @@
+use crate::desktop_locale::Language;
 use crate::desktop_ui::Compact;
 use crate::scanner_report::ModelReport;
 use objc2::MainThreadMarker;
@@ -30,7 +31,7 @@ impl Usage {
             return "—".into();
         }
         let partial = if self.unpriced > 0 { "+" } else { "" };
-        format!("${:.2}{partial}", self.cost)
+        format!("${}{partial}", Language::English.money(self.cost, 2))
     }
 }
 
