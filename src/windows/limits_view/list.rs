@@ -503,6 +503,11 @@ impl List {
         }
         if let Some(credential) = &mut editor.credential {
             tool_limits::credential_ui(ui, editor.check, credential);
+            // The account goes on with its history.
+            if editor.slot.is_some() {
+                let text = "For another person's key, add an account instead.";
+                rows::note(ui, phrase(ui, text));
+            }
         }
         let ready = editor.credential.as_ref();
         let ready = ready

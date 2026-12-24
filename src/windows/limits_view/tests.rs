@@ -316,12 +316,15 @@ fn a_typed_key_is_never_shown_and_removing_an_account_asks_first() {
     screen.click("+ Add DeepSeek account", &mut settings);
     screen.type_in("Name (optional)", "Work", &mut settings);
     screen.type_in("DeepSeek API key", SECRET, &mut settings);
+    let other = "For another person's key, add an account instead.";
+    assert!(!screen.text.contains(other));
     screen.click("Save", &mut settings);
     assert!(screen.find("Save").is_none());
     assert!(screen.text.lines().any(|line| line == "Work"));
 
     screen.click("Account actions", &mut settings);
     screen.click("Replace API key", &mut settings);
+    assert!(screen.text.contains(other));
     // The field starts empty, so there is nothing to save yet.
     let field = screen.find("DeepSeek API key").unwrap();
     assert!(field.1.value().is_none_or(str::is_empty));

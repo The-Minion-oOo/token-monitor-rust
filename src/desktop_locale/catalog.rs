@@ -765,6 +765,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["First charge", "首次扣款日", "首次扣款日", "최초 결제일", "初回請求日", "Primeira cobrança", "Primer cobro"],
     ["Follow settings", "依照設定", "跟随设置", "설정 따르기", "設定に従う", "Seguir as configurações", "Según los ajustes"],
     ["Follow sidebar", "跟隨側邊欄", "跟随侧边栏", "사이드바에 맞춤", "サイドバーに合わせる", "Seguir barra lateral", "Seguir barra lateral"],
+    ["For another person's key, add an account instead.", "若是其他人的金鑰，請改為新增帳號。", "如果是其他人的密钥，请改为新增账号。", "다른 사람의 키라면 대신 계정을 추가하세요.", "他の人のキーの場合は、代わりにアカウントを追加してください。", "Para a chave de outra pessoa, adicione uma conta.", "Para la clave de otra persona, añade una cuenta."],
     ["Format", "數值格式", "数值格式", "형식", "形式", "Formato", "Formato"],
     ["From", "從", "从", "시작", "開始", "De", "Desde"],
     ["Full folder path", "完整資料夾路徑", "完整文件夹路径", "전체 폴더 경로", "フォルダーのフルパス", "Caminho completo da pasta", "Ruta completa de la carpeta"],
