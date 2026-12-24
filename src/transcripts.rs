@@ -638,70 +638,76 @@ impl TitleCache {
         true
     }
 
-    /// The folder each session's transcript recorded. A transcript is read again once it changes.
+    /// The folder each session's transcript recorded. A transcript is read again once it changes,
+    /// and only the ones missing in `sessions` are looked for. Stopping keeps what was found.
     pub(crate) fn working_folders<R: Iterator<Item = (Tool, PathBuf)>>(
         &mut self,
         config: &Config,
-        sessions: BTreeSet<(Tool, String)>,
+        sessions: Sources,
         roots: impl FnOnce() -> R,
         running: &RunningDistributions,
         cancelled: &impl Fn() -> bool,
     ) -> Vec<((Tool, String), String)> {
+        let keys: Vec<_> = sessions.keys().cloned().collect();
         let mut catalog = Catalog {
-            sources: Sources::new(),
+            sources: sessions,
             more_titles: false,
         };
-        for key in &sessions {
-            if cancelled() {
-                return Vec::new();
+        catalog.sources.retain(|key, _| {
+            let Some((transcript, folder)) = self.folders.get_mut(key) else {
+                return true;
+            };
+            if cancelled() || !running.reaches(&transcript.path) {
+                return false;
             }
-            if let Some((transcript, folder)) = self.folders.get_mut(key) {
-                if !running.reaches(&transcript.path) {
-                    continue;
-                }
-                let mut current = transcript.clone();
-                if current.refresh_stamp() {
-                    if current != *transcript
-                        && let Ok(found) = working_folder(&current)
-                    {
-                        (*transcript, *folder) = (current, found);
-                    }
-                    continue;
-                }
+            let mut current = transcript.clone();
+            let exists = current.refresh_stamp();
+            if exists
+                && current != *transcript
+                && let Ok(found) = working_folder(&current)
+            {
+                (*transcript, *folder) = (current, found);
             }
-            catalog
-                .sources
-                .insert(key.clone(), SessionSource::default());
-        }
+            !exists
+        });
+        self.read_folders(&mut catalog.sources, cancelled);
+        let missing = |sources: &Sources| -> BTreeSet<_> {
+            let missing = sources.iter().filter(|(_, row)| row.transcript.is_none());
+            missing.map(|(key, _)| key.clone()).collect()
+        };
         // Looking through every folder again is only worth it for a session not seen before.
-        let mut keys = catalog.sources.keys();
-        if keys.any(|key| !self.without_transcript.contains(key)) {
-            let tools: BTreeSet<_> = catalog.sources.keys().map(|(tool, _)| *tool).collect();
+        let unknown = missing(&catalog.sources);
+        if !unknown.is_subset(&self.without_transcript) {
+            let tools: BTreeSet<_> = unknown.iter().map(|(tool, _)| *tool).collect();
             let roots = roots().filter(|(tool, _)| tools.contains(tool));
             self.scan_roots(roots, &mut catalog, Walk::Locate, cancelled);
             dsh::add_sources(config, &mut catalog.sources, cancelled);
-            if cancelled() {
-                return Vec::new();
+            if !cancelled() {
+                self.without_transcript.extend(missing(&catalog.sources));
             }
+            self.read_folders(&mut catalog.sources, cancelled);
         }
-        for (key, source) in catalog.sources {
-            let Some(transcript) = source.transcript else {
-                self.without_transcript.insert(key);
-                continue;
-            };
-            if !cancelled()
-                && let Ok(folder) = working_folder(&transcript)
-            {
-                self.folders.insert(key, (transcript, folder));
-            }
-        }
-        sessions
-            .into_iter()
+        keys.into_iter()
             .filter_map(|key| {
                 let folder = self.folders.get(&key)?.1.clone()?;
                 Some((key, folder))
             })
             .collect()
+    }
+
+    /// Reads the folders of the transcripts and keeps the sessions without one.
+    fn read_folders(&mut self, sources: &mut Sources, cancelled: &impl Fn() -> bool) {
+        sources.retain(|key, source| {
+            if !cancelled()
+                && let Some(transcript) = &source.transcript
+                && let Ok(folder) = working_folder(transcript)
+            {
+                let known = (transcript.clone(), folder);
+                self.folders.insert(key.clone(), known);
+                return false;
+            }
+            true
+        });
     }
 
     fn claude_title(

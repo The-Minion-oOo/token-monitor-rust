@@ -2503,7 +2503,8 @@ impl Collector {
                             background_interrupted()
                                 || show_home.load(Ordering::Relaxed) != home_rows
                         };
-                        let projects = |sessions| {
+                        let projects = |sessions, deadline| {
+                            let cancelled = || cancelled() || Instant::now() >= deadline;
                             Projects::of_sessions(
                                 sessions,
                                 &config,
@@ -2516,9 +2517,9 @@ impl Collector {
                         };
                         let limit = usize::from(home_rows);
                         let preview = home.update(&config, Utc::now(), limit, projects, cancelled);
-                        if !cancelled()
+                        // A finished preview is shown even if newer usage is waiting by now.
+                        if let Some(rows) = preview
                             && Calendar::read().as_ref().ok() == Some(&*calendar)
-                            && let Some(rows) = preview
                         {
                             home.published(&rows);
                             send(Update::HomeSessions(calendar.day, rows));
