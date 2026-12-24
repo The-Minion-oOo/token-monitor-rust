@@ -29,7 +29,7 @@ This comparison covers the shared main Windows views. The other Settings panels,
 
 ## Home header and navigation
 
-Day, Month, and Total are now next to the title mark. The chevron opens the four additional ranges. Home retains the full estimated cost and currency. The footer opens the view switcher and Settings. Refresh usage and refresh prices are available in the Home menu.
+This first pass moved Day, Month, and Total next to the title mark and the view switcher and Settings to the footer. The header, date tabs, and footer have changed since. [Current main window](#windows-main-window-header-and-footer)
 
 [Javis reference](assets/windows-matched/home-javis.jpg) · [Rust before](assets/windows-matched/home-rust-before.jpg) · [Rust at 340 × 390 in Light](assets/windows-matched/home-rust-compact.jpg)
 
@@ -87,7 +87,7 @@ I checked the same generated Codex and Claude Code logs on Windows at 900 × 700
 
 I also used two generated workspaces whose Codex and Claude Code sessions shared an ID. Both apps opened **Reconcile dispatch counts** from the Codex workspace and showed 140 tokens, with 100 input and 40 output. Rust opens the actual session view. Javis opens a drawer over its own Dashboard window. [Month in Rust](assets/windows-dashboard-overview/rust-dashboard-overview-month.jpg) · [Rust workspace drill-down](assets/windows-dashboard-overview/rust-dashboard-overview-drill.jpg) · [Javis workspace drill-down](assets/windows-dashboard-overview/javis-dashboard-overview-drill.jpg)
 
-Rust Overview measures the live rate while it is open, including when the Home live rate is off. The timed fixture showed 20 tok/s and 4,200 TPM for Codex and 15 tok/s and 3,150 TPM for Claude Code. Each returned to idle after eight seconds. The two units describe output speed and total token consumption, respectively.
+Rust Overview measures the live rate while it is open, including when the footer rate is off. The timed fixture showed 20 tok/s and 4,200 TPM for Codex and 15 tok/s and 3,150 TPM for Claude Code. Each returned to idle after eight seconds. The two units describe output speed and total token consumption, respectively.
 
 At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust, selecting Limits opened the Codex Limits view. [Wide Javis window](assets/windows-dashboard-overview/javis-dashboard-overview-large.jpg) · [Wide Rust window](assets/windows-dashboard-overview/rust-dashboard-overview-large.jpg)
 
@@ -1437,7 +1437,7 @@ Follow system uses Light or Dark with its own saved changes. If Windows reports 
 
 `TM1` theme codes leave out the default chart color. `TM2` codes include a custom one. Both apps accept the same codes. Vendor colors stay in the profile. The list matches Javis except for Moonshot, which has no use in Rust yet.
 
-Rust keeps its **Tool rows** controls in this section. Interface and display fonts, the live token rate, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
+Rust keeps its **Tool rows** controls in this section. Interface and display fonts, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
 
 Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks and matched captures remain open. The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
 
@@ -1556,6 +1556,33 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 
 The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
 
+## Windows main window header and footer
+
+Every local view now has the same header, with the title mark, the date tabs, the total, and its cost. A test compares the number with the view's own total. Pages without a date range show the total for the range chosen last. **Plugins** and sessions read from a Hub keep the plain title row, because the local total does not describe them.
+
+I compared both apps in Light and Dark at 480 × 900 with the same generated usage. Javis ran v0.109.0. Both windows had an opaque background.
+
+| | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Home, Light | ![Javis Home in Light mode](assets/windows-matched/shell-home-javis.jpg) | ![Rust Home in Light mode](assets/windows-matched/shell-home-rust.jpg) |
+| View menu, Dark | ![Javis view menu in Dark mode](assets/windows-matched/shell-menu-javis.jpg) | ![Rust view menu in Dark mode](assets/windows-matched/shell-menu-rust.jpg) |
+
+- The active middle date tab opens the list of ranges. The arrow keys, Home, End, and Escape work there and in the view menu.
+- The view button goes to the next view. The arrow beside it, a right-click, or holding the button opens the menu.
+- **Refresh** turns while a scan runs, then shows a green or an error state for a moment. Its tooltip has the time of the last refresh. A refresh without a reply for two minutes ends as failed. In Settings it reads the usage again, whichever view is behind.
+- The title shows the average output rate for the range under the pointer. The footer can show the live rate. [Live token rate](WINDOWS_LIVE_RATE.md)
+- Totals count up, bars grow, and names that are cut off scroll under the pointer. Each ends by itself. While another window has focus, new totals and bars show at once. With Windows animations off, a cut-off name shows in a tooltip instead.
+- New profiles use the Javis order and hide **Status**. Existing profiles keep their order, hidden views, and last view, also when the views were never changed.
+
+These parts are still different:
+
+- Tools and Models have their own row layout, and Models keeps its search field and sort button above the list.
+- Home rows sit slightly further apart, and the marks for AI tools are drawn differently.
+- Javis repeats the first date under a trend with two days of usage. Rust leaves the middle date out.
+- The view menu calls the separate window **Open Dashboard window**. Javis calls it Dashboard.
+- The menus have a flat background, where Javis uses a slight gradient.
+- The live rate covers this device only.
+
 ## Windows Settings look
 
 I compared Settings and the main window with the Javis v0.108.0 styles and with captures of Javis v0.109.0. Both apps used the same generated usage in isolated profiles, at 480 × 900 with the text at the same size. The Rust window had **Glass** at 100, so the background was opaque.
@@ -1575,7 +1602,7 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 These parts are still different:
 
 - Collection has no per-tool **Track** list, search, or health summary, and AI Tool Limits lists only Codex and Claude Code.
-- Main has 13 views, where Javis has 10 in another order. Home sections have no options of their own or vendor colors.
+- Main follows the Javis order. Rust has no Devices view, uses **Dashboard** where Javis has Trends, and keeps separate pages for Codex limits, Claude Code limits, tool quotas, and top-ups. Home sections have no options of their own or vendor colors.
 - Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download or update status, and About has no star button.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.

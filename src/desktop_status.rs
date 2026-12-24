@@ -216,6 +216,12 @@ impl Status {
         changed
     }
 
+    /// Whether the last check worked, once it has ended.
+    #[cfg(windows)]
+    pub(crate) fn outcome(&self) -> Option<bool> {
+        self.pending.is_none().then_some(!self.unavailable)
+    }
+
     pub(crate) fn check(&mut self, ctx: &Context) -> bool {
         if !self.active || self.pending.is_some() {
             return false;

@@ -1,4 +1,5 @@
-use super::{appearance::Palette, detail_tokens, project_shares::Share};
+use super::{appearance::Palette, detail_tokens, motion, overflow_text, project_shares::Share};
+use crate::desktop_look::Look;
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::ops::Range;
@@ -61,15 +62,16 @@ pub(super) fn show(
     );
     name_ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
     let mark_id = egui::IdSalt::new("project-folder");
+    let text_id = egui::IdSalt::new("project-title");
+    let padding = name_ui.spacing().button_padding.x * 2.0 + name_ui.spacing().icon_spacing;
+    let text_width = (title_rect.width() - 12.0 - padding).max(0.0);
     let name = egui::Button::new((
         egui::Atom::custom(mark_id, [12.0, 10.0]),
-        RichText::new(title).monospace(),
-        egui::Atom::grow(),
+        egui::Atom::custom(text_id, [text_width, height - 8.0]),
     ))
     .min_size(title_rect.size())
     .frame_when_inactive(selected)
     .selected(selected)
-    .truncate()
     .atom_ui(&mut name_ui);
     if let Some(rect) = name.rect(mark_id) {
         let min = rect.min + egui::vec2(1.0, 2.0);
@@ -85,6 +87,14 @@ pub(super) fn show(
             ],
             egui::Stroke::new(1.0, palette.secondary),
         ));
+    }
+    if let Some(rect) = name.rect(text_id) {
+        let color = name_ui
+            .style()
+            .interact_selectable(&name.response, selected)
+            .text_color();
+        let title = RichText::new(title).monospace().color(color);
+        overflow_text::inside(&name_ui, rect, title);
     }
     let row = name.response;
     row.widget_info(|| {
@@ -128,7 +138,10 @@ pub(super) fn show(
         .add(egui::Label::new(cost).truncate().selectable(false))
         .on_hover_text(estimate);
 
-    draw_bar(ui, track, shares, peak.max(tokens), palette);
+    let spans = share_spans(shares, peak.max(tokens));
+    let length = spans.last().map_or(0.0, |(_, span)| span.end);
+    let shown = motion::bar(ui, &project.key, length, motion::watched(ui));
+    draw_bar(ui, track, &spans, shown / length.max(f32::EPSILON), palette);
     if !selected {
         draw_rule(ui, track.x_range(), track.bottom() + 8.0);
     }
@@ -137,11 +150,8 @@ pub(super) fn show(
 }
 
 pub(super) fn draw_rule(ui: &Ui, width: egui::Rangef, y: f32) {
-    ui.painter().hline(
-        width,
-        y,
-        egui::Stroke::new(1.0, Palette::workspace(ui).secondary.gamma_multiply(0.13)),
-    );
+    ui.painter()
+        .hline(width, y, egui::Stroke::new(1.0, Look::of(ui).line(0.06)));
 }
 
 fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
@@ -159,15 +169,16 @@ fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
         .collect()
 }
 
-fn draw_bar(ui: &Ui, track: Rect, shares: &[Share<'_>], peak: u64, palette: Palette) {
+/// `grown` is the part of the whole bar that has appeared so far.
+fn draw_bar(ui: &Ui, track: Rect, spans: &[(Color32, Range<f32>)], grown: f32, palette: Palette) {
     let painter = ui.painter();
     painter.rect_filled(track, 3.0, palette.secondary.gamma_multiply(0.22));
-    let spans = share_spans(shares, peak);
     let Some((_, last)) = spans.last() else {
         return;
     };
-    let x = |fraction| track.left() + track.width() * fraction;
-    let fill_width = track.width() * last.end;
+    let track_width = track.width() * grown;
+    let x = |fraction| track.left() + track_width * fraction;
+    let fill_width = track_width * last.end;
 
     for (index, (color, span)) in spans.iter().enumerate() {
         let left = x(span.start);
@@ -198,8 +209,8 @@ fn draw_bar(ui: &Ui, track: Rect, shares: &[Share<'_>], peak: u64, palette: Pale
         };
         let center = x(left.end);
         let blend = (fill_width * 0.015)
-            .min(track.width() * (left.end - left.start) * 0.5)
-            .min(track.width() * (right.end - right.start) * 0.5);
+            .min(track_width * (left.end - left.start) * 0.5)
+            .min(track_width * (right.end - right.start) * 0.5);
         let start = (center - blend).max(track.left() + 3.0);
         let end = (center + blend).min(track.left() + fill_width - 3.0);
         if end > start {

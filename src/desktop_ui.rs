@@ -48,55 +48,14 @@ impl ThemeChoice {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn token_total(ui: &mut Ui, total: u128, text: Color32, secondary: Color32) {
-    token_total_with_caption(ui, Some(total), text, secondary, None);
-}
-
-pub(crate) fn token_total_with_caption(
-    ui: &mut Ui,
-    total: Option<u128>,
-    text: Color32,
-    secondary: Color32,
-    compact: Option<&str>,
-) {
     let language = desktop_locale::language(ui);
     let body = egui::TextStyle::Body.resolve(ui.style()).size;
     let size = body * ((ui.available_width() + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
     ui.label(RichText::new(language.text(Text::TotalTokens)).color(secondary));
-    let exact = total.map_or_else(|| "—".to_owned(), |tokens| language.count(tokens));
-    let exact = display(ui, exact)
-        .size(size)
-        .line_height(Some(size * 1.1))
-        .color(text);
-    let Some(compact) = compact else {
-        ui.label(exact);
-        return;
-    };
-    let compact = RichText::new(format!("≈ {compact}")).color(secondary);
-    let width = |text: &RichText| {
-        egui::WidgetText::from(text.clone())
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Body,
-            )
-            .size()
-            .x
-    };
-    if width(&exact) + width(&compact) + ui.spacing().item_spacing.x <= ui.available_width() {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), size),
-            egui::Layout::left_to_right(egui::Align::Max),
-            |ui| {
-                ui.label(exact);
-                ui.label(compact);
-            },
-        );
-    } else {
-        ui.label(exact);
-        ui.label(compact);
-    }
+    let total = display(ui, language.count(total)).size(size);
+    ui.label(total.line_height(Some(size * 1.1)).color(text));
 }
 
 pub(crate) fn usage_row(ui: &mut Ui, name: &str, tokens: impl Display) {
@@ -116,7 +75,8 @@ pub(crate) fn compact_tokens(tokens: impl Into<u128>) -> String {
     let tokens = tokens.into();
     for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
         if tokens as f64 >= size {
-            return format!("{:.1}{unit}", tokens as f64 / size);
+            let amount = format!("{:.1}", tokens as f64 / size);
+            return format!("{}{unit}", amount.trim_end_matches(".0"));
         }
     }
     tokens.to_string()
@@ -144,4 +104,22 @@ pub(crate) fn icon_pixels() -> Vec<u8> {
         }
     }
     rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_tokens_leave_out_an_empty_decimal() {
+        for (tokens, text) in [
+            (999_u128, "999"),
+            (1_000, "1K"),
+            (34_040, "34K"),
+            (1_250_000, "1.2M"),
+            (20_000_000_000, "20B"),
+        ] {
+            assert_eq!(compact_tokens(tokens), text);
+        }
+    }
 }

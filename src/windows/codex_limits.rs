@@ -171,9 +171,22 @@ impl Limits {
         }
     }
 
-    pub fn refresh(&mut self, ctx: &Context) {
-        if !self.enabled() || matches!(self.state, State::Reading(_)) || self.switching.is_some() {
-            return;
+    /// Whether the last read worked, once it has ended.
+    pub fn outcome(&self) -> Option<bool> {
+        match self.state {
+            State::Reading(_) => None,
+            State::Loaded(_) => Some(true),
+            State::Idle | State::Failed(_) => Some(false),
+        }
+    }
+
+    /// Returns false when these limits can't be read now.
+    pub fn refresh(&mut self, ctx: &Context) -> bool {
+        if !self.enabled() || self.switching.is_some() {
+            return false;
+        }
+        if matches!(self.state, State::Reading(_)) {
+            return true;
         }
         let request = match self.polling.take() {
             Some(request) => Ok(request),
@@ -183,6 +196,7 @@ impl Limits {
             Ok(request) => State::Reading(request),
             Err(error) => State::Failed(error),
         };
+        true
     }
 
     fn read_current(&mut self, ctx: &Context) -> Result<Request, rpc::Error> {
@@ -894,7 +908,7 @@ mod tests {
         assert!(limits.polling.is_none());
 
         limits.configure(settings(r#"{"claude":false}"#));
-        limits.refresh(&ctx);
+        assert!(!limits.refresh(&ctx));
         limits.refresh_when_due(&ctx);
         assert!(limits.polling.is_none() && matches!(limits.state, State::Idle));
     }

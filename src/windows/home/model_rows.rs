@@ -1,4 +1,5 @@
 use super::{jump_mark, section_open, text_column, tool_mark};
+use crate::desktop_locale::phrase;
 use crate::desktop_look::{bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ModelReport, Tool};
@@ -97,7 +98,8 @@ pub(in crate::windows) fn show(
         };
         let rows = ranked(report, limit);
         if rows.is_empty() {
-            ui.small(RichText::new("No model usage recorded.").color(palette.secondary));
+            let text = phrase(ui, "No model usage in this period");
+            ui.small(RichText::new(text).color(palette.secondary));
         }
         for row in rows {
             let height = (font.size + 5.0).max(16.0);
@@ -192,6 +194,7 @@ mod tests {
                     ]),
                 ),
             ]),
+            timing: None,
         };
         let rows = ranked(&report, 5);
         assert_eq!(
@@ -223,6 +226,7 @@ mod tests {
                     .map(|n| (format!("model-{n:02}"), usage(n)))
                     .collect(),
             )]),
+            timing: None,
         };
         let rows = ranked(&report, 50);
         assert_eq!(rows.len(), 50);

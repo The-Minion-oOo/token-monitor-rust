@@ -1,60 +1,40 @@
-use eframe::egui::{self, Id, Key, Modifiers, Response, TextEdit, Ui};
+use super::page_header::action_button;
+use crate::desktop_look::icons;
+use eframe::egui::{Id, Key, Modifiers, TextEdit, Ui};
 
 #[derive(Default)]
 pub(super) struct SearchField {
     pub(super) query: String,
     pub(super) open: bool,
     pub(super) focus: bool,
+    pub(super) button: Option<Id>,
 }
 
 impl SearchField {
-    pub(super) fn button(&mut self, ui: &mut Ui, label: &str) -> (Id, bool) {
+    /// The button that shows and hides the field. Returns whether that cleared a search.
+    pub(super) fn button(&mut self, ui: &mut Ui, label: &str) -> bool {
         self.open |= self.focus;
-        let button = ui.selectable_label(self.open, label);
-        self.toggle(&button)
-    }
-
-    pub(super) fn icon_button(&mut self, ui: &mut Ui, label: &str, height: f32) -> (Id, bool) {
-        self.open |= self.focus;
-        let button = ui.add_sized(
-            [28.0, height],
-            egui::Button::new("").frame_when_inactive(false),
-        );
-        let center = button.rect.center() - egui::vec2(1.0, 1.0);
-        let color = if self.open {
-            ui.visuals().selection.stroke.color
-        } else {
-            ui.style().interact(&button).fg_stroke.color
-        };
-        let stroke = egui::Stroke::new(1.25, color);
-        ui.painter().circle_stroke(center, 3.5, stroke);
-        ui.painter().line_segment(
-            [center + egui::vec2(2.5, 2.5), center + egui::vec2(5.0, 5.0)],
-            stroke,
-        );
-        let toggled = self.toggle(&button);
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        button.on_hover_text(label);
-        toggled
-    }
-
-    fn toggle(&mut self, button: &Response) -> (Id, bool) {
-        let mut changed = false;
+        let button = action_button(ui, icons::SEARCH, None, label, self.open);
+        self.button = Some(button.id);
+        let mut cleared = false;
         if button.clicked() {
             self.open = !self.open;
             self.focus = self.open;
-            changed = !self.open && !self.query.is_empty();
-            if changed {
+            cleared = !self.open && !self.query.is_empty();
+            if cleared {
                 self.query.clear();
             }
         }
-        (button.id, changed)
+        ui.ctx()
+            .accesskit_node_builder(button.id, |node| node.set_expanded(self.open));
+        button.on_hover_text(label);
+        cleared
     }
 
-    pub(super) fn input(&mut self, ui: &mut Ui, button: Id, hint: &str, salt: &str) -> bool {
-        if !self.open {
+    pub(super) fn input(&mut self, ui: &mut Ui, hint: &str, salt: &str) -> bool {
+        let Some(button) = self.button.filter(|_| self.open) else {
             return false;
-        }
+        };
         ui.horizontal(|ui| {
             let has_query = !self.query.is_empty();
             let width = ui.available_width() - if has_query { 56.0 } else { 0.0 };
@@ -77,6 +57,8 @@ impl SearchField {
             let clear = has_query && ui.button("Clear").clicked();
             if escape && !has_query {
                 self.open = false;
+                ui.ctx()
+                    .accesskit_node_builder(button, |node| node.set_expanded(false));
                 ui.memory_mut(|memory| memory.request_focus(button));
                 ui.ctx().request_repaint();
             } else if clear || escape {

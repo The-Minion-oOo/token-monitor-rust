@@ -62,6 +62,16 @@ impl SessionsView {
         self.report.as_ref()?.as_ref().ok()?.title_generation
     }
 
+    /// Whether the last read worked, once it has ended. Without a request there is nothing
+    /// to wait for.
+    pub(super) fn outcome(&self) -> Option<bool> {
+        match (&self.request, &self.report) {
+            (_, Some(report)) => Some(report.is_ok()),
+            (None, None) => Some(false),
+            (Some(_), None) => None,
+        }
+    }
+
     pub(super) fn refresh(&mut self) {
         self.serial = self.serial.wrapping_add(1);
         self.report = None;
@@ -261,4 +271,18 @@ fn show(ui: &mut Ui, report: &SessionReport) {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refresh_ends_when_there_is_nothing_to_ask_the_hub() {
+        let mut view = SessionsView::default();
+        view.select(Some("studio".into()), NamedRange::default(), false);
+        view.poll(None, &State::default(), true, false);
+        view.refresh();
+        assert_eq!(view.outcome(), Some(false));
+    }
 }

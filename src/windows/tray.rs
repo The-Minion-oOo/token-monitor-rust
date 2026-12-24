@@ -519,7 +519,8 @@ impl MenuCommands {
 }
 
 pub(super) struct Surface {
-    icon: TrayIcon,
+    /// Tests run without one.
+    icon: Option<TrayIcon>,
     commands: MenuCommands,
     readouts: Vec<MenuItem>,
     settings: Settings,
@@ -540,13 +541,17 @@ impl Surface {
         let settings = Settings::open(root);
         commands.sync_display(settings.saved);
 
-        let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(commands.menu(&[])?))
-            .with_menu_on_left_click(false)
-            .with_tooltip(TITLE)
-            .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
-            .build()?;
-        if !settings.presence.show_icon {
+        let icon = if cfg!(test) {
+            None
+        } else {
+            let icon = TrayIconBuilder::new()
+                .with_menu(Box::new(commands.menu(&[])?))
+                .with_menu_on_left_click(false)
+                .with_tooltip(TITLE)
+                .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?);
+            Some(icon.build()?)
+        };
+        if let Some(icon) = icon.as_ref().filter(|_| !settings.presence.show_icon) {
             let _ = icon.set_visible(false);
         }
         let menu_ctx = ctx.clone();
@@ -584,12 +589,12 @@ impl Surface {
     }
 
     pub(super) fn is_registered(&self) -> bool {
-        self.icon.rect().is_some()
+        self.icon.as_ref().and_then(TrayIcon::rect).is_some()
     }
 
     /// The icon's place on the screen, in physical pixels.
     pub(super) fn icon_bounds(&self) -> Option<Rect> {
-        self.icon.rect().map(|bounds| Rect {
+        self.icon.as_ref()?.rect().map(|bounds| Rect {
             x: bounds.position.x as i32,
             y: bounds.position.y as i32,
             width: bounds.size.width as i32,
@@ -605,8 +610,10 @@ impl Surface {
         let shown = self.presence().show_icon;
         let saved = self.settings.save_presence(presence);
         let show = self.presence().show_icon;
-        if show != shown {
-            let _ = self.icon.set_visible(show);
+        if show != shown
+            && let Some(icon) = &self.icon
+        {
+            let _ = icon.set_visible(show);
         }
         saved
     }
@@ -747,7 +754,9 @@ impl Surface {
             let Ok(menu) = self.commands.menu(&readouts) else {
                 return false;
             };
-            self.icon.set_menu(Some(Box::new(menu)));
+            if let Some(icon) = &self.icon {
+                icon.set_menu(Some(Box::new(menu)));
+            }
             self.readouts = readouts;
         } else {
             for ((item, previous), next) in self.readouts.iter().zip(&self.rows).zip(&rows) {
@@ -762,7 +771,9 @@ impl Surface {
     }
 
     fn update_tooltip(&mut self, ctx: &Context) {
-        self.tooltip_retry = if self.icon.set_tooltip(Some(tooltip(&self.rows))).is_ok() {
+        let tooltip = tooltip(&self.rows);
+        let shown = |icon: &TrayIcon| icon.set_tooltip(Some(tooltip)).is_ok();
+        self.tooltip_retry = if self.icon.as_ref().is_none_or(shown) {
             None
         } else {
             let delay = Duration::from_secs(5);
@@ -1214,6 +1225,7 @@ mod tests {
             day: Utc::now().date_naive(),
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         assert_eq!(
             rows(Some([0; Tool::ALL.len()]), Some(&report)),
@@ -1233,6 +1245,7 @@ mod tests {
             )]),
             day: report.day,
             models: BTreeMap::new(),
+            timing: None,
         };
         assert_eq!(
             rows(Some(crate::usage::core_counts(100, 0)), Some(&priced)),

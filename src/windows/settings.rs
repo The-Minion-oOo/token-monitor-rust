@@ -114,11 +114,6 @@ impl Navigation {
 
 impl TrayApp {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let return_to = self.workspace_views.return_view(self.settings.return_to);
-        self.workspace_navigation(ui, return_to);
-        if self.page != Page::Settings {
-            return;
-        }
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         let previous = self.settings.section;
@@ -252,7 +247,7 @@ impl TrayApp {
             });
         if ui.available_height() > 90.0 {
             ui.add_space(8.0);
-            self.workspace_total(ui);
+            self.headline_ui(ui, self.shown_view());
         }
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {
@@ -384,6 +379,15 @@ impl TrayApp {
             Section::Collection => {
                 self.collection_ui(ui, frame);
                 fold_card(ui, "Models and pricing", "", None, |ui| {
+                    let idle = !self.refreshing_prices;
+                    if rows::button_row(ui, "Pricing catalogs", "Refresh prices", idle).clicked() {
+                        self.refreshing_prices = true;
+                        self.price_message = Some("Downloading pricing catalogs…");
+                        self.collector.refresh_prices();
+                    }
+                    if let Some(message) = self.price_message {
+                        rows::note(ui, message);
+                    }
                     let reports = self
                         .lifetime
                         .iter()

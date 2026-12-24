@@ -12,7 +12,7 @@ If Rust can't read the saved settings, it leaves the file in place. The next cha
 
 On Windows 11, manual Light also sets a matching title bar. Earlier builds use the native window theme. [Windows title bar support](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
 
-Under **Tool rows**, use the checkboxes and Up or Down buttons to choose the order and visibility in Home and Dashboard usage summaries. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
+Under **Tool rows**, use the checkboxes and Up or Down buttons to choose the order and visibility in Dashboard usage summaries. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
 
 Turn on **Compact detail tokens** to use shorter token counts in Tools, Models, Projects, and Sessions. Click any detail count or press Enter or Space to switch the detail counts back to exact numbers for the current run. [Comparison](WINDOWS_MATCHED_PARITY.md#compact-detail-token-counts)
 

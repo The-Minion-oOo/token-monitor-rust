@@ -87,6 +87,26 @@ impl Mode {
         compact_amount(amount, self.units, language)
     }
 
+    /// A rate with one decimal, which it also keeps in a short form such as 5.0K.
+    pub(super) fn rate(self, rate: f64, language: Language) -> String {
+        if rate <= 0.0 {
+            "0".to_owned()
+        } else if rate < 0.1 {
+            "<0.1".to_owned()
+        } else if rate < 1.0 {
+            let text = format!("{rate:.1}");
+            language.decimal(text.trim_end_matches(".0").to_owned())
+        } else {
+            let text = compact(rate.round() as u128, self.units, language);
+            match text.strip_suffix(['K', 'M', 'B']) {
+                Some(whole) if !whole.contains('.') => {
+                    format!("{whole}.0{}", &text[whole.len()..])
+                }
+                _ => text,
+            }
+        }
+    }
+
     pub(super) fn localized_count(self, tokens: impl Into<u128>, language: Language) -> String {
         if self.enabled {
             self.count(tokens, language)
@@ -283,6 +303,29 @@ mod tests {
             assert_eq!(compact(99_999_999, Units::Localized, language), millions);
         }
         assert!(western(u128::MAX).ends_with('B'));
+    }
+
+    #[test]
+    fn rates_keep_one_decimal_when_they_are_short() {
+        let mode = Mode::default();
+        for (rate, text) in [
+            (0.0, "0"),
+            (0.04, "<0.1"),
+            (0.44, "0.4"),
+            (0.97, "1"),
+            (62.4, "62"),
+            (999.6, "1.0K"),
+            (5_000.0, "5.0K"),
+            (18_240.0, "18.2K"),
+        ] {
+            assert_eq!(mode.rate(rate, Language::English), text, "{rate}");
+        }
+        assert_eq!(mode.rate(0.44, Language::Spanish), "0,4");
+        let localized = Mode {
+            units: Units::Localized,
+            ..Mode::default()
+        };
+        assert_eq!(localized.rate(20_000.0, Language::Japanese), "2万");
     }
 
     #[test]

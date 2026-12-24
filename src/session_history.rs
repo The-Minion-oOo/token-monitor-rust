@@ -5,7 +5,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SessionRange {
     #[default]
     AllDates,
@@ -18,18 +18,6 @@ pub enum SessionRange {
 }
 
 impl SessionRange {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::AllDates => "All dates",
-            Self::Today => "Today",
-            Self::Yesterday => "Yesterday",
-            Self::ThisWeek => "This week",
-            Self::Last7Days => "Last 7 days",
-            Self::ThisMonth => "This month",
-            Self::Last30Days => "Last 30 days",
-        }
-    }
-
     fn includes(self, today: NaiveDate, date: Option<NaiveDate>) -> bool {
         self.bounds(today)
             .is_none_or(|(first, last)| date.is_some_and(|date| (first..=last).contains(&date)))

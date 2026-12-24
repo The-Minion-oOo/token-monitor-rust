@@ -9,7 +9,7 @@ use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency,
     dashboard_work, data_card, format_rate, home, model_chart,
 };
-use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_locale::{self, Text};
 use crate::desktop_ui::compact_tokens;
 use crate::hub::history::dashboard::DerivedRange;
 use crate::projects::{Project, ProjectReport};
@@ -123,34 +123,6 @@ pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
     })
 }
 
-pub(super) fn inline_header(ui: &Ui) -> bool {
-    ui.ctx().viewport_rect().width() >= 780.0
-}
-
-pub(super) fn ranges(ui: &mut Ui, period: &mut Period) {
-    draw_range_buttons(
-        ui,
-        period,
-        &super::dashboard_dates::ORDER,
-        Language::English,
-    );
-}
-
-pub(super) fn draw_range_buttons(
-    ui: &mut Ui,
-    period: &mut Period,
-    order: &[Period],
-    language: Language,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for &value in order {
-            let label = super::dashboard_dates::label(value, language);
-            ui.selectable_value(period, value, RichText::new(label).size(11.0));
-        }
-    });
-}
-
 pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -183,18 +155,10 @@ pub(super) enum Destination {
 
 impl TrayApp {
     pub(super) fn dashboard_overview(&mut self, ui: &mut Ui) {
-        if !inline_header(ui) {
-            ranges(ui, &mut self.dashboard_overview_period);
-        }
         self.sync_detail_visibility(ui.ctx());
         let mut overview = std::mem::take(&mut self.overview);
         let details = self.primary_overview_details();
-        let open = self.draw_dashboard_overview(
-            ui,
-            &mut overview,
-            self.dashboard_overview_period,
-            details,
-        );
+        let open = self.draw_dashboard_overview(ui, &mut overview, self.period, details);
         self.overview = overview;
         self.report_live_rate(self.live_rate.reading(Instant::now()));
         self.open_from_overview(ui.ctx(), open);
@@ -1552,6 +1516,7 @@ mod tests {
             day: today + chrono::Days::new(offset),
             tools: Default::default(),
             models: Default::default(),
+            timing: None,
         };
         let mut recent = RecentModelReports {
             today: report(0),
@@ -1610,6 +1575,7 @@ mod tests {
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let overview = BTreeMap::from([
             (
@@ -1703,6 +1669,7 @@ mod tests {
             day: next,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let mut recent = RecentModelReports {
             dashboard_week: None,
@@ -1850,6 +1817,7 @@ mod tests {
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let mut overview = BTreeMap::from([(
             today,

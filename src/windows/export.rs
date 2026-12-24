@@ -549,6 +549,7 @@ mod tests {
                     ("test-unpriced".into(), model(5, 5)),
                 ]),
             )]),
+            timing: None,
         };
         let range = RangeUsage {
             totals: Some(report.tool_totals()),

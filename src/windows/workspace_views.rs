@@ -8,45 +8,70 @@ use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const MENU: [(Page, Text); 13] = [
-    (Page::Usage, Text::Home),
-    (Page::Tools, Text::Tools),
-    (Page::Models, Text::Models),
-    (Page::Dashboard, Text::Dashboard),
-    (Page::Projects, Text::Projects),
-    (Page::Sessions, Text::Sessions),
-    (Page::CodexLimits, Text::CodexLimits),
-    (Page::ClaudeLimits, Text::ClaudeLimits),
-    (Page::ToolLimits, Text::ToolQuotas),
-    (Page::ProviderStatus, Text::Status),
-    (Page::Plugins, Text::Plugins),
-    (Page::Subscriptions, Text::Subscriptions),
-    (Page::TopUps, Text::TopUps),
+/// The views in the order a new profile shows them. A new view needs one line here.
+#[rustfmt::skip]
+const VIEWS: [View; 13] = [
+    View::shown(Page::Usage, Text::Home, icons::HOME),
+    View::shown(Page::CodexLimits, Text::CodexLimits, icons::LIMITS),
+    View::shown(Page::ClaudeLimits, Text::ClaudeLimits, icons::LIMITS),
+    View::shown(Page::ToolLimits, Text::ToolQuotas, icons::LIMITS),
+    View::shown(Page::Tools, Text::Tools, icons::TOOLS),
+    View::shown(Page::Models, Text::Models, icons::MODELS),
+    View::shown(Page::Projects, Text::Projects, icons::PROJECTS),
+    View::shown(Page::Sessions, Text::Sessions, icons::SESSIONS),
+    View::shown(Page::Dashboard, Text::Dashboard, icons::TRENDS),
+    View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
+    View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
+    View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),
+    View::shown(Page::TopUps, Text::TopUps, icons::SUBSCRIPTIONS),
 ];
 
-fn label(page: Page) -> Text {
-    MENU.iter()
-        .find_map(|&(view, label)| (view == page).then_some(label))
-        .unwrap_or(Text::Settings)
+#[derive(Clone, Copy)]
+struct View {
+    page: Page,
+    label: Text,
+    icon: icons::Icon,
+    /// Whether a new profile leaves it out of the switcher.
+    hidden: bool,
 }
 
-pub(super) fn icon(page: Page) -> icons::Icon {
-    match page {
-        Page::Tools => icons::TOOLS,
-        Page::Models => icons::MODELS,
-        Page::Dashboard => icons::TRENDS,
-        Page::Projects => icons::PROJECTS,
-        Page::Sessions => icons::SESSIONS,
-        Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits => icons::LIMITS,
-        Page::ProviderStatus => icons::STATUS,
-        Page::Plugins => icons::PLUGINS,
-        Page::Subscriptions | Page::TopUps => icons::SUBSCRIPTIONS,
-        _ => icons::HOME,
+impl View {
+    const fn shown(page: Page, label: Text, icon: icons::Icon) -> Self {
+        Self {
+            page,
+            label,
+            icon,
+            hidden: false,
+        }
+    }
+
+    const fn hidden(page: Page, label: Text, icon: icons::Icon) -> Self {
+        Self {
+            hidden: true,
+            ..Self::shown(page, label, icon)
+        }
     }
 }
 
+fn view(page: Page) -> Option<&'static View> {
+    VIEWS.iter().find(|view| view.page == page)
+}
+
+#[cfg(test)]
+pub(super) fn pages() -> impl Iterator<Item = Page> {
+    default_order()
+}
+
+pub(super) fn label(page: Page) -> Text {
+    view(page).map_or(Text::Settings, |view| view.label)
+}
+
+pub(super) fn icon(page: Page) -> icons::Icon {
+    view(page).map_or(icons::HOME, |view| view.icon)
+}
+
 fn default_order() -> impl Iterator<Item = Page> {
-    MENU.into_iter().map(|(view, _)| view)
+    VIEWS.iter().map(|view| view.page)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -57,8 +82,35 @@ struct Layout {
 }
 
 impl Layout {
+    /// What versions before the default views showed: every view, in this order. They saved
+    /// it only after a change, so a profile from one of them can lack the file.
+    fn earlier() -> Self {
+        Self {
+            order: vec![
+                Page::Usage,
+                Page::Tools,
+                Page::Models,
+                Page::Dashboard,
+                Page::Projects,
+                Page::Sessions,
+            ],
+            hidden: Vec::new(),
+        }
+    }
+
+    fn new_profile() -> Self {
+        Self {
+            order: default_order().collect(),
+            hidden: VIEWS
+                .iter()
+                .filter(|view| view.hidden)
+                .map(|view| view.page)
+                .collect(),
+        }
+    }
+
     fn normalize(mut self) -> Self {
-        let mut order = Vec::with_capacity(MENU.len());
+        let mut order = Vec::with_capacity(VIEWS.len());
         for view in self.order.into_iter().chain(default_order()) {
             if view != Page::Settings && !order.contains(&view) {
                 order.push(view);
@@ -129,13 +181,24 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub(super) fn open(root: &Path) -> Self {
+    /// `new_profile` says that no version has used the profile yet.
+    pub(super) fn open(root: &Path, new_profile: bool) -> Self {
         let path = root.join("workspace-views.json");
         let (saved, error) = match profile_json::read_limited::<Layout>(&path, 4096) {
             Ok(layout) => (layout, None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (Layout::default(), None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if new_profile {
+                    let layout = Layout::new_profile();
+                    // The next start finds a used profile, so it needs the file.
+                    let saved = profile_json::write(&path, &layout);
+                    let failed = saved.err().map(|_| "Could not save the view preferences.");
+                    (layout, failed)
+                } else {
+                    (Layout::earlier(), None)
+                }
+            }
             Err(_) => (
-                Layout::default(),
+                Layout::earlier(),
                 Some("Could not read the saved view preferences."),
             ),
         };
@@ -179,7 +242,7 @@ impl Settings {
 
     pub(super) fn summary(&self, language: Language) -> String {
         let shown = self.visible().count();
-        let gaps: [(&str, &dyn Display); 2] = [("visible", &shown), ("total", &MENU.len())];
+        let gaps: [(&str, &dyn Display); 2] = [("visible", &shown), ("total", &VIEWS.len())];
         language.fill("{visible}/{total} views", &gaps)
     }
 
@@ -404,13 +467,21 @@ mod tests {
     #[test]
     fn preserves_hidden_slots_through_reorder_and_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), true);
         settings.save(Edit::Show(Page::Tools, false));
         settings.save(Edit::Move(Page::Models, 0));
-        let mut reopened = Settings::open(dir.path());
+        assert_eq!(settings.saved.order[4], Page::Tools);
+        let mut reopened = Settings::open(dir.path(), true);
         assert_eq!(
-            reopened.saved.order[..3],
-            [Page::Models, Page::Tools, Page::Usage]
+            reopened.saved.order[..6],
+            [
+                Page::Models,
+                Page::Usage,
+                Page::CodexLimits,
+                Page::ClaudeLimits,
+                Page::Tools,
+                Page::ToolLimits,
+            ]
         );
         assert_eq!(
             reopened.visible().next().map(|(view, _)| view),
@@ -418,10 +489,51 @@ mod tests {
         );
         assert_eq!(reopened.return_view(Page::Tools), Page::Models);
         reopened.save(Edit::Show(Page::Tools, true));
+        assert_eq!(reopened.saved.shown().nth(4), Some(Page::Tools));
+    }
+
+    #[test]
+    fn only_a_new_profile_starts_with_the_default_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::open(dir.path(), true);
+        assert!(settings.saved.order.iter().copied().eq(default_order()));
+        assert_eq!(settings.saved.hidden, [Page::ProviderStatus]);
+        // The next start keeps them, although the profile is no longer new.
+        let reopened = Settings::open(dir.path(), false);
+        assert_eq!(reopened.saved, settings.saved);
+
+        // An earlier version left the file out until the views were changed.
+        std::fs::remove_file(&settings.path).unwrap();
+        let earlier = Settings::open(dir.path(), false);
+        assert!(!settings.path.exists());
+        assert!(earlier.saved.hidden.is_empty());
+        let order = [
+            Page::Usage,
+            Page::Tools,
+            Page::Models,
+            Page::Dashboard,
+            Page::Projects,
+            Page::Sessions,
+            Page::CodexLimits,
+            Page::ClaudeLimits,
+            Page::ToolLimits,
+            Page::ProviderStatus,
+            Page::Plugins,
+            Page::Subscriptions,
+            Page::TopUps,
+        ];
+        assert_eq!(earlier.saved.order[..13], order);
+
+        // A saved layout keeps its own order, and only its own hidden views stay hidden.
+        let saved = r#"{"order":["home","tools","models"],"hidden":["tools"]}"#;
+        std::fs::write(&settings.path, saved).unwrap();
+        let settings = Settings::open(dir.path(), true);
         assert_eq!(
-            reopened.saved.shown().take(3).collect::<Vec<_>>(),
-            [Page::Models, Page::Tools, Page::Usage]
+            settings.saved.order[..3],
+            [Page::Usage, Page::Tools, Page::Models]
         );
+        assert_eq!(settings.saved.hidden, [Page::Tools]);
+        assert_eq!(settings.saved.order.len(), VIEWS.len());
     }
 
     #[test]
@@ -431,7 +543,7 @@ mod tests {
         )
         .unwrap();
         layout = layout.normalize();
-        assert_eq!(layout.order.len(), MENU.len());
+        assert_eq!(layout.order.len(), VIEWS.len());
         assert_eq!(layout.order[0], Page::Sessions);
         assert_eq!(layout.hidden, [Page::Projects]);
         for view in default_order().filter(|&view| view != Page::Sessions) {
@@ -447,13 +559,13 @@ mod tests {
     #[test]
     fn a_failed_write_keeps_the_active_menu() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), false);
         std::fs::create_dir(&settings.path).unwrap();
 
         settings.save(Edit::Show(Page::Usage, false));
 
         assert_eq!(settings.first(), Page::Usage);
-        assert_eq!(settings.visible().count(), MENU.len());
+        assert_eq!(settings.visible().count(), VIEWS.len());
         assert!(settings.error.is_some());
     }
 
@@ -462,7 +574,7 @@ mod tests {
         use egui::accesskit::{Action, ActionRequest, TreeId};
 
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), true);
         settings.selected = Page::Models;
         settings.save(Edit::Show(Page::Models, false));
         let mut models = model_settings::Settings::open(dir.path(), dir.path());
@@ -510,7 +622,7 @@ mod tests {
         use egui::accesskit::{Action, ActionRequest, TreeId};
 
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), true);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut models = model_settings::Settings::open(dir.path(), dir.path());
@@ -549,7 +661,7 @@ mod tests {
         frame(&mut settings, Vec::new());
         let original_focus = ctx.memory(|memory| memory.focused()).unwrap();
 
-        for expected in [2, 3] {
+        for expected in [5, 6] {
             frame(
                 &mut settings,
                 vec![egui::Event::Key {

@@ -34,7 +34,7 @@ pub(crate) enum Language {
 }
 
 impl Language {
-    const CHOICES: [Self; 8] = [
+    pub(crate) const CHOICES: [Self; 8] = [
         Self::System,
         Self::English,
         Self::TraditionalChinese,
@@ -488,6 +488,67 @@ mod tests {
                 assert_eq!(gaps(text), gaps(row[0]), "{text}");
             }
         }
+    }
+
+    /// The text of every `phrase` and `fill` call that names it in place.
+    fn phrases_in(folder: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                phrases_in(&path, found);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("\r\n", "\n");
+            let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for call in ["phrase(", "fill("] {
+                for (at, _) in source.match_indices(call) {
+                    let named = source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                    let after = &source[at + call.len()..];
+                    let Some((before, text)) = after.split_once('"').filter(|_| !named) else {
+                        continue;
+                    };
+                    if !before
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " \n_.,&()".contains(c))
+                    {
+                        continue;
+                    }
+                    if before.matches('(').count() != before.matches(')').count() {
+                        continue;
+                    }
+                    let mut escaped = false;
+                    let end = text.find(|c| {
+                        let end = c == '"' && !escaped;
+                        escaped = c == '\\' && !escaped;
+                        end
+                    });
+                    let text = &text[..end.unwrap()];
+                    let mut lines = text.split("\\\n");
+                    let mut text = lines.next().unwrap().to_owned();
+                    lines.for_each(|line| text.push_str(line.trim_start()));
+                    found.push(text.replace("\\\"", "\""));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_phrase_has_translations() {
+        let mut found = Vec::new();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        phrases_in(&source, &mut found);
+        assert!(found.len() > 200, "{}", found.len());
+        found.retain(|text| {
+            catalog::PHRASES
+                .binary_search_by_key(&text.as_str(), |row| row[0])
+                .is_err()
+        });
+        assert!(found.is_empty(), "{found:#?}");
     }
 
     #[test]

@@ -5,8 +5,9 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Contribution, Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
-    read_matched_model_report, read_model_report, read_model_report_with_coverage, scanner_tool,
+    Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
+    WindowBatch, add_cost, read_matched_model_report, read_model_report,
+    read_model_report_with_coverage, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -23,7 +24,7 @@ pub(crate) mod wsl;
 
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
-use crate::live_rate::{Counters, ModelCounters};
+use crate::live_rate::ModelCounters;
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
@@ -205,36 +206,6 @@ struct ReportEntry {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Performance {
-    timed_tokens: Option<u64>,
-    timed_output_tokens: Option<u64>,
-    timed_reasoning_tokens: Option<u64>,
-    total_duration_ms: Option<u64>,
-}
-
-impl Performance {
-    fn counters(&self, tool: Tool, tokens: Tokens) -> Option<Counters> {
-        let duration = self.total_duration_ms.filter(|duration| *duration > 0)?;
-        let timed = self.timed_tokens?;
-        let reasoning = if tool.additive_reasoning() {
-            self.timed_reasoning_tokens.unwrap_or(0)
-        } else {
-            0
-        };
-        let output = self.timed_output_tokens?.saturating_add(reasoning);
-        Some(Counters {
-            timed_tokens: timed.into(),
-            timed_output_tokens: output
-                .min(timed)
-                .min(tokens.output.saturating_add(tokens.reasoning))
-                .into(),
-            total_duration_ms: duration.into(),
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SessionTime {
     #[serde(deserialize_with = "scanner_tool")]
     client: Tool,
@@ -253,6 +224,10 @@ impl ReportEntry {
             reasoning: self.reasoning,
         }
         .counts(self.client)
+    }
+
+    fn timed(&self, tokens: Tokens) -> Option<Counters> {
+        self.performance.as_ref()?.counters(self.client, tokens)
     }
 }
 
@@ -301,10 +276,7 @@ fn read_usage(
     for row in report.entries {
         let tokens = row.tokens()?;
         if let Some(counters) = counters.as_deref_mut()
-            && let Some(performance) = row
-                .performance
-                .as_ref()
-                .and_then(|value| value.counters(row.client, tokens))
+            && let Some(performance) = row.timed(tokens)
         {
             counters
                 .entry((row.client, row.client.model_label(&row.model).to_owned()))
@@ -1756,6 +1728,8 @@ pub enum Update {
     Cached(Snapshot),
     Data {
         snapshot: Snapshot,
+        /// The last [`Collector::refresh`] asked for before the scan started.
+        refresh: u64,
         /// Today by model with the scanner's unverified costs, and the price
         /// revision they were read at.
         models: Option<(u64, Box<ModelReport>)>,
@@ -1785,7 +1759,8 @@ pub enum Update {
         revision: u64,
         result: Result<Turns, &'static str>,
     },
-    Error(&'static str),
+    /// Why Today could not be read, and the last refresh asked for before that scan.
+    Error(&'static str, u64),
 }
 
 pub struct Collector {
@@ -1793,6 +1768,7 @@ pub struct Collector {
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
+    refresh_revision: Arc<AtomicU64>,
     detail_revisions: Arc<[AtomicU64; DetailSurface::ALL.len()]>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
@@ -1837,6 +1813,8 @@ impl Collector {
         let stop_worker = Arc::clone(&stopping);
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let refresh_worker = Arc::clone(&refresh_pending);
+        let refresh_revision = Arc::new(AtomicU64::new(0));
+        let refreshes = Arc::clone(&refresh_revision);
         let detail_revisions = Arc::new(std::array::from_fn(|_| AtomicU64::new(0)));
         let worker_detail_revisions = Arc::clone(&detail_revisions);
         let turn_revision = Arc::new(AtomicU64::new(0));
@@ -2062,11 +2040,12 @@ impl Collector {
                         notice.clone_from(&latest);
                         send(Update::Notice(latest));
                     }
+                    let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
                     let calendar = match Calendar::read() {
                         Ok(calendar) => calendar,
                         Err(message) => {
-                            send(Update::Error(message));
+                            send(Update::Error(message, refresh));
                             // A user-requested stop can wake the retry wait.
                             match incoming.recv_timeout(RETRY) {
                                 Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -2225,6 +2204,7 @@ impl Collector {
                                 next_home = Some(Instant::now());
                                 send(Update::Data {
                                     snapshot,
+                                    refresh,
                                     models: models.map(|models| (prices, models)),
                                     archived: archived.map(Box::new),
                                     rate,
@@ -2277,7 +2257,7 @@ impl Collector {
                                 }
                             }
                             Err(message) => {
-                                send(Update::Error(message));
+                                send(Update::Error(message, refresh));
                                 if let Some(outcome) = full_scan.fail() {
                                     send(Update::FullScan(outcome));
                                 }
@@ -2811,6 +2791,7 @@ impl Collector {
             updates,
             stopping,
             refresh_pending,
+            refresh_revision,
             detail_revisions,
             turn_revision,
             watching_sessions,
@@ -2845,8 +2826,11 @@ impl Collector {
         self.price_revision.load(Ordering::Relaxed) == revision
     }
 
-    pub fn refresh(&self) {
+    /// Returns a number that only the scans started from now on report.
+    pub fn refresh(&self) -> u64 {
+        let refresh = self.refresh_revision.fetch_add(1, Ordering::Relaxed) + 1;
         self.request_refresh(false);
+        refresh
     }
 
     /// Refreshes every report and answers with `Update::FullScan` once they are all in.
@@ -3924,6 +3908,18 @@ mod tests {
                 total_duration_ms: 2000,
             }]
         );
+        // The report by model has the same timing, for the average of a range.
+        let models = br#"{"groupBy":"client,model","entries":[
+            {"client":"codex","model":"b","input":90,"output":30,"cacheRead":10,"cacheWrite":0,"reasoning":10,"cost":0,
+             "performance":{"timedTokens":70,"timedOutputTokens":25,"timedReasoningTokens":10,"totalDurationMs":2000}},
+            {"client":"codex","model":"c","input":2,"output":1,"cacheRead":3,"cacheWrite":0,"reasoning":0,"cost":0}
+        ]}"#;
+        let models = serde_json::from_slice(models).unwrap();
+        let (report, _) = read_model_report_with_coverage(models, [].iter(), day).unwrap();
+        let live = parse_report(data, day, false).unwrap().models.unwrap();
+        let timing = report.timing.unwrap();
+        assert_eq!((timing.timed_tokens, timing.total_duration_ms), (70, 2000));
+        assert_eq!(live.timing, report.timing);
         assert_eq!(usage.total, 366);
         assert_eq!(usage.sessions.len(), 2);
         assert_eq!(usage.sessions[0].tool, Tool::Codex);

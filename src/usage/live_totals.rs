@@ -23,7 +23,7 @@ fn add_row(models: &mut Rows, tool: Tool, model: &str, usage: ModelUsage) -> Opt
         .ok()
 }
 
-fn report(day: NaiveDate, models: Rows) -> Option<ModelReport> {
+fn report(day: NaiveDate, models: Rows, timing: Option<Counters>) -> Option<ModelReport> {
     let mut tools = BTreeMap::<Tool, ModelUsage>::new();
     for (&tool, rows) in &models {
         let sum = tools.entry(tool).or_default();
@@ -31,15 +31,24 @@ fn report(day: NaiveDate, models: Rows) -> Option<ModelReport> {
             sum.add(*usage).ok()?;
         }
     }
-    Some(ModelReport { day, tools, models })
+    Some(ModelReport {
+        day,
+        tools,
+        models,
+        timing,
+    })
 }
 
 /// Reads Today by model. Costs here are the scanner's own totals and carry no
 /// provenance until [`price_today`] checks them against a verified report.
 pub(super) fn live_models(scan: &Report, day: NaiveDate) -> Option<ModelReport> {
     let mut models = Rows::new();
+    let mut timing = Counters::default();
     for entry in &scan.entries {
         let tokens = entry.tokens().ok()?;
+        if let Some(timed) = entry.timed(tokens) {
+            timing.add(timed);
+        }
         let usage = ModelUsage {
             tokens,
             cost_usd: entry.cost.unwrap_or(0.0),
@@ -47,7 +56,7 @@ pub(super) fn live_models(scan: &Report, day: NaiveDate) -> Option<ModelReport> 
         };
         add_row(&mut models, entry.client, &entry.model, usage)?;
     }
-    report(day, models)
+    report(day, models, Some(timing))
 }
 
 /// Reads Today out of the All Time graph. Refused unless the graph reproduces
@@ -82,7 +91,7 @@ pub(super) fn verified_today(graph: &Graph, models: &ModelReport) -> Option<Mode
             row(&models.models, key.0, key.1).map(|usage| usage.tokens) == totals.get(&key).copied()
         })
         .then_some(today)
-        .and_then(|today| report(models.day, today))
+        .and_then(|today| report(models.day, today, None))
 }
 
 /// Applies known pricing coverage to a live reading of Today. The flag is false
@@ -130,7 +139,7 @@ fn price_today(
             };
         }
     }
-    Some((report(live.day, models)?, known))
+    Some((report(live.day, models, live.timing)?, known))
 }
 
 fn subtract(from: Tokens, part: Tokens) -> Option<Tokens> {
@@ -203,7 +212,16 @@ fn shift(wide: &ModelReport, before: &ModelReport, after: &ModelReport) -> Optio
             }
         }
     }
-    report(wide.day, models)
+    // Without both readings, the wider range keeps the timing it had.
+    let timing = wide.timing.map(|wide| {
+        let moved = before.timing.zip(after.timing).and_then(|(before, after)| {
+            let mut rest = wide.delta(before)?;
+            rest.add(after);
+            Some(rest)
+        });
+        moved.unwrap_or(wide)
+    });
+    report(wide.day, models, timing)
 }
 
 fn tool_tokens(report: &ModelReport) -> ByTool<u64> {
@@ -350,7 +368,7 @@ mod tests {
         for &(model, usage) in rows {
             add_row(&mut models, Tool::Codex, model, usage).unwrap();
         }
-        report(day(), models).unwrap()
+        report(day(), models, None).unwrap()
     }
 
     fn recent(today: ModelReport, month: ModelReport) -> RecentModelReports {
@@ -426,6 +444,33 @@ mod tests {
         assert_eq!(reports.follow(&older), Some(true));
         assert_eq!(reports.month.tool_totals()[Tool::Codex.index()], 1_050);
         assert!((reports.month.pricing_totals().0 - 10.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn wider_ranges_take_over_the_timing_of_today_once_it_is_known() {
+        let timing = |tokens, ms| {
+            Some(Counters {
+                timed_tokens: tokens,
+                timed_output_tokens: tokens / 10,
+                total_duration_ms: ms,
+            })
+        };
+        let row = [("gpt-5.4", usage(100, 1.0, 0))];
+        let report = |timing| ModelReport {
+            timing,
+            ..models(&row)
+        };
+        let month = report(timing(1_000, 500));
+        for (before, after, shifted) in [
+            (timing(100, 50), timing(300, 90), timing(1_200, 540)),
+            // A graph has no timing, so nothing may be counted twice.
+            (None, timing(300, 90), timing(1_000, 500)),
+            (timing(2_000, 50), timing(300, 90), timing(1_000, 500)),
+        ] {
+            let shifted_month = shift(&month, &report(before), &report(after)).unwrap();
+            assert_eq!(shifted_month.timing, shifted);
+        }
+        assert_eq!(shift(&models(&row), &month, &month).unwrap().timing, None);
     }
 
     #[test]

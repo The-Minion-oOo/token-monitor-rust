@@ -242,7 +242,8 @@ fn draw_grid(
                     ui.scroll_with_delta(egui::vec2(delta, 0.0));
                 }
             }
-            let empty = Look::of(ui).overlay(0.075);
+            let look = Look::of(ui);
+            let (empty, month) = (look.overlay(0.03), look.line(0.5));
             let paint = ui.painter();
             let pointer = ui.input(|input| input.pointer.hover_pos());
             let clicked_at = layout
@@ -255,13 +256,13 @@ fn draw_grid(
                 if left + 35.0 <= ui.clip_rect().left() || left >= ui.clip_rect().right() {
                     continue;
                 }
-                if day.date.day() == 1 {
+                if day.date.day() == 1 && left >= ui.clip_rect().left() {
                     paint.text(
                         egui::pos2(left, rect.top() + GRID_HEIGHT + 16.0),
                         egui::Align2::LEFT_BOTTOM,
                         language.short_month(day.date),
                         egui::FontId::proportional(9.0),
-                        palette.secondary,
+                        month,
                     );
                 }
                 let cell = Rect::from_min_size(
@@ -464,11 +465,16 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
             });
         }
     }
-    for (index, x, align) in [
+    // One or two days have no day in the middle, and one day has no ends.
+    let places = [
         (0, labels.left(), egui::Align2::LEFT_TOP),
         (last / 2, labels.center().x, egui::Align2::CENTER_TOP),
         (last, labels.right(), egui::Align2::RIGHT_TOP),
-    ] {
+    ];
+    for (place, (index, x, align)) in places.into_iter().enumerate() {
+        if (last == 0 && place != 1) || (last == 1 && place == 1) {
+            continue;
+        }
         ui.painter().text(
             egui::pos2(x, labels.top()),
             align,
@@ -512,7 +518,7 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32, color: Co
         let y = point.y.min(baseline);
         fill.colored_vertex(
             egui::pos2(point.x, y),
-            color.gamma_multiply(0.44 * (baseline - y) / height),
+            color.gamma_multiply(0.22 * (baseline - y) / height),
         );
         fill.colored_vertex(egui::pos2(point.x, baseline), Color32::TRANSPARENT);
         if index != 0 {
@@ -604,6 +610,32 @@ mod tests {
         );
         assert_eq!(frame(Some(egui::Key::Enter), false), (true, Some(first)));
         assert_eq!(frame(Some(egui::Key::Space), false), (true, Some(first)));
+    }
+
+    #[test]
+    fn the_trend_never_repeats_a_date_below_the_chart() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        for (count, expected) in [
+            (1, vec!["12/11"]),
+            (2, vec!["12/11", "12/12"]),
+            (3, vec!["12/11", "12/12", "12/13"]),
+            (8, vec!["12/11", "12/14", "12/18"]),
+        ] {
+            let days: Vec<_> = first.iter_days().take(count).map(|day| (day, 5)).collect();
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                draw_trend(ui, &days, Palette::workspace(ui), true);
+            });
+            output.textures_delta.clear();
+            let dates: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dates, expected);
+        }
     }
 
     #[test]
