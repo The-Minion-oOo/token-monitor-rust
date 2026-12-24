@@ -7,7 +7,7 @@ use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::rows::{
     button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
 };
-use crate::usage::{Config, FullScan, Tool};
+use crate::usage::{Config, FullScan, Tool, codex_work};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -89,6 +89,10 @@ struct Profile {
     /// CatPaw is the only tool that starts untracked, so it has its own setting.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     untracked: BTreeSet<SavedTool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    codex_work: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hide_codex_work: bool,
 }
 
 impl Profile {
@@ -118,6 +122,8 @@ impl Default for Profile {
             catpaw: false,
             scan_wsl: false,
             untracked: BTreeSet::new(),
+            codex_work: false,
+            hide_codex_work: false,
         }
     }
 }
@@ -225,6 +231,10 @@ impl Settings {
             trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
             preserve_deleted: self.saved.value.preserve_deleted,
             untracked: self.saved.value.untracked(),
+            codex_work: codex_work::Choice {
+                collect: self.saved.value.codex_work,
+                show: !self.saved.value.hide_codex_work,
+            },
             scan_wsl: self.saved.value.scan_wsl,
             wsl_sources: Default::default(),
             ..self.base.clone()
@@ -380,6 +390,22 @@ impl Settings {
                 );
             }
         });
+        if !next.untracked().contains(&Tool::Codex) {
+            card(ui, "Codex Work", |ui| {
+                switch_row(ui, "Collect local Codex Work usage", &mut next.codex_work);
+                note(
+                    ui,
+                    "Experimental. Counts tasks from ChatGPT's Chat and Work tabs that run on this computer and that Codex keeps no log of. While they can run, the app connects to OpenAI with your Codex sign-in and reads the list of these tasks, with their names, models, folders and token counts. It sends no prompts, files or usage. The first reading after connecting is only the starting point, so short tasks can be missed.",
+                );
+                let mut show = !next.hide_codex_work;
+                switch_row(ui, "Show local Codex Work usage", &mut show);
+                next.hide_codex_work = !show;
+                note(
+                    ui,
+                    "Turning this off leaves the recorded tasks out of the totals and keeps them.",
+                );
+            });
+        }
         card(ui, "WSL", |ui| {
             switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
             note(
@@ -748,6 +774,27 @@ pub(super) mod tests {
         let reopened = Settings::open(base).config();
         assert!(reopened.scan_wsl && reopened.untracked.is_empty() && !reopened.preserve_deleted);
         assert!(reopened.cadence == Cadence::Every15Minutes);
+    }
+
+    #[test]
+    fn tasks_of_chatgpt_are_only_collected_once_that_is_turned_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        let mut settings = Settings::open(base.clone());
+        let choice = |settings: &Settings| {
+            let choice = settings.config().codex_work;
+            (choice.collect, choice.show)
+        };
+        assert_eq!(choice(&settings), (false, true));
+        for (switch, expected) in [
+            ("Show local Codex Work usage", (false, false)),
+            ("Collect local Codex Work usage", (true, false)),
+            ("Show local Codex Work usage", (true, true)),
+        ] {
+            assert_eq!(draw(&mut settings, Some(switch)), Change::Restart);
+            assert_eq!(choice(&settings), expected);
+            assert_eq!(choice(&Settings::open(base.clone())), expected);
+        }
     }
 
     #[test]

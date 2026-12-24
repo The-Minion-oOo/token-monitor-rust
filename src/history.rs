@@ -3,7 +3,7 @@ use crate::profile_json;
 use crate::transcripts::ClaudeSession;
 use crate::usage::opencode_claims::OpenCodeClaims;
 use crate::usage::{
-    ByTool, Session, Snapshot, Tokens, Tool, dashboard_token_parts, empty_tool_counts,
+    ByTool, Session, Snapshot, Tokens, Tool, codex_work, dashboard_token_parts, empty_tool_counts,
 };
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
@@ -187,10 +187,10 @@ struct ToolDay {
 }
 
 impl ToolDay {
-    fn total(&self) -> io::Result<(u64, Parts)> {
+    fn total(&self, sources: &Sources) -> io::Result<(u64, Parts)> {
         let mut total = self.unattributed;
         let mut parts = matched_parts(self.unattributed_parts, total).unwrap_or_default();
-        for (id, &value) in &self.sessions {
+        for (id, &value) in self.sessions.iter().filter(|(id, _)| sources.counts(id)) {
             total = total.checked_add(value).ok_or_else(invalid)?;
             if let Some(observed) = matched_parts(self.session_parts.get(id).copied(), value) {
                 add_parts(&mut parts, observed)?;
@@ -269,11 +269,17 @@ pub struct Sources {
     pub amp: Option<String>,
     /// Tools whose saved usage stays out of the totals.
     pub untracked: BTreeSet<Tool>,
+    /// The tasks of ChatGPT that count. The others are hidden, or Codex logs them itself.
+    pub codex_work: BTreeSet<String>,
 }
 
 impl Sources {
     fn tracks(&self, tool: Tool) -> bool {
         !self.untracked.contains(&tool)
+    }
+
+    fn counts(&self, session: &str) -> bool {
+        codex_work::thread(session).is_none() || self.codex_work.contains(session)
     }
 }
 
@@ -337,7 +343,7 @@ impl Day {
         let mut tokens = empty_tool_counts();
         let mut tool_parts: ByTool<Parts> = empty_tool_counts();
         for (&tool, counts) in self.matching_tools(sources) {
-            (tokens[tool.index()], tool_parts[tool.index()]) = counts.total()?;
+            (tokens[tool.index()], tool_parts[tool.index()]) = counts.total(sources)?;
         }
         tokens
             .into_iter()
@@ -707,6 +713,14 @@ impl Store {
     pub fn with_sources(mut self, sources: Sources) -> Self {
         self.sources = sources;
         self
+    }
+
+    /// Sets which recorded tasks of ChatGPT count, also on the days that are already saved.
+    pub(crate) fn count_codex_work(&mut self, sessions: BTreeSet<String>) {
+        if self.sources.codex_work != sessions {
+            self.sources.codex_work = sessions;
+            self.totals.clear();
+        }
     }
 
     /// Sets the claims for the days recorded next.
@@ -1155,7 +1169,10 @@ impl Store {
                     if cancelled() {
                         return RetainedSessions::default();
                     }
-                    if tokens == 0 || known.contains(&(tool, id.as_str())) {
+                    if tokens == 0
+                        || known.contains(&(tool, id.as_str()))
+                        || !self.sources.counts(id)
+                    {
                         continue;
                     }
                     let key = (tool, id.clone());
@@ -1576,6 +1593,36 @@ mod tests {
         }
         let history = store.history(today.day);
         [0, 1, 2].map(|day| history.days[day].tokens[tool.index()])
+    }
+
+    #[test]
+    fn a_recorded_task_leaves_the_saved_days_once_it_stops_counting() {
+        let temp = Fixture::new();
+        let task = "work-01a2b3c4-0000-7000-8000-000000000001";
+        let day = "2026-12-01".parse().unwrap();
+        let mut store = temp.store();
+        store.count_codex_work([task.to_owned()].into());
+        let rows = [
+            (Tool::Codex, Some("own"), 100),
+            (Tool::Codex, Some(task), 50),
+        ];
+        let codex = |total: &DailyTotal| total.tokens[Tool::Codex.index()];
+        assert_eq!(
+            codex(&store.record(&snapshot("2026-12-01", &rows)).unwrap()),
+            150
+        );
+        let total = |store: &mut Store| codex(store.history(day).daily(day).unwrap());
+        let retained = |store: &Store| -> Vec<_> {
+            let rows = store.retained_sessions(day, &[], || false).rows;
+            rows.into_iter().map(|row| row.id).collect()
+        };
+        assert_eq!(total(&mut store), 150);
+        assert_eq!(retained(&store), ["own", task]);
+        store.count_codex_work(BTreeSet::new());
+        assert_eq!(total(&mut store), 100);
+        assert_eq!(retained(&store), ["own"]);
+        store.count_codex_work([task.to_owned()].into());
+        assert_eq!(total(&mut store), 150);
     }
 
     #[test]

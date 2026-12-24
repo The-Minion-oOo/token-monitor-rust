@@ -435,6 +435,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             amp_exports,
             amp_mirror: Default::default(),
             untracked: [Tool::CatPaw].into(),
+            codex_work: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),

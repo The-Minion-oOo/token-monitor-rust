@@ -1838,6 +1838,59 @@ fn a_windows_session_counts_once_after_opencode_claims_it() {
     assert_eq!(scan(), (125, vec![125]));
 }
 
+/// A task of ChatGPT that the app recorded, and later the log that Codex keeps of it itself.
+#[test]
+#[ignore = "needs the pinned scanner and an empty environment"]
+fn a_recorded_task_counts_until_codex_logs_it() {
+    use crate::usage::codex_work::tests::{TASK, record};
+    let mut fixture = Fixture::new();
+    let config = &mut fixture.config;
+    config.scan_wsl = false;
+    config.scanner = isolated("TOKEN_MONITOR_TEST_SCANNER");
+    config.cache = isolated("TOKSCALE_CONFIG_DIR").join("c");
+    fs::create_dir_all(&config.cache).unwrap();
+    let now = chrono::Utc::now();
+    let session = record(config, now);
+    let saved = Saved::new();
+    let calendar = Calendar::read().unwrap();
+    let mut store = saved.store();
+    let mut scan = |config: &Config| {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let today = scan_today(config, &calendar, &stop, false)
+            .unwrap()
+            .snapshot;
+        crate::usage::claim_sessions(config, &mut store);
+        store.record(&today).unwrap();
+        let days = store.history(saved.today).days;
+        let saved: u64 = days.iter().flat_map(|day| &day.tokens).sum();
+        (today, saved)
+    };
+    let (today, totals) = scan(config);
+    assert_eq!((today.total, totals), (34, 34));
+    let row = &today.sessions[0];
+    assert_eq!((row.tool, &row.id), (Tool::Codex, &session));
+    let tokens = &row.models["gpt-generated"];
+    assert_eq!((tokens.cache_read, tokens.total()), (10, 34));
+    config.codex_work.show = false;
+    let (today, totals) = scan(config);
+    assert_eq!((today.total, totals), (0, 0));
+    config.codex_work.show = true;
+    let rows = fs::read_to_string(crate::usage::codex_work::logs(config).join(session + ".jsonl"));
+    let day = config.codex_home.join("sessions/2026/12/01");
+    fs::create_dir_all(&day).unwrap();
+    let own = rows
+        .unwrap()
+        .replace("\"output_tokens\":10", "\"output_tokens\":50");
+    fs::write(
+        day.join(format!("rollout-2026-12-01T10-00-00-{TASK}.jsonl")),
+        own,
+    )
+    .unwrap();
+    let (today, totals) = scan(config);
+    assert_eq!((today.total, totals), (74, 74));
+    assert_eq!(today.sessions.len(), 1);
+}
+
 /// Tokscale 4.27.1 dates and pairs some sessions differently from 4.24.0.
 #[test]
 #[ignore = "needs both scanners and an empty environment"]

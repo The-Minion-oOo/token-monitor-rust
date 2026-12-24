@@ -12,6 +12,7 @@ use crate::scanner_report::{
 mod agent_sources;
 mod amp_cache;
 mod claude_activity;
+pub(crate) mod codex_work;
 pub(crate) use claude_activity::local_directory;
 mod dashboard_work;
 mod home_sessions;
@@ -848,6 +849,7 @@ pub struct Config {
     pub(crate) amp_mirror: Arc<amp_cache::Mirror>,
     /// Tools whose usage is neither collected nor counted.
     pub untracked: BTreeSet<Tool>,
+    pub codex_work: codex_work::Choice,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -903,11 +905,20 @@ impl Config {
     }
 
     pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
-        self.default_roots().into_iter().chain(
-            self.extra_roots
-                .iter()
-                .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
-        )
+        self.default_roots()
+            .into_iter()
+            .chain(
+                self.extra_roots
+                    .iter()
+                    .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
+            )
+            .chain(self.codex_work_logs().map(|path| (Tool::Codex, path)))
+    }
+
+    /// The recorded tasks of ChatGPT, once there are any.
+    fn codex_work_logs(&self) -> Option<PathBuf> {
+        let logs = codex_work::logs(self);
+        (self.codex_work.show && logs.is_dir()).then_some(logs)
     }
 
     pub(crate) fn opencode_databases(&self) -> Vec<PathBuf> {
@@ -924,8 +935,10 @@ impl Config {
                 paths
                     .iter()
                     .filter(|path| running.reaches(path))
-                    .map(move |path| format!("{}:{}", tool.scanner_id(), path.display()))
+                    .map(move |path| (tool, path.clone()))
             })
+            .chain(self.codex_work_logs().map(|path| (Tool::Codex, path)))
+            .map(|(tool, path)| format!("{}:{}", tool.scanner_id(), path.display()))
             .collect::<Vec<_>>()
             .join(",");
         // Win32 environment variable values have a 32,767-character limit.
@@ -985,6 +998,7 @@ impl Config {
             amp_mirror: Default::default(),
             home,
             untracked: [Tool::CatPaw].into(),
+            codex_work: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1487,6 +1501,7 @@ fn read_with_sources<T: Output + Send + 'static>(
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
+    codex_work::leave_out_logged(config, &wsl::RunningDistributions::default())?;
     let clients = scanner_clients(config, cursor);
     command.arg("--client").arg(&clients);
     let wsl = if config.scan_wsl {
@@ -1777,8 +1792,9 @@ pub enum DetailReport {
     },
 }
 
-/// Tells the history which Claude Code sessions OpenCode ran, after a scan.
+/// Tells the history which sessions other logs have too, after a scan.
 fn claim_sessions(config: &Config, store: &mut Store) {
+    store.count_codex_work(codex_work::counted(config));
     store.claim(config.wsl_sources.claims());
     if config.preserve_deleted {
         store.opencode.refresh(config);
@@ -2019,6 +2035,7 @@ pub struct Collector {
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
     worker: Option<Worker>,
+    _codex_work: Option<codex_work::Observer>,
 }
 
 impl Collector {
@@ -2035,6 +2052,7 @@ impl Collector {
         wake: impl Fn() + Send + 'static,
     ) {
         self.stop();
+        self._codex_work = None;
         let updates = std::mem::replace(&mut self.updates, mpsc::channel().1);
         let previous = self.worker.take().map(|worker| (worker, updates));
         *self = Self::start_after(config, live_rate, wake, previous, clear_archive);
@@ -2077,6 +2095,7 @@ impl Collector {
         let price_requested = Arc::clone(&price_revision);
         let forward = requests.clone();
         let left_behind = Arc::new(AtomicBool::new(false));
+        let observer = codex_work::Observer::start(&config);
         let worker = {
             let left_behind = Arc::clone(&left_behind);
             thread::spawn(move || {
@@ -2215,6 +2234,7 @@ impl Collector {
                     antigravity: Some(antigravity_source),
                     amp: Some(amp_source),
                     untracked: config.untracked.clone(),
+                    ..Default::default()
                 };
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
@@ -2320,6 +2340,7 @@ impl Collector {
                         }
                         let mut store = Store::new(&state_root, &source_key, &calendar.zone)
                             .with_sources(sources.clone());
+                        store.count_codex_work(codex_work::counted(&config));
                         if !config.preserve_deleted {
                             store = store.without_archive();
                         }
@@ -3054,6 +3075,7 @@ impl Collector {
                 thread: worker,
                 left_behind,
             }),
+            _codex_work: observer,
         }
     }
 
@@ -3216,6 +3238,7 @@ fn scanner_key(config: &Config) -> Option<String> {
         meta.len(),
         modified.as_nanos(),
         scanner_clients(config, config.cursor_ready()),
+        config.codex_work_logs().is_some(),
         cursor,
         config.antigravity_cache_ready.then(|| {
             config

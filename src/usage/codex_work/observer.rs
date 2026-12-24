@@ -1,0 +1,913 @@
+//! Follows tasks on OpenAI's app server while they run, with the sign-in of Codex. It lists tasks,
+//! subscribes to those that run here and reads their token counts. It never starts a turn,
+//! answers a question or changes a setting, and drops everything else that the server tells.
+
+use super::socket::{Socket, connect};
+use super::{Ledger, Reading, Task, executors, folder};
+use crate::transcripts::is_conversation_uuid;
+use crate::usage::{Config, Tool};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::Utc;
+use reqwest::Upgraded;
+use reqwest::header::{HeaderMap, HeaderValue};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::oneshot;
+use tokio::time::{Instant, sleep, timeout};
+use zeroize::Zeroizing;
+
+/// The tests wait 100 times shorter.
+const fn wait(seconds: u64) -> Duration {
+    Duration::from_millis(seconds * if cfg!(test) { 10 } else { 1000 })
+}
+
+const SERVER: &str = "https://codex-cloud-backend.chatgpt.com/";
+/// How often tasks are listed while one can run.
+const POLL: Duration = wait(5);
+/// How often this computer is checked for something that can run a task.
+const IDLE: Duration = wait(30);
+const ANSWER: Duration = wait(15);
+/// Following a task again can load it on the server, so each attempt waits longer.
+const RETRY: Duration = wait(30);
+
+/// Who starts the tasks of the Chat and Work tabs, and what the server calls such a task.
+const WORK: [(&str, &str); 3] = [
+    ("codex_work_cca", "aeon_child"),
+    ("codex_work_web", "user"),
+    ("codex_work_desktop", "user"),
+];
+
+/// Records until it is dropped.
+pub(in crate::usage) struct Observer {
+    _stop: oneshot::Sender<()>,
+}
+
+impl Observer {
+    pub(in crate::usage) fn start(config: &Config) -> Option<Self> {
+        if !config.tracks(Tool::Codex) || !config.codex_work.collect {
+            return None;
+        }
+        let (stop, stopped) = oneshot::channel();
+        let config = config.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            if let Ok(runtime) = runtime {
+                runtime.block_on(async {
+                    tokio::select! {
+                        _ = stopped => {}
+                        () = observe(&config) => {}
+                    }
+                });
+            }
+        });
+        Some(Self { _stop: stop })
+    }
+}
+
+/// Only one copy of the app records. The file stays locked while it is open.
+fn lock(config: &Config) -> io::Result<File> {
+    let folder = folder(config);
+    fs::create_dir_all(&folder)?;
+    File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(folder.join("observer.lock"))
+}
+
+async fn observe(config: &Config) {
+    let _lock = loop {
+        match lock(config) {
+            Ok(lock) => break lock,
+            Err(_) => sleep(POLL).await,
+        }
+    };
+    let mut ledger = Ledger::open(config);
+    let mut retries = Retries::new();
+    let mut account = String::new();
+    let mut failures = 0;
+    loop {
+        let Some(access) = Access::read(config, None) else {
+            sleep(IDLE).await;
+            continue;
+        };
+        if account != access.sign_in.account {
+            account.clone_from(&access.sign_in.account);
+            retries.clear();
+        }
+        if let Ok(Ok(socket)) = timeout(ANSWER, open(&access.sign_in)).await {
+            let mut session = Session::new(socket, &mut ledger, &mut retries, &access);
+            let unchanged = || Access::read(config, Some(&access)).as_ref() == Some(&access);
+            let ended = session.run(unchanged).await;
+            if session.connected {
+                failures = 0;
+            }
+            if ended.is_ok() {
+                continue;
+            }
+        }
+        sleep((POLL * 2_u32.pow(failures)).min(wait(60))).await;
+        failures = (failures + 1).min(4);
+    }
+}
+
+/// What a connection depends on.
+#[derive(PartialEq)]
+struct Access {
+    sign_in: SignIn,
+    environments: BTreeSet<String>,
+}
+
+impl Access {
+    /// `None` when no task can run here. A failed look at the processes changes nothing.
+    fn read(config: &Config, before: Option<&Self>) -> Option<Self> {
+        let sign_in = SignIn::read(&config.codex_home)?;
+        let environments = executors::environments()
+            .or_else(|| before.map(|before| before.environments.clone()))
+            .filter(|environments| !environments.is_empty())?;
+        Some(Self {
+            sign_in,
+            environments,
+        })
+    }
+}
+
+/// The ChatGPT sign-in of Codex, which is only read. It has no `Debug`, so nothing can log it.
+#[derive(PartialEq)]
+struct SignIn {
+    token: Zeroizing<String>,
+    account: String,
+}
+
+#[derive(Deserialize)]
+struct Saved<'a> {
+    #[serde(borrow)]
+    tokens: Tokens<'a>,
+}
+
+#[derive(Deserialize)]
+struct Tokens<'a> {
+    access_token: &'a str,
+    account_id: Option<&'a str>,
+    id_token: Option<&'a str>,
+}
+
+impl SignIn {
+    fn read(codex_home: &Path) -> Option<Self> {
+        let saved = Zeroizing::new(fs::read(codex_home.join("auth.json")).ok()?);
+        let Saved { tokens } = serde_json::from_slice(&saved).ok()?;
+        let claims = tokens.id_token.and_then(|token| {
+            let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+            let mut claims: Value = serde_json::from_slice(&claims).ok()?;
+            Some(claims["https://api.openai.com/auth"].take())
+        });
+        let claims = claims.unwrap_or_default();
+        let known = |id: &&str| !id.trim().is_empty();
+        let account = tokens
+            .account_id
+            .filter(known)
+            .or_else(|| claims["chatgpt_account_id"].as_str().filter(known))?;
+        let token = tokens.access_token.trim();
+        // Government accounts have a server of their own.
+        (!token.is_empty() && claims["chatgpt_account_is_fedramp"] != true).then(|| Self {
+            token: Zeroizing::new(token.to_owned()),
+            account: account.trim().to_owned(),
+        })
+    }
+
+    fn headers(&self) -> Option<HeaderMap> {
+        let protocols = Zeroizing::new(format!(
+            "codex-app-server, codex-client.desktop, openai-bearer.{}",
+            *self.token
+        ));
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("sec-websocket-protocol", protocols.as_str()),
+            ("chatgpt-account-id", &self.account),
+            ("x-openai-product-sku", "codex"),
+            ("originator", "token-monitor-rust"),
+        ] {
+            let mut value = HeaderValue::from_str(value).ok()?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        Some(headers)
+    }
+}
+
+async fn open(sign_in: &SignIn) -> io::Result<Socket<Upgraded>> {
+    let client = crate::outbound::current()
+        .client()
+        .https_only(true)
+        .http1_only()
+        .user_agent(concat!("Token Monitor Rust/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let (Ok(client), Some(headers)) = (client, sign_in.headers()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    connect(&client, SERVER, headers).await
+}
+
+/// The task, when it is one that runs here and that Codex doesn't log itself.
+fn local_task(thread: &Value, environments: &BTreeSet<String>) -> Option<Task> {
+    let originator = thread["originator"].as_str()?;
+    let source = WORK.iter().find(|(name, _)| *name == originator)?.1;
+    let [environment] = thread["environments"].as_array()?.as_slice() else {
+        return None;
+    };
+    let id = environment["environmentId"].as_str()?;
+    let folder = environment["cwd"].as_str()?;
+    let absolute = folder.starts_with(['/', '\\']) || Path::new(folder).is_absolute();
+    let model = thread["model"].as_str().filter(|model| !model.is_empty())?;
+    let kept = !has_log(thread) && thread["ephemeral"] != true;
+    (thread["threadSource"] == source && kept && absolute && environments.contains(id)).then(|| {
+        Task {
+            id: thread["id"].as_str().unwrap_or_default().to_owned(),
+            model: model.to_owned(),
+            name: thread["name"].as_str().unwrap_or_default().to_owned(),
+            folder: folder.to_owned(),
+            environment: id.to_owned(),
+            originator: originator.to_owned(),
+        }
+    })
+}
+
+fn has_log(thread: &Value) -> bool {
+    thread["path"].as_str().is_some_and(|path| !path.is_empty())
+}
+
+#[derive(Debug)]
+enum Failure {
+    /// The connection is of no more use.
+    Lost,
+    /// The server refused one request, or didn't answer it.
+    Refused,
+}
+
+impl From<io::Error> for Failure {
+    fn from(_: io::Error) -> Self {
+        Self::Lost
+    }
+}
+
+fn lost(_: Failure) -> Failure {
+    Failure::Lost
+}
+
+#[derive(Clone, Copy)]
+struct Retry {
+    attempts: u32,
+    at: Instant,
+}
+
+type Retries = BTreeMap<String, Retry>;
+
+struct Followed {
+    task: Task,
+    /// No update came yet since subscribing.
+    first: bool,
+    resumed: bool,
+    /// The task moved elsewhere, or this computer lost it.
+    left: bool,
+    /// The model that the server chose for a turn instead of the task's own.
+    rerouted: Option<(String, String)>,
+}
+
+struct Session<'a, S> {
+    socket: Socket<S>,
+    ledger: &'a mut Ledger,
+    retries: &'a mut Retries,
+    environments: &'a BTreeSet<String>,
+    followed: BTreeMap<String, Followed>,
+    /// Tasks that started while the server's answer to something else was awaited.
+    started: Vec<Value>,
+    requests: u64,
+    connected: bool,
+}
+
+impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
+    fn new(
+        socket: Socket<S>,
+        ledger: &'a mut Ledger,
+        retries: &'a mut Retries,
+        access: &'a Access,
+    ) -> Self {
+        Self {
+            socket,
+            ledger,
+            retries,
+            environments: &access.environments,
+            followed: BTreeMap::new(),
+            started: Vec::new(),
+            requests: 0,
+            connected: false,
+        }
+    }
+
+    /// Records until the connection is lost, or until what it depends on changed.
+    async fn run(&mut self, unchanged: impl Fn() -> bool) -> Result<(), Failure> {
+        let client = json!({"name": "token_monitor_rust", "version": env!("CARGO_PKG_VERSION")});
+        let hello = json!({"clientInfo": client, "capabilities": {"experimentalApi": true}});
+        self.request("initialize", hello).await.map_err(lost)?;
+        self.send(json!({"method": "initialized", "params": {}}))
+            .await?;
+        self.connected = true;
+        while unchanged() {
+            self.discover().await?;
+            let until = Instant::now() + POLL;
+            while let Some(message) = self.message(until).await? {
+                self.notice(&message)?;
+                for thread in std::mem::take(&mut self.started) {
+                    self.follow(&thread).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, message: Value) -> Result<(), Failure> {
+        let text = message.to_string();
+        let sent = timeout(ANSWER, self.socket.send(&text)).await;
+        Ok(sent.map_err(|_| Failure::Lost)??)
+    }
+
+    async fn message(&mut self, until: Instant) -> Result<Option<Value>, Failure> {
+        while Instant::now() < until {
+            let Some(text) = self.socket.receive(until).await? else {
+                break;
+            };
+            if let Ok(message) = serde_json::from_slice(&text) {
+                return Ok(Some(message));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        self.requests += 1;
+        let id = self.requests;
+        self.send(json!({"id": id, "method": method, "params": params}))
+            .await?;
+        let until = Instant::now() + ANSWER;
+        while let Some(mut message) = self.message(until).await? {
+            if message["id"] == id && message["method"].is_null() {
+                return match message.get_mut("result") {
+                    Some(result) => Ok(result.take()),
+                    None => Err(Failure::Refused),
+                };
+            }
+            self.notice(&message)?;
+        }
+        Err(Failure::Refused)
+    }
+
+    /// Follows the running tasks. The last changed ones come first, so later pages only matter
+    /// while a page still has a running task or one that is followed is missing.
+    async fn discover(&mut self) -> Result<(), Failure> {
+        let mut listed = BTreeSet::new();
+        let mut cursors = BTreeSet::new();
+        let mut cursor = None;
+        loop {
+            let mut query = json!({
+                "archived": false,
+                "limit": 100,
+                "sortKey": "updated_at",
+                "sortDirection": "desc",
+                "originators": WORK.map(|(originator, _)| originator),
+            });
+            if let Some(cursor) = &cursor {
+                query["cursor"] = json!(cursor);
+            }
+            let page = self.request("thread/list", query).await.map_err(lost)?;
+            let threads = page["data"].as_array().map_or(&[][..], Vec::as_slice);
+            // No update counts any more for a task that left, even while others are looked at.
+            for thread in threads {
+                if let Some(followed) = thread["id"]
+                    .as_str()
+                    .and_then(|id| self.followed.get_mut(id))
+                {
+                    followed.left |= local_task(thread, self.environments).is_none();
+                }
+            }
+            for thread in threads {
+                listed.extend(thread["id"].as_str().map(str::to_owned));
+                self.follow(thread).await?;
+            }
+            let running = threads.iter().any(is_running);
+            let missing = self.followed.keys().any(|id| !listed.contains(id));
+            cursor = page["nextCursor"]
+                .as_str()
+                .filter(|next| !next.is_empty() && (running || missing))
+                .map(str::to_owned);
+            match &cursor {
+                None => break,
+                Some(next) if !cursors.insert(next.clone()) => return Err(Failure::Lost),
+                Some(_) => {}
+            }
+        }
+        let missing: Vec<_> = self
+            .followed
+            .keys()
+            .filter(|id| !listed.contains(*id))
+            .cloned()
+            .collect();
+        for id in missing {
+            self.unfollow(&id).await?;
+        }
+        self.retries.retain(|id, _| listed.contains(id));
+        Ok(())
+    }
+
+    async fn follow(&mut self, thread: &Value) -> Result<(), Failure> {
+        let id = thread["id"].as_str().unwrap_or_default();
+        if !is_conversation_uuid(id) {
+            return Ok(());
+        }
+        let Some(task) = local_task(thread, self.environments) else {
+            if has_log(thread) {
+                self.ledger.replaced(id)?;
+            }
+            return self.unfollow(id).await;
+        };
+        if let Some(followed) = self.followed.get_mut(id) {
+            self.ledger.name(id, &task.name)?;
+            followed.task = task;
+            if thread["status"]["type"] == "idle" {
+                self.ledger.end(id, Utc::now())?;
+                if followed.resumed && !followed.left {
+                    self.retries.remove(id);
+                }
+            }
+            if followed.left || !is_running(thread) {
+                self.unfollow(id).await?;
+            }
+            return Ok(());
+        }
+        let retry = self.retries.get(id);
+        // Following a task that rests would load it on the server.
+        if !is_running(thread) || retry.is_some_and(|retry| Instant::now() < retry.at) {
+            return Ok(());
+        }
+        let attempts = retry.map_or(0, |retry| retry.attempts).min(4);
+        let retry = Retry {
+            attempts: attempts + 1,
+            at: Instant::now() + (RETRY * 2_u32.pow(attempts)).min(wait(300)),
+        };
+        self.retries.insert(id.to_owned(), retry);
+        // The first update can come before the answer.
+        let followed = Followed {
+            task,
+            first: true,
+            resumed: false,
+            left: false,
+            rerouted: None,
+        };
+        self.followed.insert(id.to_owned(), followed);
+        let resume = json!({"threadId": id, "excludeTurns": true});
+        match self.request("thread/resume", resume).await {
+            Ok(_) => {
+                if let Some(followed) = self.followed.get_mut(id) {
+                    followed.resumed = true;
+                }
+                Ok(())
+            }
+            Err(Failure::Lost) => Err(Failure::Lost),
+            // The server can have subscribed all the same.
+            Err(Failure::Refused) => {
+                self.retries.entry(id.to_owned()).or_insert(retry);
+                self.unfollow(id).await
+            }
+        }
+    }
+
+    async fn unfollow(&mut self, id: &str) -> Result<(), Failure> {
+        if self.followed.remove(id).is_some() {
+            let request = self.request("thread/unsubscribe", json!({"threadId": id}));
+            // Closing the connection ends the subscription too.
+            request.await.map_err(lost)?;
+        }
+        Ok(())
+    }
+
+    /// Takes what the server tells about a followed task. A question of the server gets no answer.
+    fn notice(&mut self, message: &Value) -> Result<(), Failure> {
+        let params = &message["params"];
+        let method = message["method"].as_str().unwrap_or_default();
+        if method == "thread/started" {
+            self.started.push(params["thread"].clone());
+            return Ok(());
+        }
+        let id = params["threadId"].as_str().unwrap_or_default();
+        let Some(followed) = self.followed.get_mut(id).filter(|task| !task.left) else {
+            return Ok(());
+        };
+        let task = &mut followed.task;
+        let turn = params["turnId"].as_str().or(params["turn"]["id"].as_str());
+        match method {
+            "model/rerouted" => {
+                let model = params["toModel"].as_str().map(str::trim);
+                if let (Some(turn), Some(model)) = (turn, model.filter(|model| !model.is_empty())) {
+                    followed.rerouted = Some((turn.to_owned(), model.to_owned()));
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                if let (Some(turn), Some(reading)) = (turn, Reading::read(&params["tokenUsage"])) {
+                    let rerouted = followed.rerouted.as_ref().filter(|(at, _)| at == turn);
+                    let model = rerouted.map_or(&task.model, |(_, model)| model);
+                    let first = std::mem::replace(&mut followed.first, false);
+                    if self
+                        .ledger
+                        .observe(task, model, &reading, first, Utc::now())?
+                    {
+                        self.retries.remove(id);
+                    }
+                }
+            }
+            "turn/completed" => {
+                self.retries.remove(id);
+                self.ledger.end(id, Utc::now())?;
+            }
+            "thread/name/updated" => {
+                task.name = params["threadName"].as_str().unwrap_or_default().to_owned();
+                self.ledger.name(id, &task.name)?;
+            }
+            "thread/environment/disconnected"
+                if params["environmentId"] == task.environment.as_str() =>
+            {
+                followed.left = true;
+                let wait = Instant::now() + RETRY;
+                let retry = self.retries.entry(id.to_owned()).or_insert(Retry {
+                    attempts: 0,
+                    at: wait,
+                });
+                retry.at = retry.at.max(wait);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn is_running(thread: &Value) -> bool {
+    thread["status"]["type"] == "active"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::socket::tests::Server;
+    use super::*;
+    use tokio::io::DuplexStream;
+
+    const TASK: &str = "01a2b3c4-0000-7000-8000-000000000001";
+    const OTHERS: [&str; 5] = [
+        "01a2b3c4-0000-7000-8000-000000000002",
+        "01a2b3c4-0000-7000-8000-000000000003",
+        "01a2b3c4-0000-7000-8000-000000000004",
+        "01a2b3c4-0000-7000-8000-000000000005",
+        "01a2b3c4-0000-7000-8000-000000000006",
+    ];
+
+    fn thread(id: &str, status: &str) -> Value {
+        json!({"id": id, "originator": "codex_work_desktop", "threadSource": "user",
+            "model": "gpt-generated", "name": "Generated task", "path": null, "ephemeral": false,
+            "status": {"type": status},
+            "environments": [{"environmentId": "here", "cwd": "C:\\generated"}]})
+    }
+
+    fn with(mut thread: Value, field: &str, value: Value) -> Value {
+        thread[field] = value;
+        thread
+    }
+
+    fn access() -> Access {
+        Access {
+            sign_in: SignIn {
+                token: Zeroizing::new("generated".into()),
+                account: "generated".into(),
+            },
+            environments: ["here".to_owned()].into(),
+        }
+    }
+
+    fn counts(input: u64, output: u64) -> Value {
+        json!({"inputTokens": input, "cachedInputTokens": input / 2, "outputTokens": output,
+            "reasoningOutputTokens": output / 2, "totalTokens": input + output})
+    }
+
+    fn update(id: &str, turn: &str, total: (u64, u64), last: (u64, u64)) -> Value {
+        json!({"method": "thread/tokenUsage/updated", "params": {"threadId": id, "turnId": turn,
+            "tokenUsage": {"total": counts(total.0, total.1), "last": counts(last.0, last.1),
+                "modelContextWindow": 1000}}})
+    }
+
+    /// What the server does with a request: what it tells before its answer, the answer, and
+    /// what it tells after it. It hangs up when the script ends.
+    type Reply = (Vec<Value>, Option<Value>, Vec<Value>);
+
+    /// Runs a session against a server with a script, and returns every message it sent.
+    async fn talk(
+        ledger: &mut Ledger,
+        retries: &mut Retries,
+        mut script: impl FnMut(&str, &Value) -> Option<Reply>,
+    ) -> Vec<Value> {
+        let (near, far): (DuplexStream, _) = tokio::io::duplex(1024 * 1024);
+        let access = access();
+        let mut session = Session::new(Socket::new(near), ledger, retries, &access);
+        let mut server = Server(far);
+        let mut sent = Vec::new();
+        let serve = async {
+            while let Some((_, data)) = server.receive().await {
+                let message: Value = serde_json::from_slice(&data).unwrap();
+                sent.push(message.clone());
+                if message["id"].is_null() {
+                    continue;
+                }
+                let method = message["method"].as_str().unwrap();
+                let Some((before, answer, after)) = script(method, &message["params"]) else {
+                    break;
+                };
+                let answer = match answer {
+                    Some(result) => json!({"id": message["id"], "result": result}),
+                    None => json!({"id": message["id"], "error": {"code": -1}}),
+                };
+                for message in before.into_iter().chain([answer]).chain(after) {
+                    server.send(0x81, message.to_string().as_bytes()).await;
+                }
+            }
+            drop(server);
+        };
+        let (ended, ()) = tokio::join!(session.run(|| true), serve);
+        assert!(matches!(ended, Err(Failure::Lost)));
+        sent
+    }
+
+    fn methods(sent: &[Value]) -> Vec<&str> {
+        let methods = sent
+            .iter()
+            .map(|message| message["method"].as_str().unwrap());
+        methods.collect()
+    }
+
+    fn list(threads: Vec<Value>) -> Option<Reply> {
+        Some((
+            vec![],
+            Some(json!({"data": threads, "nextCursor": null})),
+            vec![],
+        ))
+    }
+
+    fn fine() -> Option<Reply> {
+        Some((vec![], Some(json!({})), vec![]))
+    }
+
+    #[tokio::test]
+    async fn a_running_task_of_this_computer_is_recorded_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::fixture(temp.path());
+        let mut ledger = Ledger::open(&config);
+        let mut lists = 0;
+        let mut resumed = 0;
+        let elsewhere = json!([{"environmentId": "there", "cwd": "C:\\generated"}]);
+        let two = json!([{"environmentId": "here", "cwd": "C:\\a"},
+            {"environmentId": "here", "cwd": "C:\\b"}]);
+        let others = [
+            with(thread(OTHERS[0], "active"), "environments", elsewhere),
+            with(thread(OTHERS[1], "active"), "environments", two),
+            with(thread(OTHERS[2], "active"), "path", json!("rollout.jsonl")),
+            with(
+                thread(OTHERS[3], "active"),
+                "originator",
+                json!("codex_cloud"),
+            ),
+            thread(OTHERS[4], "idle"),
+        ];
+        let sent = talk(&mut ledger, &mut Retries::new(), |method, params| {
+            match method {
+                "initialize" | "thread/unsubscribe" => fine(),
+                "thread/list" => {
+                    lists += 1;
+                    let mine = match lists {
+                        1 | 3 => thread(TASK, "active"),
+                        2 => thread(TASK, "idle"),
+                        4 => with(thread(TASK, "active"), "path", json!("rollout.jsonl")),
+                        _ => return None,
+                    };
+                    list(others.iter().cloned().chain([mine]).collect())
+                }
+                "thread/resume" => {
+                    assert_eq!(*params, json!({"threadId": TASK, "excludeTurns": true}));
+                    resumed += 1;
+                    if resumed == 2 {
+                        // What happened while nobody looked can't be told apart, so it is left out.
+                        let first = update(TASK, "3", (500, 100), (100, 10));
+                        return Some((
+                            vec![first],
+                            Some(json!({})),
+                            vec![update(TASK, "3", (520, 110), (20, 10))],
+                        ));
+                    }
+                    let before = vec![update(TASK, "1", (100, 20), (40, 10))];
+                    let after = vec![
+                        json!({"id": 1, "method": "item/approval", "params": {"threadId": TASK}}),
+                        update(TASK, "1", (150, 30), (50, 10)),
+                        update(TASK, "1", (150, 30), (50, 10)),
+                        update(TASK, "1", (100, 20), (40, 10)),
+                        update(OTHERS[0], "1", (150, 30), (50, 10)),
+                        // One request, told in two parts.
+                        update(TASK, "1", (160, 34), (60, 14)),
+                        json!({"method": "model/rerouted", "params": {"threadId": TASK,
+                            "turnId": "2", "toModel": "gpt-other"}}),
+                        update(TASK, "2", (180, 40), (20, 6)),
+                        json!({"method": "thread/name/updated", "params": {"threadId": TASK,
+                            "threadName": "Renamed task"}}),
+                    ];
+                    Some((before, Some(json!({})), after))
+                }
+                _ => panic!("{method} was sent"),
+            }
+        })
+        .await;
+        assert_eq!(
+            methods(&sent),
+            [
+                "initialize",
+                "initialized",
+                "thread/list",
+                "thread/resume",
+                "thread/list",
+                "thread/unsubscribe",
+                "thread/list",
+                "thread/resume",
+                "thread/list",
+                "thread/unsubscribe",
+                "thread/list"
+            ]
+        );
+        let folder = folder(&config).join("sessions");
+        let files: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1);
+        // Codex logs the task itself by now.
+        let log = folder.join(format!("work-{TASK}.replaced"));
+        let rows: Vec<Value> = fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let of = |kind: &str| -> Vec<&Value> {
+            let rows = rows.iter().map(|row| &row["payload"]);
+            rows.filter(|payload| payload["type"] == kind).collect()
+        };
+        let used = |name: &str| -> Vec<(u64, u64)> {
+            let counts = of("token_count").into_iter().map(|row| &row["info"][name]);
+            let count = |row: &Value, name: &str| row[name].as_u64().unwrap();
+            counts
+                .map(|row| (count(row, "input_tokens"), count(row, "output_tokens")))
+                .collect()
+        };
+        assert_eq!(
+            used("last_token_usage"),
+            [(50, 10), (10, 4), (20, 6), (20, 10)]
+        );
+        assert_eq!(
+            used("total_token_usage"),
+            [(50, 10), (60, 14), (80, 20), (100, 30)]
+        );
+        let models: Vec<_> = rows
+            .iter()
+            .filter(|row| row["type"] == "turn_context")
+            .map(|row| row["payload"]["model"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            models,
+            [
+                "gpt-generated",
+                "gpt-generated",
+                "gpt-other",
+                "gpt-generated"
+            ]
+        );
+        assert_eq!(
+            (of("task_started").len(), of("task_complete").len()),
+            (2, 1)
+        );
+        assert_eq!(
+            super::super::names(&folder.join(".."))[TASK],
+            "Generated task"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_task_that_cannot_be_followed_is_left_alone_for_a_while() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(&Config::fixture(temp.path()));
+        let mut retries = Retries::new();
+        for connection in 0..2 {
+            let mut lists = 0;
+            let sent = talk(&mut ledger, &mut retries, |method, _| match method {
+                "thread/list" => {
+                    lists += 1;
+                    (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
+                }
+                "thread/resume" => Some((vec![], None, vec![])),
+                _ => fine(),
+            })
+            .await;
+            let tries = methods(&sent).into_iter();
+            let tries = tries.filter(|method| *method == "thread/resume").count();
+            assert_eq!(tries, 1 - connection, "a new connection keeps the wait");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_that_leaves_this_computer_stops_counting() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::fixture(temp.path());
+        let mut ledger = Ledger::open(&config);
+        let mut lists = 0;
+        let sent = talk(&mut ledger, &mut Retries::new(), |method, _| match method {
+            "thread/list" => {
+                lists += 1;
+                (lists < 3).then(|| list(vec![thread(TASK, "active")]))?
+            }
+            "thread/resume" => Some((
+                vec![update(TASK, "1", (100, 20), (40, 10))],
+                Some(json!({})),
+                vec![
+                    json!({"method": "thread/environment/disconnected",
+                        "params": {"threadId": TASK, "environmentId": "here"}}),
+                    update(TASK, "1", (150, 30), (50, 10)),
+                ],
+            )),
+            _ => fine(),
+        })
+        .await;
+        let ends = [
+            "thread/resume",
+            "thread/list",
+            "thread/unsubscribe",
+            "thread/list",
+        ];
+        assert_eq!(methods(&sent)[3..], ends);
+        assert!(!folder(&config).join("sessions").exists());
+    }
+
+    #[test]
+    fn the_sign_in_of_codex_is_read_and_goes_into_no_other_header() {
+        let temp = tempfile::tempdir().unwrap();
+        let read = |tokens: Value| {
+            let saved = json!({"OPENAI_API_KEY": "other", "tokens": tokens}).to_string();
+            fs::write(temp.path().join("auth.json"), saved).unwrap();
+            SignIn::read(temp.path())
+        };
+        let id = |claims: Value| {
+            let claims = json!({"https://api.openai.com/auth": claims}).to_string();
+            format!("e30.{}.e30", URL_SAFE_NO_PAD.encode(claims))
+        };
+        assert!(SignIn::read(temp.path()).is_none());
+        let own = json!({"access_token": "generated-token", "account_id": "one"});
+        let headers = read(own).unwrap().headers().unwrap();
+        for (name, value) in &headers {
+            let holds = value.to_str().unwrap().contains("generated-token");
+            assert_eq!(holds, name == "sec-websocket-protocol");
+            assert!(value.is_sensitive());
+        }
+        assert_eq!(headers["chatgpt-account-id"], "one");
+        let claimed = id(json!({"chatgpt_account_id": "two"}));
+        let claimed = read(json!({"access_token": "generated-token", "id_token": claimed}));
+        assert_eq!(claimed.unwrap().account, "two");
+        let government = id(json!({"chatgpt_account_is_fedramp": true}));
+        for refused in [
+            json!({"access_token": "a", "account_id": "one", "id_token": government}),
+            json!({"access_token": " ", "account_id": "one"}),
+            json!({"access_token": "a"}),
+            json!(null),
+        ] {
+            assert!(read(refused).is_none());
+        }
+    }
+
+    #[test]
+    fn nothing_is_observed_until_it_is_turned_on_and_only_one_copy_observes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(temp.path());
+        assert!(Observer::start(&config).is_none());
+        assert!(!folder(&config).exists());
+        config.codex_work.collect = true;
+        config.untracked.insert(Tool::Codex);
+        assert!(Observer::start(&config).is_none());
+        let first = lock(&config).unwrap();
+        assert!(lock(&config).is_err());
+        drop(first);
+        assert!(lock(&config).is_ok());
+    }
+}
