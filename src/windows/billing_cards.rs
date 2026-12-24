@@ -84,6 +84,22 @@ pub(super) fn days_text(language: Language, days: i64) -> String {
     }
 }
 
+/// When a plan starts, renews, ends or ended.
+pub(super) fn plan_date(
+    language: Language,
+    record: &Record,
+    today: chrono::NaiveDate,
+) -> Option<String> {
+    let (text, day) = match record.status(today) {
+        Status::TopUp => return None,
+        Status::Scheduled => ("Starts {date}", record.scheduled_start(today)),
+        Status::Active => ("renews {date}", record.covered_until(today)),
+        Status::Cancelling => ("ends {date}", record.covered_until(today)),
+        Status::Ended => ("Ended {date}", record.ends()),
+    };
+    Some(language.fill(text, &[("date", &language.numeric_date(day?))]))
+}
+
 /// The unit a price is quoted for, such as "mo" or "3 mo".
 pub(super) fn cadence(language: Language, terms: &Terms) -> String {
     let unit = language.phrase(match terms.interval {
@@ -747,18 +763,12 @@ fn row_text(ui: &Ui, data: Data<'_>, group: &Group, index: usize, status: Status
                 parts.extend(on("Runs out {date}", reading.runs_out));
             }
         }
-        Status::Ended => parts.extend(on("Ended {date}", record.ends())),
-        Status::Scheduled => parts.extend(on("Starts {date}", record.scheduled_start(today))),
         Status::Active | Status::Cancelling => {
             let until = record.covered_until(today);
             days = until.map(|day| (day - today).num_days());
-            let text = if status == Status::Active {
-                "renews {date}"
-            } else {
-                "ends {date}"
-            };
-            parts.extend(on(text, until));
+            parts.extend(plan_date(language, record, today));
         }
+        Status::Ended | Status::Scheduled => parts.extend(plan_date(language, record, today)),
     }
     if !record.note.trim().is_empty() {
         parts.push(limit_settings::account_label(ui.ctx(), record.note.trim()).into_owned());

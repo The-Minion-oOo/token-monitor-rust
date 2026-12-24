@@ -101,7 +101,7 @@ pub(super) fn history(data: Data<'_>, count: u32) -> Vec<Month> {
                 .and_then(|next| next.pred_opt())
                 .unwrap_or(today);
             // A plan that replaced another during the month stands for both.
-            let plan = record.periods.iter().rev().find(|plan| {
+            let plan = record.plans().iter().rev().find(|plan| {
                 plan.start_date <= last.min(today)
                     && plan.stop().is_none_or(|stop| stop > month.start)
             });
@@ -109,7 +109,7 @@ pub(super) fn history(data: Data<'_>, count: u32) -> Vec<Month> {
                 month.amortized[group] += plan.monthly(rates);
             }
         }
-        for plan in record.periods.iter().skip(1) {
+        for plan in record.plans().iter().skip(1) {
             let month = usize::try_from(distance(start, plan.start_date)).ok();
             if let Some(month) = month.and_then(|index| months.get_mut(index)) {
                 let name = services::name(record);

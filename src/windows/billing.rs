@@ -934,11 +934,7 @@ fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String)
     }
     let price = currency::recorded_price(&terms.currency, terms.amount_minor);
     parts.push(format!("{price} / {}", cards::cadence(language, terms)));
-    if let Some(renewal) = record.next_renewal(today) {
-        parts.push(on("renews {date}", renewal));
-    } else if let Some(end) = record.ends() {
-        parts.push(on("ends {date}", end));
-    }
+    parts.extend(cards::plan_date(language, record, today));
     (title, parts.join(" · "))
 }
 

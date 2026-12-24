@@ -33,6 +33,11 @@ impl TopUp {
             code => code,
         }
     }
+
+    /// The credited amount. Zero in a file from another app means none was given.
+    pub(super) fn credited(&self) -> Option<u64> {
+        self.credit_amount_minor.filter(|minor| *minor > 0)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -51,7 +56,7 @@ pub(super) struct Reading {
     pub day: NaiveDate,
     /// The part of the credited money that is left.
     pub share: Option<f64>,
-    /// When it is used up at the pace since the first top-up.
+    /// When it is used up at the pace since the first top-up, unless that day has passed.
     pub runs_out: Option<NaiveDate>,
 }
 
@@ -61,24 +66,31 @@ fn total<'a>(entries: impl Iterator<Item = &'a TopUp>) -> u64 {
 
 impl Record {
     pub(super) fn topped_up(&self, today: NaiveDate) -> u64 {
-        total(self.top_ups.iter().filter(|entry| entry.date <= today))
+        total(self.payments().iter().filter(|entry| entry.date <= today))
     }
 
     pub(super) fn last_top_up(&self, today: NaiveDate) -> Option<&TopUp> {
-        self.top_ups.iter().find(|entry| entry.date <= today)
+        self.payments().iter().find(|entry| entry.date <= today)
     }
 
     pub(super) fn topped_up_in_month(&self, today: NaiveDate) -> u64 {
-        total(self.top_ups.iter().filter(|entry| {
+        total(self.payments().iter().filter(|entry| {
             entry.date <= today
                 && (entry.date.year(), entry.date.month()) == (today.year(), today.month())
         }))
     }
 
+    /// The latest balance, until a later top-up adds to it.
     pub(super) fn balance(&self, today: NaiveDate, rates: BillingRates) -> Option<Reading> {
         // The last of several entries on one day is the newest.
         let made = self.balances.iter().filter(|entry| entry.date <= today);
         let latest = made.max_by_key(|entry| entry.date)?;
+        if self
+            .last_top_up(today)
+            .is_some_and(|entry| entry.date > latest.date)
+        {
+            return None;
+        }
         let mut reading = Reading {
             balance: latest.amount_minor,
             day: latest.date,
@@ -86,7 +98,7 @@ impl Record {
             runs_out: None,
         };
         let before = self
-            .top_ups
+            .payments()
             .iter()
             .filter(|entry| entry.date <= latest.date);
         // Only a credit in another currency is converted, so the rest stays exact.
@@ -94,7 +106,7 @@ impl Record {
         let credited: f64 = before
             .clone()
             .map(
-                |entry| match (entry.credit_amount_minor, entry.credited_in(ledger)) {
+                |entry| match (entry.credited(), entry.credited_in(ledger)) {
                     (None, _) => entry.amount_minor as f64,
                     (Some(minor), code) if code == ledger => minor as f64,
                     (Some(minor), code) => {
@@ -113,7 +125,8 @@ impl Record {
             let spent = credited - left;
             if days > 0 && spent > 0.0 {
                 let remaining = (left * days as f64 / spent).floor();
-                reading.runs_out = latest.date.checked_add_days(Days::new(remaining as u64));
+                let day = latest.date.checked_add_days(Days::new(remaining as u64));
+                reading.runs_out = day.filter(|day| *day >= today);
             }
         }
         Some(reading)

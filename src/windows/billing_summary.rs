@@ -197,7 +197,7 @@ pub(super) const ESTIMATED: &str = "estimated exchange rates";
 /// Whether adding these records up takes a rate that comes with the app.
 pub(super) fn estimated(records: &[Record], rates: BillingRates) -> bool {
     records.iter().any(|record| {
-        let plans = record.periods.iter().map(|plan| &plan.terms);
+        let plans = record.plans().iter().map(|plan| &plan.terms);
         std::iter::once(&record.terms)
             .filter(|_| record.kind == Kind::TopUp)
             .chain(plans)

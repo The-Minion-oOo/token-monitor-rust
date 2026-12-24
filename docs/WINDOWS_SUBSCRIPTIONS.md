@@ -6,7 +6,7 @@ The **Subscriptions** tab of the Dashboard and **Home → Subscriptions** show w
 
 Each service has a card with its accounts, records, the total paid to date and its monthly cost. A bar compares that cost with the service’s usage this month, as in “Pays $20 · usage worth $50” and 2.5×. The usage amount is the one the Dashboard shows for the same tools and month. When some models have no price, the amount says “(partial)” and the multiple starts with ≥.
 
-Every record has a row with its price, its next charge or end date, and a ring for the days left in the cycle. For top-ups the ring shows how much of the last recorded balance is left. Ended records fold away under their count. The filters are **All**, **Active**, **Top-ups**, **Unbound** and **Ended**, and a filter without records is hidden. Sort by cost, next charge or name.
+Every record has a row with its price, its next charge or end date, and a ring for the days left in the cycle. For top-ups the ring shows how much of the last recorded balance is left. Ended records fold away under their count. A plan with an end date ends on that day, even if it was set to renew. The filters are **All**, **Active**, **Top-ups**, **Unbound** and **Ended**, and a filter without records is hidden. Sort by cost, next charge or name.
 
 The figures above the services are the monthly spend, the amounts paid this year and to date, and this year’s usage at API prices with its multiple. Usage from before a service’s first payment is left out of the year. When an amount is converted with a rate that comes with the app rather than a downloaded one or your own, the total says so.
 

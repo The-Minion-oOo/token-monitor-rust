@@ -302,9 +302,25 @@ impl Record {
         }
     }
 
+    /// The plans of a subscription. A top-up record can still hold some from another app.
+    pub(super) fn plans(&self) -> &[Period] {
+        match self.kind {
+            Kind::Subscription => &self.periods,
+            Kind::TopUp => &[],
+        }
+    }
+
+    /// The payments of a top-up record. A subscription can still hold some from another app.
+    pub(super) fn payments(&self) -> &[TopUp] {
+        match self.kind {
+            Kind::Subscription => &[],
+            Kind::TopUp => &self.top_ups,
+        }
+    }
+
     /// The plan running today.
     fn active(&self, today: NaiveDate) -> Option<usize> {
-        self.periods.iter().rposition(|period| {
+        self.plans().iter().rposition(|period| {
             period.start_date <= today && period.stop().is_none_or(|stop| stop > today)
         })
     }
@@ -312,12 +328,12 @@ impl Record {
     /// The plan running today, or the next one to start, or the last one.
     pub(super) fn current(&self, today: NaiveDate) -> Option<&Period> {
         self.active(today)
-            .or_else(|| self.periods.iter().position(|next| next.start_date > today))
-            .map_or(self.periods.last(), |index| self.periods.get(index))
+            .or_else(|| self.plans().iter().position(|next| next.start_date > today))
+            .map_or(self.plans().last(), |index| self.plans().get(index))
     }
 
     pub(super) fn scheduled_start(&self, today: NaiveDate) -> Option<NaiveDate> {
-        self.periods
+        self.plans()
             .iter()
             .map(|period| period.start_date)
             .find(|start| *start > today)
@@ -326,7 +342,7 @@ impl Record {
     /// Whether another plan starts the day this one stops, which is a switch and not an end.
     fn handed_over(&self, period: &Period) -> Option<NaiveDate> {
         let stop = period.stop()?;
-        self.periods
+        self.plans()
             .iter()
             .any(|next| !std::ptr::eq(next, period) && next.start_date == stop)
             .then_some(stop)
@@ -336,7 +352,7 @@ impl Record {
         if self.kind == Kind::TopUp {
             return Status::TopUp;
         }
-        match self.active(today).map(|index| &self.periods[index]) {
+        match self.active(today).map(|index| &self.plans()[index]) {
             Some(plan) if plan.stop().is_none() || self.handed_over(plan).is_some() => {
                 Status::Active
             }
@@ -350,7 +366,7 @@ impl Record {
     pub(super) fn next_renewal(&self, today: NaiveDate) -> Option<NaiveDate> {
         let plan = self
             .active(today)
-            .map_or(self.periods.last(), |index| self.periods.get(index))?;
+            .map_or(self.plans().last(), |index| self.plans().get(index))?;
         if let Some(next) = self.handed_over(plan) {
             return plan.renewal(today).filter(|day| *day < next).or(Some(next));
         }
@@ -361,7 +377,7 @@ impl Record {
     pub(super) fn covered_until(&self, today: NaiveDate) -> Option<NaiveDate> {
         let plan = self
             .active(today)
-            .map_or(self.periods.last(), |index| self.periods.get(index))?;
+            .map_or(self.plans().last(), |index| self.plans().get(index))?;
         plan.stop()
             .filter(|_| self.handed_over(plan).is_none())
             .or_else(|| self.next_renewal(today))
@@ -369,12 +385,12 @@ impl Record {
 
     /// The day the latest plan stops.
     pub(super) fn ends(&self) -> Option<NaiveDate> {
-        self.periods.last()?.stop()
+        self.plans().last()?.stop()
     }
 
     /// Days since the last payment and days in the cycle it paid for.
     pub(super) fn cycle(&self, today: NaiveDate) -> Option<(i64, i64)> {
-        let plan = &self.periods[self.active(today)?];
+        let plan = &self.plans()[self.active(today)?];
         let start = plan.charges(plan.start_date, today).last()?;
         let from = if plan.renewal(today) == Some(today) {
             today.succ_opt()?
@@ -388,7 +404,7 @@ impl Record {
 
     /// The next payment on the schedule. A free cycle is not one.
     pub(super) fn next_charge(&self, today: NaiveDate) -> Option<NaiveDate> {
-        self.periods
+        self.plans()
             .iter()
             .filter(|plan| plan.terms.amount_minor > 0)
             .filter_map(|plan| plan.charges(today, NaiveDate::MAX).next())
@@ -398,13 +414,13 @@ impl Record {
     /// The first day money went out.
     pub(super) fn first_paid(&self, today: NaiveDate) -> Option<NaiveDate> {
         let plans = self
-            .periods
+            .plans()
             .iter()
             .filter(|plan| {
                 plan.terms.amount_minor > 0 && plan.stop().is_none_or(|stop| stop > plan.start_date)
             })
             .map(|plan| plan.start_date);
-        self.top_ups
+        self.payments()
             .iter()
             .filter(|entry| entry.amount_minor > 0)
             .map(|entry| entry.date)
@@ -495,7 +511,7 @@ pub(super) fn events(
             amount,
             projected: kind != EventKind::TopUp && day > today,
         };
-        for (entry, top_up) in record.top_ups.iter().enumerate() {
+        for (entry, top_up) in record.payments().iter().enumerate() {
             if (from..=through).contains(&top_up.date) {
                 events.push(event(
                     top_up.date,
@@ -506,7 +522,7 @@ pub(super) fn events(
             }
         }
         let active = record.active(today);
-        for (entry, plan) in record.periods.iter().enumerate() {
+        for (entry, plan) in record.plans().iter().enumerate() {
             let project = active == Some(entry) || plan.start_date > today;
             let last = if project { through } else { through.min(today) };
             events.extend(

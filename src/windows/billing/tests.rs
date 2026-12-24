@@ -822,6 +822,18 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
     });
     assert_eq!(title, "Codex · f***t@example.com");
     assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 4/30/26");
+    let mut line = |renews: bool, start: &str, end: &str| {
+        let plan = &mut value["periods"][0];
+        plan["autoRenew"] = json!(renews);
+        plan["startDate"] = json!(start);
+        plan["endDate"] = json!(end);
+        let list = record(value.clone());
+        draw(None, |ui| settings_text(ui, &list, today)).1
+    };
+    // The end date counts, whether or not the plan was renewing.
+    assert!(line(true, "2025-12-31", "2026-03-20").ends_with(" · ends 3/20/26"));
+    assert!(line(true, "2025-12-31", "2026-02-01").ends_with(" · Ended 2/1/26"));
+    assert!(line(true, "2026-02-20", "2026-05-20").ends_with(" · Starts 2/20/26"));
 }
 
 #[test]
