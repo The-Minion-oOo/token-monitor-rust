@@ -40,6 +40,8 @@ fn known<'de, D: Deserializer<'de>, T: FromIterator<Tool>>(tools: D) -> Result<T
     Ok(tools.iter().filter_map(SavedTool::known).collect())
 }
 
+const FILE: &str = "tool-list.json";
+
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Saved {
@@ -106,18 +108,37 @@ impl Saved {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Earlier {
+    #[serde(deserialize_with = "earlier_rows")]
     tool_rows: Option<Rows>,
 }
 
-#[derive(Deserialize)]
-struct Rows {
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Rows {
     order: [Tool; 2],
     hidden: [bool; 2],
 }
 
+impl Rows {
+    /// Whether the appearance in `appearance` has to keep them, because the tool list isn't
+    /// written yet.
+    pub(super) fn needed(appearance: &Path) -> bool {
+        !appearance.with_file_name(FILE).exists()
+    }
+}
+
+pub(super) fn earlier_rows<'de, D: Deserializer<'de>>(rows: D) -> Result<Option<Rows>, D::Error> {
+    let rows = serde_json::Value::deserialize(rows)?;
+    Ok(serde_json::from_value(rows).ok())
+}
+
 fn load(path: &Path) -> io::Result<Saved> {
     if path.try_exists()? {
-        return profile_json::read(path);
+        let mut saved: Saved = profile_json::read(path)?;
+        for tools in [&mut saved.order, &mut saved.pinned] {
+            let mut seen = BTreeSet::new();
+            tools.retain(|&tool| seen.insert(tool));
+        }
+        return Ok(saved);
     }
     let earlier = path.with_file_name("appearance.json");
     let Some(Rows { order, hidden }) = profile_json::read::<Earlier>(&earlier)
@@ -181,8 +202,8 @@ enum Edit {
 
 impl Settings {
     pub(super) fn open(state_root: &Path) -> Self {
-        let saved = Stored::open(state_root.join("tool-list.json"), load);
-        // The appearance settings drop the earlier rows with their next change.
+        let saved = Stored::open(state_root.join(FILE), load);
+        // The appearance settings then drop the earlier rows with their next change.
         if saved.message.is_none() && saved.value != Saved::default() && !saved.path.exists() {
             let _ = profile_json::write(&saved.path, &saved.value);
         }
@@ -675,6 +696,19 @@ mod tests {
             (&[Tool::Kilo][..], &[Tool::Zed][..])
         );
         assert_eq!(saved.hidden, [Tool::Amp].into());
+    }
+
+    #[test]
+    fn a_list_that_names_a_tool_twice_can_still_be_reordered() {
+        let folder = tempfile::tempdir().unwrap();
+        let twice = vec![Tool::Amp; Tool::ALL.len() + 1];
+        let saved = serde_json::json!({"order": twice, "pinned": twice});
+        fs::write(folder.path().join(FILE), saved.to_string()).unwrap();
+        let mut saved = Settings::open(folder.path()).saved.value;
+        assert_eq!((saved.order.len(), saved.pinned.len()), (1, 1));
+        let shown = saved.all();
+        saved.move_to(Tool::Amp, 1, &shown);
+        assert_eq!(saved.all()[1], Tool::Amp);
     }
 
     #[test]

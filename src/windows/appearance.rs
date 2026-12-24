@@ -2,7 +2,7 @@ use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
 use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
-use super::{color_picker, detail_tokens};
+use super::{color_picker, detail_tokens, tool_list};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::rows::{self, card, note, row};
 use crate::desktop_look::{Look, icons};
@@ -283,6 +283,11 @@ struct Profile {
     glass_opacity: u8,
     glass_depth: u8,
     background_image_opacity: u8,
+    #[serde(
+        deserialize_with = "tool_list::earlier_rows",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tool_rows: Option<tool_list::Rows>,
 }
 
 impl Default for Profile {
@@ -299,6 +304,7 @@ impl Default for Profile {
             glass_opacity: DEFAULT_GLASS_OPACITY,
             glass_depth: 0,
             background_image_opacity: DEFAULT_BACKGROUND_IMAGE_OPACITY,
+            tool_rows: None,
         }
     }
 }
@@ -495,6 +501,8 @@ impl Settings {
         {
             return;
         }
+        let rows = self.saved.tool_rows;
+        self.draft.tool_rows = rows.filter(|_| tool_list::Rows::needed(&self.path));
         let result =
             profile_json::save(&self.path, &self.draft, &mut self.unreadable, Profile::load);
         self.message = match result {
@@ -1087,6 +1095,33 @@ mod tests {
         let settings = Settings::open(root.path(), &restarted);
         assert_eq!(settings.glass_tint_alpha(), 179);
         assert_eq!(sample(&restarted, true), (48, 82, 19));
+    }
+
+    #[test]
+    fn the_earlier_tool_rows_stay_until_the_tool_list_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        let rows = serde_json::json!({"order": ["claude", "codex"], "hidden": [false, true]});
+        profile_json::write(&path, &serde_json::json!({ "toolRows": rows })).unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let mut save = |opacity| {
+            settings.draft = Profile {
+                glass_opacity: opacity,
+                ..Profile::default()
+            };
+            settings.settle(&ctx);
+            let saved: serde_json::Value = profile_json::read(&path).unwrap();
+            assert_eq!(saved["glassOpacity"], opacity);
+            saved.get("toolRows").cloned()
+        };
+        assert_eq!(save(60), Some(rows));
+        tool_list::Settings::open(root.path());
+        assert_eq!(save(70), None);
+        // Rows that can't be read don't cost the other settings.
+        let bad = serde_json::json!({ "toolRows": {"order": ["later"]}, "glassOpacity": 60 });
+        profile_json::write(&path, &bad).unwrap();
+        assert_eq!(Settings::open(root.path(), &ctx).saved.glass_opacity, 60);
     }
 
     #[test]
