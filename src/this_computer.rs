@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 const FILE: &str = "hub-device.json";
 const LOCK: &str = "hub-usage-";
+#[cfg(desktop)]
 const CLAUDE_PROBE: &str = "claude-probe";
 
 #[derive(Default, Deserialize, Serialize)]
@@ -62,6 +63,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 }
 
 /// Where the app and the agent run Claude Code when they ask it for its limits.
+#[cfg(desktop)]
 pub(crate) fn claude_probe() -> Option<PathBuf> {
     Some(folder()?.join(CLAUDE_PROBE))
 }

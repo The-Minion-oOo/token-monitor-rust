@@ -4,7 +4,7 @@ use super::screen::cells;
 use super::settings::{Role, Secret, Settings, path};
 use super::texts::Text;
 use super::words::Word;
-use super::{parse_clients, picker, term, valid_name};
+use super::{limits, parse_clients, picker, term, valid_name};
 use crate::hub::HubSettings;
 use crate::hub_endpoint::{Endpoint, is_short_secret};
 use crate::language::Language;
@@ -65,6 +65,8 @@ impl Ask for Terminal {
 pub(super) struct Computer<'a> {
     pub(super) name: Option<String>,
     pub(super) scanner: PathBuf,
+    /// The tools in use here that say their limits, if this build can ask them.
+    pub(super) limits: Option<Vec<&'static str>>,
     /// Its address in a private network.
     pub(super) address: Option<Ipv4Addr>,
     /// Whether the app or another agent sends the usage of this computer to a Hub now.
@@ -421,6 +423,10 @@ fn usage<A: Ask>(
                 .map_err(|_| Text::BadTools)
         },
     )?;
+    settings.limits = match &computer.limits {
+        Some(found) => chosen_limits(questions, &settings.limits, found)?,
+        None => String::new(),
+    };
     let scanner = if settings.scanner.as_os_str().is_empty() {
         &computer.scanner
     } else {
@@ -450,6 +456,24 @@ fn usage<A: Ask>(
     Ok(())
 }
 
+fn chosen_limits<A: Ask>(
+    questions: &mut Questions<'_, A>,
+    saved: &str,
+    found: &[&str],
+) -> io::Result<String> {
+    if !questions.yes(Text::ShareLimits, !saved.is_empty())? {
+        return Ok(String::new());
+    }
+    let ids = limits::choices().join(", ");
+    let question = Text::LimitsToRead.with(questions.language, &ids);
+    let found = found.join(",");
+    let current = if saved.is_empty() { &found } else { saved };
+    questions.value(&question, current, |answer| {
+        let ids = limits::parse(answer).ok_or(Text::BadLimits)?;
+        Ok(ids.join(","))
+    })
+}
+
 /// The choices, without a secret.
 fn review(settings: &Settings, role: Role, language: Language) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
@@ -464,6 +488,9 @@ fn review(settings: &Settings, role: Role, language: Language) -> Vec<(&'static 
     if role.sends() {
         add(Text::Device, settings.name.clone());
         add(Text::Tools, settings.clients.clone());
+        if !settings.limits.is_empty() {
+            add(Text::Limits, settings.limits.clone());
+        }
         add(Text::ScannerPath, settings.scanner.display().to_string());
         let interval = settings.interval.to_string();
         add(Text::Updates, Text::EverySeconds.with(language, &interval));
@@ -524,6 +551,15 @@ mod tests {
         answers: &[&'static str],
         check: &dyn Fn(&str, &str) -> Result<(), Text>,
     ) -> (io::Result<bool>, String) {
+        answer_with(folder, answers, check, None)
+    }
+
+    fn answer_with(
+        folder: &Path,
+        answers: &[&'static str],
+        check: &dyn Fn(&str, &str) -> Result<(), Text>,
+        limits: Option<Vec<&'static str>>,
+    ) -> (io::Result<bool>, String) {
         let mut script = Script {
             answers: answers.to_vec(),
             shown: String::new(),
@@ -531,6 +567,7 @@ mod tests {
         let computer = Computer {
             name: Some("generated-pc".into()),
             scanner: "tokscale".into(),
+            limits,
             address: Some(Ipv4Addr::new(100, 64, 0, 7)),
             sent_elsewhere: &|hub| hub == "http://192.168.1.5:17324",
             check,
@@ -618,6 +655,38 @@ mod tests {
         for shown in [shown, again, moved] {
             assert!(!shown.contains("generated-first") && !shown.contains("generated-second"));
         }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn limits_are_read_only_after_a_yes() {
+        let root = tempfile::tempdir().unwrap();
+        let never = |_: &str, _: &str| -> Result<(), Text> { panic!("no Hub to check") };
+        // A Hub with its own agent, with every default up to the tools to read.
+        let start = ["en", "3", "", "", "", "", "", ""];
+        let set_up = |limits: &[&'static str], found: Option<Vec<&'static str>>| {
+            let answers = [&start[..], limits, &["", "", ""]].concat();
+            let (saved, shown) = answer_with(root.path(), &answers, &never, found);
+            assert!(saved.unwrap(), "{shown}");
+            let settings = Settings::open(root.path()).unwrap();
+            let read = settings.collector(root.path()).unwrap().limits;
+            assert_eq!(read.join(","), settings.limits);
+            (settings.limits, shown)
+        };
+        let found = || Some(vec!["codex", "kiro"]);
+        let (limits, shown) = set_up(&[""], found());
+        assert!(limits.is_empty() && !shown.contains("Limits to read"));
+        assert_eq!(set_up(&["y", ""], found()).0, "codex,kiro");
+        let (limits, shown) = set_up(&["", "codex,manus", " claude , kiro"], found());
+        assert_eq!(limits, "claude,kiro");
+        assert!(shown.contains("Use only IDs from the list"), "{shown}");
+        assert!(shown.contains("Limits            claude,kiro"), "{shown}");
+        // What was chosen stays, and a no takes it back.
+        assert_eq!(set_up(&["", ""], found()).0, "claude,kiro");
+        assert_eq!(set_up(&["n"], found()).0, "");
+        // Without the code for them there is no question, and nothing stays that can't be read.
+        set_up(&["y", ""], found());
+        assert_eq!(set_up(&[], None).0, "");
     }
 
     #[test]

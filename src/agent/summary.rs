@@ -35,7 +35,8 @@ pub(super) struct Period {
     pub(super) sessions: Vec<SessionUse>,
 }
 
-fn color(vendor: &str) -> Option<u32> {
+/// The color of a tool, a provider or a maker of models.
+pub(super) fn color(vendor: &str) -> Option<u32> {
     let rgb = VENDORS[vendor_index(vendor)].2;
     let [_, r, g, b] = rgb.to_be_bytes();
     (r.max(g).max(b) - r.min(g).min(b) > 8).then_some(rgb)
