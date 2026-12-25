@@ -276,7 +276,8 @@ def replay(bundle, root, widget_fixture=None):
             wait(page='Home', visible=True, tokens=630, stale=True)
             if widget_fixture:
                 retained = widget_snapshot(widget_file, 490, 630, stale=True)
-                assert retained['updatedAt'] == updated['updatedAt']
+                # The refresh can bring more than one report before the scanner is gone.
+                assert retained['updatedAt'] >= updated['updatedAt']
         finally:
             parked.rename(scanner)
         command('today')

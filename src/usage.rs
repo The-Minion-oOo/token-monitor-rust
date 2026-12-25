@@ -1688,8 +1688,11 @@ fn read_scanner<T: Output + Send + 'static>(
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .env("TOKSCALE_EXTRA_DIRS", extra)
-        .env_remove(crate::hub::SECRET_ENV)
-        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+        .env_remove(crate::hub::SECRET_ENV);
+    // Elsewhere the runs that Tokscale recorded for Codex have always counted.
+    if cfg!(windows) {
+        command.env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+    }
     hide_stopped_folders(
         &mut command,
         std::env::vars_os(),
@@ -3450,6 +3453,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::testing::scanner;
 
     #[cfg(windows)]
     #[test]
@@ -3595,28 +3599,6 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    /// A stand-in for the scanner, as a command file or a shell script.
-    fn scanner(root: &std::path::Path, command_file: &str, script: &str) -> PathBuf {
-        if cfg!(windows) {
-            let path = root.join("scanner.cmd");
-            std::fs::write(&path, format!("{command_file}\r\n")).unwrap();
-            return path;
-        }
-        let path = root.join("scanner.sh");
-        // Another process writes it. A test that starts a program at the same time would
-        // otherwise keep the file open for writing, and then it can't run.
-        let written = Command::new("sh")
-            .args([
-                "-c",
-                r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod +x "$0""#,
-            ])
-            .arg(&path)
-            .arg(script)
-            .status();
-        assert!(written.unwrap().success());
-        path
     }
 
     /// Prints the file `report.json` and ends with this code.
@@ -3934,59 +3916,31 @@ mod tests {
         );
     }
 
-    /// Runs `test` in a process of its own. Its environment names only a generated folder, so
-    /// the worker reads nothing of the person who runs the tests.
+    /// Runs `test` in a process of its own, with a scanner that answers each kind of report with
+    /// the file of that name and fails without one.
     fn isolated(name: &str, test: impl FnOnce(&std::path::Path, Config)) {
-        const ROOT: &str = "TOKEN_MONITOR_WORKER_TEST";
-        const SCANNER: &str = "TOKEN_MONITOR_WORKER_SCANNER";
-        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
-            let mut config = Config::fixture(&root);
-            config.scanner = std::env::var_os(SCANNER).unwrap().into();
-            return test(&root, config);
-        }
-        let root = tempfile::tempdir().unwrap();
-        // Answers each kind of report with the file of that name, and fails without one.
-        let command_file = [
-            "@echo off",
-            "set kind=none",
-            r#"if "%~6"=="client,session,model" set kind=history"#,
-            r#"if "%~6"=="client,session,model" if "%~8"=="--since" set kind=today"#,
-            r#"if "%~6"=="client,model" set kind=models"#,
-            r#"if "%~6"=="client,workspace,session,model" set kind=detail"#,
-            r#"if not exist "%~dp0%kind%.json" exit /b 1"#,
-            r#"type "%~dp0%kind%.json""#,
-        ];
-        let script = r#"kind=none
+        crate::platform::testing::isolated(&format!("usage::tests::{name}"), |root| {
+            let command_file = [
+                "@echo off",
+                "set kind=none",
+                r#"if "%~6"=="client,session,model" set kind=history"#,
+                r#"if "%~6"=="client,session,model" if "%~8"=="--since" set kind=today"#,
+                r#"if "%~6"=="client,model" set kind=models"#,
+                r#"if "%~6"=="client,workspace,session,model" set kind=detail"#,
+                r#"if not exist "%~dp0%kind%.json" exit /b 1"#,
+                r#"type "%~dp0%kind%.json""#,
+            ];
+            let script = r#"kind=none
 case "$6" in
 client,session,model) kind=history; [ "$8" = --since ] && kind=today;;
 client,model) kind=models;;
 client,workspace,session,model) kind=detail;;
 esac
 exec cat "${0%/*}/$kind.json""#;
-        let scanner = scanner(root.path(), &command_file.join("\r\n"), script);
-        let home = root.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args(["--exact", &format!("usage::tests::{name}"), "--nocapture"])
-            .current_dir(&home)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env(SCANNER, scanner)
-            .env(ROOT, root.path());
-        if let Some(system) = std::env::var_os("SystemRoot").map(PathBuf::from) {
-            command
-                .env("SystemRoot", &system)
-                .env("ComSpec", system.join("System32/cmd.exe"))
-                .env("PATH", system.join("System32"));
-        }
-        for name in ["TEMP", "TMP", "TMPDIR"] {
-            command.env(name, root.path());
-        }
-        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
-            command.env(name, &home);
-        }
-        assert!(command.status().unwrap().success());
+            let mut config = Config::fixture(root);
+            config.scanner = scanner(root, &command_file.join("\r\n"), script);
+            test(root, config);
+        });
     }
 
     /// The times of the next `count` updates of each kind that `kind` names.

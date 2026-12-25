@@ -28,7 +28,8 @@ pub(crate) fn same_start(recorded: i64, actual: i64) -> bool {
 /// Helpers for the tests of other modules.
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     /// A start as Claude Code writes it down.
     pub(crate) fn written_start(start: i64) -> String {
@@ -39,13 +40,67 @@ pub(crate) mod testing {
         time.format("%a %d %b %Y %H:%M:%S").to_string()
     }
 
+    /// A stand-in for the scanner, as a command file or a shell script.
+    pub(crate) fn scanner(root: &Path, command_file: &str, script: &str) -> PathBuf {
+        if cfg!(windows) {
+            let path = root.join("scanner.cmd");
+            std::fs::write(&path, format!("{command_file}\r\n")).unwrap();
+            return path;
+        }
+        let path = root.join("scanner.sh");
+        // Another process writes it. A test that starts a program at the same time would
+        // otherwise keep the file open for writing, and then it can't run.
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod +x "$0""#,
+            ])
+            .arg(&path)
+            .arg(script)
+            .status();
+        assert!(written.unwrap().success());
+        path
+    }
+
+    /// Runs `test` in a process of its own. Its environment names only a generated folder, so
+    /// it reads nothing of the person who runs the tests.
+    pub(crate) fn isolated(name: &str, test: impl FnOnce(&Path)) {
+        const ROOT: &str = "TOKEN_MONITOR_ISOLATED_TEST";
+        if let Some(root) = std::env::var_os(ROOT) {
+            return test(Path::new(&root));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&home)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env(ROOT, root.path());
+        if let Some(system) = std::env::var_os("SystemRoot").map(PathBuf::from) {
+            command
+                .env("SystemRoot", &system)
+                .env("ComSpec", system.join("System32/cmd.exe"))
+                .env("PATH", system.join("System32"));
+        }
+        for name in ["TEMP", "TMP", "TMPDIR"] {
+            command.env(name, root.path());
+        }
+        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            command.env(name, &home);
+        }
+        assert!(command.status().unwrap().success());
+    }
+
     /// Makes a second path to a folder.
     pub(crate) fn link_folder(folder: &Path, link: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(folder, link).unwrap();
         #[cfg(windows)]
         {
-            let made = std::process::Command::new("cmd")
+            let made = Command::new("cmd")
                 .args(["/C", "mklink", "/J"])
                 .args([link, folder])
                 .output()
@@ -71,7 +126,7 @@ pub(crate) mod testing {
     pub(crate) fn shut(path: &Path) -> impl Drop + use<> {
         use std::fs::{Permissions, set_permissions};
         use std::os::unix::fs::PermissionsExt;
-        struct Shut(std::path::PathBuf);
+        struct Shut(PathBuf);
         impl Drop for Shut {
             fn drop(&mut self) {
                 set_permissions(&self.0, Permissions::from_mode(0o600)).unwrap();
