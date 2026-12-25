@@ -110,6 +110,75 @@ impl Language {
             .unwrap_or_default()
     }
 
+    pub(crate) fn date(self, date: NaiveDate) -> String {
+        let day = date.day();
+        let year = date.year();
+        let month = date.month();
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => {
+                format!("{year}年{month}月{day}日")
+            }
+            Self::Korean => format!("{year}년 {month}월 {day}일"),
+            Self::Portuguese | Self::Spanish => {
+                let names = if self == Self::Portuguese {
+                    [
+                        "janeiro",
+                        "fevereiro",
+                        "março",
+                        "abril",
+                        "maio",
+                        "junho",
+                        "julho",
+                        "agosto",
+                        "setembro",
+                        "outubro",
+                        "novembro",
+                        "dezembro",
+                    ]
+                } else {
+                    [
+                        "enero",
+                        "febrero",
+                        "marzo",
+                        "abril",
+                        "mayo",
+                        "junio",
+                        "julio",
+                        "agosto",
+                        "septiembre",
+                        "octubre",
+                        "noviembre",
+                        "diciembre",
+                    ]
+                };
+                format!("{day} de {} de {year}", names[date.month0() as usize])
+            }
+            _ => date.format("%B %-d, %Y").to_string(),
+        }
+    }
+
+    /// A day with the name of its month, and with the year outside this one, as in
+    /// "Dec 28" or "Jan 9, 2027".
+    pub(crate) fn named_date(self, date: NaiveDate, today: NaiveDate) -> String {
+        let (year, day, month) = (date.year(), date.day(), self.short_month(date));
+        let near = year == today.year();
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese | Self::Korean => {
+                if near {
+                    self.short_date(date)
+                } else {
+                    self.date(date)
+                }
+            }
+            Self::Portuguese if near => format!("{day} de {month}."),
+            Self::Portuguese => format!("{day} de {month}. de {year}"),
+            Self::Spanish if near => format!("{day} {month}"),
+            Self::Spanish => format!("{day} {month} {year}"),
+            _ if near => format!("{month} {day}"),
+            _ => format!("{month} {day}, {year}"),
+        }
+    }
+
     pub(crate) fn count(self, value: impl Display) -> String {
         let digits = value.to_string();
         let separator = match self {
