@@ -7,12 +7,16 @@ pub(super) mod list;
 
 use super::TrayApp;
 use super::appearance::Palette;
+use super::billing_services;
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
-use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window, reading};
+use super::limit_readings::{self, Credits, Kind, Provider, Quota, State, Status, Window, reading};
 use super::limit_settings;
+use super::reset_forecast;
+use super::subscriptions::Binding;
+use super::tool_limits;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
@@ -25,6 +29,7 @@ use std::time::Duration;
 impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
         self.plugins.show_quota_alert(ui);
+        self.reset_forecast.follow(ui.ctx());
         match page(ui, &self.limit_accounts) {
             Some(CODEX) => {
                 self.codex_limits.refresh(ui.ctx());
@@ -51,13 +56,13 @@ impl TrayApp {
     }
 
     /// The accounts Home shows and how it shows them.
-    pub(super) fn home_limits(&self) -> (Vec<Account>, compact::Options) {
+    pub(super) fn home_limits(&self, ctx: &egui::Context) -> (Vec<Account>, compact::Options) {
         let place = Place::Home;
         let accounts = in_order(&self.limit_accounts, &self.limit_providers, place);
         let accounts = accounts.filter(|own| self.limit_providers.on_home(own.entry().id));
         let ordered = self.limit_providers.is_ordered(place);
         (
-            accounts.collect(),
+            with_workbuddy_total(ctx, accounts.collect()),
             self.home_settings.limit_options(ordered),
         )
     }
@@ -224,6 +229,117 @@ pub(super) fn accounts(
     accounts.into_iter().map(|(_, account)| account).collect()
 }
 
+/// One reading for all accounts of WorkBuddy, when each of them has a current one of the same
+/// kind. Otherwise the sum would be wrong or leave an account out.
+fn workbuddy_total(own: &[Account]) -> Option<Account> {
+    let [first, _, ..] = own else {
+        return None;
+    };
+    let window = |account: &Account| match account.quota.as_ref()?.windows.as_slice() {
+        [window] if !is_stale(account) => Some(window.clone()),
+        _ => None,
+    };
+    let mut total = window(first)?;
+    let mut sum = Credits::default();
+    let mut keys = std::collections::BTreeSet::new();
+    for account in own {
+        let details = account.details()?;
+        let origin = details
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.key.clone());
+        let key = details.key.as_ref().map(|key| key.key.clone()).or(origin)?;
+        let one = window(account)?;
+        let credits = one.credits?;
+        let fits = |amount: f64| (0.0..=credits.limit).contains(&amount);
+        let alike = account.provider == first.provider
+            && (&one.label, one.reset) == (&total.label, total.reset);
+        if !alike || !keys.insert(key) || !fits(credits.used) || !fits(credits.left) {
+            return None;
+        }
+        sum.used += credits.used;
+        sum.limit += credits.limit;
+        sum.left += credits.left;
+    }
+    let used = (sum.limit.is_finite() && sum.limit > 0.0).then(|| sum.used / sum.limit * 100.0);
+    total.used = Some(used?);
+    let [used, limit, left] = [sum.used, sum.limit, sum.left].map(tool_limits::credits);
+    total.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
+    total.label = "Total credits".into();
+    total.credits = Some(sum);
+    let quotas = || own.iter().filter_map(|account| account.quota.as_ref());
+    let mut quota = quotas().min_by_key(|quota| quota.expires())?.clone();
+    quota.checked = quotas().map(|quota| quota.checked).min()?;
+    quota.history = Default::default();
+    quota.windows = vec![total];
+    quota.accounts.clear();
+    Some(Account {
+        name: None,
+        slot: None,
+        place: (0, 1),
+        quota: Some(quota),
+        ..first.clone()
+    })
+}
+
+/// The accounts of WorkBuddy as one, when that option is on and they fit together.
+fn with_workbuddy_total(ctx: &egui::Context, accounts: Vec<Account>) -> Vec<Account> {
+    let own = |account: &Account| account.entry().id == "workbuddy";
+    let Some(place) = accounts.iter().position(own) else {
+        return accounts;
+    };
+    let (known, mut others): (Vec<_>, Vec<_>) = accounts.iter().cloned().partition(own);
+    match workbuddy_total(&known).filter(|_| limit_settings::workbuddy_total(ctx)) {
+        Some(total) => {
+            others.insert(place, total);
+            others
+        }
+        None => accounts,
+    }
+}
+
+/// The accounts a subscription can be bound to. One that nothing tells from the others is left out.
+/// Other devices see the binding, so a typed name isn't in it.
+pub(super) fn billing_accounts(
+    accounts: &[Account],
+    computer: &str,
+) -> Vec<billing_services::Account> {
+    let used = accounts
+        .iter()
+        .filter(|account| account.quota.is_some() || account.slot.is_some());
+    let named = used.filter_map(|account| {
+        let details = account.details();
+        let origin = details.and_then(|details| details.origin.as_ref()?.key.clone());
+        let given = details.and_then(|details| Some(details.key.as_ref()?.key.clone()));
+        let service = account.entry().id;
+        // The profiles of Codex are counted. The number of any other account is random.
+        let counted = service == super::limit_providers::CODEX;
+        let owner = if counted { computer } else { "" };
+        let own = account.slot.map(|slot| {
+            super::shared_limits::own_key(&["subscription", service, owner, &slot.to_string()])
+        });
+        let own = own.unwrap_or_default();
+        let key = given.or(origin).unwrap_or_else(|| own.clone());
+        let label = account.provider.label();
+        let fixed = key.is_empty() && account.name.as_deref() == Some(label);
+        let profile = if fixed { label.into() } else { String::new() };
+        if key.is_empty() && !fixed && account.place.1 > 1 {
+            return None;
+        }
+        Some(billing_services::Account {
+            service: service.into(),
+            binding: Binding {
+                account_key: key,
+                profile_name: profile,
+                ..Binding::default()
+            },
+            shown: account.name.clone(),
+            own,
+        })
+    });
+    named.collect()
+}
+
 /// The text beside a provider without a current reading.
 pub(super) fn status_text(status: Status) -> &'static str {
     match status {
@@ -353,6 +469,9 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
                 let block = ui.push_id(id, |ui| {
                     ui.add_space(if index == 0 { 0.0 } else { 12.0 });
                     let button = provider(ui, own);
+                    if id == CODEX {
+                        reset_forecast::ui(ui, [&font(ui, 11.0), &font(ui, 9.0)]);
+                    }
                     ui.add_space(12.5);
                     button
                 });
@@ -419,6 +538,14 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
     if first.status == Status::Pending && first.quota.is_none() {
         ghost(ui);
+    }
+    if entry.id == "workbuddy"
+        && limit_settings::workbuddy_total(ui.ctx())
+        && let Some(total) = workbuddy_total(own)
+    {
+        ui.add_space(8.5);
+        ui.push_id("total", |ui| windows(ui, &total, 10.0));
+        ui.add_space(8.0);
     }
     let mut button = None;
     for (index, account) in own.iter().enumerate() {
@@ -519,7 +646,11 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
     } else {
         fill(ui, "Updated {time}", &[("time", &time)])
     };
-    if limit_settings::show_source(ui.ctx()) {
+    if account.provider.id() == tool_limits::OPENCODE_LOCAL && !stale {
+        // An estimate always says so.
+        text.push_str(" · ");
+        text.push_str(phrase(ui, account.provider.source()));
+    } else if limit_settings::show_source(ui.ctx()) {
         let origin = account
             .details()
             .and_then(|account| account.origin.as_ref());

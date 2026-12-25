@@ -9,7 +9,7 @@ use crate::scanner_report::{
 #[cfg(windows)]
 use crate::this_system::{os, platform};
 #[cfg(windows)]
-use crate::usage::{RecentModelReports, Snapshot, YearDays, month_start};
+use crate::usage::{DailyUsage, RecentModelReports, Snapshot, YearDays, month_start};
 use axum::body::Bytes;
 #[cfg(windows)]
 use chrono::SecondsFormat;
@@ -463,6 +463,71 @@ pub(crate) fn snapshot(usage: Usage<'_>, observed: DateTime<Utc>) -> Published {
     }
 }
 
+/// The periods and the days of this computer for a file, with the models of each day.
+#[cfg(windows)]
+pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2] {
+    let mut costs = YearDays::new();
+    for (&date, rows) in models.into_iter().flatten() {
+        let mut tools = BTreeMap::<_, ModelUsage>::new();
+        let mut rows = rows.iter();
+        let sums = rows.try_for_each(|((tool, _), row)| tools.entry(*tool).or_default().add(*row));
+        if sums.is_ok() {
+            costs.insert(date, tools);
+        }
+    }
+    let costs = Arc::new(costs);
+    let usage = Usage {
+        costs: Some(&costs),
+        ..usage
+    };
+    let today = usage.snapshot.day;
+    let recent = usage.recent.map(|reports| &reports.today);
+    let live = recent.filter(|report| report.matches_today(usage.snapshot));
+    let LocalReport { mut device, days } = local_report(LOCAL_DEVICE_ID, usage, Utc::now());
+    let daily = days
+        .range(activity_start(today)..)
+        .filter_map(|(&date, day)| {
+            let mut point = day.history_point(date)?;
+            let rows: Vec<_> = match live.filter(|_| date == today) {
+                Some(live) => live.models.values().flatten().collect(),
+                None => {
+                    let rows = models.and_then(|days| days.get(&date)).into_iter();
+                    rows.flatten()
+                        .map(|((_, model), row)| (model, row))
+                        .collect()
+                }
+            };
+            point["perModel"] = model_points(rows).into();
+            Some(point)
+        });
+    let daily: Vec<_> = daily.collect();
+    let history = crate::hub::history::local(&daily, today);
+    [device["periods"].take(), history]
+}
+
+/// What each model used on a day, with the usage of all its tools together.
+#[cfg(windows)]
+fn model_points(rows: Vec<(&String, &ModelUsage)>) -> Map<String, Value> {
+    let mut models = BTreeMap::<&str, ModelUsage>::new();
+    for (model, row) in rows {
+        // A sum that doesn't fit would be wrong anyway, and the tools keep their own.
+        let _ = models.entry(model).or_default().add(*row);
+    }
+    let points = models.into_iter().map(|(model, row)| {
+        let tokens = row.tokens;
+        let mut point = json!({
+            "tokens": tokens.total(),
+            "cacheReadTokens": tokens.cache_read,
+            "cacheWriteTokens": tokens.cache_write,
+            "outputTokens": tokens.output + tokens.reasoning,
+            "tokenComponentsAvailable": true,
+        });
+        add_price(&mut point, row.cost_usd, row.unpriced_tokens);
+        (model.to_owned(), point)
+    });
+    points.collect()
+}
+
 #[cfg(windows)]
 pub(crate) fn sender_device(
     id: &str,
@@ -505,6 +570,54 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
         }
     }
     device["trackedClients"] = tracked.into_iter().map(Tool::id).collect();
+}
+
+/// The names of projects have to fit beside the history, the limits and the totals.
+#[cfg(windows)]
+const MAX_PROJECT_BYTES: usize = 192 * 1024;
+
+/// Adds the projects of all time, with the most used first if not all of them fit. The Hub works
+/// out those of today and the month from the sessions. Without the details of sessions, only the
+/// tokens are sent.
+#[cfg(windows)]
+pub(crate) fn add_projects(
+    device: &mut Value,
+    projects: Option<&crate::hub::projects::ProjectReport>,
+    details: bool,
+) {
+    device["projectsEnabled"] = true.into();
+    let Some(period) = device["periods"]
+        .get_mut("allTime")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let mut incomplete = projects.is_none_or(|projects| projects.incomplete);
+    let mut rows: Vec<_> = projects.iter().flat_map(|all| &all.rows).collect();
+    rows.sort_by(|a, b| b.1.tokens.cmp(&a.1.tokens).then_with(|| a.0.cmp(b.0)));
+    let mut room = MAX_PROJECT_BYTES;
+    let mut sent = Map::new();
+    for (key, project) in rows {
+        let row = if details {
+            json!(project)
+        } else {
+            json!({
+                "label": project.label, "tokens": project.tokens, "costUsd": 0,
+                "unpricedTokens": project.tokens, "clients": project.clients, "models": {},
+            })
+        };
+        let left = room.checked_sub(row.to_string().len() + key.len() + 8);
+        let Some(left) = left else {
+            incomplete = true;
+            break;
+        };
+        room = left;
+        sent.insert(key.clone(), row);
+    }
+    period.insert("projects".into(), sent.into());
+    if incomplete {
+        device["allTimeProjectsIncomplete"] = true.into();
+    }
 }
 
 #[cfg(windows)]
@@ -583,9 +696,13 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
         .map(Tool::id)
         .collect();
     let (system, version) = os();
+    // The name of the computer stays here. One chosen in Settings is meant for others.
+    let own = id == LOCAL_DEVICE_ID || crate::this_computer::random_id(id);
+    let name = if own { "Token Monitor Rust" } else { id };
+    let kind = crate::device_kind::host().id();
     let device = json!({
-        "deviceId": id, "hostname": "Token Monitor Rust",
-        "platform": platform(), "osName": system, "osVersion": version, "deviceKind": "desktop",
+        "deviceId": id, "hostname": name,
+        "platform": platform(), "osName": system, "osVersion": version, "deviceKind": kind,
         "agentVersion": env!("CARGO_PKG_VERSION"),
         "trackedClients": tracked, "updatedAt": updated,
         "projectsEnabled": false, "periods": periods,
@@ -714,6 +831,43 @@ mod tests {
             ..Usage::of(&today)
         };
         snapshot(usage, "2026-12-03T22:10:00Z".parse().unwrap())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_most_used_projects_are_sent_when_not_all_of_them_fit() {
+        let mut all = crate::hub::projects::ProjectReport::default();
+        for index in 0..400_u64 {
+            let label = format!("Project {index} {}", "x".repeat(900));
+            let mut project = crate::hub::projects::Project::of(&label).unwrap();
+            project.tokens = index + 1;
+            project.cost_usd = 1.0;
+            project.models.insert("generated".into(), index + 1);
+            all.add(project);
+        }
+        let mut device = json!({"projectsEnabled": false, "periods": {"allTime": {}}});
+        let mut plain = device.clone();
+        add_projects(&mut plain, Some(&all), false);
+        for (key, project) in plain["periods"]["allTime"]["projects"].as_object().unwrap() {
+            let full = &all.rows[key];
+            assert!(full.cost_usd > 0.0 && !full.models.is_empty());
+            assert_eq!(project["tokens"], full.tokens);
+            assert_eq!(project["unpricedTokens"], full.tokens);
+            assert!(project["costUsd"] == 0 && project["models"] == json!({}));
+        }
+        add_projects(&mut device, Some(&all), true);
+        let rows = device["periods"]["allTime"]["projects"]
+            .as_object()
+            .unwrap();
+        assert!(device.to_string().len() < MAX_PROJECT_BYTES + 1024);
+        assert!(rows.len() < 400);
+        assert_eq!(device["projectsEnabled"], true);
+        assert_eq!(device["allTimeProjectsIncomplete"], true);
+        let least = rows
+            .values()
+            .map(|row| row["tokens"].as_u64().unwrap())
+            .min();
+        assert_eq!(least, Some(401 - rows.len() as u64));
     }
 
     #[test]

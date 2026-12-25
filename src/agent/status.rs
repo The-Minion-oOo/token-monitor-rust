@@ -107,6 +107,9 @@ async fn rows(
     );
     if role.sends() {
         add(Text::Device, Ok(settings.name.clone()));
+        if !settings.limits.is_empty() {
+            add(Text::Limits, Ok(settings.limits.clone()));
+        }
         let sender = settings.collector(folder).and_then(|mut options| {
             options.dry_run = true;
             Sender::open(options, false)

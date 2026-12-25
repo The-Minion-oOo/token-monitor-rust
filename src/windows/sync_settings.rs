@@ -178,6 +178,8 @@ impl TrayApp {
         let client = self.hub_receiver.is_client();
         let mut chosen = None;
         let mut started = false;
+        let mut renamed = false;
+        let computer = self.hub_receiver.computer().to_owned();
         wide_frame(ui, |ui| {
             chosen = method_ui(ui, method, self.android_sync.is_some());
             if chosen.is_some() {
@@ -218,32 +220,57 @@ impl TrayApp {
                     self.hub_receiver.devices_ui(ui, Devices::Connected, rail);
                 });
             }
+            if method != Method::Local {
+                renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
+            }
         });
         if let Some(method) = chosen {
             self.set_sync_method(method, ui.ctx());
             ui.ctx().request_repaint();
             return;
         }
-        if started {
+        if renamed {
+            if let Some(hub) = &self.hub {
+                hub.remove_device(&computer);
+            }
+            self.own_hub.leave();
+            self.dashboard_window.computer = self.hub_receiver.computer().into();
+        }
+        if started || renamed {
             self.publish_hub();
         }
         let mut host = self
             .android_sync
             .as_mut()
             .filter(|_| method == Method::Host);
-        let accepts = host.as_ref().map(|sync| sync.accepts_titles());
+        let host_switches = host.as_ref().map(|sync| {
+            let own = sync.choices();
+            [
+                sync.accepts_titles(),
+                own.sessions,
+                own.details,
+                own.projects,
+            ]
+        });
+        let host_switches = host_switches.as_ref().map(<[bool; 4]>::as_slice);
         let mut change = Change::None;
         wide_frame(ui, |ui| {
             if client {
                 self.hub_receiver.this_device_ui(ui);
             }
-            change = self
-                .hub_receiver
-                .additional_ui(ui, &mut self.model_settings, accepts, |ui| {
+            change = self.hub_receiver.additional_ui(
+                ui,
+                &mut self.model_settings,
+                host_switches,
+                |ui| {
                     if let Some(sync) = &mut host {
-                        sync.titles_ui(ui, self.hub.as_ref());
+                        ui.push_id("own-hub", |ui| {
+                            sync.titles_ui(ui, self.hub.as_ref());
+                            sync.sessions_ui(ui);
+                        });
                     }
-                });
+                },
+            );
         });
         if client {
             self.hub_receiver.remote_usage_ui(ui);

@@ -3,9 +3,10 @@ use super::{
     schema::{Index, Key, Kind, Range, RangeEntry, Row},
 };
 use crate::hub::{devices, projects::ProjectReport};
-use chrono::{Datelike, NaiveDate};
+use chrono::Datelike;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 const COSTS: &[&str] = &["costUsd", "clientCosts", "modelCosts", "clientModelCosts"];
@@ -36,7 +37,8 @@ pub(super) fn prepare(snapshot: &Snapshot) -> Result<View, Fault> {
         let (start, end) = range.window(today).ok_or(Fault::Malformed)?;
         let key = Key::Named(range);
         let first_page = pages.len();
-        let (totals, sessions, projects) = merge_range(snapshot, start, end)?;
+        let (totals, sessions, projects) =
+            merge_range(snapshot, Key::Date(start)..=Key::Date(end))?;
         let session_count = sessions.len();
         let project_count = projects.rows.len();
         let rows = sessions
@@ -108,21 +110,16 @@ fn omitted_sessions(snapshot: &Snapshot) -> Result<[usize; 2], Fault> {
 
 type RangeValues = (Map<String, Value>, BTreeMap<String, Value>, ProjectReport);
 
-fn merge_range(
+pub(super) fn merge_range(
     snapshot: &Snapshot,
-    start: NaiveDate,
-    end: NaiveDate,
+    keys: RangeInclusive<Key>,
 ) -> Result<RangeValues, Fault> {
     let mut totals = Map::new();
     let mut sessions = BTreeMap::<String, Value>::new();
     let mut projects = ProjectReport::default();
     let mut components = true;
     let mut throughput = true;
-    for entry in snapshot
-        .index
-        .range(Key::Date(start)..=Key::Date(end))
-        .map(|(_, entry)| entry)
-    {
+    for (_, entry) in snapshot.index.range(keys) {
         let source = entry.totals.as_object().ok_or(Fault::Malformed)?;
         components &= entry.totals["capabilities"]["tokenComponents"] == true;
         throughput &= entry.totals["capabilities"]["throughput"] == true;
@@ -355,6 +352,7 @@ pub(super) fn strip_titles(pages: &mut [Arc<[Row]>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveDate;
 
     #[test]
     fn conflicting_session_ids_stay_absent_and_live_rows_clear_archived() {

@@ -1,5 +1,7 @@
 use super::*;
+use crate::windows::tool_limits::minimax_code::Region;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -58,14 +60,18 @@ fn an_empty_computer_has_no_sign_in() {
         Source::Factory,
         Source::DeepSeek,
         Source::ZaiGlobal,
+        Source::MiniMaxCode(Region::Global),
+        Source::Web(web::Provider::Cursor),
         Source::Web(web::Provider::WorkBuddyCn),
     ] {
         assert!(reads(source));
         assert_eq!(computer.key(source), Err(Error::NoSignIn), "{source:?}");
     }
     for source in [
-        Source::Web(web::Provider::Cursor),
         Source::Web(web::Provider::Grok),
+        Source::Web(web::Provider::Manus),
+        Source::Web(web::Provider::MimoConsole),
+        Source::Kiro,
         Source::Muse,
     ] {
         assert!(!reads(source));
@@ -264,6 +270,134 @@ fn opencode_2_keeps_its_go_key_in_its_database() {
         .variables
         .insert("OPENCODE_DB", "missing.db".into());
     assert_eq!(read(&computer).unwrap(), "fixture-older");
+}
+
+#[test]
+fn opencode_messages_come_from_the_databases_of_this_computer() {
+    let mut computer = Computer::new();
+    let data = computer.home.path().join(".local/share/opencode");
+    fs::create_dir_all(data.join("opencode-folder.db")).unwrap();
+    for name in [
+        "opencode.db",
+        "opencode-dev.1.db",
+        "opencode-.db",
+        "opencode-a b.db",
+        "other.db",
+        "opencode.db-wal",
+    ] {
+        fs::write(data.join(name), "").unwrap();
+    }
+    let read = |computer: &Computer| {
+        let files = opencode_files_with(&|name| computer.variables.get(name).cloned());
+        let names = files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_owned());
+        names
+            .map(|name| name.into_string().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&computer), ["opencode-dev.1.db", "opencode.db"]);
+    computer.variables.insert("OPENCODE_DB", "other.db".into());
+    assert_eq!(read(&computer), ["other.db"]);
+    for missing in [
+        ":memory:",
+        "missing.db",
+        r"\\server.invalid\share\opencode.db",
+    ] {
+        computer.variables.insert("OPENCODE_DB", missing.into());
+        assert!(read(&computer).is_empty(), "{missing}");
+    }
+}
+
+#[test]
+fn cursor_is_read_only_while_its_own_session_is_plain_text() {
+    let computer = Computer::new();
+    let place = format!("{ROAMING_FOLDER}/Cursor/User/globalStorage/state.vscdb");
+    computer.write(&place, "");
+    let read = |token: &str| {
+        let path = computer.home.path().join(&place);
+        fs::remove_file(&path).unwrap();
+        let table = "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)";
+        let row =
+            |key: &str, value: &str| format!("INSERT INTO ItemTable VALUES ('{key}', '{value}')");
+        let rows = [
+            row("cursorAuth/refreshToken", "fixture-refresh"),
+            row("cursorAuth/accessToken", token),
+        ];
+        crate::transcripts::write_fixture(&path, &[table, &rows[0], &rows[1]]);
+        computer.key(Source::Web(web::Provider::Cursor))
+    };
+    let token = |subject: &str, seconds: i64| {
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let header = part(json!({"alg": "HS256"}));
+        let ends = Utc::now().timestamp() + seconds;
+        format!(
+            "{header}.{}.fixture",
+            part(json!({"sub": subject, "exp": ends}))
+        )
+    };
+    let own = token("auth0|user_01", 60);
+    let cookie = format!("WorkosCursorSessionToken=user_01%3A%3A{own}");
+    assert_eq!(read(&own), Ok(cookie));
+    assert_eq!(read(&token("auth0|user_01", -60)), Err(Error::Unauthorized));
+    // One that Cursor sealed isn't opened, and nothing else is a session.
+    let sealed = format!("cursor-safe-storage:{own}");
+    for other in [&sealed, &token("someone", 60), "opaque", ""] {
+        assert_eq!(read(other), Err(Error::NoSignIn), "{other}");
+    }
+}
+
+#[test]
+fn minimax_code_keeps_a_sign_in_for_each_region() {
+    let mut computer = Computer::new();
+    let [global, china] = [Region::Global, Region::China].map(Source::MiniMaxCode);
+    let write = |computer: &Computer, folder: &str, region: &str, state: &str, minutes: i64| {
+        let root = std::path::absolute(computer.home.path().join(folder)).unwrap();
+        let auth = root.join("auth").display().to_string();
+        let owner = Sha256::digest(format!("{auth}\0mcode-public"));
+        let owner = URL_SAFE_NO_PAD.encode(owner);
+        let ends = Utc::now().timestamp_millis() + minutes * 60_000;
+        let record = json!({
+            "tokenType": "Bearer", "accessToken": format!("fixture-{folder}-{region}"),
+            "refreshToken": "fixture-refresh", "scopes": ["agent.default"],
+            "expiresAtMs": ends, "generation": 3,
+        });
+        let mut records = json!({"another": {"accessToken": "fixture-other"}});
+        records[format!("com.minimax.mcode.oauth.prod.{region}\0{owner}")] = record;
+        let place = format!("{folder}/auth/prod/{region}/mcode-public");
+        computer.write(&format!("{place}/auth.json"), json!({"records": records}));
+        let generation = if state == "changing" { 4 } else { 3 };
+        let state = if state == "changing" {
+            "authenticated"
+        } else {
+            state
+        };
+        let state = json!({"status": state, "generation": generation});
+        computer.write(&format!("{place}/auth-state.json"), state);
+    };
+    write(&computer, ".minimax", "en", "authenticated", 60);
+    assert_eq!(computer.key(global).unwrap(), "fixture-.minimax-en");
+    assert_eq!(computer.key(china), Err(Error::NoSignIn));
+    // MiniMax Code renews an ended one.
+    for (state, minutes, error) in [
+        ("authenticated", 0, Error::Unauthorized),
+        ("expired", 60, Error::Unauthorized),
+        ("anonymous", 60, Error::Unauthorized),
+        ("changing", 60, Error::Unavailable),
+    ] {
+        write(&computer, ".minimax", "en", state, minutes);
+        assert_eq!(computer.key(global), Err(error), "{state}");
+    }
+    write(&computer, ".mavis-work", "en", "authenticated", 60);
+    assert_eq!(computer.key(global).unwrap(), "fixture-.mavis-work-en");
+    let own = computer.home.path().join(".minimax").display().to_string();
+    computer.variables.insert("MINIMAX_DATA_DIR", own);
+    assert_eq!(computer.key(global), Err(Error::Unavailable));
+    let other = "https://example.com".into();
+    computer
+        .variables
+        .insert("MCODE_OAUTH_TOKEN_ENDPOINT", other);
+    assert_eq!(computer.key(global), Err(Error::NoSignIn));
 }
 
 #[test]

@@ -1759,6 +1759,66 @@ fn a_windows_session_counts_once_after_opencode_claims_it() {
     assert_eq!(scan(), (125, vec![125]));
 }
 
+/// What a Hub gets tells the same about each day as the history of this computer.
+#[test]
+#[ignore = "needs the pinned scanner and an empty environment"]
+fn the_shared_days_are_the_history_with_prices_and_projects() {
+    use crate::usage::{
+        ProjectReader, ProjectRoots, TitleCache, agent_sources, scan_history, scan_shared_history,
+    };
+    let mut fixture = Fixture::new();
+    fixture.config.scan_wsl = false;
+    fixture.config.scanner = isolated("TOKEN_MONITOR_TEST_SCANNER");
+    fixture.config.cache = isolated("TOKSCALE_CONFIG_DIR").join("c");
+    fs::create_dir_all(&fixture.config.cache).unwrap();
+    let folder = fixture.root.path().join("private-parent/Shop");
+    fs::create_dir_all(&folder).unwrap();
+    let calendar = Calendar::read().unwrap();
+    let now = chrono::Utc::now();
+    let logs = fixture.config.claude_home.join("projects/work");
+    fs::create_dir_all(&logs).unwrap();
+    for (session, days) in [("one", &[0, 1, 40][..]), ("two", &[2])] {
+        let rows = days.iter().map(|&back| {
+            let id = format!("{session}-{back}");
+            json!({"type": "assistant", "sessionId": session, "cwd": folder, "requestId": id,
+                "timestamp": (now - chrono::TimeDelta::days(back)).to_rfc3339(),
+                "message": {"id": id, "role": "assistant", "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 100, "output_tokens": 10 + back}}})
+            .to_string()
+        });
+        let rows = rows.collect::<Vec<_>>().join("\n");
+        fs::write(logs.join(format!("{session}.jsonl")), rows).unwrap();
+    }
+    let config = &fixture.config;
+    let first = calendar.day - chrono::Days::new(30);
+    let earlier = vec![calendar.day - chrono::Days::new(40)];
+    let plain = scan_history(config, &calendar, earlier.clone(), first, || false).unwrap();
+    let mut titles = TitleCache::default();
+    let mut roots = ProjectRoots::new(config);
+    let reader = ProjectReader {
+        agents: &agent_sources::AgentRoots::default(),
+        titles: &mut titles,
+        roots: &mut roots,
+    };
+    let shared = scan_shared_history(config, &calendar, earlier, first, Some(reader), || false);
+    let shared = shared.unwrap();
+    assert_eq!(plain.len(), 31);
+    let usage = |days: &[crate::usage::Snapshot]| {
+        let days = days.iter().map(|day| {
+            let sessions = day.sessions.iter();
+            let sessions: Vec<_> = sessions.map(|row| (row.id.clone(), row.total())).collect();
+            (day.day, day.total, sessions)
+        });
+        days.collect::<Vec<_>>()
+    };
+    assert_eq!(usage(&plain), usage(&shared.days));
+    assert_eq!((shared.today.day, shared.today.total), (calendar.day, 110));
+    assert_eq!(shared.today.sessions[0].projects.first().unwrap(), "Shop");
+    let projects = shared.projects.unwrap();
+    assert_eq!(projects.rows["shop"].tokens, 110 + 111 + 150 + 112);
+    assert!(!projects.value().to_string().contains("private-parent"));
+}
+
 /// A task of ChatGPT that the app recorded, and later the log that Codex keeps of it itself.
 #[test]
 #[ignore = "needs the pinned scanner and an empty environment"]

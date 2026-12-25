@@ -3,6 +3,9 @@ use crate::platform::testing::fixed;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 
 fn key(text: &str) -> Credential {
     Credential::new(text.into(), String::new())
@@ -506,4 +509,58 @@ fn a_name_is_encrypted_and_stays_with_a_replaced_credential() {
     assert!(reopened.rename(next ^ 1, "missing").is_err());
     reopened.rename(next, "").unwrap();
     assert_eq!(Credentials::open(root.path()).name(next), None);
+}
+
+impl Credentials {
+    /// With a stand-in keyring that waits until the test answers for the user. The receiver
+    /// tells when the app has the answer.
+    pub(in crate::windows) fn behind_a_prompt(mut self) -> (Self, Sender<bool>, Receiver<()>) {
+        let (answer, answers) = mpsc::channel();
+        let (done, answered) = mpsc::channel();
+        let answers = Mutex::new(answers);
+        let open = Arc::new(AtomicBool::default());
+        let is_open = Arc::clone(&open);
+        self.keyring = Keyring {
+            is_open: Arc::new(move || is_open.load(Ordering::Relaxed)),
+            unlock: Arc::new(move |_| {
+                let allowed = answers.lock().unwrap().recv().unwrap_or(false);
+                open.store(allowed, Ordering::Relaxed);
+                Ok(())
+            }),
+            ..Keyring::default()
+        };
+        self.read_names();
+        let credentials = self.notify(move || _ = done.send(()));
+        (credentials, answer, answered)
+    }
+}
+
+#[test]
+fn an_open_prompt_of_the_keyring_holds_nothing_up() {
+    let root = tempfile::tempdir().unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let id = credentials.save(None, "zai", &key("fixture")).unwrap();
+    credentials.rename(id, "Bakery").unwrap();
+    let (mut credentials, answer, answered) = Credentials::open(root.path()).behind_a_prompt();
+    // The accounts are there without their names, and one prompt is enough for all of it.
+    for _ in 0..3 {
+        credentials.open_names();
+        assert!(!credentials.answered(false));
+        assert_eq!(
+            (credentials.accounts("zai").count(), credentials.name(id)),
+            (1, None)
+        );
+    }
+    answer.send(false).unwrap();
+    answered.recv().unwrap();
+    // The start doesn't ask again by itself. A change does.
+    credentials.open_names();
+    assert!(credentials.answered(false));
+    assert_eq!(credentials.name(id), None);
+    assert!(!credentials.answered(true));
+    answer.send(true).unwrap();
+    answered.recv().unwrap();
+    credentials.open_names();
+    assert_eq!(credentials.name(id), Some("Bakery"));
+    assert!(credentials.answered(true));
 }

@@ -17,11 +17,30 @@ use uuid::Uuid;
 
 const FILE: &str = "hub-device.json";
 const LOCK: &str = "hub-usage-";
+#[cfg(desktop)]
 const CLAUDE_PROBE: &str = "claude-probe";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Device {
+    /// The random one. Versions before `chosen` know only this.
     id: Option<Uuid>,
+    /// The one from Settings, which comes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen: Option<String>,
+}
+
+/// Whether a Hub can name a device like this.
+pub(crate) fn valid_id(id: &str) -> bool {
+    // A path drops the dots, and the app's own Hub has a name of its own for this computer.
+    !["", ".", "..", crate::hub::LOCAL_DEVICE_ID].contains(&id)
+        && id == id.trim()
+        && id.len() <= 128
+        && !id.chars().any(char::is_control)
+}
+
+/// Whether nobody chose this ID.
+pub(crate) fn random_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|random| random.to_string() == id)
 }
 
 /// The app's folder for this user. The agent uses it too, whatever its own state directory is.
@@ -44,6 +63,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 }
 
 /// Where the app and the agent run Claude Code when they ask it for its limits.
+#[cfg(desktop)]
 pub(crate) fn claude_probe() -> Option<PathBuf> {
     Some(folder()?.join(CLAUDE_PROBE))
 }
@@ -103,16 +123,38 @@ pub(crate) fn taken(folder: &Path, hub: &str) -> bool {
 }
 
 /// The device ID of this computer, if a program has chosen it already.
-pub(crate) fn device(folder: &Path) -> Option<Uuid> {
-    profile_json::read::<Device>(&folder.join(FILE)).ok()?.id
+pub(crate) fn device(folder: &Path) -> Option<String> {
+    let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
+    let chosen = saved.chosen.filter(|id| valid_id(id));
+    chosen.or_else(|| Some(saved.id?.to_string()))
 }
 
-pub(crate) fn set_device(folder: &Path, id: Uuid) -> io::Result<()> {
-    if device(folder) == Some(id) {
+/// The ID from Settings that this computer has instead of this `random` one.
+#[cfg(windows)]
+pub(crate) fn chosen(folder: &Path, random: &str) -> Option<String> {
+    let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
+    let same = saved.id.is_some_and(|id| id.to_string() == random);
+    saved.chosen.filter(|id| same && valid_id(id))
+}
+
+/// The random ID of this computer, which versions without a chosen one use.
+pub(crate) fn random(folder: &Path) -> Option<String> {
+    let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
+    Some(saved.id?.to_string())
+}
+
+pub(crate) fn set_device(folder: &Path, id: &str) -> io::Result<()> {
+    if device(folder).as_deref() == Some(id) {
         return Ok(());
     }
     std::fs::create_dir_all(folder)?;
-    profile_json::write(&folder.join(FILE), &Device { id: Some(id) })
+    let path = folder.join(FILE);
+    let mut saved: Device = profile_json::read(&path).unwrap_or_default();
+    saved.chosen = (!random_id(id)).then(|| id.to_owned());
+    if saved.chosen.is_none() {
+        saved.id = Uuid::parse_str(id).ok();
+    }
+    profile_json::write(&path, &saved)
 }
 
 /// The app's side for one Hub. The app opens either way, and only leaves its usage out while an
@@ -201,9 +243,28 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("usage");
         assert_eq!(device(&folder), None);
-        let id = Uuid::new_v4();
-        set_device(&folder, id).unwrap();
-        assert_eq!(device(&folder), Some(id));
+        let id = Uuid::new_v4().to_string();
+        for id in [&id, "Desk PC", &id] {
+            set_device(&folder, id).unwrap();
+            assert_eq!(device(&folder).as_deref(), Some(id));
+            let saved = std::fs::read_to_string(folder.join(FILE)).unwrap();
+            assert_eq!(saved.contains("chosen"), !random_id(id));
+        }
+        // An earlier version still finds the random one.
+        set_device(&folder, "Desk PC").unwrap();
+        let saved: Device = profile_json::read(&folder.join(FILE)).unwrap();
+        assert_eq!(saved.id.unwrap().to_string(), id);
+        for no in [
+            "",
+            " ",
+            "a ",
+            "..",
+            "rust-desktop",
+            "a\nb",
+            &"x".repeat(129),
+        ] {
+            assert!(!valid_id(no), "{no:?}");
+        }
 
         let agent = claim(&folder, "one").unwrap();
         let second = claim(&folder, "one").unwrap_err();

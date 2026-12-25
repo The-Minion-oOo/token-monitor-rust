@@ -34,7 +34,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Subscriptions in the main window.** The total for the month, the year or all payments stays above the page. Below it are the next payments, the services and the last twelve months. The usage value of all payments only shows when the first one was this year, because the app doesn’t keep earlier usage by service.
 - [x] **Edge Dock on every display.** [Edge Dock](WINDOWS_EDGE_DOCK.md)
 - [x] **Sessions from Dashboard rows.** A tool or model opens its sessions. A workspace shows its tools, models and devices, and the session drawer shows every subagent with the full text of long titles.
-- [ ] **Workspaces of every device.** The device list of a workspace only names this computer. The usage that other devices send doesn’t say which device a workspace belongs to.
+- [x] **Workspaces of every device.** A workspace names each device that used it, as far as the device shares its project names. [Hub projects](WINDOWS_HUB_PROJECTS.md)
 - [x] **Cowork and Antigravity conversations.** Sessions shows Cowork titles and project folders, and opens Antigravity conversations that are stored on this computer. [Session details](WINDOWS_SESSION_DETAILS.md)
 - [x] **Limits.** Quotas from devices that are offline, the Go plan from an OpenCode sign-in, Grok’s own usage command, and one name for each plan. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [x] **Turkish lira** as a display currency. [Display currency](WINDOWS_DISPLAY_CURRENCY.md)
@@ -45,7 +45,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 
 - [x] **First setup.** Four steps on a new profile, which **Replay setup** in Settings can show again. [What differs](DESKTOP_PARITY.md)
 - [x] **Model Intelligence and Dashboard pages from plugins.** The page is built in and only runs with its known package. Code from other plugins doesn’t run. [Plugins](PLUGIN_COMPATIBILITY.md)
-- [ ] **Dashboard cards from plugins** and the shared plugin controls.
+- [x] **Dashboard cards from plugins** and the shared plugin controls. Left out on purpose. A card is drawn by the plugin’s own JavaScript, and no official plugin has one. [Plugins](PLUGIN_COMPATIBILITY.md#plugins-with-their-own-code)
 - [x] **Limits of the Gemini app and Hermes Agent**, the new MiMo Console, and email addresses as account names. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [x] **ChatGPT tasks on this computer.** Off by default. [Collection](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
 - [x] **Smart collection.** Activity during a refresh isn’t lost. It waits for the next check.
@@ -80,7 +80,8 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Hub totals.** Several uploads of one update are added up once.
 - [x] **Tray window at 125% and 150%.** Opening it only moves it, so its size can’t grow. A test opens it several times. I haven’t looked at it on a display with that scaling yet.
 - **Cursor sign-in in the browser.** Left out on purpose. It uses the client ID of Cursor’s own programs at an internal address. A pasted session token works instead. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor)
-- [ ] **Muse limits from its website.** The app uses the Muse command instead. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **Muse limits from its website**, beside those of the Muse command. Checked with generated answers only. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **Reset forecast for Codex** from codex-resets.com, off until it is turned on. Checked with generated answers only. [Codex limits](WINDOWS_CODEX_LIMITS.md#reset-forecast)
 - [ ] **Matched captures** of these screens.
 
 ## Built and verified
@@ -202,7 +203,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare local Projects as a main view, including date changes, empty and filtered lists, Settings return, and the day opened from Home. [Issue #232](https://github.com/The-Minion-oOo/token-monitor-rust/issues/232) · [PR #233](https://github.com/The-Minion-oOo/token-monitor-rust/pull/233) · [Results](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)
   - [x] Compare local project estimates and grouping across generated device reports. [Issue #270](https://github.com/The-Minion-oOo/token-monitor-rust/issues/270) · [PR #271](https://github.com/The-Minion-oOo/token-monitor-rust/pull/271) · [Local results](WINDOWS_MATCHED_PARITY.md#local-project-cost) · [Hub results](WINDOWS_MATCHED_PARITY.md#cross-device-project-groups)
   - [ ] **V7a Native Projects and Activity.** Compare both layouts at compact and wide sizes. Check opening a day from Home, filtered and expanded rows, keyboard navigation, and Settings return.
-  - [ ] **V7b Project label sharing.** Decide whether to add opt-in labels. If approved, test default-off behavior, the exact fields shared, and clearing them across devices without publishing project paths.
+  - [x] **V7b Project label sharing.** **Project names** is a separate switch for each saved Hub and starts off. The tests check the fields that are sent, that no folder path is among them, and that turning it off takes the names back. [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
   - [x] Compare folder names, token and cost alignment, and peak-scaled usage bars. [Issue #378](https://github.com/The-Minion-oOo/token-monitor-rust/issues/378) · [PR #411](https://github.com/The-Minion-oOo/token-monitor-rust/pull/411) · [Results](WINDOWS_MATCHED_PARITY.md#windows-project-row-layout)
   - [x] Compare the Projects date and search controls and Settings return. [Issue #380](https://github.com/The-Minion-oOo/token-monitor-rust/issues/380) · [PR #412](https://github.com/The-Minion-oOo/token-monitor-rust/pull/412) · [Results](WINDOWS_MATCHED_PARITY.md#windows-projects-date-and-search-controls)
   - [x] Compare the period estimate and unpriced-token counts in Projects. [Issue #382](https://github.com/The-Minion-oOo/token-monitor-rust/issues/382) · [PR #413](https://github.com/The-Minion-oOo/token-monitor-rust/pull/413) · [Results](WINDOWS_MATCHED_PARITY.md#windows-project-period-estimate)
@@ -366,7 +367,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.10 Additional CLI usage sources.** Test MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, and OpenCodeReview. [Issue #102](https://github.com/The-Minion-oOo/token-monitor-rust/issues/102) · [PR #103](https://github.com/The-Minion-oOo/token-monitor-rust/pull/103) · [Results](WINDOWS_EXTRA_CLI_SOURCES.md)
 - [ ] **11.11 Tool quotas.** All 21 provider IDs have fixture results. Live accounts and alternate sign-in methods remain open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [PR #105](https://github.com/The-Minion-oOo/token-monitor-rust/pull/105) · [Results](WINDOWS_TOOL_QUOTAS.md)
   - [ ] **11.11a Live CLI and local account quotas.** Verify the available provider IDs against signed-in test accounts. Check allowance, reset, and expiry. Record per-provider evidence and leave unavailable accounts open.
-  - [ ] **11.11b Alternate quota sign-in routes.** Check the outstanding routes, including Qoder's saved dashboard sign-in and plan label, Grok Build compatibility, and the OpenCode Zen, regional MiniMax, and web Muse routes in the provider matrix. Use approved accounts and keep authentication data private.
+  - [ ] **11.11b Alternate quota sign-in routes.** Check the outstanding routes, including Qoder's saved dashboard sign-in and plan label, Grok Build compatibility, and the OpenCode Zen and regional MiniMax routes in the provider matrix. Use approved accounts and keep authentication data private.
 - [x] **11.12 API and cloud-provider quotas.** Add OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and configured third-party balances. Live account acceptance belongs to 11.15. [Issue #106](https://github.com/The-Minion-oOo/token-monitor-rust/issues/106) · [PR #107](https://github.com/The-Minion-oOo/token-monitor-rust/pull/107) · [Results](WINDOWS_CLOUD_QUOTAS.md)
 - [ ] **11.13 Web and desktop account quotas.** Nine providers have fixture results, including a local TypeSafe billing import. Live testing and remaining sign-in methods are open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [PR #109](https://github.com/The-Minion-oOo/token-monitor-rust/pull/109) · [Results](WINDOWS_WEB_QUOTAS.md)
   - [ ] **11.13a Web and desktop quota accounts.** Verify the remaining live web and desktop accounts and compare renewal, sign-out, and stale readings.

@@ -16,7 +16,7 @@ Install the pinned Tokscale build for your platform. Put it on your path or pass
 ./target/release/token-monitor-agent setup
 ```
 
-Setup asks for the language first and goes on in it. Then it asks what this computer does, which Hub it uses, the name of the device, the tools to read and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
+Setup asks for the language first and goes on in it. Then it asks what this computer does, which Hub it uses, the name of the device, the tools to read, whether to share limits and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
 
 I choose the role, who can connect and the secret with ↑ and ↓, or with the number of a choice, and then Enter. `setup --plain` asks for the numbers line by line instead. Setup does that by itself in a terminal that is too small or can’t draw the choices, and on Windows while a screen reader runs. On Linux and macOS, use `--plain` with a screen reader.
 
@@ -80,7 +80,21 @@ New usage of Codex and Claude shows up within about 15 seconds, unless the inter
 
 Closing the terminal ends the dashboard and a Hub that runs in it. Use `run` as a service for one that stays. After quitting, Ctrl+C, a crash, or when the system ends it, the terminal is as it was before. If the process is killed, type `reset` on Linux or macOS, or open a new tab on Windows.
 
-There is no dashboard when the output goes to a file or a pipe, in CI, or with `TERM=dumb`. Limits aren’t part of it, because the agent doesn’t collect any.
+There is no dashboard when the output goes to a file or a pipe, in CI, or with `TERM=dumb`.
+
+## Limits
+
+Limits are off until I say yes to them in setup. Then I choose the tools by their IDs, and setup proposes those it finds on this computer. The agent asks each one the way the app does: Codex, Claude Code, Kiro, Antigravity, Grok, Muse, Volcengine and Alibaba Cloud through their own command, and the others with the sign-in or the API key that is already on this computer. That key or sign-in goes only to its own provider. [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Tools](WINDOWS_TOOL_QUOTAS.md)
+
+The agent has no accounts of its own. A key or a web session that I saved in the app stays in the app. For the same reason, there is one account for each tool.
+
+They are checked as often as the app does it, and a restart or `once` from a scheduler doesn’t ask sooner. The first upload waits up to 30 seconds for the first answers. `preview` asks the tools too, because it prints what would be sent. When the agent ends, it also ends what it started.
+
+The dashboard shows what is left of each limit and when it starts again, beside the activity. If they don’t all fit, those with the least left stay. It shows no balances and no accounts. In a terminal with 24 lines or fewer, the chart and the sessions can take the room.
+
+The agent of Javis has limits on from the start. Mine asks first, because the check of a tool uses its sign-in. The options without setup never ask for limits.
+
+The code for this comes with the desktop part, so the agent has it on Windows and macOS, and on Linux when it is built with `--features linux-desktop`. The small Linux build for servers has none, and its setup doesn’t ask.
 
 ## Prices
 
@@ -106,8 +120,10 @@ If the agent reaches the app’s own Hub through another name, such as a proxy, 
 
 Both use one device ID, kept in the app’s folder for your user. The usage and the days of one replace those of the other on the Hub, also after you switch. If only one of them tracks a tool, the Rust Hub keeps the totals and the days of that tool while the other one sends. A Hub of the original app keeps the totals but not the days. The app can know more old days, because it keeps the totals of logs that a tool has deleted. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
 
+If you choose another **Device ID** in the Windows app, the agent takes it over at its next start and removes the earlier device from its Hub.
+
 An agent inside WSL has its own user folder and can’t see the app. Leave out WSL sources in the app when that agent sends them.
 
 ## What is sent
 
-The agent sends Today, This Month and All Time usage, estimated cost where the scanner can verify it, and breakdowns by tool and model. It also sends the totals and costs of each day by tool, for up to 370 days, so a Hub has its charts when only agents report. The last 30 days are split into the kinds of tokens. If the scanner can’t read the days, the Hub keeps the ones it has. If a Hub refuses an update as too large, the agent sends it again with fewer days or none, and keeps to that size until it is restarted. The app does the same. The name of the device, its operating system with the version, its processor type and the version of the agent go along, and the dashboard shows them under the device. Session titles, prompts, transcripts and file paths stay local. When a Hub is offline, the agent keeps its last scan and retries the upload. It scans again once the interval has passed or a new day starts. Days follow the system time zone. On Linux and macOS, `TZ` overrides it. [Standalone Hub](STANDALONE_HUB.md) · [Recovery check](../benchmarks/headless_agent.py)
+The agent sends Today, This Month and All Time usage, estimated cost where the scanner can verify it, and breakdowns by tool and model. It also sends the totals and costs of each day by tool, for up to 370 days, so a Hub has its charts when only agents report. The last 30 days are split into the kinds of tokens. If the scanner can’t read the days, the Hub keeps the ones it has. If a Hub refuses an update as too large, the agent sends it again with fewer days or none, and keeps to that size until it is restarted. The app does the same. The name of the device, its operating system with the version, its processor type and the version of the agent go along, and the dashboard shows them under the device. If limits are on, their percentages, amounts, reset times and the name of the plan go along, with a key made from the account that says nothing about it. The name or the email of an account doesn’t, as in the app. Session titles, prompts, transcripts and file paths stay local. When a Hub is offline, the agent keeps its last scan and retries the upload. It scans again once the interval has passed or a new day starts. Days follow the system time zone. On Linux and macOS, `TZ` overrides it. [Standalone Hub](STANDALONE_HUB.md) · [Recovery check](../benchmarks/headless_agent.py)

@@ -24,6 +24,8 @@ pub(in crate::windows) struct List {
     editor: Option<Editor>,
     /// The account whose removal waits for a second click.
     removing: Option<u64>,
+    /// What was confirmed is done once the keyring has answered.
+    waiting: bool,
     /// What went wrong, and for which provider.
     message: Option<(&'static str, &'static str)>,
 }
@@ -57,15 +59,16 @@ impl List {
     pub(in crate::windows) fn close(&mut self) {
         self.editor = None;
         self.removing = None;
+        self.waiting = false;
         self.message = None;
     }
 
-    /// Returns whether something was changed. `codex` draws the Codex profiles.
+    /// Returns whether something was changed. `own` draws what only one provider has, such as the Codex profiles.
     pub(in crate::windows) fn ui(
         &mut self,
         ui: &mut Ui,
         parts: &mut Parts,
-        mut codex: impl FnMut(&mut Ui),
+        mut own: impl FnMut(&mut Ui, &str),
     ) -> bool {
         if parts.history_closed {
             note(ui, HISTORY_CLOSED);
@@ -109,7 +112,7 @@ impl List {
             .filter(|(_, entry)| matches(entry))
         {
             let place = query.is_empty().then_some((index, &ids[..]));
-            changed |= self.provider(ui, entry, place, parts, &mut codex);
+            changed |= self.provider(ui, entry, place, parts, &mut own);
         }
         let off: Vec<_> = CATALOG
             .iter()
@@ -124,7 +127,7 @@ impl List {
         }
         if searching || self.show_disabled {
             for entry in off.into_iter().filter(matches) {
-                changed |= self.provider(ui, entry, None, parts, &mut codex);
+                changed |= self.provider(ui, entry, None, parts, &mut own);
             }
         }
         if let Some(message) = parts.providers.message() {
@@ -169,7 +172,7 @@ impl List {
         entry: &'static Entry,
         place: Option<(usize, &[&'static str])>,
         parts: &mut Parts,
-        codex: &mut impl FnMut(&mut Ui),
+        extra: &mut impl FnMut(&mut Ui, &str),
     ) -> bool {
         ui.push_id(entry.id, |ui| {
             let mut on = parts.providers.enabled(entry.id);
@@ -192,7 +195,7 @@ impl List {
                 self.open = open.then_some(entry.id);
             }
             if self.open == Some(entry.id) {
-                changed |= self.details(ui, entry, parts, codex);
+                changed |= self.details(ui, entry, parts, extra);
             }
             changed
         })
@@ -295,7 +298,7 @@ impl List {
         ui: &mut Ui,
         entry: &'static Entry,
         parts: &mut Parts,
-        codex: &mut impl FnMut(&mut Ui),
+        extra: &mut impl FnMut(&mut Ui, &str),
     ) -> bool {
         let mut changed = false;
         rows::frame(ui, |ui| {
@@ -316,7 +319,7 @@ impl List {
         });
         if entry.id == CODEX {
             rows::frame(ui, |ui| {
-                codex(ui);
+                extra(ui, entry.id);
                 changed |= codex_order(ui, parts);
             });
         } else if entry.id == CLAUDE {
@@ -340,6 +343,20 @@ impl List {
             rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
         } else {
             changed |= self.saved(ui, entry, parts);
+            if matches!(entry.id, "opencode" | "workbuddy") {
+                rows::frame(ui, |ui| extra(ui, entry.id));
+            }
+        }
+        if let Some(mut own) = parts.providers.own_sign_in(entry.id) {
+            rows::frame(ui, |ui| {
+                if rows::switch_row(ui, "Use its sign-in on this computer", &mut own) {
+                    changed |= parts.providers.set_own_sign_in(entry.id, own).is_ok();
+                }
+                note(
+                    ui,
+                    "The app then asks with the sign-in the tool already has. A saved account comes first.",
+                );
+            });
         }
         let hidden = parts.providers.items(entry.id, parts.accounts);
         if !hidden.is_empty() {
@@ -473,15 +490,18 @@ impl List {
                 let confirm = RichText::new(phrase(ui, "Confirm remove"));
                 let confirm = confirm.color(ui.visuals().error_fg_color);
                 let confirm = ui.button(confirm);
-                if confirm.clicked() {
-                    self.removing = None;
-                    match parts.credentials.remove(slot) {
-                        Ok(()) => changed = true,
-                        Err(message) => self.message = Some((entry.id, message)),
+                if confirm.clicked() || self.waiting {
+                    self.waiting = !parts.credentials.answered(false);
+                    if !self.waiting {
+                        self.removing = None;
+                        match parts.credentials.remove(slot) {
+                            Ok(()) => changed = true,
+                            Err(message) => self.message = Some((entry.id, message)),
+                        }
                     }
                 }
                 if ui.button(phrase(ui, "Cancel")).clicked() {
-                    self.removing = None;
+                    self.close();
                 }
                 return;
             }
@@ -575,14 +595,18 @@ impl List {
         ui.add_space(4.0);
         rows::actions(ui, |ui| {
             let button = egui::Button::new(phrase(ui, "Save"));
-            save = ui.add_enabled(ready, button).clicked();
+            save = ui.add_enabled(ready && !self.waiting, button).clicked() || self.waiting;
             cancel = ui.button(phrase(ui, "Cancel")).clicked();
         });
         if cancel {
             self.close();
             return false;
         }
-        if !save {
+        self.waiting = save && !parts.credentials.answered(true);
+        if self.waiting {
+            note(ui, "Waiting for the keyring of this computer.");
+        }
+        if !save || self.waiting {
             return false;
         }
         let saved = editor.save(parts.credentials);
@@ -720,6 +744,9 @@ fn sources(entry: &Entry) -> Vec<&'static str> {
     }
     let mut sources = Vec::new();
     for &check in entry.adapters {
+        if check == tool_limits::OPENCODE_LOCAL {
+            continue;
+        }
         let source = if tool_limits::report(check).is_some() {
             "Pasted report"
         } else if tool_limits::reads_a_cli(check) {

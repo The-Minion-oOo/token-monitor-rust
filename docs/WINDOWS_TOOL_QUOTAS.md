@@ -18,19 +18,25 @@ MiMo API balance uses a regular key and shows the reported balance and frozen am
 
 WorkBuddy takes an access token for either CN or International and shows the combined credits of its packages. A used-up package counts until it expires, so the meter doesn’t drop when a small reward runs out. An expiry date without a time counts until the end of that day in China, where Javis lets it end at 08:00. For an enterprise account, enter the enterprise ID and user ID as `enterprise/user` to see that member’s allowance. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
 
+With several WorkBuddy accounts, **Show quota total** in its row adds their credits up. The total stands above the accounts on the Limits page and takes their place on Home. It is off by default, and it appears only when every account has a reading with a limit and all of them are in the same region.
+
 GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. Usage past an allowance fills the meter and shows the full percentage, such as 130% used, with the request count. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
 
-Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
+Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. The app reads the pasted report on this computer and displays the billing reset in UTC. With **Use its sign-in on this computer** on and its CLI installed, the app runs that command itself. Bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
-Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. The same cookie can sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
+Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Without a saved cookie the app uses the session of the Cursor app while that is plain text. A saved cookie can also sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
 Devin organization uses the web Authorization value with the organization’s ID, its name or the address of one of its pages. It shows the plan, Daily and Weekly quota and extra usage balance where available. Live validation remains open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
 
 OpenCode console takes the `__Host-console_session` cookie and shows the Go windows and prepaid balance of one workspace. Without a workspace ID it uses the first one in the account. [OpenCode reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/opencode/console.js)
 
+**Use local DB fallback** in the OpenCode row is off by default. With it on, and no reading from opencode.ai, the app adds up what the OpenCode Go answers in this computer’s `opencode.db` cost and measures them against the plan’s limits: $12 in five hours, $30 a week and $60 a month. The row says **Local**. It is an estimate, because it knows nothing about your other devices. It sends nothing. The app doesn’t estimate when opencode.ai says there is no plan, when OpenCode is signed in through its Console, or when more than one OpenCode account is checked.
+
 Grok Build credits uses the OAuth access token and user ID from the same Grok Build account for its billing check. The experimental check shows the reported allowance, reset and prepaid credits where available. Signed-in compatibility and alternate sign-in routes remain open. [Grok Build billing source](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/billing.rs)
 
 Qoder credits takes the request URL and Cookie from the same Qoder usage request. In the browser Network panel, copy the request URL and Cookie value for personal or team credits from the matching Qoder dashboard. Windows checks that single URL on `qoder.com` or `qoder.com.cn` and shows the allowance and its reset when returned. I don’t know which cookies Qoder, Trae CN and OpenDesign need. For these three every pasted cookie is saved and sent, and the form says so. [Qoder reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/qoder/limits.js)
+
+Muse has two products with separate allowances. Muse Code is read through its command. For Muse on `muse.ai`, sign in there, open its settings with the browser’s Network panel open, copy the Cookie value from the request headers and save it as an account. The app shows the weekly allowance, the plan and any balance you bought. It sends the Cookie only to the page on `muse.ai` and loads the page’s public scripts without it. Those name the request that returns the allowance, and that name changes with each release of the site. I don’t know which of the cookies the site needs, so all of them are saved and sent, and the form says so. I checked this against Javis’s reader with generated answers, not with a real account. [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.114.0/src/shared/providers/muse/webLimits.js)
 
 ## Background checks
 
@@ -42,11 +48,14 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 | Claude Code | Runs the `claude` usage command, unless the status line file on this computer has a recent reading. [How it is asked](WINDOWS_CLAUDE_LIMITS.md#ask-claude-code) |
 | Antigravity | Runs the `agy` usage command, and `agy login --status` where the installed version has it, to tell one Google account from another |
 | Grok | Runs the `grok` usage command, unless a credential for Grok Build credits is saved. It reads `auth.json` in Grok’s folder before and after to see that the account didn’t change |
-| Muse Code | Runs the `muse` usage command |
+| Muse Code | Runs the `muse` usage command, also when an account of `muse.ai` is saved |
+| Kiro | Runs `kiro-cli chat --no-interactive /usage`. It always names the engine, because the newest one sends `/usage` to the model as a question, which costs credits. If that engine only gives a summary, the app asks the earlier one. Each run ends after 20 seconds at the latest, with everything it started |
 
-Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Volcengine and Alibaba can also be checked this way but start off.
+Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Kiro, Volcengine and Alibaba can also be checked this way but start off.
 
 The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off.
+
+Kiro, Cursor and MiniMax Code have the switch **Use its sign-in on this computer** in their settings. Turning the tool on turns it on too. In a profile from an earlier version, where the tool was on for a pasted report or a saved credential, it stays off until I turn it on.
 
 | Tool | What is read on this computer without a saved credential |
 | --- | --- |
@@ -54,10 +63,21 @@ The other tools need a saved credential or a sign-in that is already on this com
 | Cline | `CLINE_API_KEY`, `CLINEPASS_API_KEY`, or the sign-in in Cline’s `providers.json` |
 | Factory Droid | `FACTORY_API_KEY`, also from `~/.factory/.env` |
 | Hermes | The Nous Portal sign-in in the `auth.json` of Hermes Agent’s folder, or the copy its profiles share. **Run hermes auth add nous** appears when there is none, and **Open Hermes** when Hermes has to renew it |
+| Cursor | The session of the Cursor app in its `state.vscdb`, while Cursor keeps it as plain text |
+| MiniMax Code | The access token in `auth.json` in the folder of MiniMax Code or of one of its profiles, for MiniMax Global and China. It shows the credits and the windows of the plan. **Open MiniMax Code** appears when MiniMax Code has to renew it |
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
 | DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
 
 These files are only read, and only from a drive of this computer without a link on the way. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
+
+I left out some sign-ins that Javis’s app also finds, because the app doesn’t open the protected or cookie store of another program:
+
+| Tool | Where its sign-in is | What to do instead |
+| --- | --- | --- |
+| Cursor, when it encrypts its token | `state.vscdb`, encrypted by Cursor with a key in the Keychain or of the system | Save the Cookie of cursor.com |
+| ZCode | `credentials.json` in ZCode’s folder, encrypted by ZCode. An older plain copy in `config.json` can belong to an account that isn’t signed in any more | Save a GLM API key |
+| Manus | The cookie store of the Manus app | Save the session ID of the website |
+| MiMo | The cookie store of the MiMo app. Its cookies open the whole Xiaomi account, not only MiMo | Save the Cookie of the MiMo console |
 
 A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved. Each account has a random ID that stays when its credential is replaced. Removing an account or replacing its credential also takes the old one out of those files. If one is too damaged to check, the app says so.
 
@@ -84,6 +104,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 | Grok CLI | Native `grok.exe` 2.0 or later, signed in with its newer account | Weekly or monthly allowance and the plan |
 | Hermes Agent | Its own Nous Portal sign-in. No credential can be pasted | Daily, weekly and monthly limits with top-up credits, or the monthly credits and what is left to spend |
 | Muse Code | Native `muse.exe` 1.4.13 or later | Session and weekly allowance |
+| Muse web | Cookie of `muse.ai` | Weekly allowance, plan and bought balance |
 
 [OpenCode Go usage](https://opencode.ai/docs/console/go/#usage) · [Factory organization API](https://docs.factory.com/api-reference/organization) · [DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) · [MiniMax Token Plan](https://platform.minimax.io/subscribe/token-plan) · [Antigravity CLI](https://antigravity.google/docs/cli/reference/) · [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/muse/limits.js)
 
@@ -91,7 +112,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 
 All provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. The Claude Code row has no plan. Javis’s app reads it from Claude Code’s sign-in, and the status line I use doesn’t have it. Codex names its plan in the same reading as its limits. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-The reference also has a web Muse account route, the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+The reference also has an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 ## Fixture replay
 

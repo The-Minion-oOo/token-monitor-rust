@@ -18,6 +18,8 @@ Windows Data Protection protects the secret under the current user account. **Co
 
 **Additional sync → Allow devices to sync session titles** is off by default. Turning it off again removes the titles this Hub holds.
 
+Under it are three choices for this computer’s own sessions, and all of them start off. **Session usage** adds the token count of each session of the last 31 days under an opaque identifier. **Session details** adds the times, models, cost and parent of each. **Project names** adds the names of projects and the tokens of each one, without folder paths. The models and cost of a project need **Session details** too. They are the same choices as for a [saved Hub](WINDOWS_SAVED_HUBS.md#share-local-usage). While **Session usage** is on, the Hub lists this computer under its own device ID, as it does when the terminal agent sends the usage, and counts it once. Turning it off removes the sessions and names from the Hub at once.
+
 ### Behind an HTTPS reverse proxy
 
 **HTTPS reverse proxy** in the same panel is off until I enter an address. It is for a proxy that already runs on this PC, with its own certificate.
@@ -54,7 +56,7 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - One Windows device with Today, This Month when the local days are available, All Time, and daily usage from retained history.
 - Live stats while Android has a stream open. The Hub marks the last good counts as stale when a scan fails or the data expires.
 - The Android app’s **DAY**, **MONTH** → **This month**, and **TOTAL** views show tokens, estimated USD, and unpriced tokens when the Windows scan has verified the selected range. Open **Models** for the combined breakdown or choose a tool under **Tools** to see just its models. Use **Refresh prices** in **Settings → Collection → Models and pricing** on Windows to update the catalogs. [Cost coverage](WINDOWS_HISTORY.md#all-time-and-estimated-cost)
-- The Hub shares aggregate token counts without local project names, session details, or raw logs.
+- The Hub shares aggregate token counts without raw logs. Sessions, their details and project names of the computer that runs it are only there after you turn them on.
 - Limits of the providers that are turned on in the app: the plan, what is left, when it resets, and when it was read. Saved keys, sign-ins, email addresses and the names I give my accounts stay on the computer. The key that stands for an account can be checked against a known email address, and a Hub passes on the addresses that the original desktop app sends. [How the Hub combines them](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 - Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
 - Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.

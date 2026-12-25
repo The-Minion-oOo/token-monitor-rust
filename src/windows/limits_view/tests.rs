@@ -132,7 +132,7 @@ impl Profile {
             accounts,
             history_closed: self.history_closed,
         };
-        self.changes += usize::from(self.list.ui(ui, &mut parts, |_| ()));
+        self.changes += usize::from(self.list.ui(ui, &mut parts, |_, _| ()));
     }
 }
 
@@ -586,6 +586,41 @@ fn accounts_are_paused_and_moved() {
 }
 
 #[test]
+fn a_saved_account_waits_for_the_keyring_and_the_page_does_not() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["deepseek"]);
+    let (credentials, answer, answered) = Credentials::open(profile.root.path()).behind_a_prompt();
+    profile.credentials = credentials;
+    let count = |profile: &Profile| profile.credentials.accounts("deepseek").count();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.click("DeepSeek", |ui| profile.ui(ui, &[]));
+    screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", SECRET, |ui| profile.ui(ui, &[]));
+    screen.click("Save", |ui| profile.ui(ui, &[]));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert!(screen.text.contains("Waiting for the keyring"));
+    assert_eq!(count(&profile), 0);
+    answer.send(true).unwrap();
+    answered.recv().unwrap();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 1);
+    assert!(!screen.text.contains("Waiting for the keyring"));
+
+    let (credentials, answer, answered) = Credentials::open(profile.root.path()).behind_a_prompt();
+    profile.credentials = credentials;
+    screen.click("Account actions", |ui| profile.ui(ui, &[]));
+    screen.click("Remove account", |ui| profile.ui(ui, &[]));
+    screen.click("Confirm remove", |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 1);
+    // Without the key it is removed all the same.
+    answer.send(false).unwrap();
+    answered.recv().unwrap();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 0);
+}
+
+#[test]
 fn a_check_that_sends_every_cookie_says_so() {
     for (id, says) in [
         ("qoder", true),
@@ -813,4 +848,115 @@ fn a_countdown_waits_until_its_text_changes() {
             assert_ne!(countdown(left - wait), countdown(left), "{seconds}");
         }
     }
+}
+
+/// A WorkBuddy account that used so many credits of its limit.
+fn workbuddy(id: &str, key: Option<&str>, [used, limit]: [f64; 2]) -> State {
+    let share = Some(used / limit * 100.0);
+    let mut window = Window::named("Personal credits".into(), None, share, None, None);
+    window.credits = Some(Credits {
+        used,
+        limit,
+        left: limit - used,
+    });
+    let mut state = state(id, Status::Ready, vec![window]);
+    let key =
+        key.map(|key| AccountIdentity::from_verified_parts(AccountProvider::WorkBuddy, &[key]));
+    let account = limit_readings::Account {
+        key,
+        ..Default::default()
+    };
+    state.quota.as_mut().unwrap().accounts = vec![account];
+    state
+}
+
+#[test]
+fn workbuddy_has_a_total_only_when_every_account_fits() {
+    let list = |states: Vec<State>| accounts(states, |_, _| (None, None));
+    let first = || workbuddy("workbuddy", Some("a"), [10.0, 100.0]);
+    let second = || workbuddy("workbuddy", Some("b"), [150.0, 300.0]);
+    let both = list(vec![first(), second()]);
+    let total = workbuddy_total(&both).unwrap();
+    let [window] = total.windows().try_into().unwrap();
+    assert_eq!(window.used, Some(40.0));
+    let detail = window.detail.as_deref();
+    assert_eq!(detail, Some("160 of 400 credits used · 240 remaining"));
+
+    let mut failed = second();
+    failed.status = Status::Unavailable;
+    let mut unlimited = second();
+    unlimited.quota.as_mut().unwrap().windows[0].credits = None;
+    for other in [
+        failed,
+        unlimited,
+        state("workbuddy", Status::NotSetUp, Vec::new()),
+        workbuddy("workbuddy-international", Some("b"), [1.0, 2.0]),
+        workbuddy("workbuddy", Some("a"), [1.0, 2.0]),
+        workbuddy("workbuddy", None, [1.0, 2.0]),
+        workbuddy("workbuddy", Some("b"), [3.0, 2.0]),
+    ] {
+        assert_eq!(workbuddy_total(&list(vec![first(), other])), None);
+    }
+    assert_eq!(workbuddy_total(&both[..1]), None);
+
+    let mut screen = Screen::new(420.0);
+    screen.frame(vec![], |ui| _ = page(ui, &both));
+    assert!(!screen.text.contains("Total credits"));
+    assert_eq!(with_workbuddy_total(&screen.ctx, both.clone()), both);
+    limit_settings::tests::total_workbuddy(&screen.ctx);
+    screen.frame(vec![], |ui| _ = page(ui, &both));
+    for text in ["Total credits", "60% left", "90% left", "50% left"] {
+        assert!(screen.text.lines().any(|line| line == text), "{text}");
+    }
+    assert_eq!(with_workbuddy_total(&screen.ctx, both), [total]);
+}
+
+#[test]
+fn a_subscription_is_offered_every_account_but_no_name() {
+    let kimi = |slot| State {
+        account: Some(slot),
+        ..state("kimi", Status::Ready, vec![Window::timed(300, 1.0, None)])
+    };
+    let states = vec![
+        workbuddy("workbuddy", Some("a"), [1.0, 2.0]),
+        kimi(1),
+        kimi(2),
+        kimi(3),
+        state(
+            "deepseek",
+            Status::Ready,
+            vec![Window::timed(300, 1.0, None)],
+        ),
+        state("zai", Status::NotSetUp, Vec::new()),
+    ];
+    let name = |slot| match slot {
+        Some(1) => Some("Work".to_owned()),
+        Some(2) => Some("me@example.com".to_owned()),
+        _ => None,
+    };
+    let known = accounts(states, |slot, key| {
+        (None, name(slot).or(key.map(|_| "you@example.com".into())))
+    });
+    let offered = billing_accounts(&known, "desk");
+    let found: Vec<_> = offered
+        .iter()
+        .map(|account| {
+            let binding = &account.binding;
+            assert!(binding.account_email.is_empty() && binding.profile_name.is_empty());
+            (&*account.service, !binding.account_key.is_empty())
+        })
+        .collect();
+    let expected = [
+        ("workbuddy", true),
+        ("kimi", true),
+        ("kimi", true),
+        ("kimi", true),
+        ("deepseek", false),
+    ];
+    assert_eq!(found, expected);
+    assert_eq!(offered[0].shown.as_deref(), Some("you@example.com"));
+    assert_eq!(offered[1].shown.as_deref(), Some("Work"));
+    assert_ne!(offered[1].binding, offered[2].binding);
+    // It stays the same when this computer gets another name.
+    assert_eq!(billing_accounts(&known, "laptop"), offered);
 }

@@ -5,7 +5,7 @@ use super::dashboard_drawer::{self as drawer, Mark};
 use super::home::session_rows::{state_mark, state_name};
 use super::model_settings::Aliases;
 use super::sessions::{RowLive, model_text, paint_status};
-use super::{currency, detail_tokens, session_settings, token_rate};
+use super::{currency, detail_tokens, device_work, session_settings, token_rate};
 use crate::desktop_locale::{self, Language, Text, phrase};
 use crate::desktop_look::{self, Look, bold, bold_font, rows as controls, scaled};
 use crate::projects::Project;
@@ -52,6 +52,8 @@ pub(super) struct Data<'a> {
     pub(super) current: bool,
     pub(super) rate: Option<f64>,
     pub(super) aliases: &'a Aliases,
+    /// The chosen devices, unless that is only this one.
+    pub(super) devices: Option<&'a [device_work::Device]>,
     pub(super) display: currency::Display,
     pub(super) now: DateTime<Utc>,
 }
@@ -361,7 +363,7 @@ impl View {
             Mode::All => report.entries.len(),
             Mode::Running => self.rows.active,
             Mode::Workspaces => report.projects.rows.len(),
-            Mode::Devices => 1,
+            Mode::Devices => data.devices.map_or(1, <[_]>::len),
         });
         // An empty list only says so when the records cover the whole range.
         let ghosts = data.report.is_some() && rows == 0 && (complete || self.mode == Mode::Running);
@@ -394,6 +396,10 @@ impl View {
         });
         ui.add_space(6.0);
         if self.mode == Mode::Devices {
+            if let Some(devices) = data.devices {
+                device_work::device_rows(ui, devices, data.display);
+                return None;
+            }
             return self.device_row(ui, data);
         }
         let Some(report) = data.report else {
@@ -672,7 +678,7 @@ fn figures(ui: &Ui, data: &Data<'_>, tokens: u64, cost: &SessionCost) -> (String
 }
 
 /// Tokens over cost at the right of a row. Returns where they start.
-fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str) -> f32 {
+pub(super) fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str) -> f32 {
     let palette = Palette::workspace(ui);
     let width = rect.width() * 0.4;
     let tokens = drawer::text(

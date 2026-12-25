@@ -115,11 +115,14 @@ pub(super) fn cadence(language: Language, terms: &Terms) -> String {
 /// The name of a record's account, with emails masked when that setting is on.
 pub(super) fn account_name(ui: &Ui, record: &Record, data: Data<'_>) -> String {
     let name = if record.bound() {
-        let binding = services::matched(record, data.accounts)
+        let account = services::matched(record, data.accounts);
+        let binding = account
             .map(|account| &account.binding)
             .filter(|binding| record.binding.is_empty() || !binding.profile_name.is_empty())
             .unwrap_or(&record.binding);
-        services::label(desktop_locale::language(ui), binding)
+        // The name on this computer isn't in the record.
+        let shown = account.and_then(|account| account.shown.clone());
+        shown.unwrap_or_else(|| services::label(desktop_locale::language(ui), binding))
     } else {
         record.custom_account_name.trim().to_owned()
     };

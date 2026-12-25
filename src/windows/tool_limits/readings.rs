@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::{Account, Kind, Provider, Quota, Window, lasting};
+use crate::windows::limit_readings::{Account, Credits, Kind, Provider, Quota, Window, lasting};
 
 mod cloud;
 mod coding;
@@ -28,6 +28,7 @@ pub(super) struct Reading {
     pub resets_at: Option<DateTime<Utc>>,
     pub minutes: Option<f64>,
     pub detail: Option<String>,
+    pub credits: Option<Credits>,
     pub account: Option<AccountIdentity>,
 }
 
@@ -84,6 +85,7 @@ impl Snapshot {
                 window.length = window.length.or(usual_length(id, &row.label));
                 window.owner = owner;
                 window.detail.clone_from(&row.detail);
+                window.credits = row.credits;
                 window
             })
             .collect();
@@ -151,7 +153,10 @@ pub(super) fn parse(
             rows
         }
         Source::Copilot
+        | Source::OpenCodeLocal
         | Source::Hermes
+        | Source::Kiro
+        | Source::MiniMaxCode(_)
         | Source::AlibabaTeam
         | Source::KiroReport
         | Source::TypeSafeReport
@@ -272,6 +277,7 @@ pub(super) fn meter(
         resets_at,
         minutes: None,
         detail: None,
+        credits: None,
         account: None,
     }
 }
@@ -570,7 +576,7 @@ fn integer(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+pub(super) fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
     let Some(seconds_or_ms) = integer(value) else {
         return iso(value);
     };

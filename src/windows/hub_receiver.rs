@@ -1,5 +1,6 @@
 mod account_sync;
 mod history_view;
+mod name_removal;
 mod profiles;
 mod projects_view;
 mod sessions_view;
@@ -8,17 +9,19 @@ mod shared_settings_view;
 mod sync_view;
 mod title_sharing;
 
-use crate::hub::LOCAL_DEVICE_ID;
 use crate::hub::limits::SharedLimits;
 use crate::hub::subscriptions::Exchange;
+use crate::hub::{DeviceSummary, LOCAL_DEVICE_ID};
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
 };
+use crate::usage::SessionSharing;
 use account_sync::AccountSync;
 pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
 use chrono::NaiveDate;
 use eframe::egui::{Context, Ui};
 use history_view::HistoryView;
+use name_removal::NameRemoval;
 use profiles::Profiles;
 use projects_view::ProjectsView;
 use serde::Deserialize;
@@ -55,6 +58,12 @@ pub(super) enum Command {
         enabled: bool,
     },
     ShareSessions {
+        enabled: bool,
+    },
+    ShareDetails {
+        enabled: bool,
+    },
+    ShareProjects {
         enabled: bool,
     },
     ShareTitles {
@@ -103,9 +112,12 @@ pub(super) struct Receiver {
     shared: SharedSettingsView,
     accounts: AccountSync,
     title_sharing: Sharing,
+    name_removal: NameRemoval,
+    /// What is typed as the device ID of this computer.
+    device_id: Option<String>,
     /// Titles are off on this computer, so none are sent or shown.
     titles_hidden: bool,
-    outbound: Option<(u64, u64, [bool; 2])>,
+    outbound: Option<(u64, u64, [bool; 4])>,
     uploaded: Option<Uploaded>,
     /// How long the Hub can keep its totals while the scans for new ones are missing.
     totals_due: Option<Instant>,
@@ -141,7 +153,7 @@ impl Summary {
 struct Uploaded {
     at: Instant,
     epoch: u64,
-    choices: [bool; 2],
+    choices: [bool; 4],
     complete: bool,
 }
 
@@ -182,6 +194,8 @@ impl Receiver {
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
+            name_removal: NameRemoval::default(),
+            device_id: None,
             titles_hidden: false,
             outbound: None,
             uploaded: None,
@@ -313,9 +327,46 @@ impl Receiver {
         cache.ready.clone()
     }
 
+    pub(super) fn endpoint(&self) -> Option<Endpoint> {
+        self.endpoint.clone()
+    }
+
     /// Whether the first answer about the history of the devices is still on its way.
     pub(super) fn reads_dashboard_history(&self) -> bool {
         self.dashboard_history.requested && self.dashboard_history.retry.is_none()
+    }
+
+    /// Takes the typed device ID. `hosted` has the devices of the Hub in this app.
+    fn save_device_id(&mut self, hosted: &[DeviceSummary], ctx: &Context) -> bool {
+        let Some(id) = self.device_id.take() else {
+            return false;
+        };
+        let id = id.trim();
+        let old = self.computer().to_owned();
+        let mut others = self.devices().iter().chain(hosted);
+        if id != old && others.any(|row| row.id == id) && !self.profiles.removes_device(id) {
+            self.error = Some("Another device already has this ID.");
+            self.device_id = Some(id.to_owned());
+            return false;
+        }
+        let titles = self
+            .active
+            .filter(|id| self.title_sharing.enabled(&self.profiles, *id));
+        self.error = self.profiles.choose_id(id).err();
+        if self.error.is_some() {
+            self.device_id = Some(id.to_owned());
+        }
+        if self.computer() == old {
+            return false;
+        }
+        if let Some(id) = titles {
+            self.title_sharing.change(&mut self.profiles, id, true);
+        }
+        // Uploads under the old ID end before the Hub removes that device.
+        if let Some(id) = self.active {
+            self.select(id, ctx);
+        }
+        true
     }
 
     fn share_usage(&mut self, enabled: bool) {
@@ -346,6 +397,32 @@ impl Receiver {
             if !enabled {
                 self.title_sharing.change(&mut self.profiles, id, false);
             }
+        }
+        if !enabled {
+            self.cancel_upload();
+        }
+    }
+
+    fn share_details(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_details(id, enabled) {
+            self.error = Some(error);
+        }
+        if !enabled {
+            self.cancel_upload();
+        }
+    }
+
+    fn share_projects(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_projects(id, enabled) {
+            self.error = Some(error);
         }
         if !enabled {
             self.cancel_upload();
@@ -396,6 +473,31 @@ impl Receiver {
             })
     }
 
+    /// What the Hub gets about sessions.
+    pub(super) fn session_sharing(&self, own_hub: Option<SocketAddr>) -> SessionSharing {
+        let projects = self
+            .active
+            .is_some_and(|id| self.profiles.shares_projects(id));
+        match (self.shares_sessions(own_hub), projects) {
+            (false, _) => SessionSharing::Off,
+            (true, false) => SessionSharing::Usage,
+            (true, true) => SessionSharing::Projects,
+        }
+    }
+
+    /// Whether the Hub gets the times, models, costs and parents of the sessions.
+    pub(super) fn shares_details(&self) -> bool {
+        self.active
+            .is_some_and(|id| self.profiles.shares_details(id))
+    }
+
+    /// Gives Hubs that must forget the names of projects a last summary without them.
+    pub(super) fn keep_last_summary(&mut self, build: impl Fn(&str) -> Option<serde_json::Value>) {
+        if let Err(error) = self.profiles.keep_last_summary(self.active, build) {
+            self.error = Some(error);
+        }
+    }
+
     pub(super) fn hide_titles(&mut self, hidden: bool) {
         self.titles_hidden = hidden;
     }
@@ -412,11 +514,12 @@ impl Receiver {
         version: Option<u64>,
         summary: Summary,
         own_hub: Option<SocketAddr>,
-        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Offer>,
+        build: impl FnOnce(&str, SessionSharing, uuid::Uuid) -> Option<Offer>,
     ) {
         self.own_hub = own_hub;
         let complete = summary == Summary::Complete;
         let titled = self.title_owner(own_hub).is_some();
+        let sharing = self.session_sharing(own_hub);
         let due = self.upload_due();
         let Some(connection) = &self.connection else {
             return;
@@ -428,7 +531,12 @@ impl Receiver {
             let epoch = self.state.snapshot.as_ref()?.connection_epoch;
             let active = self.active?;
             let id = self.profiles.usage_device(active)?;
-            let choices = [self.profiles.shares_sessions(active), titled];
+            let choices = [
+                sharing != SessionSharing::Off,
+                self.shares_details(),
+                sharing == SessionSharing::Projects,
+                titled,
+            ];
             Some(((version?, epoch, choices), id))
         };
         let scope = eligible();
@@ -463,8 +571,7 @@ impl Receiver {
                 return;
             }
         }
-        let offer = scope
-            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection));
+        let offer = scope.and_then(|(_, id)| build(id, sharing, self.outbound_connection));
         // A pause in local readings keeps the slot unless the Hub never got the
         // summary.
         let undelivered = connection.upload_waits();
@@ -487,6 +594,13 @@ impl Receiver {
 
     pub(super) fn upload_interval(&self) -> Duration {
         Duration::from_secs(u64::from(self.profiles.upload_minutes()) * 60)
+    }
+
+    /// Whether the Hub has a summary with only what is shared now.
+    fn upload_arrived(&self) -> bool {
+        let choices = self.outbound.map(|(_, _, choices)| choices);
+        choices.is_some_and(|choices| self.uploaded.is_some_and(|last| last.choices == choices))
+            && (self.connection.as_ref()).is_some_and(|connection| !connection.upload_waits())
     }
 
     fn upload_due(&self) -> Option<Instant> {
@@ -527,7 +641,10 @@ impl Receiver {
         }
         let mut lost_title_owner = None;
         if let Some(connection) = &mut self.connection {
-            self.state = connection.state();
+            let was = std::mem::replace(&mut self.state, connection.state()).status;
+            if self.state.status == Status::Connected && was != Status::Connected {
+                self.name_removal.retry();
+            }
             self.history.poll(connection, &self.state, benchmark);
             self.projects.poll(connection, &self.state, benchmark);
             if self.state.status == Status::Reconnecting {
@@ -561,6 +678,21 @@ impl Receiver {
             .flatten();
         self.title_sharing
             .poll(&mut self.profiles, title_profile, ctx);
+        if let Some(id) = self.active
+            && self.state.status == Status::Connected
+        {
+            let devices = self
+                .state
+                .snapshot
+                .iter()
+                .flat_map(|all| all.devices.iter());
+            let known = devices.map(|device| device.id.as_str());
+            if let Err(error) = self.profiles.retire_random(id, known) {
+                self.error = Some(error);
+            }
+        }
+        let uploads = (self.active, self.upload_arrived());
+        self.name_removal.poll(&mut self.profiles, uploads, ctx);
         self.sessions.poll(
             self.connection.as_ref(),
             &self.state,
@@ -719,6 +851,8 @@ impl Receiver {
             Command::Remove { id } => self.remove(id),
             Command::ShareUsage { enabled } => self.share_usage(enabled),
             Command::ShareSessions { enabled } => self.share_sessions(enabled),
+            Command::ShareDetails { enabled } => self.share_details(enabled),
+            Command::ShareProjects { enabled } => self.share_projects(enabled),
             Command::ShareTitles { enabled } => self.share_titles(enabled),
             Command::UploadInterval { minutes } => self.set_upload_minutes(minutes),
             Command::Edit { id } => self.edit(id),

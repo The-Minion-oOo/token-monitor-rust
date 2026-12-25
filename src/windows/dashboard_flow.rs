@@ -728,6 +728,7 @@ mod tests {
                 current: true,
                 rate: None,
                 aliases: &Default::default(),
+                devices: None,
                 display: self.display,
                 now: chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap(),
             };

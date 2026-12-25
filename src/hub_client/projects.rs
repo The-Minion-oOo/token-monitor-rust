@@ -88,6 +88,48 @@ async fn load_pages(
     Some(rows)
 }
 
+/// What a device reports about its projects in a period. `known` tells whether the Hub still
+/// has these projects of all time.
+pub(super) async fn of_device(
+    client: &Client,
+    endpoint: &Endpoint,
+    (id, device): (&str, &Value),
+    (key, period): (&str, &Value),
+    known: impl FnOnce(&str) -> bool,
+) -> ProjectReport {
+    let mut report = ProjectReport::default();
+    let Some(total) = period["totalTokens"]
+        .as_u64()
+        .or_else(|| period["total_tokens"].as_u64())
+    else {
+        return report;
+    };
+    if device["projectsEnabled"] == false {
+        report.incomplete = total > 0;
+        return report;
+    }
+    if key == ProjectRange::AllTime.key() {
+        let overlap = device["allTimeProjectsIncomplete"] == true;
+        let paged = device["allTimeProjectsOmitted"] == true;
+        report.incomplete = overlap;
+        if paged
+            && !overlap
+            && let Some(revision) = device["allTimeProjectsRevision"].as_str()
+            && known(revision)
+            && let Some(rows) = load_pages(client, endpoint, id, revision).await
+        {
+            report.add_rows(rows.iter().map(|(key, row)| (key.as_str(), row)));
+            return report;
+        }
+        report.incomplete |= paged;
+    }
+    let omitted = device["periodProjectsOmitted"][key].as_u64().unwrap_or(0) > 0;
+    report.add_period(period);
+    report.incomplete |= omitted
+        || (total > 0 && !period["projects"].is_object() && !period["sessions"].is_object());
+    report
+}
+
 pub(super) async fn load(
     client: &Client,
     endpoint: &Endpoint,
@@ -121,38 +163,12 @@ pub(super) async fn load(
         let Some(period) = active_period(device, key, now) else {
             continue;
         };
-        let Some(total) = period["totalTokens"]
-            .as_u64()
-            .or_else(|| period["total_tokens"].as_u64())
-        else {
-            continue;
-        };
-        if device["projectsEnabled"] == false {
-            combined.incomplete |= total > 0;
-            continue;
-        }
-        let omitted = device["periodProjectsOmitted"][key].as_u64().unwrap_or(0) > 0;
-        let mut rendered = false;
-        if range == ProjectRange::AllTime {
-            let overlap = device["allTimeProjectsIncomplete"] == true;
-            let paged = device["allTimeProjectsOmitted"] == true;
-            if paged
-                && !overlap
-                && let Some(revision) = device["allTimeProjectsRevision"].as_str()
-                && stats["allTimeProjectRevisions"][id] == revision
-                && let Some(rows) = load_pages(client, endpoint, id, revision).await
-            {
-                combined.add_rows(rows.iter().map(|(key, row)| (key.as_str(), row)));
-                rendered = true;
-            }
-            combined.incomplete |= overlap || (paged && !rendered);
-        }
-        if !rendered {
-            combined.add_period(period);
-            combined.incomplete |= omitted
-                || (total > 0
-                    && !period["projects"].is_object()
-                    && !period["sessions"].is_object());
+        let known = |revision: &str| stats["allTimeProjectRevisions"][id] == revision;
+        let source = (id, device);
+        let report = of_device(client, endpoint, source, (key, period), known).await;
+        combined.incomplete |= report.incomplete;
+        for row in report.rows.into_values() {
+            combined.add(row);
         }
     }
     Ok(combined)

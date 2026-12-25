@@ -29,6 +29,7 @@ const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_HISTORY: usize = 24 * 1024 * 1024;
 const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
+pub(crate) mod names;
 mod offer;
 pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions};
 mod projects;
@@ -40,6 +41,7 @@ pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
 mod subscriptions;
 pub(crate) mod titles;
+pub(crate) mod work;
 pub(crate) use shared_settings::{SettingsOutcome, SettingsReply, SettingsRequest};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -391,6 +393,50 @@ impl Connection {
     }
 }
 
+/// Sends the usage of this computer to one Hub and reads nothing from it.
+pub(crate) struct Producer {
+    offers: watch::Sender<Option<Arc<Offer>>>,
+    _cancel: oneshot::Sender<()>,
+}
+
+impl Producer {
+    pub(crate) fn start(endpoint: Endpoint) -> io::Result<Self> {
+        let (offers, taken) = watch::channel(None);
+        let (cancel, cancelled) = oneshot::channel();
+        thread::Builder::new()
+            .name("token-monitor-own-usage".to_owned())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                let client = crate::outbound::current()
+                    .hub_client(&endpoint.stream)
+                    .connect_timeout(Duration::from_secs(8))
+                    .build();
+                let (Ok(runtime), Ok(client)) = (runtime, client) else {
+                    return;
+                };
+                let (uploads, requests) = watch::channel(None);
+                let (status, _reader) = watch::channel(UploadStatus::Idle);
+                runtime.block_on(async {
+                    tokio::select! {
+                        _ = cancelled => (),
+                        _ = offer::build(taken, uploads) => (),
+                        _ = sender::run(&client, &endpoint, requests, status, &|| ()) => (),
+                    }
+                });
+            })?;
+        Ok(Self {
+            offers,
+            _cancel: cancel,
+        })
+    }
+
+    pub(crate) fn offer(&self, offer: Option<Offer>) {
+        self.offers.send_replace(offer.map(Arc::new));
+    }
+}
+
 fn report(
     send: &watch::Sender<State>,
     status: Status,
@@ -457,6 +503,15 @@ async fn run(
     }
 }
 
+async fn delete_device(client: &Client, endpoint: &Endpoint, id: &str) -> bool {
+    let request = client
+        .delete(endpoint.resource(&["devices", id]))
+        .header(AUTHORIZATION, endpoint.authorization.clone())
+        .timeout(INITIAL_WAIT);
+    let response = request.send().await;
+    response.is_ok_and(|response| response.status() == StatusCode::OK)
+}
+
 async fn remove_devices(
     client: &Client,
     endpoint: &Endpoint,
@@ -465,15 +520,9 @@ async fn remove_devices(
     wake: &impl Fn(),
 ) {
     while let Some(id) = commands.recv().await {
-        let result = client
-            .delete(endpoint.resource(&["devices", &id]))
-            .header(AUTHORIZATION, endpoint.authorization.clone())
-            .timeout(INITIAL_WAIT)
-            .send()
-            .await
-            .ok()
-            .filter(|response| response.status() == StatusCode::OK)
-            .map_or(Err("The Hub did not remove the device."), |_| Ok(()));
+        let removed = delete_device(client, endpoint, &id).await;
+        let result = removed.then_some(());
+        let result = result.ok_or("The Hub did not remove the device.");
         if replies.send(result).is_err() {
             return;
         }

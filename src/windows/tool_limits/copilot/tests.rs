@@ -204,6 +204,18 @@ async fn a_token_github_refused_is_told_from_a_failed_request() {
 }
 
 #[test]
+fn copilot_gets_the_usual_folders_outside_windows() {
+    let home = tempfile::tempdir().unwrap();
+    let command = command(&env::current_exe().unwrap(), home.path()).unwrap();
+    let names: Vec<_> = command.as_std().get_envs().map(|(name, _)| name).collect();
+    assert!(names.iter().any(|name| *name == "COPILOT_HOME"));
+    assert_eq!(names.iter().any(|name| *name == "PATH"), !cfg!(windows));
+    assert_eq!(names.iter().any(|name| *name == "HOME"), {
+        !cfg!(windows) && env::var_os("HOME").is_some()
+    });
+}
+
+#[test]
 fn only_old_folders_of_this_app_are_cleaned_up() {
     let root = tempfile::tempdir().unwrap();
     let home = tempfile::Builder::new()

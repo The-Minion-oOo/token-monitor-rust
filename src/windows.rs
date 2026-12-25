@@ -2,6 +2,7 @@ mod activity;
 mod activity_home;
 mod activity_stage;
 mod advanced_settings;
+pub(crate) mod agent_limits;
 mod android_sync;
 mod appearance;
 mod background_image;
@@ -41,6 +42,7 @@ mod dashboard_window;
 mod dashboard_work;
 mod date_control;
 mod detail_tokens;
+mod device_work;
 mod devices;
 mod edge_dock;
 mod export;
@@ -64,7 +66,9 @@ mod model_settings;
 mod models_view;
 mod motion;
 mod ordered_rows;
+mod outgoing;
 mod overflow_text;
+mod own_hub;
 mod page_header;
 mod popover;
 mod private_folder;
@@ -75,6 +79,7 @@ pub(crate) mod proxy;
 mod rate_chart;
 mod recap;
 mod release_check;
+mod reset_forecast;
 mod search_field;
 mod secret_clipboard;
 mod session_settings;
@@ -108,7 +113,7 @@ use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{self, DashboardPage, PageAction as PluginPageAction, Plugin};
 use crate::desktop_ui::{Compact, format_tokens};
-use crate::history::{History, SessionDay, SessionDayError};
+use crate::history::{History, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
 use crate::projects::{ProjectHeadline, ProjectRange, ProjectReport};
@@ -118,7 +123,7 @@ use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
     FullScan, HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch,
-    RecentModelReports, Snapshot, Tool, Update, snapshot_totals,
+    RecentModelReports, SessionSharing, Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, muted};
@@ -2250,6 +2255,7 @@ struct TrayApp {
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
     limit_reports: tool_limits::Reports,
+    reset_forecast: reset_forecast::Client,
     limit_list: limits_view::list::List,
     /// The accounts of the enabled providers, as the Limits page and Home show them.
     limit_accounts: Vec<limits_view::Account>,
@@ -2275,6 +2281,7 @@ struct TrayApp {
     home_settings: home::Settings,
     recap_invite: recap::Invite,
     recap_desk: recap::Desk,
+    device_desk: device_work::Desk,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
@@ -2317,11 +2324,14 @@ struct TrayApp {
     detail_view: Option<DetailView>,
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
+    /// The sessions, details and projects that the last summary could have.
+    hub_choices: (SessionSharing, bool),
     hub_stale: bool,
     /// For the Hub in this app and for the connected one. An agent can send to one of them.
     usage_senders: [crate::this_computer::Sender; 2],
     collection_error: Option<&'static str>,
     hub_usage_version: u64,
+    own_hub: own_hub::OwnHub,
     hub_session_days: Option<(NaiveDate, crate::hub_client::PriorDays)>,
     hub_title_owner: Option<Arc<str>>,
     hub_title_epoch: u64,
@@ -2433,8 +2443,16 @@ impl TrayApp {
         limit_providers.share_switches(&mut limit_settings);
         let limits = limit_settings.saved();
         limit_settings::share(&ctx, limits);
-        let limit_credentials = limit_credentials::Credentials::open(&state_root);
-        let limit_wake = ctx.clone();
+        let limits_read = Arc::new(AtomicBool::default());
+        let announce = {
+            let (announced, ctx) = (Arc::clone(&limits_read), ctx.clone());
+            move || {
+                announced.store(true, Ordering::Relaxed);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        };
+        let limit_credentials =
+            limit_credentials::Credentials::open(&state_root).notify(announce.clone());
         let limit_history = Archive::open(
             state_root.join("limit-history.json"),
             limit_credentials.ids(),
@@ -2455,12 +2473,7 @@ impl TrayApp {
             history.keep(job, &mut quota);
             Ok(quota)
         };
-        let limits_read = Arc::new(AtomicBool::default());
-        let announced = Arc::clone(&limits_read);
-        let limit_checks = limit_checks::Checks::new(check, move || {
-            announced.store(true, Ordering::Relaxed);
-            limit_wake.request_repaint_of(egui::ViewportId::ROOT);
-        });
+        let limit_checks = limit_checks::Checks::new(check, announce);
         let claude_limits = codex_limits::Limits::new(
             codex_limits::Source::Claude,
             options.config.claude_home.clone(),
@@ -2499,6 +2512,7 @@ impl TrayApp {
         }
         let mut app = Self {
             tray,
+            reset_forecast: Default::default(),
             edge_dock,
             bubble,
             popover: popover::Popover::default(),
@@ -2538,6 +2552,7 @@ impl TrayApp {
             home_settings,
             recap_invite: recap::Invite::open(&state_root),
             recap_desk: recap::Desk::default(),
+            device_desk: device_work::Desk::default(),
             session_settings,
             appearance,
             model_settings,
@@ -2577,11 +2592,13 @@ impl TrayApp {
             detail_view: None,
             detail_revision: 0,
             hub_observed_at: None,
+            hub_choices: Default::default(),
             hub_stale: false,
             usage_senders: [&state_root; 2]
                 .map(|folder| crate::this_computer::Sender::new(folder.clone())),
             collection_error: None,
             hub_usage_version: 0,
+            own_hub: own_hub::OwnHub::default(),
             hub_session_days: None,
             hub_title_owner: None,
             hub_title_epoch: 0,
@@ -2844,6 +2861,9 @@ impl TrayApp {
         });
         if self.limit_accounts != accounts {
             self.limit_accounts = accounts;
+            let accounts = limits_view::billing_accounts(&self.limit_accounts, computer);
+            let mut billing = self.billing.lock().expect("Billing");
+            billing.set_limit_accounts(accounts);
         }
         if self.benchmark {
             let reported = self.limit_reports.account_names(&self.limit_accounts);
@@ -3343,6 +3363,11 @@ impl TrayApp {
         if !self.dashboard_window.showing_recap() && self.recap_desk.clear() {
             crate::desktop_look::draw_glyphs_anew(ctx);
         }
+        let lists = self.dashboard_window.overview_period().is_some()
+            || self.dashboard_window.showing_recap();
+        if !lists || self.dashboard_window.device_scope().is_none() {
+            self.device_desk = Default::default();
+        }
         let pages = self.plugins.dashboard_pages();
         self.dashboard_window.limit_models(
             pages.contains(&DashboardPage::ModelIntelligence),
@@ -3372,28 +3397,37 @@ impl TrayApp {
                 } else {
                     dashboard_window::DeviceUsage::default()
                 };
-                let usage = if let Some(range) = derived {
-                    histories
+                let now = Utc::now();
+                if let Some(wait) = derived
+                    .and(histories.as_deref())
+                    .and_then(|history| scope.next_history_day(history, now))
+                    .and_then(|end| (end - now).to_std().ok())
+                {
+                    ctx.request_repaint_after(wait);
+                }
+                let read = |scope: &dashboard_window::DeviceState, local| match derived {
+                    Some(range) => histories
                         .as_deref()
-                        .and_then(|history| {
-                            let now = Utc::now();
-                            if let Some(wait) = scope
-                                .next_history_day(history, now)
-                                .and_then(|end| (end - now).to_std().ok())
-                            {
-                                ctx.request_repaint_after(wait);
-                            }
-                            scope.retained_usage(range, history, local, now)
-                        })
-                        .unwrap_or_default()
-                } else {
-                    scope.usage(period, local, Utc::now())
+                        .and_then(|history| scope.retained_usage(range, history, local, now))
+                        .unwrap_or_default(),
+                    None => scope.usage(period, local, now),
                 };
+                let usage = read(&scope, local);
+                let own = scope.local_usage().then_some(device_work::Device {
+                    name: None,
+                    usage: local,
+                });
+                let peers = scope.peers().map(|peer| device_work::Device {
+                    name: Some((peer.id.clone(), peer.name.clone())),
+                    usage: read(&scope.alone(&peer.id), Default::default()),
+                });
+                let devices = own.into_iter().chain(peers).collect();
+                let work = self.device_work_frame(&scope, period, devices, ctx);
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
                     period,
-                    usage,
+                    (usage, Some(work)),
                     self.currency.display(),
                     self.benchmark,
                 );
@@ -3482,6 +3516,60 @@ impl TrayApp {
         }
     }
 
+    /// What the other devices share of their sessions and projects.
+    fn device_works(
+        &mut self,
+        scope: &dashboard_window::DeviceState,
+        range: crate::projects::ProjectRange,
+        ctx: &Context,
+    ) -> Option<Result<Arc<Vec<Arc<crate::hub_client::work::DeviceWork>>>, &'static str>> {
+        let (hub, receiver) = (&self.hub, &self.hub_receiver);
+        let endpoint = || {
+            if scope.uses_hosted_hub() {
+                hub.as_ref()?.endpoint()
+            } else {
+                receiver.endpoint()
+            }
+        };
+        let today = Local::now().date_naive();
+        self.device_desk.works(scope, range, today, endpoint, ctx)
+    }
+
+    fn device_work_frame(
+        &mut self,
+        scope: &dashboard_window::DeviceState,
+        period: Period,
+        devices: Vec<device_work::Device>,
+        ctx: &Context,
+    ) -> device_work::Frame {
+        let today = Local::now().date_naive();
+        let range = dashboard::work_range(period);
+        let works = self.device_works(scope, range, ctx);
+        let here = scope.local_usage();
+        let (local, failed) = self.dashboard_window.work();
+        let local = local.filter(|report| here && report.projects.day == today);
+        // The sessions of the other devices don't wait for a failed scan of this one.
+        let known = !here || local.is_some() || failed.is_some();
+        let error = matches!(works, Some(Err(_)));
+        let work = works.and_then(Result::ok).filter(|_| known);
+        let work = work.map(|works| {
+            self.device_desk
+                .together(&works, local.as_ref(), range, today)
+        });
+        device_work::Frame {
+            work,
+            error,
+            live: if here {
+                Arc::clone(&self.home_sessions)
+            } else {
+                Default::default()
+            },
+            current: !matches!(period, Period::Yesterday),
+            aliases: self.model_settings.aliases.clone(),
+            devices,
+        }
+    }
+
     /// The histories of the devices on a Hub. The recap keeps what it can only learn now.
     fn device_histories(
         &mut self,
@@ -3512,6 +3600,10 @@ impl TrayApp {
             Some(scope) => Some(self.device_histories(scope, true, ctx)?),
             None => None,
         };
+        let range = crate::projects::ProjectRange::AllTime;
+        let works = scope
+            .as_ref()
+            .and_then(|scope| self.device_works(scope, range, ctx)?.ok());
         let report = match self.dashboard_window.recap_report()? {
             Ok(report) => report,
             Err(error) => return Some(Err(error)),
@@ -3521,7 +3613,7 @@ impl TrayApp {
         let every = self.dashboard_window.every_device();
         let data = self.recap_desk.gather(
             report,
-            scope.as_ref().zip(histories),
+            (scope.as_ref().zip(histories)).map(|(scope, histories)| (scope, histories, works)),
             Local::now().date_naive(),
             desktop_locale::language_of(ctx),
             every.then_some((&*billing, rates)),
@@ -3614,14 +3706,45 @@ impl TrayApp {
     }
 
     fn share_hub_usage(&mut self, ctx: &Context) {
-        use crate::hub_client::{Offer, SessionSource, Sessions};
-
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         self.follow_usage_sender(own_hub, ctx);
         let sends = !self.quitting && self.usage_senders[1].sends();
-        let sharing_sessions = sends && self.hub_receiver.shares_sessions(own_hub);
-        self.collector.watch_hub_session_days(sharing_sessions);
-        if !sharing_sessions {
+        let sharing = if sends {
+            self.hub_receiver.session_sharing(own_hub)
+        } else {
+            SessionSharing::Off
+        };
+        self.hub_receiver.keep_last_summary(|id| {
+            let (snapshot, at) = self.snapshot.as_ref().zip(self.hub_observed_at)?;
+            let usage = crate::hub_wire::Usage {
+                snapshot,
+                history: self.history.as_ref().filter(|_| self.history_reconciled),
+                lifetime: Some(self.lifetime.as_ref()?),
+                recent: Some(self.recent_models.as_ref()?),
+                costs: None,
+            };
+            let interval = self.collection_settings.interval();
+            // A Hub can keep the pages of sessions until the totals have another time.
+            let at = at + chrono::TimeDelta::milliseconds(1);
+            let mut device = crate::hub_wire::sender_device(id, usage, at, interval);
+            // The Hub keeps the days that it has.
+            device.as_object_mut()?.remove("history");
+            Some(device)
+        });
+        let own = (self.android_sync.as_ref())
+            .filter(|_| own_hub.is_some())
+            .map_or_else(own_hub::Choices::default, |sync| sync.choices());
+        self.collector
+            .watch_hub_session_days(sharing.max(own.sharing()));
+        let details = self.hub_receiver.shares_details();
+        let sharing_sessions = sharing != SessionSharing::Off;
+        let (shared, detailed) = std::mem::replace(&mut self.hub_choices, (sharing, details));
+        if sharing < shared || (detailed && !details) {
+            // The same for the Hub that still gets usage.
+            let at = &mut self.hub_observed_at;
+            *at = at.map(|at| at + chrono::TimeDelta::milliseconds(1));
+        }
+        if !sharing_sessions && !own.sessions {
             self.hub_session_days = None;
         }
         let owner = sharing_sessions
@@ -3643,14 +3766,14 @@ impl TrayApp {
             .snapshot
             .as_ref()
             .zip(self.hub_observed_at)
-            .filter(|_| freshness.snapshot && sends);
+            .filter(|_| freshness.snapshot);
         let upload_interval = self.hub_receiver.upload_interval();
-        let sessions_ready = !sharing_sessions
-            || observed.zip(self.hub_session_days.as_ref()).is_some_and(
-                |((snapshot, _), (day, rows))| {
-                    *day == snapshot.day && !matches!(rows, Err(SessionDayError::Unavailable))
-                },
-            );
+        let days_known = observed.zip(self.hub_session_days.as_ref()).is_some_and(
+            |((snapshot, _), (day, rows))| {
+                *day == snapshot.day && !matches!(rows, Err(SessionDayError::Unavailable))
+            },
+        );
+        let sessions_ready = !sharing_sessions || days_known;
         let titles_ready = self.hub_title_owner.is_none() || self.hub_title_names.is_some();
         let complete = freshness.history
             && freshness.recent
@@ -3659,61 +3782,81 @@ impl TrayApp {
             && titles_ready;
         let summary =
             hub_receiver::Summary::new(complete, self.history_reconciled, self.lifetime.is_some());
+        let year = self
+            .lifetime_overview
+            .as_ref()
+            .and_then(|all| all.year.as_ref());
+        let view = observed.map(|(snapshot, stamp)| outgoing::Known {
+            usage: crate::hub_wire::Usage {
+                snapshot,
+                // The report builder checks these against Today. All Time can lag
+                // behind it until a full scan when the two cannot be reconciled.
+                history: self.history.as_ref().filter(|_| self.history_reconciled),
+                lifetime: self.lifetime.as_ref(),
+                recent: self.recent_models.as_ref(),
+                costs: year.map(|year| &year.days),
+            },
+            stamp,
+            days: self
+                .hub_session_days
+                .as_ref()
+                .filter(|(day, _)| freshness.history && *day == snapshot.day)
+                .map(|(_, days)| days),
+            interval: self.collection_settings.interval(),
+            untracked: self.collection_settings.config().untracked,
+        });
         self.hub_receiver.offer_usage(
-            observed.map(|_| self.hub_usage_version),
+            observed.filter(|_| sends).map(|_| self.hub_usage_version),
             summary,
             own_hub,
-            |id, share_sessions, connection| {
-                let (snapshot, stamp) = observed?;
-                if snapshot.day != Local::now().date_naive() {
-                    return None;
-                }
-                let interval = self.collection_settings.interval().max(upload_interval);
-                let year = self
-                    .lifetime_overview
-                    .as_ref()
-                    .and_then(|all| all.year.as_ref());
-                let usage = crate::hub_wire::Usage {
-                    snapshot,
-                    // The report builder checks these against Today. All Time can lag
-                    // behind it until a full scan when the two cannot be reconciled.
-                    history: self.history.as_ref().filter(|_| self.history_reconciled),
-                    lifetime: self.lifetime.as_ref(),
-                    recent: self.recent_models.as_ref(),
-                    costs: year.map(|year| &year.days),
-                };
-                let mut summary = crate::hub_wire::sender_device(id, usage, stamp, interval);
-                let untracked = self.collection_settings.config().untracked;
-                crate::hub_wire::name_tracked(&mut summary, |tool| !untracked.contains(&tool));
-                if let Some(limits) = self.shared_limits.upload() {
-                    summary["limits"] = limits;
-                }
-                let days = self
-                    .hub_session_days
-                    .as_ref()
-                    .filter(|(day, _)| freshness.history && *day == snapshot.day);
-                let sessions = match days {
-                    _ if !share_sessions => Sessions::Disabled,
-                    Some((_, Ok(prior))) => {
-                        let mut room = crate::history::MAX_SHARED_SESSIONS;
-                        SessionDay::today(snapshot, &mut room).map_or(Sessions::TooLarge, |today| {
-                            Sessions::Ready(Box::new(SessionSource {
-                                today,
-                                prior: prior.clone(),
-                                connection,
-                                titles: self
-                                    .hub_title_owner
-                                    .clone()
-                                    .zip(self.hub_title_names.clone()),
-                            }))
-                        })
-                    }
-                    Some((_, Err(SessionDayError::TooLarge))) => Sessions::TooLarge,
-                    Some((_, Err(SessionDayError::Unavailable))) | None => Sessions::Preparing,
-                };
-                Offer::new(id, summary, stamp, interval, sessions)
+            |id, sharing, connection| {
+                view.as_ref()?.offer(outgoing::For {
+                    device: id,
+                    sharing,
+                    details,
+                    connection,
+                    interval: upload_interval,
+                    titles: self
+                        .hub_title_owner
+                        .clone()
+                        .zip(self.hub_title_names.clone()),
+                    limits: self.shared_limits.upload(),
+                })
             },
         );
+        // The Hub in this app gets the sessions the same way.
+        if self.quitting || !self.usage_senders[0].sends() {
+            self.own_hub.leave();
+            return;
+        }
+        let hub = self.hub.as_ref().zip(self.android_sync.as_ref());
+        let device = self.hub_receiver.computer();
+        self.own_hub.follow(
+            hub.and_then(|(hub, sync)| Some((hub, sync.protected_secret()?))),
+            device,
+            own,
+            view.as_ref().map(|view| own_hub::Observed {
+                version: self.hub_usage_version,
+                day: view.usage.snapshot.day,
+                ready: days_known,
+            }),
+            || hub.and_then(|(hub, sync)| sync.endpoint(hub)),
+            |connection| {
+                view.as_ref()?.offer(outgoing::For {
+                    device,
+                    sharing: own.sharing(),
+                    details: own.details,
+                    connection,
+                    interval: std::time::Duration::ZERO,
+                    titles: None,
+                    // The Hub has them from this app already.
+                    limits: None,
+                })
+            },
+        );
+        if let Some(wait) = self.own_hub.wait() {
+            ctx.request_repaint_after(wait);
+        }
     }
 
     /// Keeps the subscriptions in step with the connected Hub, or else with the one this app runs.
@@ -3801,7 +3944,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
-        let (home_limits, limit_options) = self.home_limits();
+        let (home_limits, limit_options) = self.home_limits(ui.ctx());
         let active_days_range = self.home_settings.active_days_range();
         let lifetime = dashboard::verified_lifetime_overview(
             data,
@@ -5058,6 +5201,7 @@ impl eframe::App for TrayApp {
                     self.recent_models.as_ref(),
                     self.lifetime.as_ref(),
                 ),
+                (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
                 freshness,
                 ctx,
             );
@@ -5167,6 +5311,9 @@ impl eframe::App for TrayApp {
         let fresh = self.usage_freshness();
         let rate = self.live_rate.reading(Instant::now());
         let compact = detail_tokens::compact(ctx);
+        if self.edge_dock.wants()[0] {
+            self.reset_forecast.follow(ctx);
+        }
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
         let shown = &mut self.surface_readings;
@@ -6138,7 +6285,7 @@ mod tests {
         let folder = root.path().join("usage");
         assert!(is_new_profile(&folder));
         let lock = crate::this_computer::claim(&folder, "hub").unwrap();
-        crate::this_computer::set_device(&folder, uuid::Uuid::new_v4()).unwrap();
+        crate::this_computer::set_device(&folder, &uuid::Uuid::new_v4().to_string()).unwrap();
         assert!(is_new_profile(&folder));
         std::fs::write(folder.join("app.lock"), "").unwrap();
         assert!(!is_new_profile(&folder));

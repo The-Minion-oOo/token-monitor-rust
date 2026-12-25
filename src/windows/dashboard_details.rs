@@ -535,7 +535,7 @@ fn workspace(
     let palette = Palette::workspace(ui);
     let total = project.tokens.total();
     let all = report.projects.headline.tokens;
-    let [input, read, write, _] = dashboard_token_parts(&project.tokens);
+    let [input, read, write, _] = dashboard_token_parts(&project.sorted_tokens());
     drawer::summary(
         ui,
         &units.compact_count(total.into(), language),
@@ -552,7 +552,7 @@ fn workspace(
             ),
         ],
     );
-    anatomy(ui, &project.tokens, total.into());
+    anatomy(ui, &project.sorted_tokens(), total.into());
     if total == 0 {
         return;
     }
@@ -601,8 +601,21 @@ fn workspace(
         row(ui, tokens, Mark::Swatch(color), label, color);
     }
     drawer::section(ui, language.text(Text::DashboardDevices), |_| ());
-    let device = language.text(Text::DashboardThisDevice);
-    row(ui, total, Mark::Device, device, palette.text);
+    let devices = data.devices.unwrap_or_default().iter();
+    let names: BTreeMap<_, _> = devices
+        .filter_map(|device| device.name.as_ref())
+        .map(|(id, name)| (id, name.as_str()))
+        .collect();
+    let mut used: Vec<_> = (project.devices.iter())
+        .map(|(id, &tokens)| (tokens, *names.get(id).unwrap_or(&id.as_str())))
+        .collect();
+    let here = total.saturating_sub(project.devices.values().sum());
+    used.push((here, language.text(Text::DashboardThisDevice)));
+    used.retain(|(tokens, _)| *tokens > 0);
+    used.sort_by_key(|&(tokens, _)| Reverse(tokens));
+    for (tokens, device) in used {
+        row(ui, tokens, Mark::Device, device, palette.text);
+    }
 }
 
 /// A tool or a model over the whole range.
@@ -865,6 +878,7 @@ mod tests {
                 current: true,
                 rate: Some(41.6),
                 aliases: &aliases,
+                devices: None,
                 display: self.display,
                 now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
             };

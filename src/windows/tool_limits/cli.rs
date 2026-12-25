@@ -372,6 +372,8 @@ pub(in crate::windows) enum Run {
     WithErrors,
     /// Nothing that it started stays, also after a success.
     EndAll,
+    /// Both of them, and what it wrote counts also when it ends with an error.
+    Whole,
 }
 
 pub(in crate::windows) fn run_with(
@@ -384,7 +386,7 @@ pub(in crate::windows) fn run_with(
         return Err(Error::Unavailable);
     }
     let (mut stdout, output) = io::pipe().map_err(|_| Error::Unavailable)?;
-    let errors = (run == Run::WithErrors)
+    let errors = matches!(run, Run::WithErrors | Run::Whole)
         .then(|| output.try_clone())
         .transpose();
     let errors = errors.map_err(|_| Error::Unavailable)?;
@@ -418,7 +420,7 @@ pub(in crate::windows) fn run_with(
                     .map_err(|_| Error::Unavailable)?;
                 output.extend_from_slice(&buffer[..count]);
             } else if let Some(status) = status {
-                return if status.success() {
+                return if status.success() || run == Run::Whole {
                     Ok(output)
                 } else {
                     Err(Error::CliFailed)
@@ -435,7 +437,7 @@ pub(in crate::windows) fn run_with(
     })();
     // A timeout or cancel also ends whatever a launcher started.
     match job {
-        Some(job) if result.is_ok() && run != Run::EndAll => job.release(),
+        Some(job) if result.is_ok() && !matches!(run, Run::EndAll | Run::Whole) => job.release(),
         job => drop(job),
     }
     let _ = child.kill();
@@ -500,6 +502,10 @@ mod tests {
             eprintln!("fixture complaint");
             return;
         }
+        if role == "fails" {
+            eprintln!("fixture failure");
+            std::process::exit(2);
+        }
         if role == "sleeper" {
             // The test header is printed by now, so a closed pipe cannot end this process.
             std::fs::write(&file, std::process::id().to_string()).unwrap();
@@ -516,10 +522,11 @@ mod tests {
     }
 
     /// Whether the child of a command ends with it.
-    const ENDINGS: [(&str, &str, Run, bool); 3] = [
+    const ENDINGS: [(&str, &str, Run, bool); 4] = [
         ("late", "waits", Run::Plain, true),
         ("done", "leaves", Run::Plain, false),
         ("alone", "leaves", Run::EndAll, true),
+        ("whole", "leaves", Run::Whole, true),
     ];
 
     #[cfg(unix)]
@@ -688,6 +695,20 @@ mod tests {
             let output = String::from_utf8(output.unwrap()).unwrap();
             assert!(output.contains("1 passed"), "{output}");
             assert_eq!(output.contains("fixture complaint"), wanted);
+        }
+        for run in [Run::Whole, Run::WithErrors] {
+            let command = fixture("fails", Path::new(""));
+            let output = run_with(
+                command,
+                Duration::from_secs(10),
+                &AtomicBool::new(false),
+                run,
+            );
+            let output = output.map(|text| String::from_utf8(text).unwrap());
+            match run {
+                Run::Whole => assert!(output.unwrap().contains("fixture failure")),
+                _ => assert_eq!(output, Err(Error::CliFailed)),
+            }
         }
     }
 

@@ -173,11 +173,22 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
 pub(super) struct Account {
     pub service: String,
     pub binding: Binding,
+    /// Its name on this computer. A record keeps only the key, because a name can be an address
+    /// and other devices can read the list.
+    pub shown: Option<String>,
+    /// A key that this computer made for it. Records have it when the provider gave none.
+    pub own: String,
 }
 
 impl Account {
     pub(super) fn label(&self, ui: &Ui) -> String {
-        label(desktop_locale::language(ui), &self.binding)
+        if let Some(shown) = &self.shown {
+            return shown.clone();
+        }
+        let language = desktop_locale::language(ui);
+        Some(label(language, &self.binding))
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| language.fill("Account {number}", &[("number", &1)]))
     }
 }
 
@@ -196,6 +207,28 @@ pub(super) fn label(language: Language, binding: &Binding) -> String {
         })
 }
 
+/// Takes the name of an account on this computer out of a record, because anything can be typed
+/// there and other devices can read the list. The account's key goes in instead. In a list that
+/// was `made_here`, a name that belongs to no account goes too.
+pub(super) fn drop_name(record: &mut Record, accounts: &[Account], made_here: bool) {
+    let name = &record.binding.profile_name;
+    if name.is_empty() {
+        return;
+    }
+    let known = || accounts.iter().filter(|a| a.service == record.provider);
+    let typed = known().any(|account| account.shown.as_ref() == Some(name));
+    let fixed = known().any(|account| account.binding.profile_name == *name);
+    if fixed || !(typed || made_here) {
+        return;
+    }
+    if record.binding.account_key.is_empty()
+        && let Some(account) = matched(record, accounts)
+    {
+        record.binding.account_key = account.binding.account_key.clone();
+    }
+    record.binding.profile_name.clear();
+}
+
 /// Finds the account a record belongs to. Exact keys win. An email or a unique profile name heals a
 /// key that changed, and a service with one account leaves nothing to choose.
 pub(super) fn matched<'a>(record: &Record, accounts: &'a [Account]) -> Option<&'a Account> {
@@ -212,7 +245,9 @@ pub(super) fn matched<'a>(record: &Record, accounts: &'a [Account]) -> Option<&'
     };
     let (devin, antigravity) = (record.provider == "devin", record.provider == "antigravity");
     if !binding.account_key.is_empty() {
-        let same = find(&|account| account.account_key == binding.account_key);
+        let same = known.iter().copied().find(|account| {
+            [&account.binding.account_key, &account.own].contains(&&binding.account_key)
+        });
         if same.is_some() || record.provider == "workbuddy" {
             return same;
         }
@@ -228,9 +263,10 @@ pub(super) fn matched<'a>(record: &Record, accounts: &'a [Account]) -> Option<&'
         return None;
     }
     if !binding.profile_name.is_empty() {
-        let mut named = known
-            .iter()
-            .filter(|account| account.binding.profile_name == binding.profile_name);
+        let name = Some(&binding.profile_name);
+        let mut named = known.iter().filter(|account| {
+            [Some(&account.binding.profile_name), account.shown.as_ref()].contains(&name)
+        });
         if let (Some(&only), None) = (named.next(), named.next()) {
             return Some(only);
         }
@@ -268,6 +304,8 @@ pub(super) fn choices(records: &[Record], accounts: &[Account]) -> Vec<Account> 
             choices.push(Account {
                 service: record.provider.clone(),
                 binding: record.binding.clone(),
+                shown: None,
+                own: String::new(),
             });
         }
     }
@@ -289,6 +327,8 @@ mod tests {
                 profile_name: name.into(),
                 ..Binding::default()
             },
+            shown: None,
+            own: String::new(),
         }
     }
 

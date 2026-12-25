@@ -1603,9 +1603,9 @@ Rust keeps its extra source folders and a range for each export. These parts of 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
 - The header names what the section holds, where Javis counts healthy tools and tools to review.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
-- **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
+- **Collect trend data** has no switch in Rust, and I left it out on purpose. Javis reads This Month on its own, so only Trends and the longer ranges go away there. Rust adds This Month up from the saved days, and keeps those days when a tool deletes its logs. Without them, This Month, the other ranges, the exports and Hub sync would be empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
-- Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
+- An export writes the same four files. Rust can also export one range, leaves out sessions, and keeps an unknown cost empty instead of 0. [Export format](WINDOWS_MANUAL_EXPORTS.md)
 
 I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:
 
@@ -1649,7 +1649,7 @@ Tests check the defaults, reopen the settings after each edit, and confirm that 
 These parts are still different:
 
 - Javis can sign in to some providers through a browser window. Rust takes a pasted credential or the sign-in of an installed tool.
-- Javis has options of its own for some providers and a forecast for Codex resets. Rust has neither.
+- Javis has options of its own for some providers. Rust has the forecast for Codex resets, the estimate for OpenCode Go and the total for WorkBuddy. It doesn’t have the prepaid balance of Claude, which needs a sign-in to claude.ai, or the choice of a source for Antigravity. Rust reads that from the `agy` command only.
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
 
 For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
@@ -1729,7 +1729,7 @@ An edit or delete changes only its own plan, and drawing the section saves nothi
 
 These parts are still different:
 
-- Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
+- Both apps list the accounts of the signed-in tools. A record in Rust keeps the account’s key or the name you gave it. It never keeps an email address, because every device with the list can read it. Javis keeps the address too.
 - Dates in the form use YYYY-MM-DD in Rust.
 - Rust keeps the note above the list and the two buttons below it that open the full pages.
 
@@ -1753,11 +1753,11 @@ Open **Settings → Multi-device Sync**. **Sync method** chooses between **Local
 | Default port | 17324 | 17321 |
 | Hub secret | Required, and hidden until you choose **Show** | Optional for a client, shown in the host panel |
 | Local usage | Off for each saved Hub until you turn it on | Sent while connected |
-| Session usage | Off until you turn it on | Sent while connected |
+| Session usage | Off until you turn it on, and its times, models and costs are a second choice | Sent while connected |
 | Model aliases and custom pricing | Read and published by hand under **Shared settings** | Synced automatically once enabled |
 | iCloud Drive | Unavailable on Windows | Unavailable on Windows |
 
-Javis also has device icons, a custom device ID and Hub version notices. Those are open in Rust. A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
+Javis also has device icons and Hub version notices. Those are open in Rust. A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
 
 ## Windows Plugins settings
 
@@ -1785,7 +1785,7 @@ I captured the page at 1180 × 1100 in Dark with the same generated usage, first
 These parts are still different:
 
 - Rust looks for newer scores only after you allow it. Until then there is no check that could fail, and no note. Javis always looks for them.
-- After a failed check, Rust tries again within an hour and Javis within 15 minutes.
+- After a failed check, Rust tries again within an hour and Javis within 15 minutes. The question before the plugin starts promises at most one check an hour, so I keep that.
 - The columns of the table are up to ten pixels apart, because each app spreads the free width in its own way.
 
 ## Windows main window header and footer
@@ -1863,7 +1863,7 @@ The device name and the provider statuses in these captures are generated. Each 
 These parts are still different:
 
 - Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
-- A device uses its computer name. Javis can use a saved device ID. Only Windows has its own mark in Rust, and other systems show a monitor.
+- A device uses its computer name, or the **Device ID** chosen in Rust. Only Windows has its own mark in Rust, and other systems show a monitor.
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
 - A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
@@ -1911,8 +1911,8 @@ These parts are still different:
 - Words fade in without the short blur that Javis gives them.
 - Digits made of particles use Segoe UI Semibold, where Javis uses the bold face. Chinese, Japanese and Korean headings are in regular weight.
 - If the graphics card can’t draw the particles, Javis shows a plainer picture with fewer marks. The Rust page shows the words alone.
-- Sessions and projects come from this computer only, and the page says so. Javis also has them from other devices.
-- Hourly use, projects and sessions of this computer aren’t sent to a Hub, so a recap on another device doesn’t include them.
+- Titles of sessions from other devices aren’t shown. Javis shows them when the Hub shares titles.
+- The times, models and costs of sessions and the names of projects are each only sent after a separate choice. Javis sends them by default.
 
 ## Terminal dashboard and setup
 
@@ -1959,7 +1959,7 @@ These parts are still different:
 - Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download or update status, and About has no star button.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
-- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
+- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust.
 - Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
 
 Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. Home, Sessions and the Codex accounts follow the language too. The tray menu, its hover text, and some scan errors are still in English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.

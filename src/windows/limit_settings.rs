@@ -26,6 +26,11 @@ pub(super) struct Saved {
     pub(super) show_source: bool,
     mask_emails: bool,
     pub(super) show_used: bool,
+    /// Asks codex-resets.com, so it is off until somebody turns it on.
+    reset_forecast: bool,
+    /// Estimates the limits of OpenCode Go from its messages on this computer.
+    pub(super) opencode_local: bool,
+    workbuddy_total: bool,
 }
 
 impl Default for Saved {
@@ -38,6 +43,9 @@ impl Default for Saved {
             show_source: false,
             mask_emails: false,
             show_used: false,
+            reset_forecast: false,
+            opencode_local: false,
+            workbuddy_total: false,
         }
     }
 }
@@ -95,6 +103,32 @@ impl Settings {
     pub(super) fn set_enabled(&mut self, codex: bool, claude: bool) {
         self.saved.value.codex = codex;
         self.saved.value.claude = claude;
+    }
+
+    /// The switch that only this provider has. Returns true after a saved change.
+    pub(super) fn provider_ui(&mut self, ui: &mut Ui, provider: &str) -> bool {
+        let mut next = self.saved.value;
+        let (name, on, about) = match provider {
+            "codex" => (
+                "Reset forecast",
+                &mut next.reset_forecast,
+                "Shows the codex-resets.com reset forecast below Codex limits. This data is not provided by OpenAI.",
+            ),
+            "opencode" => (
+                "Use local DB fallback",
+                &mut next.opencode_local,
+                "Uses OpenCode's local database when online quota data is unavailable. Off by default: it only sees this device's records.",
+            ),
+            "workbuddy" => (
+                "Show quota total",
+                &mut next.workbuddy_total,
+                "Combine quotas only when every account has current, compatible limits. Each account still has its own quota.",
+            ),
+            _ => return false,
+        };
+        switch_row(ui, name, on);
+        note(ui, about);
+        self.saved.save(next, load)
     }
 
     pub(super) fn summary(&self, language: Language, enabled: usize) -> String {
@@ -160,6 +194,16 @@ fn shared(ctx: &Context) -> Saved {
 /// Whether limit bars count what is used instead of what remains.
 pub(super) fn show_used(ctx: &Context) -> bool {
     shared(ctx).show_used
+}
+
+/// Whether the accounts of WorkBuddy have a total.
+pub(super) fn workbuddy_total(ctx: &Context) -> bool {
+    shared(ctx).workbuddy_total
+}
+
+/// Whether the reset forecast for Codex is on.
+pub(super) fn reset_forecast(ctx: &Context) -> bool {
+    shared(ctx).reset_forecast
 }
 
 /// Whether a reading names where it comes from.
@@ -236,6 +280,28 @@ pub(super) mod tests {
         );
     }
 
+    pub(in crate::windows) fn total_workbuddy(ctx: &Context) {
+        let workbuddy_total = true;
+        share(
+            ctx,
+            Saved {
+                workbuddy_total,
+                ..shared(ctx)
+            },
+        );
+    }
+
+    pub(in crate::windows) fn set_forecast(ctx: &Context, reset_forecast: bool) {
+        let saved = shared(ctx);
+        share(
+            ctx,
+            Saved {
+                reset_forecast,
+                ..saved
+            },
+        );
+    }
+
     fn saved(root: &Path) -> Saved {
         Settings::open(root).saved()
     }
@@ -250,6 +316,7 @@ pub(super) mod tests {
         let defaults = settings.saved();
         assert!(defaults.codex && defaults.claude && !defaults.adaptive);
         assert!(!defaults.show_source && !defaults.mask_emails && !defaults.show_used);
+        assert!(!defaults.reset_forecast);
     }
 
     #[test]
@@ -271,6 +338,35 @@ pub(super) mod tests {
             edit(&mut expected);
             assert_eq!(saved(root.path()), expected, "{control}");
         }
+    }
+
+    #[test]
+    fn the_option_of_one_provider_is_on_only_after_a_choice() {
+        type Read = fn(&Saved) -> bool;
+        let options: [(&str, &str, Read); 3] = [
+            ("codex", "Reset forecast", |saved| saved.reset_forecast),
+            ("opencode", "Use local DB fallback", |saved| {
+                saved.opencode_local
+            }),
+            ("workbuddy", "Show quota total", |saved| {
+                saved.workbuddy_total
+            }),
+        ];
+        for (provider, name, read) in options {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("limits.json");
+            std::fs::write(&path, r#"{"codex":true,"refresh_minutes":5}"#).unwrap();
+            let mut settings = Settings::open(root.path());
+            let mut ui = |click| click_frame(click, |ui| settings.provider_ui(ui, provider));
+            assert!(!ui(None));
+            assert!(ui(Some(name)));
+            let on = options.map(|(_, _, read)| read(&saved(root.path())));
+            assert_eq!(on.iter().filter(|on| **on).count(), 1);
+            assert!(read(&saved(root.path())), "{provider}");
+            assert!(!ui(None));
+        }
+        let mut settings = Settings::open(tempfile::tempdir().unwrap().path());
+        assert!(!click_frame(None, |ui| settings.provider_ui(ui, "kimi")));
     }
 
     #[test]

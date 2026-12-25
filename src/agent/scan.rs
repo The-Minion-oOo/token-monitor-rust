@@ -415,7 +415,7 @@ impl<'a> Scanner<'a> {
         let mut report = json!({
             "deviceId":device,
             "hostname":name,
-            "deviceKind":"agent",
+            "deviceKind":crate::device_kind::host().id(),
             "platform":platform(),
             "osName":system,
             "osVersion":version,

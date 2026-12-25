@@ -105,6 +105,9 @@ words! { Word;
     AverageDay => ["Avg {count}/day", "平均 {count}/天", "平均 {count}/天", "평균 {count}/일", "平均 {count}/日", "Média {count}/dia", "Media {count}/día"],
     AverageMonth => ["Avg {count}/mo", "平均 {count}/月", "平均 {count}/月", "평균 {count}/월", "平均 {count}/月", "Média {count}/mês", "Media {count}/mes"],
     Peak => ["Peak {count}", "峰值 {count}", "峰值 {count}", "최고 {count}", "ピーク {count}", "Pico {count}", "Máximo {count}"],
+    Limits => ["Limits", "額度", "额度", "할당량", "使用枠", "Cotas", "Cuotas"],
+    Remaining => ["Remaining", "剩餘", "剩余", "남은 양", "残量", "Restante", "Restante"],
+    CountMore => ["+{count} more", "還有 {count} 項", "还有 {count} 项", "외 {count}개", "ほか {count} 件", "+{count} mais", "+{count} más"],
     Activity => ["Activity", "活動", "活动", "활동", "アクティビティ", "Atividade", "Actividad"],
     Scanning => ["Scanning", "掃描中", "扫描中", "스캔 중", "スキャン中", "Verificando", "Escaneando"],
     // While another program sends the usage of this computer.

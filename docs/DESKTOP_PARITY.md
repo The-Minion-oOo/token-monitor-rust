@@ -36,7 +36,7 @@ The checks of the Windows app build on both systems now. Their pages come with t
 - [ ] The Limits page, Home and the settings in both apps.
 - [ ] A check of each provider with a real account on a Mac and on Linux.
 
-A saved credential is encrypted with a key that only the keyring of the system has: the Keychain on macOS and the Secret Service on Linux. Without a keyring, or while it is locked, the app says so and saves nothing. An existing key is never replaced, also when the app and the agent start for the first time at the same moment. If I say no to the prompt of the Keychain, for example after an update of an unsigned app, the saved accounts and their last readings stay, the provider says that the keyring is locked, and the app asks again only after **Refresh** or when I save an account. Requests follow the same rules as on Windows for hosts, redirects, size, time and the chosen proxy. The macOS and Linux apps look for the CLIs of the providers on the path and in the folders that their installers use, because an app that wasn’t started from a terminal has a short path.
+A saved credential is encrypted with a key that only the keyring of the system has: the Keychain on macOS and the Secret Service on Linux. Without a keyring, or while it is locked, the app says so and saves nothing. An existing key is never replaced, also when the app and the agent start for the first time at the same moment. If I say no to the prompt of the Keychain, for example after an update of an unsigned app, the saved accounts and their last readings stay, the provider says that the keyring is locked, and the app asks again only after **Refresh** or when I save an account. The windows never wait for the keyring: accounts are listed without their names until it answers, and an account I save or remove then says that it is waiting. Requests follow the same rules as on Windows for hosts, redirects, size, time and the chosen proxy. The macOS and Linux apps look for the CLIs of the providers on the path and in the folders that their installers use, because an app that wasn’t started from a terminal has a short path.
 
 ## First setup on Windows
 
@@ -58,7 +58,8 @@ My tests check that every step fits the window in every language, that a finishe
 - `status` takes the place of `doctor`. To change a choice, I run `setup` again.
 - The colors get darker on a light background.
 - The secret is encrypted on Windows, and a Hub listens on one address that I choose instead of all of them.
-- It has no limits, no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
+- Limits are off until I turn them on in setup, where Javis has them on. The agent uses only the sign-ins and keys that are already on the computer, and the small Linux build has no limits.
+- It has no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
 - It counts a computer once. If the app or another agent already sends the usage of this computer to the same Hub, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
 My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md)

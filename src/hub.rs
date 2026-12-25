@@ -881,6 +881,17 @@ impl Hub {
         self.latest.borrow().removing()
     }
 
+    /// How this computer reads from the Hub as another device does.
+    pub(crate) fn endpoint(&self) -> Option<crate::hub_endpoint::Endpoint> {
+        let mut address = self.address;
+        if address.ip().is_unspecified() {
+            address.set_ip(Ipv4Addr::LOCALHOST.into());
+        }
+        let secret = Arc::clone(&self.latest.borrow().secret);
+        let secret = std::str::from_utf8(&secret).ok()?;
+        crate::hub_endpoint::Endpoint::new(&format!("http://{address}"), secret).ok()
+    }
+
     pub(crate) fn dashboard_inventory(&self) -> Option<Arc<Published>> {
         // Keep the last publication through local midnight. The Dashboard
         // checks each producer's accounting window independently.
@@ -2030,6 +2041,46 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains(removed));
             hub.settle();
             assert!(!hub.removing());
+        }
+    }
+
+    #[test]
+    fn an_upload_without_sessions_takes_the_earlier_ones_back() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let with_pages = format!("{auth}x-token-monitor-fixed-ranges: 1\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let now = Utc::now();
+        let last = now.date_naive();
+        let revision = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let summary = json!({"deviceId":"peer","updatedAt":stamp,
+            "periodWindows":{"today":{"key":last}},"today":{"totalTokens":7}});
+        let page = json!({"observedAt":stamp,"revision":revision,"page":0,"totalPages":1,
+            "ranges":{"last7":{"start":last - chrono::Days::new(6),"end":last,
+                "totals":{"totalTokens":7},"sessions":1,"projects":0,"firstPage":0,"pageCount":1}},
+            "rows":[["last7","sessions","codex:one",
+                {"client":"codex","sessionId":"one","totalTokens":7}]]});
+        let ingest = |headers: &str| {
+            let answer = send(&hub, "POST", "/api/ingest", headers, &summary);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+            json_reply(&answer).1
+        };
+        let known = || {
+            let path = "/api/fixed-ranges?deviceId=peer";
+            response(&hub, "GET", path, &auth).starts_with("HTTP/1.1 200")
+        };
+        // The app sends its pages again after an agent without any had a turn, also when neither
+        // has seen new usage.
+        for _ in 0..2 {
+            assert_eq!(ingest(&with_pages)["fixedRangeRevision"], Value::Null);
+            let answer = send(&hub, "PUT", "/api/fixed-ranges?deviceId=peer", &auth, &page);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+            ingest(&with_pages);
+            assert!(known());
+            ingest(&auth);
+            assert!(!known());
+            let devices = json_reply(&response(&hub, "GET", "/api/devices", &auth)).1;
+            assert_eq!(devices["devices"][0]["periods"]["today"]["totalTokens"], 7);
         }
     }
 

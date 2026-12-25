@@ -20,6 +20,14 @@ To use a proxy for quota checks, open **Settings → General → Advanced → Ne
 
 [Light theme and current replay](WINDOWS_SETTINGS_LIMITS_VISUAL.md)
 
+## Reset forecast
+
+**Settings → AI Tool Limits → Codex → Reset forecast** adds a line below the Codex limits with the forecast of codex-resets.com: a scheduled reset, a chance in percent, a signal, or none. Point at the line for its source, how long it is valid and the last reset. A click opens the website. The Codex card in the Edge Dock shows the same line. The data comes from a third party and not from OpenAI.
+
+It is off until you turn it on. While it is on, the app asks codex-resets.com when the Limits page is open or the Edge Dock has a Codex item. It asks at most every 15 minutes, or sooner when a forecast ends before that. After a failure it keeps the last result, says so, and waits from 30 seconds up to 15 minutes before it asks again. The request has no account, usage or device details, only what every web request shows, such as the network address.
+
+`node benchmarks/codex_reset_forecast_reference.cjs <v0.114.0 source folder>` reads 22 generated answers with Javis’s own reader. The Rust tests read the same answers and expect the same result. I sent no request to the website for these checks.
+
 ## Compare with Javis
 
 I sent the same synthetic App Server replies to the Rust app and to Javis v0.108.0’s provider code. The five-hour, weekly, and named model windows agreed on the reported totals and reset timestamps. I also checked a weekly-only reply without a reset time, a failed refresh, and a successful reply with no quota windows.

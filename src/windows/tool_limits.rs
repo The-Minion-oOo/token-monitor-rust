@@ -3,6 +3,8 @@ pub(super) mod cli;
 mod copilot;
 mod hermes;
 mod kiro;
+mod minimax_code;
+mod opencode_local;
 mod readings;
 mod sign_in;
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     OpenCode,
+    OpenCodeLocal,
     OpenRouterKey,
     OpenRouterCredits,
     Ollama,
@@ -52,9 +55,11 @@ enum Source {
     MiniMaxCn,
     MiniMaxBalance,
     MiniMaxBalanceCn,
+    MiniMaxCode(minimax_code::Region),
     Kimi,
     Cline,
     Copilot,
+    Kiro,
     KiroReport,
     TypeSafeReport,
     MimoBalance,
@@ -76,6 +81,14 @@ enum BailianSite {
     China,
     International,
 }
+
+/// An amount of credits as the readings write it.
+pub(super) fn credits(amount: f64) -> f64 {
+    readings::shown(amount)
+}
+
+/// The estimate from the messages OpenCode saved on this computer.
+pub(super) const OPENCODE_LOCAL: &str = "opencode-local";
 
 struct Provider {
     id: &'static str,
@@ -152,8 +165,9 @@ pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str
         _ if matches!(source, Source::KiroReport | Source::TypeSafeReport) => None,
         _ if source.local_command().is_some() => None,
         Status::NotSetUp if source == Source::Hermes => Some("Run hermes auth add nous"),
-        // Hermes renews its own sign-in.
+        // These renew their own sign-in.
         Status::SignedOut if source == Source::Hermes => Some("Open Hermes"),
+        Status::SignedOut if matches!(source, Source::MiniMaxCode(_)) => Some("Open MiniMax Code"),
         Status::Rejected if key => Some("Update API key"),
         Status::Rejected => Some("Update credential"),
         Status::NotSetUp if key => Some("Add API key"),
@@ -169,6 +183,7 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
     let read = |credential: &Credential| source.check(credential, &job.cancelled);
     let snapshot = match &job.wanted.origin {
         Origin::Codex(_) => return Err(Status::NotSetUp.into()),
+        Origin::Cli if source == Source::OpenCodeLocal => opencode_local::check(&job.cancelled)?,
         Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
         Origin::Cli => read(&Credential::default())?,
         Origin::Saved(record) => {
@@ -191,9 +206,10 @@ fn saved_failure(source: Source, error: Error) -> Failure {
         (Error::Redirected, Source::Web(_)) => Status::Rejected.into(),
         // OpenCode answers this way without a Go plan or access to a workspace.
         (Error::Forbidden, Source::OpenCode) => error.into(),
-        (Error::Forbidden, Source::Web(web::Provider::OpenCodeConsole)) => {
-            Status::Unavailable.into()
-        }
+        (Error::Forbidden, Source::Web(web::Provider::OpenCodeConsole)) => Failure {
+            no_plan: true,
+            ..Status::Unavailable.into()
+        },
         (Error::Forbidden, _) => Status::Rejected.into(),
         _ => error.into(),
     }
@@ -272,6 +288,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("gemini", "Gemini app", Source::Web(web::Provider::Gemini)),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kimi-web", "Kimi web", Source::Web(web::Provider::Kimi)),
+    Provider::new("kiro-cli", "Kiro CLI", Source::Kiro),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
     Provider::new("mimo-plan-cn", "MiMo Token Plan (CN)", Source::MimoPlanCn),
@@ -297,11 +314,22 @@ const PROVIDERS: &[Provider] = &[
         Source::MiniMaxBalanceCn,
     ),
     Provider::new(
+        "minimax-code",
+        "MiniMax Code",
+        Source::MiniMaxCode(minimax_code::Region::Global),
+    ),
+    Provider::new(
+        "minimax-code-cn",
+        "MiniMax Code (China)",
+        Source::MiniMaxCode(minimax_code::Region::China),
+    ),
+    Provider::new(
         "mistral",
         "Mistral Vibe console",
         Source::Web(web::Provider::MistralVibe),
     ),
     Provider::new("muse", "Muse Code", Source::Muse),
+    Provider::new("muse-web", "Muse web", Source::Web(web::Provider::Muse)),
     Provider::new(
         "newapi-account",
         "New API account",
@@ -314,6 +342,7 @@ const PROVIDERS: &[Provider] = &[
     ),
     Provider::new("ollama", "Ollama Cloud", Source::Ollama),
     Provider::new("opencode", "OpenCode Go", Source::OpenCode),
+    Provider::new(OPENCODE_LOCAL, "OpenCode Go", Source::OpenCodeLocal),
     Provider::new(
         "opencode-console",
         "OpenCode console",
@@ -423,6 +452,7 @@ impl From<Error> for Failure {
                 Error::ThrottledFor(wait) => Some(wait),
                 _ => None,
             },
+            no_plan: error == Error::Forbidden,
             ..error.status().into()
         }
     }
@@ -583,6 +613,7 @@ impl Source {
         match self {
             Self::Antigravity => Some("agy usage --json"),
             Self::Grok => Some("grok usage --json"),
+            Self::Kiro => Some("kiro-cli chat --no-interactive /usage"),
             Self::Muse => Some("muse usage --json"),
             Self::Ark => Some("arkcli usage plan --format json"),
             Self::AlibabaToken(_) => Some("bl usage token-plan --output json"),
@@ -602,6 +633,8 @@ impl Source {
             }
             Self::Copilot => copilot::check(key, cancel),
             Self::Hermes => hermes::check(key, cancel),
+            Self::Kiro => kiro::check(cancel),
+            Self::MiniMaxCode(region) => minimax_code::check(key, region, cancel),
             _ => check(self, key, &credential.team, cancel),
         }
     }
@@ -642,7 +675,9 @@ impl Credential {
                 valid_key(&self.key) && self.third_party.request(mode).is_some()
             }
             Source::ZaiTeam => source.accepts_key(&self.key) && self.team.valid(),
-            Source::Copilot | Source::Hermes => source.accepts_key(&self.key),
+            Source::Copilot | Source::Hermes | Source::MiniMaxCode(_) => {
+                source.accepts_key(&self.key)
+            }
             _ => source.endpoint().is_some() && source.accepts_key(&self.key),
         }
     }
@@ -926,8 +961,8 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
 /// Where a reading of this check comes from.
 pub(super) fn source_name(id: &str) -> &'static str {
     match Provider::find(id).map(|provider| provider.source) {
-        Some(Source::Copilot | Source::Hermes) => "OAuth",
-        Some(Source::KiroReport | Source::TypeSafeReport) | None => "Local",
+        Some(Source::Copilot | Source::Hermes | Source::MiniMaxCode(_)) => "OAuth",
+        Some(Source::KiroReport | Source::TypeSafeReport | Source::OpenCodeLocal) | None => "Local",
         Some(source) if source.local_command().is_some() => "CLI",
         Some(Source::Web(_)) => "Web",
         Some(_) => "API",
@@ -938,7 +973,10 @@ pub(super) fn source_name(id: &str) -> &'static str {
 pub(super) fn takes_credential(id: &str) -> bool {
     report(id).is_none()
         && Provider::find(id).is_some_and(|provider| {
-            provider.source != Source::Hermes && provider.source.local_command().is_none()
+            !matches!(
+                provider.source,
+                Source::Hermes | Source::MiniMaxCode(_) | Source::OpenCodeLocal
+            ) && provider.source.local_command().is_none()
         })
 }
 

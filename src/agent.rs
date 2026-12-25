@@ -2,6 +2,7 @@ mod agent_view;
 mod dashboard;
 mod draw;
 mod hub_view;
+pub(crate) mod limits;
 mod picker;
 mod prices;
 pub(crate) mod scan;
@@ -24,10 +25,12 @@ use crate::standalone;
 use crate::this_computer;
 use axum::body::Bytes;
 use chrono::{Local, NaiveDate};
+use limits::Limits;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::{Role, Settings, environment_secret};
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -59,6 +62,8 @@ struct Options {
     scanner: PathBuf,
     state: PathBuf,
     clients: Vec<ScannerClient>,
+    /// The tools whose limits go along.
+    limits: Vec<&'static str>,
     name: String,
     interval: Duration,
     once: bool,
@@ -73,6 +78,7 @@ impl Options {
             scanner: PathBuf::from("tokscale"),
             state: PathBuf::from("agent-data"),
             clients: parse_clients("codex,claude")?,
+            limits: Vec::new(),
             name: "Token Monitor Agent".to_owned(),
             interval: Duration::from_secs(300),
             once: false,
@@ -152,13 +158,18 @@ fn invalid(message: &'static str) -> io::Error {
 /// How long the agent waits after a Hub didn't remove the earlier ID.
 const RETIRE: Duration = Duration::from_secs(600);
 
+/// What every version of the agent reads. It can only have random IDs.
+const IDENTITY: &str = "identity.json";
+/// The same with an ID from the settings of the app.
+const CHOSEN: &str = "identity-chosen.json";
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
-    id: Option<uuid::Uuid>,
+    id: Option<String>,
     /// The ID it had before it took over the one of the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    earlier: Option<uuid::Uuid>,
+    earlier: Option<String>,
     /// The Hub that can still have the usage under the earlier ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hub: Option<String>,
@@ -170,37 +181,63 @@ struct Identity {
 impl Identity {
     /// Has the ID that the app on this computer uses too, or else the one from this state directory.
     fn open(root: &Path, shared: Option<&Path>, hub: &str) -> io::Result<Self> {
-        let path = root.join("identity.json");
-        let mut identity = profile_json::read::<Self>(&path)?;
+        let every = profile_json::read::<Self>(&root.join(IDENTITY))?;
+        let chosen = profile_json::read::<Self>(&root.join(CHOSEN))?;
+        let mut identity = if chosen.id.is_some() { chosen } else { every };
         let id = shared
             .and_then(this_computer::device)
-            .or(identity.id)
-            .unwrap_or_else(uuid::Uuid::new_v4);
-        if identity.id != Some(id) {
-            if let Some(own) = identity.id.replace(id) {
+            .or_else(|| identity.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if identity.id.as_ref() != Some(&id) {
+            if let Some(own) = identity.id.replace(id.clone()) {
                 identity.earlier = Some(own);
                 identity.hub = Some(hub.to_owned());
             }
-            profile_json::write(&path, &identity)?;
+            identity.save(root)?;
         }
         if let Some(folder) = shared {
             // Without that folder the agent still has its own copy.
-            let _ = this_computer::set_device(folder, id);
+            let _ = this_computer::set_device(folder, &id);
         }
         // The file keeps it until the agent sends to that Hub again.
         identity.earlier = identity
             .earlier
             .filter(|_| identity.hub.as_deref() == Some(hub));
+        // An earlier version sends under the random ID, and may have done so in the meantime.
+        if identity.earlier.is_none() && !this_computer::random_id(&id) {
+            identity.earlier = shared.and_then(this_computer::random);
+        }
         Ok(identity)
+    }
+
+    fn save(&self, root: &Path) -> io::Result<()> {
+        let path = root.join(CHOSEN);
+        let random = |id: &String| this_computer::random_id(id);
+        let every = root.join(IDENTITY);
+        if [&self.id, &self.earlier].into_iter().flatten().all(random) {
+            profile_json::write(&every, self)?;
+            return match std::fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        let mut old = profile_json::read::<Self>(&every)?;
+        old.id = (self.id.clone().filter(random))
+            .or(old.id.filter(random))
+            .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
+        old.earlier = self.earlier.clone().filter(random);
+        old.hub = self.hub.clone().filter(|_| old.earlier.is_some());
+        profile_json::write(&every, &old)?;
+        profile_json::write(&path, self)
     }
 
     /// Takes the usage under the earlier ID off the Hub once, because it would count twice.
     async fn retire(&mut self, root: &Path, client: &reqwest::Client, endpoint: &Endpoint) {
         let waits = self.failed.is_some_and(|at| at.elapsed() < RETIRE);
-        let Some(earlier) = self.earlier.filter(|_| !waits) else {
+        let Some(earlier) = self.earlier.as_deref().filter(|_| !waits) else {
             return;
         };
-        let device = endpoint.resource(&["devices", &earlier.to_string()]);
+        let device = endpoint.resource(&["devices", earlier]);
         let request = client.delete(device);
         let request = request.header(AUTHORIZATION, endpoint.authorization.clone());
         let status = request.send().await.map(|response| response.status());
@@ -208,7 +245,7 @@ impl Identity {
         if status.is_ok_and(|status| gone.contains(&status)) {
             (self.earlier, self.hub) = (None, None);
             // After a failure, the next start asks once more, and the Hub knows nothing of it.
-            let _ = profile_json::write(&root.join("identity.json"), self);
+            let _ = self.save(root);
         } else {
             self.failed = Some(Instant::now());
         }
@@ -392,6 +429,7 @@ fn set_up(folder: &Path, plain: bool) -> io::Result<bool> {
     let computer = setup::Computer {
         name: setup::computer_name(),
         scanner: beside_this_program().unwrap_or_else(|| PathBuf::from("tokscale")),
+        limits: limits::offered(),
         address: setup::private_address(),
         sent_elsewhere: &status::sent_now,
         check: &check,
@@ -562,6 +600,9 @@ trait Report {
         false
     }
 
+    /// What the tools said last.
+    fn limits(&self, _limits: &Limits) {}
+
     /// An error ends the agent.
     fn note(&self, note: Note) -> io::Result<()>;
 
@@ -678,7 +719,7 @@ impl Sender {
             let identity = Identity::open(&options.state, folder.as_deref(), &hub)?;
             Self {
                 endpoint: Some(endpoint),
-                device: identity.id.unwrap_or_default().to_string(),
+                device: identity.id.clone().unwrap_or_default(),
                 identity,
                 cache: options.state.join("tokscale"),
                 app_cache,
@@ -719,6 +760,9 @@ impl Sender {
             ..
         } = &self.options;
         let scanner = self.scanner()?;
+        // Another program asks the tools until it is the turn of this one.
+        let _claim = self.turn.wait(report).await?;
+        let limits = self.limits()?;
         let collect = async || {
             report.scan().await;
             let started = Instant::now();
@@ -726,7 +770,9 @@ impl Sender {
                 prices::update(app, &self.cache);
             }
             let overview = scanner.overview(report.wants_sessions()).await?;
-            let body = scanner.update(
+            // A Mac takes seconds to say this, while the Hub and the dashboard go on here.
+            let _ = tokio::task::spawn_blocking(crate::device_kind::host).await;
+            let mut body = scanner.update(
                 &overview.reports,
                 overview.graph.as_ref(),
                 &self.device,
@@ -734,15 +780,18 @@ impl Sender {
                 *interval,
             )?;
             report.scanned(overview, started.elapsed());
+            if let Some(limits) = &limits {
+                add_limits(&mut body, limits).await;
+            }
             Ok(body)
         };
         let Some(endpoint) = &self.endpoint else {
-            return say(serde_json::to_string_pretty(&collect().await?)?);
+            let body = beside(limits.as_ref(), report, collect()).await?;
+            return say(serde_json::to_string_pretty(&body)?);
         };
         let client = client()?;
-        let _claim = self.turn.wait(report).await?;
         let mut identity = self.identity.clone();
-        share(
+        let sharing = share(
             collect,
             async |body| {
                 upload(&client, endpoint, &self.device, body).await?;
@@ -754,8 +803,54 @@ impl Sender {
             report,
             *once,
             *interval,
-        )
-        .await
+        );
+        beside(limits.as_ref(), report, sharing).await
+    }
+
+    /// Asks the chosen tools for their limits from now on.
+    fn limits(&self) -> io::Result<Option<RefCell<Limits>>> {
+        let chosen = &self.options.limits;
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let folder = self.cache.with_file_name("limits");
+        let limits = Limits::open(&folder, chosen, &self.device, self.options.interval);
+        limits.map(|limits| Some(RefCell::new(limits)))
+    }
+}
+
+/// How long an upload waits for the first answers. Later ones take what is there.
+const FIRST_ANSWERS: Duration = Duration::from_secs(30);
+
+async fn add_limits(body: &mut Value, limits: &RefCell<Limits>) {
+    let start = Instant::now();
+    while limits.borrow().waits() && start.elapsed() < FIRST_ANSWERS {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Some(limits) = limits.borrow().upload() {
+        body["limits"] = limits;
+    }
+}
+
+/// Goes on asking for the limits while `work` runs.
+async fn beside<T>(
+    limits: Option<&RefCell<Limits>>,
+    report: &impl Report,
+    work: impl Future<Output = T>,
+) -> T {
+    let ask = async {
+        let Some(limits) = limits else {
+            return std::future::pending().await;
+        };
+        loop {
+            limits.borrow_mut().poll();
+            report.limits(&limits.borrow());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        done = work => done,
+        done = ask => done,
     }
 }
 
@@ -975,6 +1070,34 @@ mod tests {
         assert_eq!(told.0.borrow()[2..], ["waiting"]);
     }
 
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn an_upload_has_the_limits_once_the_tools_have_answered() {
+        struct Shown(RefCell<Vec<limits::Row>>);
+        impl Report for Shown {
+            fn limits(&self, limits: &Limits) {
+                *self.0.borrow_mut() = limits.rows(Language::English);
+            }
+
+            fn note(&self, _: Note) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let limits = crate::windows::agent_limits::tests::stand_in(root.path());
+        let limits = RefCell::new(limits);
+        let shown = Shown(RefCell::default());
+        let mut body = serde_json::json!({"deviceId": "generated"});
+        assert!(limits.borrow().upload().is_none());
+        beside(Some(&limits), &shown, add_limits(&mut body, &limits)).await;
+        assert_eq!(body["limits"]["providers"][0]["provider"], "kiro");
+        assert_eq!(body["limits"]["providers"][0]["status"], "ok");
+        // The dashboard gets them with the next look.
+        let next = tokio::time::sleep(Duration::from_millis(1_100));
+        beside(Some(&limits), &shown, next).await;
+        assert_eq!(shown.0.borrow()[0].left, 25.0);
+    }
+
     #[test]
     fn a_missing_option_value_cannot_consume_dry_run() {
         for option in [
@@ -1036,10 +1159,46 @@ mod tests {
         let own = open(None);
         assert_eq!(open(Some(&app)), own);
         assert_eq!(this_computer::device(&app), own);
-        let id = uuid::Uuid::new_v4();
-        this_computer::set_device(&app, id).unwrap();
-        assert_eq!(open(Some(&app)), Some(id));
-        assert_eq!(open(None), Some(id));
+        let id = uuid::Uuid::new_v4().to_string();
+        for id in [&id, "Desk PC"] {
+            this_computer::set_device(&app, id).unwrap();
+            assert_eq!(open(Some(&app)).as_deref(), Some(id));
+            assert_eq!(open(None).as_deref(), Some(id));
+        }
+        // The agent before chosen IDs reads its file as strictly as this.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Before {
+            id: Option<uuid::Uuid>,
+            earlier: Option<uuid::Uuid>,
+            hub: Option<String>,
+        }
+        let before = |app: &Path| {
+            let file = std::fs::read(state.join(IDENTITY)).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Before>(&file).unwrap().id,
+                this_computer::random(app).map(|id| id.parse().unwrap())
+            );
+        };
+        before(&app);
+        // It can have sent under the random ID, which must not count beside the chosen one.
+        let identity = Identity::open(&state, Some(&app), "two").unwrap();
+        assert_eq!(identity.id.as_deref(), Some("Desk PC"));
+        assert_eq!(identity.earlier.as_ref(), Some(&id));
+        // Without a chosen ID there is one file again.
+        this_computer::set_device(&app, &id).unwrap();
+        let identity = Identity::open(&state, Some(&app), "one").unwrap();
+        assert_eq!(identity.earlier.as_deref(), Some("Desk PC"));
+        before(&app);
+        let done = Identity {
+            earlier: None,
+            hub: None,
+            ..identity
+        };
+        done.save(&state).unwrap();
+        assert!(!state.join(CHOSEN).exists());
+        before(&app);
 
         let sending = claim_usage(Some(&app), "one").unwrap();
         assert!(sending.is_some());
@@ -1080,8 +1239,8 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let open = |shared, hub| Identity::open(&state, shared, hub).unwrap();
         let own = open(None, "one").id.unwrap();
-        this_computer::set_device(&app, uuid::Uuid::new_v4()).unwrap();
-        assert_eq!(open(Some(&app), "one").earlier, Some(own));
+        this_computer::set_device(&app, &uuid::Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(open(Some(&app), "one").earlier.as_ref(), Some(&own));
         // Another Hub never had it, and the file keeps it for the one that did.
         assert_eq!(open(Some(&app), "two").earlier, None);
         let mut identity = open(Some(&app), "one");
@@ -1115,7 +1274,7 @@ mod tests {
         };
         // A Hub that fails isn't asked again with every upload.
         for _ in 0..3 {
-            assert_eq!(retire(&mut identity), Some(own));
+            assert_eq!(retire(&mut identity).as_ref(), Some(&own));
         }
         identity.failed = None;
         for _ in 0..2 {

@@ -58,7 +58,11 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
 pub(super) const CATALOG: [Entry; 37] = [
     entry(CLAUDE, "Claude", &[]),
     entry(CODEX, "Codex", &[]),
-    entry("opencode", "OpenCode", &["opencode", "opencode-console"]),
+    entry(
+        "opencode",
+        "OpenCode",
+        &["opencode", "opencode-console", tool_limits::OPENCODE_LOCAL],
+    ),
     entry("hermes", "Hermes", &["hermes"]),
     entry("cursor", "Cursor", &["cursor"]),
     cli("antigravity", "Antigravity", &["antigravity"]),
@@ -77,13 +81,13 @@ pub(super) const CATALOG: [Entry; 37] = [
         "Xiaomi MiMo",
         &["mimo", "mimo-plan-cn", "mimo-console"],
     ),
-    cli("muse", "Muse", &["muse"]),
+    cli("muse", "Muse", &["muse", "muse-web"]),
     Entry {
         settings_label: "Z.ai / GLM",
         ..entry("zai", "GLM", &["zai", "zai-cn"])
     },
     entry("zaiteam", "GLM Team", &["zaiteam"]),
-    entry("kiro", "Kiro", &["kiro"]),
+    cli("kiro", "Kiro", &["kiro-cli", "kiro"]),
     entry(
         "workbuddy",
         "WorkBuddy",
@@ -100,6 +104,8 @@ pub(super) const CATALOG: [Entry; 37] = [
             "minimax-cn",
             "minimax-balance",
             "minimax-balance-cn",
+            "minimax-code",
+            "minimax-code-cn",
         ],
     ),
     entry("mistral", "Mistral", &["mistral"]),
@@ -136,6 +142,29 @@ pub(super) const CATALOG: [Entry; 37] = [
     ),
 ];
 
+/// The checks that use the sign-in of a tool which an older profile could only turn on for a
+/// pasted report or a credential. They need a choice of their own there.
+const OWN_SIGN_INS: [(&str, &[&str]); 3] = [
+    ("kiro", &["kiro-cli"]),
+    ("cursor", &["cursor"]),
+    ("minimax", &["minimax-code", "minimax-code-cn"]),
+];
+
+/// Its messages don't say whose they are, so with several accounts there is no estimate.
+fn add_estimate(checks: &mut Vec<Wanted>) {
+    let own = |check: &Wanted| check.tool == "opencode";
+    if checks.iter().filter(|check| own(check)).count() == 1
+        && let Some(place) = checks.iter().position(own)
+    {
+        let estimate = Wanted {
+            check: tool_limits::OPENCODE_LOCAL,
+            origin: Origin::Cli,
+            ..checks[place].clone()
+        };
+        checks.insert(place + 1, estimate);
+    }
+}
+
 /// The tool with this id, or the one this check belongs to.
 pub(super) fn find(id: &str) -> Option<&'static Entry> {
     CATALOG
@@ -156,6 +185,8 @@ struct Saved {
     /// Ask Claude Code for its limits with its own command. An older profile only has the
     /// readings of its status line, until this or Claude is turned on.
     claude_command: bool,
+    /// The tools of `OWN_SIGN_INS` that may be asked. Turning one on adds it.
+    own_sign_ins: Vec<String>,
     /// Home's own order and what it leaves out. Without an order the lowest comes first.
     home_order: Vec<String>,
     home_hidden: Vec<String>,
@@ -394,25 +425,50 @@ impl Providers {
                 origin,
             };
             let mut saved = accounts(entry, credentials).peekable();
-            if saved.peek().is_some() {
-                // Paused accounts don't bring back the sign-in they took the place of.
-                let active = saved.filter(|record| !self.is_paused(record.id));
-                checks.extend(active.filter_map(|record| {
-                    let mut adapters = entry.adapters.iter();
-                    let check = adapters.find(|check| **check == record.check)?;
-                    Some(wanted(check, Origin::Saved(record.unnamed())))
-                }));
-                continue;
-            }
-            if entry.background {
+            let any = saved.peek().is_some();
+            // Muse Code and muse.ai have allowances of their own, so both are read.
+            if entry.background && (!any || entry.id == "muse") {
                 checks.push(wanted(entry.adapters[0], Origin::Cli));
+            }
+            // Paused accounts don't bring back the sign-in they took the place of.
+            let active = saved.filter(|record| !self.is_paused(record.id));
+            checks.extend(active.filter_map(|record| {
+                let mut adapters = entry.adapters.iter();
+                let check = adapters.find(|check| **check == record.check)?;
+                Some(wanted(check, Origin::Saved(record.unnamed())))
+            }));
+            if any || entry.background {
                 continue;
             }
             let local = entry.adapters.iter().copied();
             let local = local.filter(|check| tool_limits::reads_a_sign_in(check));
             checks.extend(local.map(|check| wanted(check, Origin::SignIn)));
         }
+        let chosen = |id| self.own_sign_in(id) != Some(false);
+        checks.retain(|wanted| {
+            let (_, own) = OWN_SIGN_INS
+                .iter()
+                .find(|(id, _)| *id == wanted.tool)
+                .unwrap_or(&("", &[]));
+            let saved = matches!(wanted.origin, Origin::Saved(_));
+            saved || !own.contains(&wanted.check) || chosen(wanted.tool)
+        });
         checks
+    }
+
+    /// Whether the sign-in of this tool is used, if that is a choice of its own.
+    pub(super) fn own_sign_in(&self, id: &str) -> Option<bool> {
+        let known = OWN_SIGN_INS.iter().any(|(own, _)| *own == id);
+        known.then(|| self.saved.value.own_sign_ins.iter().any(|own| own == id))
+    }
+
+    pub(super) fn set_own_sign_in(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.own_sign_ins.retain(|own| own != id);
+        if on {
+            next.own_sign_ins.push(id.into());
+        }
+        self.change(next)
     }
 
     pub(super) fn is_paused(&self, account: u64) -> bool {
@@ -422,7 +478,10 @@ impl Providers {
     /// Whether every saved account of a provider is paused, so nothing is shown of it.
     pub(super) fn rests(&self, entry: &Entry, credentials: &Credentials) -> bool {
         let mut saved = accounts(entry, credentials).peekable();
-        saved.peek().is_some() && saved.all(|record| self.is_paused(record.id))
+        // Muse Code goes on when its web session is paused.
+        entry.id != "muse"
+            && saved.peek().is_some()
+            && saved.all(|record| self.is_paused(record.id))
     }
 
     pub(super) fn set_paused(&mut self, account: u64, on: bool) -> Result<(), &'static str> {
@@ -487,6 +546,9 @@ impl Providers {
                 check: CODEX,
                 origin: Origin::Codex(profile),
             }));
+            if saved.opencode_local {
+                add_estimate(&mut wanted);
+            }
             wanted
         } else {
             Vec::new()
@@ -520,6 +582,9 @@ impl Providers {
             next.enabled.push(id.into());
             next.codex_in_background |= id == CODEX;
             next.claude_command |= id == CLAUDE;
+            if self.own_sign_in(id) == Some(false) {
+                next.own_sign_ins.push(id.into());
+            }
         }
         self.change(next)
     }
@@ -627,6 +692,45 @@ mod tests {
         checks.map(name).collect()
     }
 
+    #[test]
+    fn an_older_profile_gets_no_new_source_without_a_click() {
+        let root = tempfile::tempdir().unwrap();
+        let older = r#"{"enabled":["kiro","cursor","minimax","grok"],"order":[]}"#;
+        std::fs::write(root.path().join("limit-providers.json"), older).unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let mut providers = Providers::open(root.path(), Default::default(), None);
+        let before = ["grok-cli", "minimax?", "minimax-cn?"];
+        assert_eq!(checks(&providers, &credentials), before);
+        assert_eq!(providers.own_sign_in("grok"), None);
+        // A saved cookie is what this profile had, so it goes on.
+        let cookie =
+            tool_limits::Credential::new("WorkosCursorSessionToken=fixture".into(), String::new());
+        let own = credentials.save(None, "cursor", &cookie).unwrap();
+        assert_eq!(checks(&providers, &credentials)[0], format!("cursor#{own}"));
+        credentials.remove(own).unwrap();
+
+        providers.set_own_sign_in("kiro", true).unwrap();
+        assert!(checks(&providers, &credentials).contains(&"kiro-cli".into()));
+        providers.set_own_sign_in("kiro", false).unwrap();
+        assert_eq!(checks(&providers, &credentials), before);
+        // Turning one on again is a new choice.
+        for id in ["kiro", "cursor", "minimax"] {
+            providers.set_enabled(id, false).unwrap();
+            providers.set_enabled(id, true).unwrap();
+        }
+        let reopened = Providers::open(root.path(), Default::default(), None);
+        let all = [
+            "cursor?",
+            "grok-cli",
+            "kiro-cli",
+            "minimax?",
+            "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
+        ];
+        assert_eq!(checks(&reopened, &credentials), all);
+    }
+
     fn shown(providers: &Providers) -> Vec<&'static str> {
         providers.shown().iter().map(|entry| entry.id).collect()
     }
@@ -666,6 +770,23 @@ mod tests {
                 .first()
                 .is_some_and(|id| tool_limits::reads_a_cli(id));
             assert_eq!(entry.background, local, "{}", entry.id);
+        }
+    }
+
+    #[test]
+    fn an_estimate_is_added_only_beside_one_check_of_opencode() {
+        let check = |tool, check| Wanted {
+            tool,
+            check,
+            origin: Origin::SignIn,
+        };
+        let one = [check("kimi", "kimi"), check("opencode", "opencode")];
+        let two = [one[1].clone(), check("opencode", "opencode-console")];
+        for (checks, place) in [(&one[..], Some(2)), (&two[..], None), (&one[..1], None)] {
+            let mut wanted = checks.to_vec();
+            add_estimate(&mut wanted);
+            let estimate = |check: &Wanted| check.check == tool_limits::OPENCODE_LOCAL;
+            assert_eq!(wanted.iter().position(estimate), place);
         }
     }
 
@@ -798,6 +919,8 @@ mod tests {
             &format!("deepseek#{second}"),
             "minimax?",
             "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), expected);
 
@@ -810,6 +933,8 @@ mod tests {
             &format!("deepseek#{second}"),
             "minimax?",
             "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), active);
         let rests = |id| providers.rests(find(id).unwrap(), &credentials);
@@ -834,7 +959,21 @@ mod tests {
         assert!(one < two && other < one);
         providers.set_enabled("deepseek", false).unwrap();
         credentials.remove(zai).unwrap();
-        let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
+        let web = credentials.save(None, "muse-web", &key("hatch_sess=fixture"));
+        let web = web.unwrap();
+        // A saved session of muse.ai doesn't end the check of Muse Code.
+        let both = ["muse", &format!("muse-web#{web}")];
+        assert_eq!(checks(&providers, &credentials)[..2], both);
+        credentials.remove(web).unwrap();
+        let expected = [
+            "muse",
+            "zai?",
+            "zai-cn?",
+            "minimax?",
+            "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
+        ];
         assert_eq!(checks(&providers, &credentials), expected);
     }
 

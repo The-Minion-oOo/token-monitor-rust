@@ -25,6 +25,9 @@ QUOTA_ALIASES = {
     "openrouter-credits": "openrouter",
     "ollama-web": "ollama",
     "kimi-web": "kimi",
+    "kiro-cli": "kiro",
+    "minimax-code": "minimax",
+    "minimax-code-cn": "minimax",
     "deepseek-web": "deepseek",
     "grok-cli": "grok",
     "newapi-account": "thirdparty",
@@ -37,6 +40,7 @@ QUOTA_ALIASES = {
     "minimax-balance": "minimax",
     "minimax-balance-cn": "minimax",
     "minimax-cn": "minimax",
+    "muse-web": "muse",
     "opencode-console": "opencode",
     "workbuddy-international": "workbuddy",
 }

@@ -422,6 +422,8 @@ impl TrayApp {
             }
             Section::Limits => {
                 let codex = &mut self.codex_limits;
+                let settings = &mut self.limit_settings;
+                let mut changed = false;
                 let mut parts = limits_view::list::Parts {
                     providers: &mut self.limit_providers,
                     credentials: &mut self.limit_credentials,
@@ -430,11 +432,13 @@ impl TrayApp {
                     accounts: &self.limit_accounts,
                     history_closed: self.limit_history.closed(),
                 };
-                let mut profiles = false;
-                let listed = self.limit_list.ui(ui, &mut parts, |ui| {
-                    profiles |= codex.accounts_ui(ui);
+                let listed = self.limit_list.ui(ui, &mut parts, |ui, provider| {
+                    if provider == "codex" {
+                        changed |= codex.accounts_ui(ui);
+                    }
+                    changed |= settings.provider_ui(ui, provider);
                 });
-                if self.limit_settings.ui(ui) || listed || profiles {
+                if self.limit_settings.ui(ui) || listed || changed {
                     self.sync_limit_settings(ui.ctx());
                 }
                 ui.add_space(5.0);
@@ -507,7 +511,6 @@ impl TrayApp {
         self.export.ui(
             ui,
             super::frame_window(frame).unwrap_or_default(),
-            self.period,
             UsageView::current(
                 Local::now().date_naive(),
                 self.snapshot.as_ref(),
@@ -515,6 +518,7 @@ impl TrayApp {
                 self.recent_models.as_ref(),
                 self.lifetime.as_ref(),
             ),
+            (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
         );
     }
 

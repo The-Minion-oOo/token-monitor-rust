@@ -312,7 +312,15 @@ impl Receiver {
         let (devices, local, syncing) = match source {
             Devices::Hosted(hub) => {
                 hosted = hub.devices();
-                (hosted.as_slice(), Some(LOCAL_DEVICE_ID), true)
+                let own = |id| hosted.iter().any(|row| row.id == id);
+                let computer = self.profiles.computer();
+                // The Hub names this computer by its own ID once it gets the sessions too.
+                let local = if own(LOCAL_DEVICE_ID) || !own(computer) {
+                    LOCAL_DEVICE_ID
+                } else {
+                    computer
+                };
+                (hosted.as_slice(), Some(local), true)
             }
             Devices::Connected => (
                 self.devices(),
@@ -426,17 +434,17 @@ impl Receiver {
             if same_hub {
                 "This app already publishes local usage, plans and limits to its own Hub."
             } else {
-                "Turning this off stops uploads of usage, plans and limits. What is already on the Hub stays there."
+                "Turning this off stops uploads of usage, plans and limits, and removes shared names. The totals on the Hub stay there."
             },
         );
     }
 
-    /// Optional content. `host` draws the switch of a Hub on this computer.
+    /// Optional content. `host` has the switches of a Hub on this computer, which `host_ui` draws.
     pub(in crate::windows) fn additional_ui(
         &mut self,
         ui: &mut Ui,
         models: &mut model_settings::Settings,
-        host: Option<bool>,
+        host: Option<&[bool]>,
         host_ui: impl FnOnce(&mut Ui),
     ) -> model_settings::Change {
         let mut change = model_settings::Change::None;
@@ -444,10 +452,12 @@ impl Receiver {
             .active
             .filter(|id| self.profiles.usage_device(*id).is_some());
         let sessions = shares.is_some_and(|id| self.profiles.shares_sessions(id));
+        let details = shares.is_some_and(|id| self.profiles.shares_details(id));
+        let projects = shares.is_some_and(|id| self.profiles.shares_projects(id));
         let titles = shares.is_some_and(|id| self.title_sharing.enabled(&self.profiles, id));
-        let mut switches: Vec<bool> = host.into_iter().collect();
+        let mut switches = host.unwrap_or_default().to_vec();
         if self.active.is_some() {
-            switches.extend([sessions, titles]);
+            switches.extend([sessions, details, projects, titles]);
         }
         let on = switches.iter().filter(|on| **on).count();
         let detail = if switches.is_empty() {
@@ -469,7 +479,7 @@ impl Receiver {
             if self.active.is_none() {
                 self.shared_titles_ui(ui);
             } else {
-                self.content_ui(ui, shares.is_some(), sessions, titles);
+                self.content_ui(ui, shares.is_some(), [sessions, details, projects, titles]);
                 if on == 0 {
                     note(ui, "Additional sync is off for this Hub on this device.");
                 }
@@ -492,12 +502,76 @@ impl Receiver {
                 change = self.shared.ui(ui, connection, models);
             }
         });
+        self.pending_names_ui(ui, false);
         change
+    }
+
+    /// The name of this computer on every Hub. True when it changed.
+    pub(in crate::windows) fn device_id_ui(&mut self, ui: &mut Ui, hosted: Option<&Hub>) -> bool {
+        rule(ui);
+        let saved = self.profiles.chosen_id();
+        let mut text = self.device_id.clone().unwrap_or_else(|| saved.to_owned());
+        let field = text_edit(&mut text).char_limit(128);
+        hint_field(ui, "Device ID", "automatic", field);
+        let changed = text.trim() != saved;
+        self.device_id = (text != saved).then_some(text);
+        note(
+            ui,
+            "Names this computer on every Hub, where other devices can read it. Leave it empty for a random one.",
+        );
+        let mut save = false;
+        if changed {
+            rows::actions(ui, |ui| {
+                save = ui.button(phrase(ui, "Save")).clicked();
+                if ui.button(phrase(ui, "Cancel")).clicked() {
+                    self.device_id = None;
+                }
+            });
+        }
+        self.pending_names_ui(ui, true);
+        let hosted = || hosted.map(Hub::devices).unwrap_or_default();
+        save && self.save_device_id(&hosted(), ui.ctx())
+    }
+
+    /// `removes` is about devices with an earlier ID instead of names.
+    fn pending_names_ui(&mut self, ui: &mut Ui, removes: bool) {
+        if !self.profiles.name_jobs().any(|(_, job)| job == removes) {
+            return;
+        }
+        ui.label(phrase(
+            ui,
+            if removes {
+                "A Hub still has this computer under its earlier ID. Its removal is pending."
+            } else {
+                "A Hub still has what this computer no longer shares. Its removal is pending."
+            },
+        ));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(phrase(ui, "Retry now")).clicked() {
+                self.name_removal.retry();
+            }
+            if ui.button(phrase(ui, "Stop trying")).clicked()
+                && let Err(error) = self.profiles.abandon_names(removes)
+            {
+                self.error = Some(error);
+            }
+        });
     }
 
     /// A disconnected Hub keeps the titles it was sent, so they can be removed
     /// without connecting again.
     fn shared_titles_ui(&mut self, ui: &mut Ui) {
+        if self.profiles.shares_any_projects() {
+            ui.label(phrase(
+                ui,
+                "A saved Hub still holds project names from this device.",
+            ));
+            if ui.button(phrase(ui, "Remove project names")).clicked()
+                && let Err(error) = self.profiles.end_projects()
+            {
+                self.error = Some(error);
+            }
+        }
         if !self.profiles.title_grants().any(|(_, grant)| grant.armed) {
             return;
         }
@@ -510,13 +584,36 @@ impl Receiver {
         }
     }
 
-    fn content_ui(&mut self, ui: &mut Ui, shares: bool, mut sessions: bool, mut titles: bool) {
+    fn content_ui(
+        &mut self,
+        ui: &mut Ui,
+        shares: bool,
+        [mut sessions, mut details, mut projects, mut titles]: [bool; 4],
+    ) {
         ui.add_enabled_ui(shares, |ui| {
             if switch_row(ui, "Session usage", &mut sessions) {
                 self.share_sessions(sessions);
             }
         });
         note(ui, "Send token counts for each session without its name.");
+        ui.add_enabled_ui(shares && sessions, |ui| {
+            if switch_row(ui, "Session details", &mut details) {
+                self.share_details(details);
+            }
+        });
+        note(
+            ui,
+            "Send the time, models and cost of each session and which one started it.",
+        );
+        ui.add_enabled_ui(shares && sessions, |ui| {
+            if switch_row(ui, "Project names", &mut projects) {
+                self.share_projects(projects);
+            }
+        });
+        note(
+            ui,
+            "Let other devices show the tokens, models and cost of each project. Folders are never sent.",
+        );
         ui.add_enabled_ui(shares && sessions, |ui| {
             if switch_row(ui, "Session titles", &mut titles) {
                 self.confirm_titles = titles;
@@ -863,17 +960,18 @@ mod tests {
         );
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
         assert_eq!(receiver.upload_label(), "Live");
-        let labels = drawn(|ui| receiver.content_ui(ui, false, false, false));
+        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 4]));
         assert!(!labels["Session usage"] && !labels["Session titles"]);
         receiver.share_usage(true);
-        let labels = drawn(|ui| receiver.content_ui(ui, true, false, false));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 4]));
         assert!(labels["Session usage"] && !labels["Session titles"]);
+        assert!(!labels["Project names"] && !labels["Session details"]);
         receiver.confirm_titles = true;
-        let labels = drawn(|ui| receiver.content_ui(ui, true, true, true));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 4]));
         assert!(labels["Session titles"] && labels["Enable title sync"]);
         assert!(!receiver.title_sharing.enabled(&receiver.profiles, 1));
         // The question goes away with Session usage and doesn't come back.
-        let labels = drawn(|ui| receiver.content_ui(ui, true, false, false));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 4]));
         assert!(!labels.contains_key("Enable title sync") && !receiver.confirm_titles);
 
         let offer = |receiver: &mut Receiver, version| offer(receiver, version, true);
@@ -933,6 +1031,110 @@ mod tests {
             r.profiles.cleanup_owners().next().is_none()
         });
         assert!(!receiver.is_client() && receiver.connection.is_none());
+    }
+
+    #[test]
+    fn a_hub_loses_the_project_names_when_the_sharing_ends() {
+        let hub = hub();
+        let root = tempfile::tempdir().unwrap();
+        let (mut receiver, ctx) = open(root.path());
+        let address = format!("http://{}", hub.address);
+        connect(&mut receiver, &address, SECRET, &ctx);
+        wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
+        let empty = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: Vec::new(),
+        };
+        hub.publish_and_wait(&empty, Utc::now(), false);
+        let held = || {
+            let published = hub.dashboard_inventory();
+            published.is_some_and(|all| all.devices.to_string().contains("Shop"))
+        };
+        let summary = |names: bool| {
+            let mut device = json!({
+                "updatedAt": Utc::now(), "projectsEnabled": names,
+                "periods": {"allTime": {"totalTokens": 70, "clients": {"codex": 70}}},
+                "periodWindows": {"today": {
+                    "key": Utc::now().date_naive(), "endsAt": Utc::now() + TimeDelta::days(1),
+                }},
+            });
+            if names {
+                device["periods"]["allTime"]["projects"] =
+                    json!({"shop": {"label": "Shop", "tokens": 70}});
+            }
+            device
+        };
+        // The connected Hub gets the next upload without names, and that is all it needs.
+        receiver.share_usage(true);
+        receiver.share_sessions(true);
+        for names in [true, false] {
+            receiver.share_projects(names);
+            assert_eq!(receiver.profiles.name_jobs().count(), usize::from(!names));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while held() != names || receiver.profiles.name_jobs().next().is_some() {
+                assert!(Instant::now() < deadline);
+                receiver.keep_last_summary(|_| unreachable!());
+                receiver.offer_usage(Some(9), Summary::Complete, None, |id, _, _| {
+                    let mut device = summary(names);
+                    device["deviceId"] = id.into();
+                    let age = Duration::from_secs(600);
+                    Offer::new(id, device, Utc::now(), age, Sessions::Disabled)
+                });
+                std::thread::sleep(Duration::from_millis(10));
+                receiver.poll(&ctx, false, false);
+            }
+        }
+        for again in [false, true] {
+            receiver.share_usage(true);
+            receiver.share_sessions(true);
+            receiver.share_projects(true);
+            receiver.offer_usage(Some(1), Summary::Complete, None, |id, sharing, _| {
+                assert!(sharing == crate::usage::SessionSharing::Projects);
+                let mut device = summary(true);
+                device["deviceId"] = id.into();
+                Offer::new(
+                    id,
+                    device,
+                    Utc::now(),
+                    Duration::from_secs(600),
+                    Sessions::Disabled,
+                )
+            });
+            wait(&mut receiver, &ctx, |_| held());
+
+            if again {
+                // Not connected any more, and only the saved choice is left.
+                receiver.set_client(false, &ctx);
+                let shown = drawn(|ui| receiver.shared_titles_ui(ui));
+                assert!(shown["Remove project names"]);
+                receiver.profiles.end_projects().unwrap();
+            } else {
+                receiver.share_usage(false);
+            }
+            assert_eq!(receiver.profiles.name_jobs().count(), 1);
+            let shown = drawn(|ui| receiver.pending_names_ui(ui, false));
+            assert!(shown["Retry now"] && shown["Stop trying"]);
+            receiver.keep_last_summary(|id| {
+                let mut device = summary(false);
+                device["deviceId"] = id.into();
+                Some(device)
+            });
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while held() || receiver.profiles.name_jobs().next().is_some() {
+                assert!(Instant::now() < deadline);
+                receiver.name_removal.retry();
+                receiver.poll(&ctx, false, false);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(drawn(|ui| receiver.pending_names_ui(ui, false)).is_empty());
+            let devices = hub.dashboard_inventory().unwrap().devices.to_string();
+            assert!(devices.contains("70"));
+            if !again {
+                assert!(receiver.connection.is_some());
+            }
+        }
     }
 
     #[test]
@@ -1134,5 +1336,32 @@ mod tests {
             let at = now - TimeDelta::seconds(seconds);
             assert_eq!(Language::English.age(at, now), text);
         }
+    }
+
+    #[test]
+    fn the_id_of_another_device_is_refused_and_a_free_one_is_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut receiver = Receiver::open(root.path(), &ctx);
+        let first = receiver.computer().to_owned();
+        let others = DeviceSummary::read(&json!([{"deviceId":"Studio"}]), Utc::now());
+        // Nothing is typed, and the random ID isn't shown as a choice.
+        assert!(!receiver.save_device_id(&others, &ctx));
+        assert_eq!(receiver.profiles.chosen_id(), "");
+        for (typed, taken) in [("Studio", false), ("..", false), (" Desk ", true)] {
+            receiver.device_id = Some(typed.into());
+            let shown = drawn(|ui| {
+                receiver.device_id_ui(ui, None);
+            });
+            assert!(shown.contains_key("Device ID") && shown.contains_key("Save"));
+            assert_eq!(receiver.save_device_id(&others, &ctx), taken);
+            assert_eq!(receiver.error.is_none(), taken);
+            assert_eq!(receiver.device_id.is_none(), taken);
+        }
+        assert_eq!(receiver.computer(), "Desk");
+        receiver.device_id = Some(String::new());
+        assert!(receiver.save_device_id(&others, &ctx));
+        assert!(receiver.computer() != "Desk" && receiver.profiles.chosen_id().is_empty());
+        assert!(!first.is_empty());
     }
 }

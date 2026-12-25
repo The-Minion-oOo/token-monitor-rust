@@ -109,6 +109,9 @@ pub(super) struct Billing {
     /// Moves on with every change to the records or accounts.
     revision: u64,
     accounts: Vec<Account>,
+    /// What `accounts` is put together from.
+    codex_account: Option<String>,
+    limit_accounts: Vec<Account>,
     overview: Option<(Key, Overview)>,
     /// The year's costs, with the records, day and usage they were added up from.
     year: Option<((u64, NaiveDate, u64), summary::ServiceCosts)>,
@@ -178,6 +181,8 @@ impl Billing {
             message: None,
             revision: 0,
             accounts: Vec::new(),
+            codex_account: None,
+            limit_accounts: Vec::new(),
             overview: None,
             year: None,
             editor: None,
@@ -209,7 +214,8 @@ impl Billing {
 
     /// Writes a new list, unless the one on disk is no longer the one it was made from.
     /// A Hub that holds the list gets it instead.
-    fn save(&mut self, records: Vec<Record>) -> Result<Saved, &'static str> {
+    fn save(&mut self, mut records: Vec<Record>) -> Result<Saved, &'static str> {
+        self.drop_names(&mut records, false);
         if let Some(problem) = self.problem {
             return Err(problem);
         }
@@ -235,6 +241,12 @@ impl Billing {
         self.message = None;
         self.revision += 1;
         Ok(Saved::Done)
+    }
+
+    fn drop_names(&self, records: &mut [Record], made_here: bool) {
+        for record in records {
+            super::billing_services::drop_name(record, &self.accounts, made_here);
+        }
     }
 
     /// Where a record is now, if it is still what was shown.
@@ -300,23 +312,44 @@ impl Billing {
 
     /// Names the account Codex is signed in to, so records can be bound to it.
     pub(super) fn set_codex_account(&mut self, key: Option<&str>) {
-        let known = self
-            .accounts
-            .first()
-            .map(|account| account.binding.account_key.as_str());
-        if known == key {
-            return;
+        if self.codex_account.as_deref() != key {
+            self.codex_account = key.map(Into::into);
+            self.join_accounts();
         }
-        self.accounts = key
-            .map(|key| Account {
-                service: "codex".into(),
-                binding: Binding {
-                    account_key: key.into(),
-                    ..Binding::default()
-                },
-            })
-            .into_iter()
-            .collect();
+    }
+
+    /// Names the accounts of the tools with limits, so records can be bound to them too.
+    pub(super) fn set_limit_accounts(&mut self, accounts: Vec<Account>) {
+        if self.limit_accounts != accounts {
+            self.limit_accounts = accounts;
+            self.join_accounts();
+        }
+    }
+
+    fn join_accounts(&mut self) {
+        let codex = self.codex_account.iter().map(|key| Account {
+            service: "codex".into(),
+            binding: Binding {
+                account_key: key.clone(),
+                ..Binding::default()
+            },
+            shown: None,
+            own: String::new(),
+        });
+        let mut accounts: Vec<Account> = codex.collect();
+        for account in &self.limit_accounts {
+            let known = accounts.iter_mut().find(|known| {
+                (&known.service, &known.binding) == (&account.service, &account.binding)
+            });
+            match known {
+                Some(known) => {
+                    known.shown = known.shown.take().or(account.shown.clone());
+                    known.own.clone_from(&account.own);
+                }
+                None => accounts.push(account.clone()),
+            }
+        }
+        self.accounts = accounts;
         self.revision += 1;
     }
 

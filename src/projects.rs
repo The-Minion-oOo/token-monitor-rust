@@ -31,6 +31,7 @@ impl ProjectRange {
     }
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub key: Option<String>,
     pub name: String,
@@ -38,6 +39,10 @@ pub struct Project {
     pub tools: BTreeMap<Tool, Tokens>,
     pub models: BTreeMap<Tool, BTreeMap<String, Tokens>>,
     pub cost: SessionCost,
+    /// The part of `tokens` from devices that don't tell the kinds. It counts as input there.
+    pub unsorted: u64,
+    /// The part that each other device used, by its ID.
+    pub devices: BTreeMap<String, u64>,
     sessions: BTreeMap<(Tool, String), u64>,
 }
 
@@ -50,6 +55,8 @@ impl Project {
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
             cost: SessionCost::default(),
+            unsorted: 0,
+            devices: BTreeMap::new(),
             sessions: BTreeMap::new(),
         }
     }
@@ -73,6 +80,65 @@ impl Project {
             *self.sessions.entry((tool, session)).or_default() += tokens.total();
         }
         Ok(())
+    }
+
+    /// Adds what another device used in a project with this name.
+    pub(crate) fn add_shared(
+        &mut self,
+        device: &str,
+        tokens: u64,
+        tools: &BTreeMap<Tool, u64>,
+        models: impl Iterator<Item = (Tool, String, u64)>,
+        cost: &SessionCost,
+    ) -> Result<(), &'static str> {
+        let count = |input| Tokens {
+            input,
+            ..Tokens::default()
+        };
+        self.tokens.add(count(tokens))?;
+        self.unsorted += tokens;
+        *self.devices.entry(device.to_owned()).or_default() += tokens;
+        self.cost.add(cost);
+        for (&tool, &tokens) in tools {
+            self.tools.entry(tool).or_default().add(count(tokens))?;
+        }
+        for (tool, model, tokens) in models {
+            let models = self.models.entry(tool).or_default();
+            models.entry(model).or_default().add(count(tokens))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_session(&mut self, tool: Tool, id: String, tokens: u64) {
+        *self.sessions.entry((tool, id)).or_default() += tokens;
+    }
+
+    /// Adds the usage of a project with the same name.
+    pub(crate) fn absorb(&mut self, other: &Self) -> Result<(), &'static str> {
+        self.tokens.add(other.tokens)?;
+        self.unsorted += other.unsorted;
+        self.cost.add(&other.cost);
+        for (&tool, &tokens) in &other.tools {
+            self.tools.entry(tool).or_default().add(tokens)?;
+        }
+        for (&tool, models) in &other.models {
+            let own = self.models.entry(tool).or_default();
+            for (model, &tokens) in models {
+                own.entry(model.clone()).or_default().add(tokens)?;
+            }
+        }
+        for (key, tokens) in &other.sessions {
+            *self.sessions.entry(key.clone()).or_default() += tokens;
+        }
+        Ok(())
+    }
+
+    /// The tokens by kind, without those of an unknown kind.
+    pub(crate) fn sorted_tokens(&self) -> Tokens {
+        Tokens {
+            input: self.tokens.input.saturating_sub(self.unsorted),
+            ..self.tokens
+        }
     }
 
     pub fn session_keys(&self) -> impl Iterator<Item = (Tool, &str)> {
