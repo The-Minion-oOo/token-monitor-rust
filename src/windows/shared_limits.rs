@@ -762,7 +762,11 @@ mod tests {
         let quotas = current(shown.clone(), Utc::now());
         assert_eq!(stale(&quotas), [true, false]);
         assert!(quotas[0].until > Utc::now());
-        assert!(quotas[0].summary(false).ends_with(" · Stale"));
+        assert!(
+            quotas[0]
+                .summary(crate::desktop_locale::Language::Korean, false)
+                .ends_with(" · 오래된 데이터")
+        );
         // An old reading is never the lowest or the first beside a current one.
         let (lowest, _) = lowest_account(&quotas, None, Choice::Primary).unwrap();
         assert!(!lowest.stale && !leading(&quotas)[0].stale);

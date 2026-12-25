@@ -3,13 +3,13 @@ use super::{
     appearance::Palette,
     chrome::{Chrome, WindowMode},
     composition::{self, Drawn, Look, Mark, Part, Reader, Typing},
-    currency, dashboard_backdrop, dispatch, edge_dock, format_tokens, icon_pixels,
+    currency, dashboard_backdrop, dispatch, edge_dock, icon_pixels,
     limit_readings::{self, Provider, Quota},
     limit_settings, ordered_rows, profile_json,
     surface::Rect,
     surface_facts::{Facts, period_name},
 };
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{Language, Text, language_of, phrase};
 use crate::desktop_look::rows::{self, card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{
-    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, MenuItemKind, PredefinedMenuItem,
+    Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -187,6 +188,7 @@ impl Layout {
 
     pub(super) fn readouts(
         self,
+        language: Language,
         usage: RangeUsage<'_>,
         currency: currency::Display,
         quota: Option<&Quota>,
@@ -194,7 +196,7 @@ impl Layout {
     ) -> Vec<String> {
         let mut rows = Vec::new();
         if self.shows_usage() {
-            let period = self.period.label();
+            let period = language.text(self.period.title());
             if self.by_tool {
                 let totals = usage.totals.unwrap_or_else(crate::usage::empty_tool_counts);
                 for (tool, tokens) in Tool::ALL.into_iter().zip(totals) {
@@ -206,6 +208,7 @@ impl Layout {
                         (row.cost_usd, u128::from(row.unpriced_tokens))
                     });
                     rows.push(self.usage_row(
+                        language,
                         format!("{period} · {}", tool.name()),
                         usage.totals.map(|_| tokens),
                         price,
@@ -214,6 +217,7 @@ impl Layout {
                 }
             } else {
                 rows.push(self.usage_row(
+                    language,
                     period.into(),
                     usage.totals.map(|totals| totals.into_iter().sum()),
                     usage.pricing.map(|report| report.pricing_totals()),
@@ -222,16 +226,16 @@ impl Layout {
             }
         }
         if self.quota {
-            let mut row = String::from("Codex quota");
+            let mut row = String::from(language.phrase("Codex quota"));
             let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
             if windows.peek().is_none() {
-                row.push_str(" · Unavailable");
+                let _ = write!(row, " · {}", language.phrase("Unavailable"));
             }
             for window in windows {
-                let _ = write!(row, " · {}", window.brief(show_used));
+                let _ = write!(row, " · {}", window.brief(language, show_used));
             }
             if quota.is_some_and(|quota| quota.stale) {
-                row.push_str(" · Stale");
+                let _ = write!(row, " · {}", language.phrase("Stale"));
             }
             rows.push(row);
         }
@@ -240,25 +244,26 @@ impl Layout {
 
     fn usage_row(
         self,
+        language: Language,
         mut label: String,
         tokens: Option<u128>,
         price: Option<(f64, u128)>,
         currency: currency::Display,
     ) -> String {
         if self.tokens {
-            match tokens {
-                Some(count) => {
-                    let _ = write!(label, " · {} tokens", format_tokens(count));
-                }
-                None => label.push_str(" · Usage unavailable"),
-            }
+            let tokens = tokens.map(|count| {
+                let count = language.count(count);
+                language.fill("{count} tokens", &[("count", &count)])
+            });
+            let unavailable = language.text(Text::UsageUnavailable);
+            let _ = write!(label, " · {}", tokens.as_deref().unwrap_or(unavailable));
         }
         if self.cost {
             if let (Some(tokens), Some((usd, unpriced))) = (tokens, price) {
-                let formatted = currency.reported_cost(usd, tokens, unpriced);
+                let formatted = currency.reported_cost(language, usd, tokens, unpriced);
                 let _ = write!(label, " · {formatted}");
             } else {
-                label.push_str(" · Cost unavailable");
+                let _ = write!(label, " · {}", language.text(Text::CostUnavailable));
             }
         }
         label
@@ -500,7 +505,24 @@ impl Settings {
     }
 }
 
+/// What an entry says. The pages are called what their own tabs are.
+#[derive(Clone, Copy)]
+enum Label {
+    Page(Text),
+    Phrase(&'static str),
+}
+
+impl Label {
+    fn text(self, language: Language) -> &'static str {
+        match self {
+            Self::Page(name) => language.text(name),
+            Self::Phrase(text) => language.phrase(text),
+        }
+    }
+}
+
 struct MenuCommands {
+    labels: Vec<(MenuItemKind, Label)>,
     refresh: MenuItem,
     views: Submenu,
     display: Submenu,
@@ -534,59 +556,73 @@ impl MenuAction {
 
 impl MenuCommands {
     fn new() -> tray_icon::menu::Result<(Self, Vec<(MenuId, MenuAction)>)> {
-        let mut callbacks = Vec::new();
-        let mut item = |label, action: fn() -> Action| {
-            let item = MenuItem::new(label, true, None);
+        use Label::{Page, Phrase};
+        use edge_dock::{Shortcut, Visibility};
+        let (mut callbacks, mut labels) = (Vec::new(), Vec::new());
+        let mut item = |label: Label, action: fn() -> Action| {
+            let item = MenuItem::new(label.text(Language::English), true, None);
             callbacks.push((item.id().clone(), MenuAction::Route(action)));
+            labels.push((item.kind(), label));
             item
         };
-        let views = Submenu::new("Open View", true);
-        views.append(&item("Home", || Action::Show))?;
-        views.append(&item("Dashboard", || Action::Dashboard))?;
-        views.append(&item("Projects", || Action::Projects(ProjectRange::Today)))?;
-        views.append(&item("Sessions", || Action::Sessions))?;
-        views.append(&item("Limits", || Action::Limits))?;
-        views.append(&item("Devices", || Action::Devices))?;
-        views.append(&item("Trends", || Action::Trends))?;
-        views.append(&item("Status", || Action::ProviderStatus))?;
-        let display = Submenu::new("Tray Display", true);
-        let mut commands = Self {
-            refresh: item("Refresh Now", || Action::Refresh),
-            views,
-            display,
-            displays: Vec::new(),
-            window: Submenu::new("Window Presentation", true),
-            window_checks: Vec::new(),
-            dock: Submenu::new("Edge Dock", true),
-            dock_checks: Vec::new(),
-            settings: item("Settings…", || Action::Settings),
-            quit: item("Quit", || Action::Quit),
+        let refresh = item(Phrase("Refresh Now"), || Action::Refresh);
+        let settings = item(Phrase("Settings…"), || Action::Settings);
+        let quit = item(Phrase("Quit Token Monitor"), || Action::Quit);
+        let pages = [
+            item(Page(Text::Home), || Action::Show),
+            item(Page(Text::Dashboard), || Action::Dashboard),
+            item(Page(Text::Projects), || {
+                Action::Projects(ProjectRange::Today)
+            }),
+            item(Page(Text::Sessions), || Action::Sessions),
+            item(Page(Text::Limits), || Action::Limits),
+            item(Page(Text::DashboardDevices), || Action::Devices),
+            item(Page(Text::Trends), || Action::Trends),
+            item(Page(Text::Status), || Action::ProviderStatus),
+        ];
+        let mut submenu = |label: Label| {
+            let menu = Submenu::new(label.text(Language::English), true);
+            labels.push((menu.kind(), label));
+            menu
         };
-        for (label, layout) in DISPLAY_PRESETS {
-            let check = CheckMenuItem::new(label, true, false, None);
-            commands.display.append(&check)?;
-            callbacks.push((check.id().clone(), MenuAction::Display(layout)));
-            commands.displays.push(check);
+        let mut commands = Self {
+            refresh,
+            views: submenu(Phrase("Open View")),
+            display: submenu(Phrase("Tray Display")),
+            displays: Vec::new(),
+            window: submenu(Phrase("Window Presentation")),
+            window_checks: Vec::new(),
+            dock: submenu(Page(Text::EdgeDock)),
+            dock_checks: Vec::new(),
+            settings,
+            quit,
+            labels: Vec::new(),
+        };
+        for page in &pages {
+            commands.views.append(page)?;
         }
-        let custom = CheckMenuItem::new("Custom", true, false, None);
-        commands.display.append(&custom)?;
-        callbacks.push((
-            custom.id().clone(),
-            MenuAction::Route(|| Action::SettingsTray),
-        ));
-        commands.displays.push(custom);
+        let mut check = |menu: &Submenu, label, action| {
+            let check = CheckMenuItem::new(label, true, false, None);
+            menu.append(&check)?;
+            callbacks.push((check.id().clone(), action));
+            labels.push((check.kind(), Phrase(label)));
+            tray_icon::menu::Result::Ok(check)
+        };
+        let displays = DISPLAY_PRESETS.map(|(label, layout)| (label, MenuAction::Display(layout)));
+        let custom = MenuAction::Route(|| Action::SettingsTray);
+        for (label, action) in displays.into_iter().chain([("Custom", custom)]) {
+            let item = check(&commands.display, label, action)?;
+            commands.displays.push(item);
+        }
         for (mode, label) in [
             (None, "Tray Popover"),
             (Some(WindowMode::Floating), "Floating Above Apps"),
             (Some(WindowMode::Normal), "Normal Window"),
             (Some(WindowMode::Desktop), "Desktop Pinned"),
         ] {
-            let check = CheckMenuItem::new(label, true, false, None);
-            commands.window.append(&check)?;
-            callbacks.push((check.id().clone(), MenuAction::Window(mode)));
-            commands.window_checks.push((check, mode));
+            let item = check(&commands.window, label, MenuAction::Window(mode))?;
+            commands.window_checks.push((item, mode));
         }
-        use edge_dock::{Shortcut, Visibility};
         for (separator, label, shortcut) in [
             (false, "Show Edge Dock", Shortcut::Toggle),
             (true, "Auto-hide", Shortcut::Mode(Visibility::AutoHide)),
@@ -602,12 +638,24 @@ impl MenuCommands {
             if separator {
                 commands.dock.append(&PredefinedMenuItem::separator())?;
             }
-            let check = CheckMenuItem::new(label, true, false, None);
-            commands.dock.append(&check)?;
-            callbacks.push((check.id().clone(), MenuAction::Dock(shortcut)));
-            commands.dock_checks.push((check, shortcut));
+            let item = check(&commands.dock, label, MenuAction::Dock(shortcut))?;
+            commands.dock_checks.push((item, shortcut));
         }
+        commands.labels = labels;
         Ok((commands, callbacks))
+    }
+
+    /// Renames the entries in place, so an open menu keeps its commands and checks.
+    fn translate(&self, language: Language) {
+        for (item, label) in &self.labels {
+            let text = label.text(language);
+            match item {
+                MenuItemKind::MenuItem(item) => item.set_text(text),
+                MenuItemKind::Submenu(menu) => menu.set_text(text),
+                MenuItemKind::Check(check) => check.set_text(text),
+                MenuItemKind::Predefined(_) | MenuItemKind::Icon(_) => {}
+            }
+        }
     }
 
     fn sync_display(&self, layout: Layout) {
@@ -657,6 +705,7 @@ impl MenuCommands {
 /// Everything besides the readings that changes what the tray shows.
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
+    language: Language,
     currency: currency::Display,
     show_used: bool,
     /// The colours and the icon's size, for a drawn icon.
@@ -931,7 +980,9 @@ impl Surface {
             self.update_tooltip();
         }
         let layout = self.settings.saved;
+        let language = language_of(ctx);
         let style = Style {
+            language,
             currency,
             show_used: limit_settings::show_used(ctx),
             drawing: layout.drawn.map(|_| self.drawing(ctx, due)),
@@ -945,6 +996,9 @@ impl Surface {
                 wake(expiry);
             }
             return false;
+        }
+        if self.last_style.is_none_or(|last| last.language != language) {
+            self.commands.translate(language);
         }
         let facts = facts();
         let resolved = layout.drawn.map(|drawn| {
@@ -966,7 +1020,7 @@ impl Surface {
         } else {
             facts.usage.range(layout.period, None)
         };
-        let mut rows = layout.readouts(usage, currency, quota, style.show_used);
+        let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
         let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
             rows.extend(resolved.rows);
             (resolved.parts, resolved.next)
@@ -1150,6 +1204,92 @@ mod tests {
                 "Status"
             ]
         );
+    }
+
+    /// The texts of a native menu from top to bottom, with their IDs and checks.
+    fn entries(
+        menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
+    ) -> Vec<(String, u32, bool)> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu,
+            MF_BYPOSITION, MF_CHECKED,
+        };
+        let mut found = Vec::new();
+        for index in 0..unsafe { GetMenuItemCount(menu) } {
+            let mut text = [0; 128];
+            let at = index as u32;
+            let length = unsafe { GetMenuStringW(menu, at, text.as_mut_ptr(), 128, MF_BYPOSITION) };
+            let sub = unsafe { GetSubMenu(menu, index) };
+            let checked =
+                sub.is_null() && unsafe { GetMenuState(menu, at, MF_BYPOSITION) } & MF_CHECKED != 0;
+            let id = unsafe { GetMenuItemID(menu, index) };
+            found.push((
+                String::from_utf16_lossy(&text[..length as usize]),
+                id,
+                checked,
+            ));
+            if !sub.is_null() {
+                found.extend(entries(sub));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_menu_follows_the_language_and_keeps_its_commands_and_checks() {
+        use tray_icon::menu::ContextMenu;
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut tray = Surface::new(&ctx, &sender, root.path(), false).unwrap();
+        tray.commands.sync_window_mode(Some(WindowMode::Normal));
+        let mut language = crate::desktop_locale::Settings::open(root.path(), &ctx, false);
+        let display = currency::Settings::open(root.path()).display();
+        // The menu stays the same one, as it does while it is open.
+        let menu = tray.commands.menu(&[]).unwrap();
+        let mut update = |choice, due| {
+            assert!(language.choose(choice, &ctx));
+            crate::windows::surface_facts::tests::with_facts(None, |facts| {
+                tray.update(&ctx, display, due, || Facts {
+                    compact: crate::windows::detail_tokens::compact(&ctx),
+                    ..*facts
+                });
+            });
+            (entries(menu.hpopupmenu() as _), tray.rows.clone())
+        };
+        let (english, rows) = update(Language::English, true);
+        assert_eq!(rows, ["Today · 400 tokens · Cost unavailable"]);
+        let expect = [
+            ("Refresh Now", "今すぐ更新"),
+            ("Home", "ホーム"),
+            ("Today Tokens + Cost", "今日のトークン + コスト"),
+            ("Normal Window", "通常ウィンドウ"),
+            ("Edge Dock", "エッジドック"),
+            ("Quit Token Monitor", "Token Monitorを終了"),
+        ];
+        let (japanese, rows) = update(Language::Japanese, false);
+        assert_eq!(rows, ["今日 · 400 トークン · 費用を取得できません"]);
+        for (from, to) in expect {
+            let at = english.iter().position(|(text, ..)| text == from).unwrap();
+            assert_eq!(japanese[at].0, to);
+        }
+        for (old, new) in english.iter().zip(&japanese) {
+            assert_eq!((old.1, old.2), (new.1, new.2), "{}", old.0);
+            assert_eq!(old.0.is_empty(), new.0.is_empty());
+            assert!(
+                old.0.is_empty() || old.0 != new.0,
+                "{} is still English",
+                old.0
+            );
+        }
+        assert_eq!(japanese.iter().filter(|(.., checked)| *checked).count(), 2);
+        for choice in Language::CHOICES {
+            let (texts, _) = update(choice, false);
+            let cut = |(text, ..): &&(String, u32, bool)| text.contains(['&', '\t']);
+            assert!(texts.iter().find(cut).is_none(), "{choice:?}");
+        }
+        assert_eq!(update(Language::English, false).0, english);
     }
 
     #[test]
@@ -1633,8 +1773,16 @@ mod tests {
         let layout = Layout::default();
         let settings = currency::Settings::open(Path::new("nonexistent-benchmark-profile"));
         let display = settings.display();
-        let rows =
-            |totals, pricing| layout.readouts(RangeUsage { totals, pricing }, display, None, false);
+        let localized = |language, totals, pricing| {
+            layout.readouts(
+                language,
+                RangeUsage { totals, pricing },
+                display,
+                None,
+                false,
+            )
+        };
+        let rows = |totals, pricing| localized(Language::English, totals, pricing);
         assert_eq!(
             rows(None, None),
             ["Today · Usage unavailable · Cost unavailable"]
@@ -1665,9 +1813,14 @@ mod tests {
             models: BTreeMap::new(),
             timing: None,
         };
+        let totals = crate::usage::core_counts(100, 0);
         assert_eq!(
-            rows(Some(crate::usage::core_counts(100, 0)), Some(&priced)),
+            rows(Some(totals), Some(&priced)),
             ["Today · 100 tokens · $0.05 (partial)"]
+        );
+        assert_eq!(
+            localized(Language::Korean, Some(totals), Some(&priced)),
+            ["오늘 · 100 토큰 · $0.05 (일부)"]
         );
     }
 
