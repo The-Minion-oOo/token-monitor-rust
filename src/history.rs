@@ -267,7 +267,7 @@ pub struct Sources {
     pub cursor: Option<String>,
     pub antigravity: Option<String>,
     pub amp: Option<String>,
-    /// Tools whose saved usage stays out of the totals.
+    /// Tools whose new usage is not saved. What was saved before still counts.
     pub untracked: BTreeSet<Tool>,
     /// The tasks of ChatGPT that count. The others are hidden, or Codex logs them itself.
     pub codex_work: BTreeSet<String>,
@@ -333,10 +333,7 @@ impl Day {
         ]
         .into_iter()
         .filter_map(|(tool, source, days)| Some((tool, days.get(source.as_ref()?)?)));
-        self.tools
-            .iter()
-            .chain(scoped)
-            .filter(|(tool, _)| sources.tracks(**tool))
+        self.tools.iter().chain(scoped)
     }
 
     fn total(&self, sources: &Sources) -> io::Result<DailyTotal> {
