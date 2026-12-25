@@ -1,10 +1,14 @@
 mod cursor;
+mod deepseek;
+mod kimi;
 mod mimo;
 mod ollama_html;
 mod opencode;
 mod workbuddy;
 
 pub(super) use cursor::Cursor;
+pub(super) use deepseek::deepseek;
+pub(super) use kimi::kimi;
 pub(super) use mimo::{mimo_body, mimo_console};
 pub(super) use ollama_html::ollama;
 pub(super) use opencode::{opencode_balance, opencode_go};

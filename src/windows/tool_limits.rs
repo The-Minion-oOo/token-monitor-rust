@@ -251,6 +251,11 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("cursor", "Cursor", Source::Web(web::Provider::Cursor)),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
     Provider::new(
+        "deepseek-web",
+        "DeepSeek web tools",
+        Source::Web(web::Provider::DeepSeek),
+    ),
+    Provider::new(
         "devin",
         "Devin organization",
         Source::Web(web::Provider::Devin),
@@ -266,6 +271,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("hermes", "Hermes Agent", Source::Hermes),
     Provider::new("gemini", "Gemini app", Source::Web(web::Provider::Gemini)),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
+    Provider::new("kimi-web", "Kimi web", Source::Web(web::Provider::Kimi)),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
     Provider::new("mimo-plan-cn", "MiMo Token Plan (CN)", Source::MimoPlanCn),

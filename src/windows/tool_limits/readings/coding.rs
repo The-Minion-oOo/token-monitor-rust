@@ -247,7 +247,7 @@ fn raw_ratio(row: &Value) -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 
-pub(super) fn kimi(raw: &Value) -> Result<Vec<Reading>, Error> {
+pub(in crate::windows::tool_limits) fn kimi(raw: &Value) -> Result<Vec<Reading>, Error> {
     check_code(raw)?;
     let body = object_or_self(raw, &["data"]);
     check_code(body)?;
