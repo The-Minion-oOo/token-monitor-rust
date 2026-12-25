@@ -84,8 +84,10 @@ impl Row<'_> {
         };
         let metrics_width =
             (measure(ui, count.clone()).max(measure(ui, cost.clone())) + 4.0).min(width * 0.5);
-        let (head, _) =
-            ui.allocate_exact_size(egui::vec2(width, heading_height(ui)), egui::Sense::hover());
+        // A device sits two pixels closer to its bar than a project.
+        let closer = if self.system.is_some() { 2.0 } else { 0.0 };
+        let height = heading_height(ui) - closer;
+        let (head, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let (track, _) =
             ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), egui::Sense::hover());
         let id = ui.scope_id().with(("breakdown-row", &key));
@@ -109,7 +111,10 @@ impl Row<'_> {
             Some(_) if !Options::of(ui.ctx()).tool_icons => {
                 ui.painter().circle_filled(mark.center(), 4.0, look.accent);
             }
-            Some(system) => device_icons::paint_system(ui, system, mark.center(), 12.0, main),
+            Some(system) => {
+                let center = mark.center() - egui::vec2(1.0, 0.0);
+                device_icons::paint_system(ui, system, center, 10.0, main);
+            }
             None => icons::paint(ui.painter(), icons::PROJECTS, mark, main),
         }
         let metrics_left = head.right() - metrics_width;
@@ -124,7 +129,10 @@ impl Row<'_> {
             paint_badge(ui, egui::pos2(left, head.center().y), badge, look);
         }
 
-        let metrics_rect = Rect::from_min_max(egui::pos2(metrics_left, head.top() + 2.0), head.max);
+        let metrics_rect = Rect::from_min_max(
+            egui::pos2(metrics_left, head.top() + 2.0 - closer / 2.0),
+            head.max,
+        );
         let mut metrics = ui.new_child(
             egui::UiBuilder::new()
                 .scope_id(id.with("metrics"))

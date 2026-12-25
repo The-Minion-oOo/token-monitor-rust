@@ -137,7 +137,6 @@ pub(crate) const PIN: Icon = line(
 pub(crate) const MORE: Icon = Icon(2.0, 20.0, 4.4, "M5 12h.01M12 12h.01M19 12h.01");
 pub(crate) const EXTERNAL_LINK: Icon =
     line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
-pub(crate) const OPEN: Icon = line("M7 17 17 7M8 7h9v9");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
 /// The bolt of the live rate, from Basil Icons.
@@ -218,13 +217,6 @@ pub(crate) const WORKSTATION: Icon = Icon(
     24.0,
     1.75,
     "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM7 15h.01M11 15h.01M15 15h.01",
-);
-/// Four window panes, drawn as wide lines.
-pub(crate) const WINDOWS: Icon = Icon(
-    0.0,
-    24.0,
-    9.2,
-    "M2 6.6h9.2M12.8 6.6h9.2M2 17.4h9.2M12.8 17.4h9.2",
 );
 pub(crate) const LINK: Icon = thin(
     "M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2",
@@ -489,7 +481,6 @@ mod tests {
             CLOUD,
             MINI,
             WORKSTATION,
-            WINDOWS,
             LINK,
             HOST,
             LINKED,

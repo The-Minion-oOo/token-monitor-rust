@@ -6,6 +6,7 @@ use crate::desktop_look::{Look, font, icons, marks, rows};
 use crate::device_kind::{self, Kind};
 use crate::profile_json;
 use eframe::egui::{self, Align2, Color32, Context, Pos2, Rect, Ui, Vec2, vec2};
+use eframe::emath::GuiRounding;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -133,14 +134,25 @@ pub(super) fn paint_system(ui: &Ui, system: &str, center: Pos2, size: f32, color
     } else if system.to_ascii_lowercase().contains("linux") {
         "os-linux"
     } else {
-        let windows = starts(&["windows"]);
-        let icon = if windows {
-            icons::WINDOWS
-        } else {
-            icons::DEVICES
-        };
         let place = Rect::from_center_size(center, Vec2::splat(size));
-        return icons::paint(ui.painter(), icon, place, color);
+        if !starts(&["windows"]) {
+            return icons::paint(ui.painter(), icons::DEVICES, place, color);
+        }
+        // Four panes on whole pixels, with the gap between them half filled.
+        let place = place.round_to_pixels(ui.pixels_per_point());
+        let pane = Vec2::splat(place.width() * 0.4);
+        let painter = ui.painter();
+        painter.rect_filled(place, 0, color.gamma_multiply(0.7));
+        for corner in [
+            Align2::LEFT_TOP,
+            Align2::RIGHT_TOP,
+            Align2::LEFT_BOTTOM,
+            Align2::RIGHT_BOTTOM,
+        ] {
+            let at = corner.pos_in_rect(&place);
+            painter.rect_filled(corner.anchor_size(at, pane), 0, color);
+        }
+        return;
     };
     marks::paint_named(ui, logo, center, size, color);
 }
@@ -158,11 +170,11 @@ pub(super) fn menu(ui: &mut Ui, device: Key<'_>, detected: Kind, name: &str, nam
     };
     let salt = ("device-icon", device.hub(), device.1);
     // The icon has its place before the name.
-    let text = if named {
-        format!("      {title}")
-    } else {
-        String::new()
-    };
+    let mut text = egui::text::LayoutJob::default();
+    if named {
+        let style = egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), look.text);
+        text.append(title, 18.0, style);
+    }
     let mut chosen = None;
     let menu = rows::combo(salt, text).width(width).truncate();
     let menu = menu.show_ui(ui, |ui| {

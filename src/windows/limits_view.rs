@@ -494,7 +494,7 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
             for (index, own) in accounts.chunk_by(same).enumerate() {
                 let id = own[0].entry().id;
                 let block = ui.push_id(id, |ui| {
-                    ui.add_space(if index == 0 { 0.0 } else { 12.0 });
+                    ui.add_space(if index == 0 { -1.0 } else { 12.0 });
                     let button = provider(ui, own);
                     if id == CODEX {
                         reset_forecast::ui(ui, [&font(ui, 11.0), &font(ui, 9.0)]);

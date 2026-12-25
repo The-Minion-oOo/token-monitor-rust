@@ -3,7 +3,7 @@
 use super::activity_home::chart_key_delta;
 use super::{ChartDay, Period, TrayApp, dashboard, detail_tokens, home, motion, overflow_text};
 use crate::desktop_locale::{self, Text, phrase};
-use crate::desktop_look::{Look, bold, icons, paint};
+use crate::desktop_look::{Look, bold};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Ui, pos2, vec2};
 
@@ -120,6 +120,7 @@ impl Trends {
         let look = Look::of(ui);
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.set_max_width(ui.available_width() - 2.0);
+        ui.add_space(2.0);
         let empty = self.bars.is_empty();
         let title = if empty {
             self.warning.unwrap_or(if self.loading {
@@ -145,10 +146,14 @@ impl Trends {
         let text = text.color(look.text.gamma_multiply(0.6));
         overflow_text::show(ui, line.with_max_x(line.right() - 20.0), text);
         if !empty {
-            let mark =
-                Rect::from_center_size(line.right_center() - vec2(6.0, 0.0), vec2(11.0, 11.0));
+            // An arrow with a filled head, as a font draws it.
+            let at = |x, y| line.right_center() + vec2(x, y);
             let color = look.text.gamma_multiply(0.45);
-            paint(ui.painter(), icons::OPEN, mark, color);
+            let painter = ui.painter();
+            painter.line_segment([at(-8.5, 5.0), at(-3.0, -0.5)], (1.0, color));
+            let head = vec![at(-5.0, -1.5), at(-1.5, -1.5), at(-1.5, 2.0)];
+            let none = egui::Stroke::NONE;
+            painter.add(egui::Shape::convex_polygon(head, color, none));
             if let Some(warning) = self.warning {
                 ui.small(RichText::new(phrase(ui, warning)).color(look.muted));
             }
@@ -165,7 +170,7 @@ impl Trends {
         } else {
             self.plot(ui, plot, look)
         };
-        ui.add_space(GAP);
+        ui.add_space(GAP - 1.0);
         let (labels, _) = ui.allocate_exact_size(vec2(width, axis), Sense::hover());
         if let (Some(first), Some(last)) = (self.bars.first(), self.bars.last()) {
             let format = if self.monthly() { "%Y-%m" } else { "%-m/%-d" };
