@@ -1,6 +1,6 @@
 use super::{
     Backing, FILE_LIMIT, Operation, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns,
-    clean_title, finish_turns, for_reader, model_name, open_local, ordinary,
+    clean_title, finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
@@ -131,24 +131,10 @@ fn prompt(content: &Value) -> Option<String> {
         .iter()
         .filter(|block| block["type"] == "image")
         .count();
-    let mut text = match images {
-        0 => String::new(),
-        1 => "[image] ".to_owned(),
-        count => format!("[{count} images] "),
-    };
-    for block in content {
-        if block["type"] == "text"
-            && let Some(part) = block["text"].as_str()
-        {
-            let end = part.floor_char_boundary(part.len().min(512 - text.len()));
-            text.push_str(&part[..end]);
-            if text.len() >= 512 {
-                break;
-            }
-            text.push(' ');
-        }
-    }
-    clean_title(&text)
+    let marker = image_marker(images);
+    let texts = content.iter().filter(|block| block["type"] == "text");
+    let texts = texts.filter_map(|block| block["text"].as_str());
+    preview(marker.as_deref().into_iter().chain(texts))
 }
 
 fn entry(record: &Value, session_id: &str) -> Option<Entry> {
