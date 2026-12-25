@@ -26,8 +26,9 @@ const INTERVAL: TimeDelta = TimeDelta::hours(1);
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The days before the current publication.
 const HISTORY: usize = 89;
-/// Models in the whole history, so that its file stays readable.
-const HISTORY_MODELS: usize = 40_000;
+const HISTORY_LIMIT: u64 = 16 * 1024 * 1024;
+/// An answer grows a little when it is saved, for example from `5` to `5.0`.
+const KEPT_LIMIT: u64 = 2 * SCORES_LIMIT;
 
 /// The files of the plugin.
 #[derive(Clone)]
@@ -82,7 +83,7 @@ impl Files {
     }
 
     pub(super) fn install(&self, scores: &Scores) -> io::Result<()> {
-        profile_json::write(&self.package(), scores)
+        profile_json::write_limited(&self.package(), scores, SCORES_LIMIT)
     }
 
     /// Deletes the scores of the package, and everything else unless it should stay.
@@ -109,8 +110,7 @@ impl Files {
     /// The last publication. Only a missing file is an empty one. After any other error the file
     /// must stay as it is.
     fn read_kept(&self) -> io::Result<Kept> {
-        // Spaces and defaults make the file a little larger than the answer it came from.
-        let kept = match profile_json::read_limited::<Kept>(&self.kept(), 2 * SCORES_LIMIT) {
+        let kept = match profile_json::read_limited::<Kept>(&self.kept(), KEPT_LIMIT) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Kept::default()),
             kept => kept?,
         };
@@ -123,7 +123,11 @@ impl Files {
 
     /// The earlier publications. An unreadable file is an error, so that it is never replaced.
     fn read_history(&self) -> io::Result<Vec<Arc<Scores>>> {
-        let history: History = profile_json::read(&self.history())?;
+        let history = profile_json::read_limited::<History>(&self.history(), HISTORY_LIMIT);
+        let history = match history {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => History::default(),
+            history => history?,
+        };
         let mut publications = history.publications;
         publications.retain(|scores| scores.valid() && scores.published().is_some());
         publications.sort_by_key(|scores| scores.generated_at);
@@ -204,7 +208,7 @@ impl State {
             return Ok(false);
         }
         self.kept.attempted_at = now.timestamp_millis();
-        profile_json::write(&self.files.kept(), &self.kept)?;
+        profile_json::write_limited(&self.files.kept(), &self.kept, KEPT_LIMIT)?;
         Ok(true)
     }
 
@@ -228,7 +232,8 @@ impl State {
             kept.checked_at = now.timestamp_millis();
         }
         // Without its place in the history the old publication stays the current one.
-        if archived.is_ok() && profile_json::write(&self.files.kept(), &kept).is_ok() {
+        let write = || profile_json::write_limited(&self.files.kept(), &kept, KEPT_LIMIT);
+        if archived.is_ok() && write().is_ok() {
             self.kept = kept;
         } else {
             self.kept.failed = true;
@@ -250,15 +255,25 @@ impl State {
         let mut publications = history.clone();
         publications.retain(|earlier| earlier.day() < kept.day());
         publications.push(Arc::new(kept.clone()));
-        let models = |publications: &[Arc<Scores>]| -> usize {
-            publications.iter().map(|scores| scores.models.len()).sum()
-        };
-        while publications.len() > HISTORY || models(&publications) > HISTORY_MODELS {
-            publications.remove(0);
+        // The newest ones stay, as many as the file has room for.
+        let mut size = r#"{"publications":[]}"#.len();
+        let mut fits = 0;
+        for scores in publications.iter().rev().take(HISTORY) {
+            size += serde_json::to_vec(&**scores)?.len() + 1;
+            if size as u64 > HISTORY_LIMIT {
+                break;
+            }
+            fits += 1;
         }
-        let saved: Vec<&Scores> = publications.iter().map(|scores| &**scores).collect();
-        let saved = serde_json::json!({ "publications": saved });
-        profile_json::write(&self.files.history(), &saved)?;
+        publications.drain(..publications.len() - fits);
+        #[derive(Serialize)]
+        struct Saved<'a> {
+            publications: Vec<&'a Scores>,
+        }
+        let saved = Saved {
+            publications: publications.iter().map(|scores| &**scores).collect(),
+        };
+        profile_json::write_limited(&self.files.history(), &saved, HISTORY_LIMIT)?;
         *history = publications;
         Ok(())
     }
@@ -511,6 +526,41 @@ mod tests {
         let kept = days(&State::load(files).unwrap());
         assert_eq!(kept.len(), HISTORY + 1);
         assert_eq!(kept.last().unwrap(), "2027-04-02");
+    }
+
+    #[test]
+    fn the_largest_answers_and_a_full_history_can_be_read_again() {
+        let (_profile, files) = installed("2026-12-01");
+        let mut state = State::load(files.clone()).unwrap();
+        let first: NaiveDate = "2026-12-04".parse().unwrap();
+        // Many short models, so that spaces and names of fields weigh the most.
+        let mut large = scores("2026-12-04");
+        let model = large.models[0].clone();
+        for index in 0.. {
+            let mut model = model.clone();
+            model.id = format!("a/{index}");
+            large.models.push(model);
+            if index % 500 == 0
+                && serde_json::to_vec(&large).unwrap().len() > SCORES_LIMIT as usize - 150_000
+            {
+                break;
+            }
+        }
+        for day in first.iter_days().take(25) {
+            let day = day.to_string();
+            let mut next = large.clone();
+            next.price_date = day.parse().unwrap();
+            next.generated_at = at(&day).timestamp_millis();
+            let body = body(&next).unwrap();
+            assert!(body.len() < SCORES_LIMIT as usize);
+            state.finish(Some(body), at(&day), || true);
+            assert!(!state.kept.failed, "{day}");
+        }
+        let shown = days(&state);
+        assert!((15..25).contains(&shown.len()), "{shown:?}");
+        assert_eq!(shown.last().unwrap(), "2026-12-28");
+        assert_eq!(days(&State::load(files.clone()).unwrap()), shown);
+        assert!(std::fs::metadata(files.history()).unwrap().len() <= 16 * 1024 * 1024);
     }
 
     #[test]
