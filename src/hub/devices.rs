@@ -136,7 +136,8 @@ impl Device {
     }
 
     pub(super) fn carry_usage(&mut self, previous: Option<&Self>) -> bool {
-        if self.history.omitted() {
+        let new_history = !self.history.omitted();
+        if !new_history {
             self.history_cutoff = previous.and_then(|device| device.history_cutoff);
         }
         let retained_calendar = self.history.retain(previous.map(|device| &device.history));
@@ -192,6 +193,10 @@ impl Device {
             self.periods = [None, None, None];
         } else if let Some(previous) = previous {
             self.keep_untracked(previous);
+        }
+        if new_history && let Some((previous, tracked)) = previous.zip(self.tracked.as_ref()) {
+            let day = self.own_day();
+            self.history.keep_untracked(&previous.history, tracked, day);
         }
         if !self.project_info.enabled() {
             for period in self.periods.iter_mut().flatten() {
@@ -319,6 +324,14 @@ impl Device {
         self.period_bytes + self.history.encoded_size() + 2 * limits + 2048
     }
 
+    /// A recovered history with the days of other tools that the Hub keeps for this device.
+    pub(super) fn complete_history(&self, history: HistoryDocument) -> HistoryDocument {
+        match &self.tracked {
+            Some(tracked) => self.history.complete(history, tracked, self.own_day()),
+            None => history,
+        }
+    }
+
     pub(super) fn recovery_projection_size(&self, history: &HistoryDocument) -> Option<usize> {
         Some(
             self.projection_size() - self.history.encoded_size()
@@ -387,11 +400,15 @@ impl Device {
         object
     }
 
+    /// The day of the device when it sent this.
+    fn own_day(&self) -> NaiveDate {
+        self.history_day
+            .unwrap_or_else(|| self.updated.unwrap_or(self.received).date_naive())
+    }
+
     fn check_history_day(&self) -> Option<NaiveDate> {
         let history = self.history.wire()?;
-        let day = self
-            .history_day
-            .unwrap_or_else(|| self.updated.unwrap_or(self.received).date_naive());
+        let day = self.own_day();
         let today_tokens = count(&self.periods[0].as_ref()?["totalTokens"])?;
         let day_key = day.to_string();
         let retained = ["daily", "dailyTotals"]
@@ -1479,6 +1496,90 @@ mod tests {
         let raw = json!({"updatedAt":"2026-12-25T00:00:00Z", "limits":{"providers":[row]}});
         let limits = format!("{:?}", Device::new("peer", &raw, now).limits);
         assert!(limits.contains("2026-12-24T11:50:00"), "{limits}");
+    }
+
+    #[test]
+    fn kept_days_count_in_the_months_and_in_the_compact_calendar() {
+        let now = instant("2026-12-10T12:00:00Z");
+        let row = |key: &str, at: &str, codex: u64, cursor: u64| {
+            let mut row = json!({key: at, "tokens": codex + cursor, "perClient": {}});
+            for (tool, tokens) in [("codex", codex), ("cursor", cursor)] {
+                if tokens > 0 {
+                    row["perClient"][tool] = json!({"tokens": tokens});
+                }
+            }
+            row
+        };
+        let device = |tracked: &[&str], daily: &[Value], monthly: Value, complete: bool| {
+            let totals: Vec<_> = daily
+                .iter()
+                .map(|row| json!({"date": row["date"], "tokens": row["tokens"]}))
+                .collect();
+            let raw = json!({
+                "updatedAt": "2026-12-10T12:00:00Z", "trackedClients": tracked,
+                "history": {
+                    "daily": daily, "monthly": monthly, "dailyTotals": totals,
+                    "dailyTotalsRevision": "0".repeat(64),
+                    "summary": {"activeDaysComplete": complete, "activeDays": 2, "totalTokens": 30},
+                },
+            });
+            Device::new("one", &raw, now)
+        };
+        // The app has only the end of November and doesn't name its total.
+        let days = [
+            row("date", "2026-11-20", 0, 7),
+            row("date", "2026-12-09", 10, 100),
+            row("date", "2026-12-10", 20, 0),
+        ];
+        let december = json!([row("month", "2026-12", 30, 100)]);
+        let app = device(&["codex", "cursor"], &days, december, true);
+        let days = [
+            row("date", "2026-12-09", 10, 0),
+            row("date", "2026-12-10", 20, 0),
+        ];
+        let december = json!([row("month", "2026-12", 30, 0)]);
+        let mut before = app;
+        for _ in 0..3 {
+            let mut agent = device(&["codex"], &days, december.clone(), true);
+            let sent = HistoryDocument::recovery(&json!({
+                "daily": days, "monthly": december, "dailyTotals": days,
+                "summary": {"activeDaysComplete": true, "activeDays": 2, "totalTokens": 30},
+            }));
+            // The kept days mean that the calendar has to be asked for again.
+            assert!(!agent.carry_usage(Some(&before)));
+            let history = agent.history.wire().unwrap().clone();
+            let tokens = |field: &str| {
+                let rows = history[field].as_array().unwrap().iter();
+                rows.map(|row| row["tokens"].as_u64().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(tokens("daily"), [7, 110, 20]);
+            assert_eq!(tokens("dailyTotals"), [7, 110, 20]);
+            assert_eq!(tokens("monthly"), [7, 130]);
+            assert_eq!(history["summary"]["totalTokens"], 137);
+            assert_eq!(history["summary"]["activeDays"], 3);
+            assert_eq!(history["summary"]["activeDaysComplete"], true);
+            assert!(history.get("dailyTotalsRevision").is_none());
+            // A recovered calendar comes from the agent alone too.
+            let recovered = agent.complete_history(sent.unwrap());
+            agent.restore_history(recovered);
+            let recovered = agent.history.wire().unwrap();
+            assert_eq!(recovered["dailyTotals"], history["dailyTotals"]);
+            before = agent;
+        }
+        // Without the older days of the other program, the calendar isn't complete.
+        let app = device(
+            &["codex", "cursor"],
+            &[row("date", "2026-12-09", 10, 100)],
+            json!([]),
+            false,
+        );
+        let mut agent = device(&["codex"], &days, december, true);
+        agent.carry_usage(Some(&app));
+        assert_eq!(
+            agent.history.wire().unwrap()["summary"]["activeDaysComplete"],
+            false
+        );
     }
 
     #[test]
