@@ -143,7 +143,9 @@ def replay(exe, scanner, backend, root):
             wait(visible=True, tray=True)
             item = bus.get_object(service, '/StatusNotifierItem')
             pixmaps = item.Get('org.kde.StatusNotifierItem', 'IconPixmap', dbus_interface=PROPERTIES)
-            assert pixmaps and (int(pixmaps[0][0]), int(pixmaps[0][1]), len(pixmaps[0][2])) == (32, 32, 4096)
+            # The panel picks the size it needs, with four bytes for each pixel.
+            sizes = [(int(width), int(height), len(pixels)) for width, height, pixels in pixmaps]
+            assert sizes == [(size, size, size * size * 4) for size in (16, 22, 24, 32, 44, 48)], sizes
             item.Activate(0, 0, dbus_interface='org.kde.StatusNotifierItem')
             x11 = backend == 'x11'
             wait(visible=not x11, tray=True)
