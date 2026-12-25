@@ -5,7 +5,6 @@ mod native;
 mod places;
 mod shape;
 
-use super::composition::pick;
 use super::{
     Action,
     appearance::{Palette, TextSize},
@@ -16,7 +15,9 @@ use super::{
     surface_facts::{self, Facts},
 };
 use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
-use crate::desktop_look::rows::{card, choices, hero, menu, note, slider, surface, switch_row};
+use crate::desktop_look::rows::{
+    card, hero, menu, note, slider, surface, undo, undo_choices, undo_switch,
+};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
 use items::{Cell, Item};
@@ -168,8 +169,12 @@ impl Size {
 }
 
 /// Returns whether the pointer still holds the slider.
-fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) -> bool {
-    let (_, response) = slider(ui, label, None, percent, Size::CUSTOM, 5.0);
+fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8, first: u8) -> bool {
+    let undo = undo(ui, label, *percent != first);
+    let (reset, response) = slider(ui, label, undo.as_deref(), percent, Size::CUSTOM, 5.0);
+    if reset {
+        *percent = first;
+    }
     response.is_some_and(|response| response.dragged())
 }
 
@@ -512,19 +517,22 @@ impl Dock {
                 .join(" · "),
             &mut next.enabled,
         );
+        let first = Layout::default();
         surface(ui, next.enabled, |ui| {
             card(ui, "Visibility & position", |ui| {
                 let modes = Visibility::ALL.map(|mode| (mode, mode.label()));
-                chosen |= choices(ui, "Visibility", &mut mode, &modes);
+                chosen |= undo_choices(ui, "Visibility", &mut mode, &modes, first.visibility());
                 next.set_visibility(mode);
                 if mode != Visibility::Always {
                     let ranges = [
                         (TriggerRange::Rail, "Dock span"),
                         (TriggerRange::Handle, "Near the handle only"),
                     ];
-                    chosen |= choices(ui, "Reveal trigger area", &mut next.trigger_range, &ranges);
+                    let (range, first) = (&mut next.trigger_range, first.trigger_range);
+                    chosen |= undo_choices(ui, "Reveal trigger area", range, &ranges, first);
                 }
-                switch_row(ui, "Show on all displays", &mut next.all_displays);
+                let all = &mut next.all_displays;
+                undo_switch(ui, "Show on all displays", all, first.all_displays);
                 if next.all_displays {
                     note(
                         ui,
@@ -533,13 +541,14 @@ impl Dock {
                 }
                 let edges = [Edge::Left, Edge::Right].map(|edge| (edge, edge.label()));
                 let mut edge = next.edge();
-                chosen |= choices(ui, "Screen edge", &mut edge, &edges);
+                chosen |= undo_choices(ui, "Screen edge", &mut edge, &edges, first.edge());
                 next.set_edge(edge);
                 if !next.all_displays {
                     chosen |= self.display_menu(ui, &mut next.display);
                 }
                 if mode != Visibility::AlwaysExceptFullScreen {
-                    switch_row(ui, "Hide during fullscreen", &mut next.hide_on_fullscreen);
+                    let hide = &mut next.hide_on_fullscreen;
+                    undo_switch(ui, "Hide during fullscreen", hide, first.hide_on_fullscreen);
                 }
             });
             card(ui, "Items & indicators", |ui| {
@@ -552,20 +561,31 @@ impl Dock {
                     next.items = items;
                 }
                 let opens = &QuotaHistory::ALL;
-                pick(ui, "Quota history", &mut next.quota_history, opens);
-                switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
-                switch_row(ui, "Show running indicator", &mut next.running_mark);
+                let history = &mut next.quota_history;
+                undo_choices(ui, "Quota history", history, opens, first.quota_history);
+                let warn = &mut next.warn_colors;
+                undo_switch(
+                    ui,
+                    "Highlight low limits in colour",
+                    warn,
+                    first.warn_colors,
+                );
+                let mark = &mut next.running_mark;
+                undo_switch(ui, "Show running indicator", mark, first.running_mark);
             });
             card(ui, "Size & appearance", |ui| {
-                chosen |= choices(ui, "Size", &mut next.size, &Size::ALL);
+                chosen |= undo_choices(ui, "Size", &mut next.size, &Size::ALL, first.size);
                 if next.size == Size::Custom {
-                    dragging |= scale_row(ui, "Custom size", &mut next.custom_scale);
+                    let first = first.custom_scale;
+                    dragging |= scale_row(ui, "Custom size", &mut next.custom_scale, first);
                 }
                 let mut sizes = vec![(None, "Follow sidebar")];
                 sizes.extend(Size::ALL.map(|(size, name)| (Some(size), name)));
-                chosen |= choices(ui, "Detail window size", &mut next.detail_size, &sizes);
+                let (size, initial) = (&mut next.detail_size, first.detail_size);
+                chosen |= undo_choices(ui, "Detail window size", size, &sizes, initial);
                 if next.detail_size == Some(Size::Custom) {
-                    dragging |= scale_row(ui, "Custom detail size", &mut next.detail_custom_scale);
+                    let (scale, first) = (&mut next.detail_custom_scale, first.detail_custom_scale);
+                    dragging |= scale_row(ui, "Custom detail size", scale, first);
                 }
             });
         });

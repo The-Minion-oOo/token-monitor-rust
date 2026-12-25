@@ -1,7 +1,7 @@
 //! Whether sessions show their titles, and which way their context gauge counts.
 
 use super::profile_json::{self, Stored};
-use crate::desktop_look::rows::{choices, note, switch_row};
+use crate::desktop_look::rows::{note, switch_row, undo_choices};
 use crate::session_activity;
 use eframe::egui::{Context, Id, Ui};
 use serde::Serialize;
@@ -185,7 +185,14 @@ impl Settings {
         switch_row(ui, "Show session titles", &mut next.show_titles);
         note(ui, "Hide session titles across all views.");
         let ways = [(false, "Used"), (true, "Remaining")];
-        choices(ui, "Context gauge shows", &mut next.context_left, &ways);
+        let first = Saved::default().context_left;
+        undo_choices(
+            ui,
+            "Context gauge shows",
+            &mut next.context_left,
+            &ways,
+            first,
+        );
         if next != before {
             next.titles_unknown = false;
         }

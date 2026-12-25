@@ -9,6 +9,7 @@ use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{
     button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
+    undo_menu,
 };
 use crate::usage::{Config, FullScan, Tool, codex_work};
 use chrono::{Local, Utc};
@@ -547,22 +548,28 @@ impl Settings {
         }
         next.set_untracked(untracked);
         card(ui, "Usage collection", |ui| {
-            let cadence = next.cadence.label();
-            menu_with(ui, "Collection frequency", cadence, |ui| {
-                for cadence in Cadence::CHOICES {
-                    ui.selectable_value(&mut next.cadence, cadence, phrase(ui, cadence.label()))
-                        .on_hover_text(phrase(ui, cadence.description()));
-                }
-            });
+            let (value, first) = (&mut next.cadence, Cadence::Live);
+            let all = Cadence::CHOICES;
+            undo_menu(
+                ui,
+                "Collection frequency",
+                value,
+                all,
+                Cadence::label,
+                first,
+            );
             note(ui, next.cadence.description());
             let language = desktop_locale::language(ui);
             let label = |minutes| language.fill("{n}m", &[("n", &minutes)]);
-            let interval = label(next.trend_minutes);
-            menu_with(ui, "Trend scan interval", &interval, |ui| {
-                for minutes in TREND_MINUTES {
-                    ui.selectable_value(&mut next.trend_minutes, minutes, label(minutes));
-                }
-            });
+            let (value, first) = (&mut next.trend_minutes, DEFAULT_TREND_MINUTES);
+            undo_menu(
+                ui,
+                "Trend scan interval",
+                value,
+                TREND_MINUTES,
+                label,
+                first,
+            );
             let running = self.scan == Scan::Running;
             let label = if running { "Scanning…" } else { "Start scan" };
             if button_row(ui, "Full scan", label, !running).clicked() {

@@ -1,6 +1,6 @@
 use super::{Choice, period_key};
 use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::rows::{menu_with, note, switch_row};
+use crate::desktop_look::rows::{note, switch_row, undo_menu};
 use crate::windows::{
     appearance::Palette,
     profile_json::{self, Stored},
@@ -183,12 +183,16 @@ impl Schedule {
                     Err(problem) => self.saved.message = Some(problem),
                 }
             }
-            let interval = next.interval.label();
-            menu_with(ui, "Auto-export frequency", interval, |ui| {
-                for interval in Interval::ALL {
-                    ui.selectable_value(&mut next.interval, interval, phrase(ui, interval.label()));
-                }
-            });
+            let (value, first) = (&mut next.interval, Plan::default().interval);
+            let all = Interval::ALL;
+            undo_menu(
+                ui,
+                "Auto-export frequency",
+                value,
+                all,
+                Interval::label,
+                first,
+            );
             next.period.menu(ui, "Auto-export range");
             let files = match next.period {
                 Choice::Everything => {

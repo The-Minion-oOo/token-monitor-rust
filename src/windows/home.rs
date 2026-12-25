@@ -10,7 +10,9 @@ use super::{
     Period, activity_stage::Metric, atomic_file, ordered_rows, overflow_text, profile_json,
 };
 use crate::desktop_locale::{self, phrase};
-use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
+use crate::desktop_look::rows::{
+    menu_with, note, undo_choices, undo_menu, undo_number, undo_switch,
+};
 use crate::desktop_look::{Look, bold, icons, marks::Mark, paint};
 use crate::live_rate::RateUnit;
 use crate::usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS};
@@ -555,19 +557,11 @@ impl Settings {
         if self.date_tabs().is_empty() {
             let language = desktop_locale::language(ui);
             let saved = self.middle_range();
-            let mut choice = None;
-            let title = language.text(saved.title());
-            menu_with(ui, "Default middle date tab", title, |ui| {
-                for period in Period::MIDDLE {
-                    if ui
-                        .selectable_label(period == saved, language.text(period.title()))
-                        .clicked()
-                    {
-                        choice = Some(period);
-                    }
-                }
-            });
-            if let Some(period) = choice {
+            let mut period = saved;
+            let title = |period: Period| language.text(period.title());
+            let (all, first) = (Period::MIDDLE, default_middle_range());
+            let label = "Default middle date tab";
+            if undo_menu(ui, label, &mut period, all, title, first) {
                 self.date_tabs_save_failed = self.set_middle_date_tab(period, selected).is_err();
             }
         }
@@ -732,7 +726,8 @@ impl Settings {
     /// The live rate switch, which Appearance shows with the other usage settings.
     pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
         let mut show_live_rate = self.saved.show_live_rate;
-        if switch_row(ui, "Show live token rate", &mut show_live_rate) {
+        undo_switch(ui, "Show live token rate", &mut show_live_rate, false);
+        if show_live_rate != self.saved.show_live_rate {
             self.save_live_rate(show_live_rate, self.saved.rate_unit);
         }
         note(
@@ -747,6 +742,7 @@ impl Settings {
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft.clone();
+        let first = Layout::default();
         let range = menu_with(
             ui,
             "Default usage range",
@@ -766,59 +762,66 @@ impl Settings {
             (LimitDisplay::Text, "Text"),
             (LimitDisplay::Bars, "Progress bars"),
         ];
-        choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
-        row(ui, "Accounts shown", None, 40.0, |ui, title| {
-            let count = &mut self.draft.limit_accounts;
-            ui.add(egui::DragValue::new(count).range(1..=MOST_LIMITS))
-                .labelled_by(title);
-        });
+        let display = &mut self.draft.limit_display;
+        undo_choices(ui, "Limit display", display, &modes, first.limit_display);
+        let count = &mut self.draft.limit_accounts;
+        let most = 1..=MOST_LIMITS;
+        undo_number(ui, "Accounts shown", count, most, first.limit_accounts);
         let highlight = &mut self.draft.highlight_low_limits;
-        switch_row(ui, "Highlight low limits", highlight);
+        undo_switch(
+            ui,
+            "Highlight low limits",
+            highlight,
+            first.highlight_low_limits,
+        );
         let names = &mut self.draft.limit_provider_names;
-        switch_row(ui, "Show provider names for multiple accounts", names);
-        choices(
+        let label = "Show provider names for multiple accounts";
+        undo_switch(ui, label, names, first.limit_provider_names);
+        undo_choices(
             ui,
             "Trend tooltip tokens",
             &mut self.draft.show_exact_trend_tokens,
             &[(false, "Compact"), (true, "Exact")],
+            first.show_exact_trend_tokens,
         );
         let ranges = [
             (ActiveDaysRange::AllTime, "All time"),
             (ActiveDaysRange::Last12Months, "Last 12 months"),
         ];
-        choices(
+        undo_choices(
             ui,
             "Active days range",
             &mut self.draft.active_days_range,
             &ranges,
+            first.active_days_range,
         );
         let metrics = [(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")];
-        choices(
+        undo_choices(
             ui,
             "Heatmap color",
             &mut self.draft.heatmap_metric,
             &metrics,
+            first.heatmap_metric,
         );
-        for (title, rows) in [
-            ("Tool rows", &mut self.draft.tool_rows),
-            ("Model rows", &mut self.draft.model_rows),
-            ("Device rows", &mut self.draft.device_rows),
-            ("Session rows", &mut self.draft.session_rows),
+        let draft = &mut self.draft;
+        for (title, rows, first) in [
+            ("Tool rows", &mut draft.tool_rows, first.tool_rows),
+            ("Model rows", &mut draft.model_rows, first.model_rows),
+            ("Device rows", &mut draft.device_rows, first.device_rows),
+            ("Session rows", &mut draft.session_rows, first.session_rows),
         ] {
-            row(ui, title, None, 40.0, |ui, title| {
-                ui.add(egui::DragValue::new(rows).range(1..=HOME_MAX_ROWS))
-                    .labelled_by(title);
-            });
+            undo_number(ui, title, rows, 1..=HOME_MAX_ROWS, first);
         }
         note(
             ui,
             "Running and waiting sessions are always shown, even beyond this count.",
         );
-        choices(
+        undo_choices(
             ui,
             "Session display",
             &mut self.draft.detailed_sessions,
             &[(false, "Compact"), (true, "Detailed")],
+            first.detailed_sessions,
         );
         ui.add_space(6.0);
         note(ui, "Visible sections in display order");
