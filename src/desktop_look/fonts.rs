@@ -656,10 +656,13 @@ mod tests {
         let interface = FACES[0].1[0].0;
         let interface = root.path().join(interface);
         std::fs::create_dir_all(interface.parent().unwrap()).unwrap();
-        for bytes in [&whole[..4], &whole[..whole.len() / 2], &whole[..]] {
+        // One byte more, because a copy of the built-in Hack would be shared with it.
+        let mut other = whole.clone();
+        other.push(0);
+        for bytes in [&other[..4], &other[..whole.len() / 2], &other[..]] {
             std::fs::write(&interface, bytes).unwrap();
             let fonts = definitions_in(root.path(), None, &Chosen::default());
-            let complete = bytes.len() == whole.len();
+            let complete = bytes.len() == other.len();
             assert_eq!(fonts.font_data.contains_key("interface"), complete);
         }
 
