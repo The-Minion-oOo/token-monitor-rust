@@ -459,7 +459,7 @@ fn group_label(ui: &Ui, text: String) -> RichText {
 /// The tool's logo, or a small letter in a frame of the same size.
 pub(super) fn logo(ui: &Ui, mark: Mark<'_>, center: egui::Pos2, color: Color32) {
     const SIZE: f32 = 14.0;
-    if mark.logo(SIZE * ui.pixels_per_point()).is_ok() {
+    if mark.logo().is_ok() {
         return marks::paint(ui, mark, center, SIZE, color);
     }
     let look = Look::of(ui);

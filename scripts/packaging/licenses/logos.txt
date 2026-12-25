@@ -5,13 +5,22 @@ Most files come from Token Monitor (https://github.com/Javis603/token-monitor), 
 them from these projects.
 
 LobeHub Icons: https://github.com/lobehub/lobe-icons
-Every logo except raven and thirdparty. All but longcat were matched by their path data. Some
-differ in color or number format from the published files. commandcode, devin, ollama, pi,
-stepfun, sub2api and xiaomi were taken from the project itself, because Token Monitor's files
-for them differ.
+Every logo that isn't named below. All but longcat were matched by their path data. Some
+differ in color, number format or margin from the published files. commandcode, devin, ollama,
+pi and sub2api were taken from the project itself, because Token Monitor's files for them
+differ.
 
 Lucide: https://github.com/lucide-icons/lucide
 thirdparty, which is code-xml. Its license is with the interface icons.
+
+Simple Icons: https://github.com/simple-icons/simple-icons
+xiaomi. Simple Icons is in the public domain under CC0 1.0.
+
+Token Monitor's own files, drawn after each project's published mark
+catpaw, droid, fx, hark, jcode, omp, opencodereview, opendesign, prime-agent, proma, reasonix,
+thinkingmachines, typesafe and zed. I flattened some of them to plain shapes. Zed's brand rules
+allow its logo in blue, black and white only, so it isn't drawn in another color. These files
+are under Token Monitor's MIT license, which is with the packages that use them.
 
 Raven: https://github.com/EverMind-AI/Raven
 raven, which Token Monitor redrew from the project's logo. Raven is under the Apache License 2.0.

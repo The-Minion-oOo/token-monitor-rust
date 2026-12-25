@@ -1,5 +1,5 @@
 //! Tool, vendor and provider logos, drawn from the SVG files in `logos`. Sources and licenses
-//! are in `scripts/packaging/licenses/logos.txt`. A logo without clear terms is a letter.
+//! are in `scripts/packaging/licenses/logos.txt`. A logo whose terms forbid it is a letter.
 
 use super::bold;
 use crate::scanner_report::Tool;
@@ -8,7 +8,8 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, FontSelection, Id, Pos2, Rect, TextureHandle,
     TextureOptions, Ui, Vec2, pos2,
 };
-use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Stroke};
+use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
+use vello_cpu::kurbo::{Affine, BezPath, Cap, Circle, Join, Shape, Stroke};
 use vello_cpu::peniko::{Color, Fill, Gradient};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 
@@ -44,20 +45,19 @@ macro_rules! logos {
 }
 
 logos! {
-    "alibaba" "amp" "antigravity" "cherrystudio" "claude" "cline" "codebuddy" "codex" "cohere"
-    "commandcode" "copilot" "cursor" "deepseek" "devin" "doubao" "ernie" "gemini" "gemini-cli"
-    "goose" "grok" "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "longcat" "manus" "meta"
-    "minimax" "mistral" "newapi" "notion" "nvidia" "ollama" "openclaw" "opencode" "openrouter"
-    "pi" "qoder" "qwen" "raven" "stepfun" "sub2api" "thirdparty" "tray-claude" "tray-codex" "trae" "unsloth" "volcengine" "workbuddy"
-    "xai" "xiaomi" "zai"
+    "alibaba" "amp" "antigravity" "catpaw" "cherrystudio" "claude" "cline" "codebuddy" "codex"
+    "cohere" "commandcode" "copilot" "cursor" "deepseek" "devin" "doubao" "droid" "ernie" "fx"
+    "gemini" "gemini-cli" "goose" "grok" "hark" "hermes-agent" "hunyuan" "jcode" "junie" "kilo"
+    "kimi" "kiro" "lmstudio" "longcat" "manus" "meta" "minimax" "mistral" "newapi" "notion"
+    "nvidia" "ollama" "omp" "openclaw" "opencode" "opencodereview" "opendesign" "openrouter" "pi"
+    "prime-agent" "proma" "qoder" "qwen" "raven" "reasonix" "stepfun" "sub2api"
+    "thinkingmachines" "thirdparty" "tray-claude" "tray-codex" "trae" "typesafe" "unsloth"
+    "volcengine" "workbuddy" "xai" "xiaomi" "zai" "zed"
 }
 
-/// Xiaomi's logo is two lines of text, which can't be read below this many pixels.
-const SMALLEST_XIAOMI: f32 = 28.0;
-
 impl Mark<'_> {
-    /// The logo at a size in pixels, or the letter shown in its place.
-    pub(crate) fn logo(self, pixels: f32) -> Result<Logo, char> {
+    /// The logo, or the letter shown in its place.
+    pub(crate) fn logo(self) -> Result<Logo, char> {
         let id = match self {
             Self::Tool(Tool::Gemini) => "gemini-cli",
             Self::Tool(Tool::Grok) | Self::Provider("grok") => "xai",
@@ -66,12 +66,11 @@ impl Mark<'_> {
             Self::Tool(tool) => tool.id(),
             Self::Tray("claude") => "tray-claude",
             Self::Tray("codex") => "tray-codex",
-            // Its lines run together on a small taskbar.
-            Self::Tray("minimax") if pixels < 20.0 => return Err('M'),
             Self::Vendor(Some(id)) | Self::Provider(id) | Self::Limit(id) | Self::Tray(id) => id,
         };
         logo(match id {
             "dsh" => "deepseek",
+            "factory" => "droid",
             "hermes" => "hermes-agent",
             "mcode" => "minimax",
             "mimo" => "xiaomi",
@@ -80,7 +79,6 @@ impl Mark<'_> {
             "zcode" | "zaiteam" => "zai",
             _ => id,
         })
-        .filter(|logo| logo.0 != "xiaomi" || pixels >= SMALLEST_XIAOMI)
         .ok_or_else(|| {
             let name = match self {
                 Self::Tool(tool) => tool.name(),
@@ -109,7 +107,7 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, center: Pos2, size: f32, color: Col
     // Drawn at the exact number of pixels, so that it stays sharp at every scale.
     let scale = ui.pixels_per_point();
     let pixels = (size * scale).round().max(1.0);
-    let logo = match mark.logo(pixels) {
+    let logo = match mark.logo() {
         Ok(logo) => logo,
         Err(letter) => {
             let text = bold(ui, letter).size(size * 1.1).color(color);
@@ -123,6 +121,12 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, center: Pos2, size: f32, color: Col
             ui.painter().galley(place.min, text, color);
             return;
         }
+    };
+    // Zed only allows its logo in blue, black and white.
+    let color = match logo.0 {
+        "zed" if color.intensity() < 0.5 => Color32::BLACK,
+        "zed" => Color32::WHITE,
+        _ => color,
     };
     paint_logo(ui, logo, center, pixels, false, color);
 }
@@ -180,8 +184,19 @@ fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
 /// The logo as rows of premultiplied RGBA, for windows that aren't drawn by egui. With `own`
 /// it keeps the colors it has, and `ink` is for the rest.
 pub(crate) fn pixels((name, svg): Logo, size: u16, ink: Color32, own: bool) -> Vec<u8> {
-    // Antigravity colors the shape of a mask, which comes first. The rest isn't needed here.
-    let svg = svg.split("</mask>").next().unwrap_or(svg);
+    // Antigravity's shape is a mask, which comes first. Its colors are blurred circles below.
+    let blurs: Vec<f32> = svg
+        .split("stdDeviation=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next()?.parse().ok())
+        .collect();
+    let blurred = own && !blurs.is_empty();
+    let shape = if own {
+        None
+    } else {
+        svg.split("</mask>").next()
+    };
+    let svg = shape.unwrap_or(svg);
     // Clip paths and gradients come last.
     let svg = svg.split("<defs>").next().unwrap_or(svg);
     let (root, shapes) = svg[svg.find("<svg").expect("Logo")..]
@@ -202,25 +217,54 @@ pub(crate) fn pixels((name, svg): Logo, size: u16, ink: Color32, own: bool) -> V
     let mut canvas = RenderContext::new_with(size, size, settings);
     let shift = Affine::translate((-corner[0], -corner[1]));
     canvas.set_transform(Affine::scale(f64::from(size) / extent) * shift);
-    let gradient = (own && name == "tray-codex").then(|| {
-        let stops = [(0.0, 0xb1a7ff_u32), (0.5, 0x7a9dff), (1.0, 0x3941ff)].map(|(at, rgb)| {
+    let gradient = match name {
+        "tray-codex" => Some((
+            (12.0, 3.0),
+            (12.0, 21.0),
+            [0xb1a7ff_u32, 0x7a9dff, 0x3941ff],
+        )),
+        "omp" => Some(((0.0, 0.0), (24.0, 24.0), [0xed4abf, 0x9b4dff, 0x5ad8e6])),
+        _ => None,
+    };
+    let gradient = gradient.filter(|_| own).map(|(from, to, colors)| {
+        let mut at = -0.5;
+        let stops = colors.map(|rgb| {
             let [_, red, green, blue] = rgb.to_be_bytes();
+            at += 0.5;
             (at, Color::from_rgb8(red, green, blue))
         });
-        Gradient::new_linear((12.0, 3.0), (12.0, 21.0)).with_stops(stops)
+        Gradient::new_linear(from, to).with_stops(stops)
     });
     let lines = attribute(root, "stroke").is_some();
-    for element in shapes.split('<').filter(|part| part.starts_with("path")) {
-        let path = BezPath::from_svg(attribute(element, "d").expect("Logo")).expect("Logo");
-        let opacity = attribute(element, "fill-opacity");
-        let fill = match name {
-            // The most common color in the parts that aren't read.
-            "antigravity" => Some("#3186ff"),
-            // White follows the text, or Kimi would vanish on a light taskbar.
-            _ => attribute(element, "fill").filter(|&fill| fill != "#fff"),
+    let number = |element, name| attribute(element, name)?.parse::<f64>().ok();
+    let elements = shapes.split('<').filter_map(|part| {
+        let path = if part.starts_with("path") {
+            BezPath::from_svg(attribute(part, "d")?).expect("Logo")
+        } else if part.starts_with("circle") {
+            let center = (number(part, "cx")?, number(part, "cy")?);
+            Circle::new(center, number(part, "r")?).to_path(0.1)
+        } else {
+            return None;
         };
-        let fill = fill
-            .filter(|_| own)
+        Some((part, path))
+    });
+    for (index, (element, path)) in elements.enumerate() {
+        if blurred && index == 0 {
+            canvas.push_clip_layer(&path);
+            continue;
+        }
+        let blur = blurs.get(index.wrapping_sub(1)).filter(|_| blurred);
+        if let Some(&blur) = blur {
+            canvas.push_filter_layer(Filter::from_primitive(FilterPrimitive::GaussianBlur {
+                std_deviation_x: blur,
+                std_deviation_y: blur,
+                edge_mode: EdgeMode::None,
+            }));
+        }
+        let opacity = attribute(element, "fill-opacity");
+        // White follows the text, or Kimi would vanish on a light taskbar.
+        let fill = attribute(element, "fill")
+            .filter(|&fill| own && fill != "#fff")
             .and_then(|fill| Color32::from_hex(fill).ok());
         let [red, green, blue, alpha] = fill.unwrap_or(ink).to_srgba_unmultiplied();
         let color = Color::from_rgba8(red, green, blue, alpha);
@@ -243,6 +287,12 @@ pub(crate) fn pixels((name, svg): Logo, size: u16, ink: Color32, own: bool) -> V
             });
             canvas.fill_path(&path);
         }
+        if blur.is_some() {
+            canvas.pop_layer();
+        }
+    }
+    if blurred {
+        canvas.pop_layer();
     }
     let mut image = Pixmap::new(size, size);
     canvas.flush();
@@ -302,7 +352,7 @@ mod tests {
 
     #[test]
     fn every_id_has_its_logo_or_a_letter() {
-        let name = |mark: Mark<'_>| mark.logo(48.0).map(|logo| logo.0);
+        let name = |mark: Mark<'_>| mark.logo().map(|logo| logo.0);
         assert_eq!(name(Mark::Tool(Tool::Gemini)), Ok("gemini-cli"));
         assert_eq!(name(Mark::Vendor(Some("gemini"))), Ok("gemini"));
         assert_eq!(name(Mark::Vendor(Some("longcat"))), Ok("longcat"));
@@ -312,42 +362,20 @@ mod tests {
         assert_eq!(name(Mark::Limit("grok")), Ok("grok"));
         assert_eq!(name(Mark::Tray("grok")), Ok("grok"));
         assert_eq!(name(Mark::Tool(Tool::Mimo)), Ok("xiaomi"));
-        // Its text can't be read in a list, at any scale of the screen.
-        for (size, scale) in [(10.0, 1.0), (12.0, 1.0), (10.0, 2.0), (12.0, 2.0)] {
-            let at = |mark: Mark<'_>| mark.logo(size * scale).map(|logo| logo.0);
-            assert_eq!(at(Mark::Tool(Tool::Mimo)), Err('M'));
-            assert_eq!(at(Mark::Vendor(Some("xiaomi"))), Err('X'));
-            assert_eq!(at(Mark::Tool(Tool::Codex)), Ok("codex"));
-        }
-        assert_eq!(name(Mark::Provider("zed")), Err('Z'));
+        assert_eq!(name(Mark::Vendor(Some("xiaomi"))), Ok("xiaomi"));
+        assert_eq!(name(Mark::Provider("zed")), Ok("zed"));
         assert_eq!(name(Mark::Tray("claude")), Ok("tray-claude"));
         assert_eq!(name(Mark::Tray("kiro")), Ok("kiro"));
         assert_eq!(name(Mark::Tray("minimax")), Ok("minimax"));
-        assert_eq!(Mark::Tray("minimax").logo(16.0).err(), Some('M'));
-        assert_eq!(name(Mark::Tool(Tool::Droid)), Err('F'));
+        assert_eq!(name(Mark::Tool(Tool::Droid)), Ok("droid"));
+        assert_eq!(name(Mark::Provider("factory")), Ok("droid"));
         assert_eq!(name(Mark::Vendor(None)), Err('Σ'));
         let letters: Vec<_> = Tool::ALL
             .into_iter()
-            .filter(|&tool| Mark::Tool(tool).logo(48.0).is_err())
+            .filter(|&tool| Mark::Tool(tool).logo().is_err())
             .map(Tool::id)
             .collect();
-        assert_eq!(
-            letters,
-            [
-                "zed",
-                "droid",
-                "omp",
-                "senpi",
-                "proma",
-                "catpaw",
-                "reasonix",
-                "fx",
-                "prime-agent",
-                "jcode",
-                "opencodereview",
-                "augment",
-            ]
-        );
+        assert_eq!(letters, ["senpi", "augment"]);
     }
 
     #[test]

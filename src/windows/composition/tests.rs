@@ -716,7 +716,7 @@ fn a_logo_fills_the_tray_and_keeps_its_colors() {
 #[test]
 fn a_logo_is_measured_once() {
     let look = look(true);
-    let (name, svg) = marks::Mark::Tray("cursor").logo(24.0).unwrap();
+    let (name, svg) = marks::Mark::Tray("cursor").logo().unwrap();
     let side = draw::side((name, svg), look);
     assert!((1.0..1.5).contains(&side), "{side}");
     // Without its lines it couldn't be measured again.
@@ -726,7 +726,7 @@ fn a_logo_is_measured_once() {
 #[test]
 fn a_logo_is_drawn_once_for_each_size_and_color() {
     let look = look(true);
-    let (name, svg) = marks::Mark::Tray("cursor").logo(24.0).unwrap();
+    let (name, svg) = marks::Mark::Tray("cursor").logo().unwrap();
     let drawn = draw::shape((name, svg), 24, look);
     // Without its lines it couldn't be drawn again.
     assert!(Rc::ptr_eq(&drawn, &draw::shape((name, ""), 24, look)));

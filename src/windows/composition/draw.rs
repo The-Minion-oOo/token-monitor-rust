@@ -397,7 +397,7 @@ fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
         Mark::Tool(provider) => provider,
     };
     let id = provider.entry().id;
-    let logo = match marks::Mark::Tray(id).logo(height as f32 * share) {
+    let logo = match marks::Mark::Tray(id).logo() {
         Ok(logo) => logo,
         Err(first) => return letter(first, height, provider.color(look.palette), look),
     };
@@ -429,7 +429,7 @@ pub(super) fn side(logo: marks::Logo, look: Look) -> f32 {
 /// The logo of a tool or a provider in the color of text, or its first letter.
 pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palette) -> Rc<Picture> {
     let look = Look::on_card(palette);
-    match mark.logo(size as f32) {
+    match mark.logo() {
         Ok(logo) => shape(logo, size, look),
         Err(first) => letter(first, size, look.ink, look).into(),
     }

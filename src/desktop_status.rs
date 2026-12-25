@@ -856,12 +856,10 @@ mod tests {
     }
 
     #[test]
-    fn every_provider_has_a_logo_except_the_two_without_clear_terms() {
-        let missing = PROVIDERS
-            .iter()
-            .filter(|provider| provider_logo(provider).logo(14.0).is_err());
-        let missing: Vec<_> = missing.map(|provider| provider.id).collect();
-        assert_eq!(missing, ["factory", "zed"]);
+    fn every_provider_has_a_logo() {
+        for provider in &PROVIDERS {
+            assert!(provider_logo(provider).logo().is_ok(), "{}", provider.id);
+        }
     }
 
     #[test]
