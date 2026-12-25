@@ -3337,8 +3337,8 @@ impl TrayApp {
     fn publish_dashboard_window(&mut self, ctx: &Context) {
         let page = self.dashboard_window.plugin_page();
         let models = page == Some(DashboardPage::ModelIntelligence);
-        if !self.dashboard_window.showing_recap() {
-            self.recap_desk.clear();
+        if !self.dashboard_window.showing_recap() && self.recap_desk.clear() {
+            crate::desktop_look::draw_glyphs_anew(ctx);
         }
         let pages = self.plugins.dashboard_pages();
         self.dashboard_window.limit_models(

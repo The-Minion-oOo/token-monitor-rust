@@ -251,6 +251,21 @@ pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
     FontId::new(scaled(ui, size), family)
 }
 
+/// Lets go of the picture with every glyph drawn so far and draws those still in use again. It
+/// only grows, so after large text it would keep its size.
+#[cfg(windows)]
+pub(crate) fn draw_glyphs_anew(ctx: &Context) {
+    const TURN: &str = "turn";
+    let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+    // egui does nothing when the fonts are the same. No family has this one.
+    if fonts.font_data.remove(TURN).is_none() {
+        let unused = Arc::new(FontData::from_static(HACK));
+        fonts.font_data.insert(TURN.into(), unused);
+    }
+    ctx.set_fonts(fonts);
+    ctx.request_repaint();
+}
+
 /// The bold face that also draws the app's mark.
 pub(crate) fn mark_font(ctx: &Context) -> FontFamily {
     named(ctx, BOLD)
@@ -511,6 +526,28 @@ mod tests {
                 }
             });
             output.textures_delta.clear();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn large_text_leaves_no_large_picture_behind() {
+        let ctx = Context::default();
+        let height = |size: f32| {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                ui.label(RichText::new("2026").size(size));
+            });
+            output.textures_delta.clear();
+            ctx.fonts(|fonts| fonts.image().resolution()[1])
+        };
+        let small = height(12.0);
+        let large = height(200.0);
+        assert!(large > small);
+        assert_eq!(height(12.0), large);
+        for _ in 0..2 {
+            draw_glyphs_anew(&ctx);
+            assert_eq!(height(12.0), small);
+            assert_eq!(height(200.0), large);
         }
     }
 }
