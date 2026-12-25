@@ -347,6 +347,17 @@ impl List {
                 rows::frame(ui, |ui| extra(ui, entry.id));
             }
         }
+        if let Some(mut own) = parts.providers.own_sign_in(entry.id) {
+            rows::frame(ui, |ui| {
+                if rows::switch_row(ui, "Use its sign-in on this computer", &mut own) {
+                    changed |= parts.providers.set_own_sign_in(entry.id, own).is_ok();
+                }
+                note(
+                    ui,
+                    "The app then asks with the sign-in the tool already has. A saved account comes first.",
+                );
+            });
+        }
         let hidden = parts.providers.items(entry.id, parts.accounts);
         if !hidden.is_empty() {
             rows::card(ui, "Visible usage items", |ui| {
