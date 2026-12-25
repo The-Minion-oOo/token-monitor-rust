@@ -84,7 +84,7 @@ There is no dashboard when the output goes to a file or a pipe, in CI, or with `
 
 ## Prices
 
-The agent downloads no prices. If the desktop app is on this computer, it copies the price lists that **Refresh prices** saved there under **Settings → Collection → Models and pricing**, and the rates you entered yourself, whenever the app has newer ones. A `custom-pricing.json` that you put in `tokscale` in the agent’s folder stays as it is. Without the app or its prices, a cost is only known where the log of the tool or Tokscale itself has it, and the rest is counted as tokens without a price. The agent of Javis downloads the lists every hour.
+The agent downloads no prices. If the desktop app is on this computer, it copies the price lists that **Refresh prices** saved there under **Settings → Collection → Models and pricing**, and the rates you entered yourself, whenever the app has newer ones. If your rates are gone from the app, the agent removes its copy too. A `custom-pricing.json` that you wrote or changed in `tokscale` in the agent’s folder stays as it is. Without the app or its prices, a cost is only known where the log of the tool or Tokscale itself has it, and the rest is counted as tokens without a price. The agent of Javis downloads the lists every hour.
 
 ## Without setup
 
