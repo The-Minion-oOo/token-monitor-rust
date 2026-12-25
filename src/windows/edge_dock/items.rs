@@ -373,6 +373,8 @@ pub(super) struct Cell {
     pub(super) provider: Option<Provider>,
     /// What remains of the quota on the rail.
     pub(super) left: Option<f64>,
+    /// A session of this provider's tool was used within the last ten minutes.
+    pub(super) running: bool,
     /// The quota is an old one of another computer, so it warns of nothing.
     pub(super) stale: bool,
     pub(super) title: String,
@@ -422,6 +424,7 @@ impl Item {
             working: None,
             provider: None,
             left: None,
+            running: false,
             stale: false,
             title: language.phrase(self.name()).into(),
             hint: language.phrase("Click to open Home"),
@@ -594,6 +597,12 @@ impl Item {
                 let Some(tool) = provider.tool() else {
                     return (cell, expiry);
                 };
+                let sessions = snapshot.map_or(&[][..], |snapshot| &snapshot.sessions);
+                let running = running(sessions, now).filter(|(row, _)| row.tool == tool);
+                for (_, ends) in running {
+                    cell.running = true;
+                    expiry = [expiry, ends].into_iter().flatten().min();
+                }
                 if show_sessions && let Some(snapshot) = snapshot {
                     let own = snapshot.sessions.iter().filter(|row| row.tool == tool);
                     cell.rows
@@ -925,6 +934,7 @@ pub(super) mod tests {
         assert_eq!(running.working, Some(vec![Tool::Claude, Tool::Codex]));
         assert_eq!(running.rows.len(), 2);
         assert!(expiry.unwrap() <= Instant::now() + Duration::from_secs(361));
+        assert!(cell(Item::limits(Provider::CODEX)).running);
         let (grouped, _) = sessions(false, true, Detail::Rate);
         assert_eq!(grouped.detail.as_deref(), Some("— tok/s"));
         assert_eq!(grouped.working, None);

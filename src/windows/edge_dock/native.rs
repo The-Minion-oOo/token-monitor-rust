@@ -14,8 +14,8 @@ use crate::windows::{
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
     surface::{
-        Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen,
-        popup_message, px, rect, text,
+        Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, client_animations_enabled, cursor,
+        displays, fill, fullscreen, popup_message, px, rect, text,
     },
 };
 use eframe::egui::Color32;
@@ -37,6 +37,10 @@ const CLASS: windows_sys::core::PCWSTR = w!("TokenMonitorRustEdgeDock");
 const TITLE: windows_sys::core::PCWSTR = w!("Token Monitor Edge Dock");
 const HOVER_TIMER: usize = 1;
 const RETRY_TIMER: usize = 2;
+const TURN_TIMER: usize = 3;
+/// The arc of a running tool turns in this many steps, so often.
+const TURN_STEPS: u8 = 14;
+const TURN_MS: u32 = 100;
 const PEEK_POLL_MS: u32 = 90;
 const OPEN_POLL_MS: u32 = 40;
 /// The wait before a dock that could not be drawn is tried again.
@@ -127,6 +131,9 @@ struct State {
     dpi: u32,
     /// How often the timer tried in vain to draw the dock.
     retries: u32,
+    /// The step of the arcs, and whether they turn now.
+    turn: u8,
+    turning: bool,
     fullscreen: HWND,
     on_open: Box<dyn Fn(Item)>,
     tell: Box<dyn Fn(Event)>,
@@ -217,6 +224,8 @@ impl State {
             tracking: false,
             dpi: 96,
             retries: 0,
+            turn: 0,
+            turning: false,
             fullscreen: null_mut(),
             on_open,
             tell,
@@ -395,6 +404,10 @@ impl State {
         let suppressed = self.suppressed();
         let visible = self.geometry.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
+        self.set_turning(
+            window,
+            visible && self.has_arc() && client_animations_enabled(),
+        );
         if self.benchmark
             && let Some(focus_preserved) = changed
         {
@@ -414,6 +427,27 @@ impl State {
             }
         }
         self.schedule_hover(window, Instant::now());
+    }
+
+    /// Whether the rail shows the arc of a running tool.
+    fn has_arc(&self) -> bool {
+        let rows = self.geometry.map_or(0, |geometry| geometry.rows);
+        let cells = self.data.iter().flat_map(|data| &data.cells);
+        let mut shown = cells.skip(self.first).take(rows);
+        self.hover.view != View::Peek && shown.any(|cell| cell.running)
+    }
+
+    fn set_turning(&mut self, window: HWND, turning: bool) {
+        if turning != self.turning {
+            self.turning = turning;
+            unsafe {
+                if turning {
+                    SetTimer(window, TURN_TIMER, TURN_MS, None);
+                } else {
+                    KillTimer(window, TURN_TIMER);
+                }
+            }
+        }
     }
 
     fn suppressed(&self) -> bool {
@@ -729,6 +763,12 @@ unsafe extern "system" fn window_proc(
                     state.reflow(window, true);
                 }
                 WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
+                WM_TIMER if wparam == TURN_TIMER => {
+                    state.turn = (state.turn + 1) % TURN_STEPS;
+                    if let Some(geometry) = state.geometry {
+                        state.drawn(window, geometry);
+                    }
+                }
                 WM_LBUTTONDOWN => state.press(window),
                 WM_LBUTTONUP => state.click(window),
                 WM_CANCELMODE | WM_CAPTURECHANGED => state.cancel_drag(window),
@@ -768,7 +808,13 @@ fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Pal
 }
 
 /// The mark inside a ring of what is left, as wide as the picture.
-fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> Picture {
+fn ring(
+    side: i32,
+    left: Option<f64>,
+    turn: Option<u8>,
+    provider: Provider,
+    palette: Palette,
+) -> Picture {
     let mut picture = Picture::new(side, side);
     let scale = side as f32 / 42.0;
     let (center, color) = ([side as f32 / 2.0; 2], provider.color(palette));
@@ -778,6 +824,17 @@ fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> P
     arc(1.0, 0.2);
     if let Some(left) = left.filter(|left| *left > 0.0) {
         arc(left as f32 / 100.0, 1.0);
+    }
+    if let Some(turn) = turn {
+        let points = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|part| {
+            let share = f32::from(turn) / f32::from(TURN_STEPS) + part as f32 / 32.0;
+            let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
+            [
+                center[0] + 14.0 * scale * sin,
+                center[1] - 14.0 * scale * cos,
+            ]
+        });
+        picture.line(&points, 1.5 * scale, palette.text, 1.0);
     }
     let size = (17.0 * scale).round() as i32;
     let mark = logo(Mark::Provider(provider.entry().id), size, palette);
@@ -979,7 +1036,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let side = scale(if compact { 34 } else { 42 });
             let gap = scale(if compact { 2 } else { 7 });
             let top = (row.start + row.end - side - gap - value.0) / 2;
-            let ring = ring(side, cell.left, provider, palette);
+            let turn = cell.running.then_some(state.turn);
+            let ring = ring(side, cell.left, turn, provider, palette);
             ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(top + side + gap..row.end, 0, &[reading]);
         } else {
@@ -1331,6 +1389,47 @@ mod tests {
         assert!(dock.popup.state.borrow().geometry.is_some());
         assert_eq!(dock.popup.state.borrow().retry_ms(), RETRY_MS);
         assert_eq!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
+    }
+
+    #[test]
+    fn the_arc_of_a_running_tool_turns_only_while_the_rail_shows_it() {
+        use super::super::items::{cells, tests::style};
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use crate::windows::surface_facts::tests::with_facts;
+        let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        state.items = vec![Item::QUOTA];
+        state.layout.items = Some(state.items.clone());
+        let cells = with_facts(None, |facts| {
+            cells(&state.items, facts, &style(false, false)).cells
+        });
+        state.data = Some(Readouts {
+            cells,
+            language: Language::English,
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        });
+        state.reflow(window, false);
+        // Only the handle is on the screen.
+        assert!(!state.has_arc() && !state.turning);
+        state.hover.hold();
+        state.reflow(window, false);
+        assert!(state.has_arc());
+        assert_eq!(state.turning, client_animations_enabled());
+        let picture = |state: &State| {
+            let (geometry, data) = (state.geometry.unwrap(), state.data.as_ref().unwrap());
+            state.picture(geometry, data).unwrap().pixels().to_vec()
+        };
+        let first = picture(&state);
+        state.turn = 1;
+        assert_ne!(picture(&state), first);
+        state.data.as_mut().unwrap().cells[0].running = false;
+        state.reflow(window, false);
+        assert!(!state.has_arc() && !state.turning);
+        assert_eq!(unsafe { KillTimer(window, TURN_TIMER) }, 0);
     }
 
     /// Draws the rail with the card of `active` open, and the history of its first row.
