@@ -1390,6 +1390,8 @@ mod tests {
         );
         for (tracked, expected) in [
             (None, json!(["claude", "codex"])),
+            (Some(json!(7)), json!(["claude", "codex"])),
+            (Some(Value::Null), json!(["claude", "codex"])),
             (Some(json!([])), json!([])),
         ] {
             let mut raw = json!({"limitsOnly":true,"updatedAt":"2026-12-24T12:30:00Z"});
