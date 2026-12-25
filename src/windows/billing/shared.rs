@@ -494,7 +494,6 @@ impl Billing {
     }
 
     fn finished(&mut self, change: &Change) {
-        self.armed.0 = None;
         if change.editing && self.editor.as_ref().is_some_and(|editor| editor.busy) {
             self.close();
         }
