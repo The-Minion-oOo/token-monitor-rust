@@ -1,4 +1,4 @@
-use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_locale::{Language, fill, language, phrase};
 use crate::desktop_look::bold;
 use crate::desktop_look::rows::{card_with, fold_row, menu_with, note, row_end, text_width};
 use crate::outbound::Policy;
@@ -63,6 +63,16 @@ struct Release {
     version: Version,
     tag: String,
     notes: String,
+    /// What the notes say to the user, once somebody opened them.
+    read: Option<(Language, Vec<notes::Group>)>,
+}
+
+impl Release {
+    fn read_notes(&mut self, language: Language) {
+        if self.read.as_ref().is_none_or(|(read, _)| *read != language) {
+            self.read = Some((language, notes::read(&self.notes, language)));
+        }
+    }
 }
 
 fn prefer(latest: &mut Option<Release>, releases: Vec<Entry>, channel: Channel) {
@@ -90,6 +100,7 @@ fn prefer(latest: &mut Option<Release>, releases: Vec<Entry>, channel: Channel) 
             version,
             tag,
             notes,
+            read: None,
         });
     }
 }
@@ -317,7 +328,7 @@ impl Settings {
             note(ui, "Checking for updates…");
             return;
         }
-        match &self.report {
+        match &mut self.report {
             None => {}
             Some(Err(error)) => note(ui, error.label()),
             Some(Ok(None)) => note(ui, "No published releases in this channel."),
@@ -332,7 +343,8 @@ impl Settings {
                 note(ui, fill(ui, message, &[("tag", &latest.tag)]));
                 if !latest.notes.is_empty() {
                     fold_row(ui, "Release notes preview", "", None, |ui| {
-                        notes_ui(ui, &latest.notes);
+                        latest.read_notes(language(ui));
+                        notes_ui(ui, latest);
                     });
                 }
                 ui.hyperlink_to(
@@ -344,14 +356,15 @@ impl Settings {
     }
 }
 
-fn notes_ui(ui: &mut Ui, body: &str) {
-    let groups = notes::read(body, language(ui));
-    if groups.is_empty() {
-        note(ui, body.chars().take(PREVIEW_CHARS).collect::<String>());
+fn notes_ui(ui: &mut Ui, release: &Release) {
+    let groups = release.read.iter().flat_map(|(_, groups)| groups);
+    if groups.clone().next().is_none() {
+        let page = release.notes.chars();
+        note(ui, page.take(PREVIEW_CHARS).collect::<String>());
     }
     for group in groups {
-        ui.label(bold(ui, group.title));
-        for item in group.items {
+        ui.label(bold(ui, group.title.as_str()));
+        for item in &group.items {
             note(ui, format!("• {item}"));
         }
         ui.add_space(4.0);
@@ -404,6 +417,36 @@ mod tests {
                 .collect()
         });
         (feed, requests)
+    }
+
+    #[test]
+    fn the_notes_of_a_release_are_read_once_for_each_language() {
+        let body = |title: &str| {
+            let page = |language| {
+                format!(
+                    "<!-- app-update-notes:{language}:start -->\n### {title} {language}\n- One\n\
+                     <!-- app-update-notes:{language}:end -->\n"
+                )
+            };
+            page("en") + &page("es")
+        };
+        let mut release = Release {
+            version: Version::new(1, 0, 0),
+            tag: "v1.0.0".into(),
+            notes: body("First"),
+            read: None,
+        };
+        let mut title = |language, change: Option<&str>| {
+            if let Some(title) = change {
+                release.notes = body(title);
+            }
+            release.read_notes(language);
+            release.read.as_ref().unwrap().1[0].title.clone()
+        };
+        assert_eq!(title(Language::English, None), "First en");
+        // The text of a release never changes, so this shows that nothing reads it again.
+        assert_eq!(title(Language::English, Some("Second")), "First en");
+        assert_eq!(title(Language::Spanish, None), "Second es");
     }
 
     #[test]
