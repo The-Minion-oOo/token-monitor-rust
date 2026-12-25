@@ -445,6 +445,7 @@ impl TrayApp {
                         model_settings::Change::None => {}
                         model_settings::Change::Alias => {
                             self.session_view.filtered_day = None;
+                            self.edge_dock.invalidate();
                             // Its day details hold the names.
                             self.dashboard_window.invalidate_activity_frame();
                         }

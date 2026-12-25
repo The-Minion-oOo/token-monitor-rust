@@ -66,7 +66,7 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
 
 /// The logo of the model's vendor. Codex reports some of its work under an unknown model,
 /// which gets its logo when no other tool has a part in it.
-pub(in crate::windows) fn model_mark(model: &str, codex_only: bool) -> Mark<'_> {
+pub(in crate::windows) fn model_mark(model: &str, codex_only: bool) -> Mark<'static> {
     if model == "unknown" && codex_only {
         Mark::Tool(Tool::Codex)
     } else {

@@ -87,13 +87,18 @@ fn state_id() -> Id {
     Id::unique("windows-session-display")
 }
 
-fn read(ui: &Ui) -> Saved {
-    ui.data(|data| data.get_temp(state_id()))
+fn read(ctx: &Context) -> Saved {
+    ctx.data(|data| data.get_temp(state_id()))
         .unwrap_or_default()
 }
 
 pub(super) fn titles_hidden(ui: &Ui) -> bool {
     !read(ui).show_titles
+}
+
+/// Whether the gauges show what is left of a context instead of what is used.
+pub(super) fn context_left(ctx: &Context) -> bool {
+    read(ctx).context_left
 }
 
 /// The percentage a gauge of this context shows. Its color follows what is left either way.

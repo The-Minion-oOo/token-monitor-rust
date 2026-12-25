@@ -1,10 +1,12 @@
+use super::cards::{CURVE_LINES, Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, HISTORY_LINES, Place};
 use super::hover::{Change, Hover, Pointer, View};
-use super::items::{Cell, Item, Line, Meter};
+use super::items::{Cell, Item};
 use super::places::{Home, Spot, nearest};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
+use crate::session_activity::State as Activity;
 use crate::usage::Tool;
 use crate::windows::{
     BenchmarkEvent,
@@ -13,12 +15,13 @@ use crate::windows::{
     emit_benchmark,
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
+    rate_chart,
     surface::{
         Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, client_animations_enabled, cursor,
         displays, fill, fullscreen, popup_message, px, rect, seen, text,
     },
 };
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Pos2};
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
@@ -126,6 +129,8 @@ struct State {
     hover: Hover,
     /// The row of the open card that shows its history.
     history: Option<usize>,
+    /// The usage cards show the models in place of the tools.
+    models: bool,
     pressed: Option<(View, Pointer)>,
     drag: Option<Drag>,
     tracking: bool,
@@ -192,7 +197,7 @@ impl Window {
                 cards: data
                     .cells
                     .iter()
-                    .map(|cell| cell.rows.iter().map(|row| row.text.clone()).collect())
+                    .map(|cell| cell.rows.iter().map(Line::whole).collect())
                     .collect(),
                 order: data.cells.iter().map(|cell| cell.label).collect(),
             });
@@ -227,6 +232,7 @@ impl State {
             displays: Vec::new(),
             hover: Hover::new(true),
             history: None,
+            models: false,
             pressed: None,
             drag: None,
             tracking: false,
@@ -265,12 +271,14 @@ impl State {
         let (work, primary) = (display.work, display.primary);
         self.dpi = display.dpi;
         let card = self.hover.view.card();
-        let rows = card.and_then(|card| self.cell(card)).map(|cell| &cell.rows);
-        let most = rows.map_or(0, |rows| {
-            let opens = rows.iter().any(|row| row.history.is_some());
-            rows.len() + if opens { HISTORY_LINES } else { 0 }
+        let cell = card.and_then(|card| self.cell(card));
+        let rows = cell.map(|cell| cell.shown(self.models));
+        let most = cell.map_or(0, |cell| {
+            let opens = cell.rows.iter().any(|row| row.history.is_some());
+            let rows = cell.rows.len() + if opens { HISTORY_LINES } else { 0 };
+            rows.max(cell.models.len())
         });
-        let open = |rows: &Vec<Line>| {
+        let open = |rows: &[Line]| {
             let open = self
                 .history
                 .filter(|&row| rows.get(row).is_some_and(|row| row.history.is_some()));
@@ -442,7 +450,7 @@ impl State {
         let rows = self.geometry.map_or(0, |geometry| geometry.rows);
         let cells = self.data.iter().flat_map(|data| &data.cells);
         let mut shown = cells.skip(self.first).take(rows);
-        self.hover.view != View::Peek && shown.any(|cell| cell.running)
+        self.hover.view != View::Peek && shown.any(|cell| cell.running && !cell.waiting)
     }
 
     /// Turns the arcs only while the dock can be drawn and seen.
@@ -558,19 +566,52 @@ impl State {
         self.schedule_hover(window, now);
     }
 
-    /// The row under the pointer when it has a history. An open one covers the lines below it.
-    fn history_row(&self) -> Option<usize> {
+    /// The line of the card under the pointer. The title is line 0. An open history covers
+    /// the lines below its row.
+    fn line_at(&self, at: POINT) -> Option<usize> {
         let geometry = self.geometry?;
-        let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
-        let line = geometry
-            .card_line(at.y - geometry.window.y)?
-            .checked_sub(1)?;
-        let row = match self.history {
-            Some(open) if line > open => line.saturating_sub(HISTORY_LINES).max(open),
+        let line = geometry.card_line(at.y - geometry.window.y)?;
+        Some(match self.history {
+            Some(open) if line > open + 1 => line.saturating_sub(HISTORY_LINES).max(open + 1),
             _ => line,
-        };
-        let rows = &self.cell(self.hover.view.card()?)?.rows;
+        })
+    }
+
+    /// The row under the pointer when it has a history.
+    fn history_row(&self) -> Option<usize> {
+        let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
+        let row = self.line_at(at)?.checked_sub(1)?;
+        let rows = self.cell(self.hover.view.card()?)?.shown(self.models);
         rows.get(row)?.history.as_ref().map(|_| row)
+    }
+
+    /// Changes what the open card shows here. Returns whether there was a switch.
+    fn switch(&mut self, window: HWND, at: POINT) -> bool {
+        let (Some(index), Some(line)) = (self.hover.view.card(), self.line_at(at)) else {
+            return false;
+        };
+        let (Some(cell), Some(card)) = (self.cell(index), self.geometry.and_then(|it| it.card))
+        else {
+            return false;
+        };
+        let Some(row) = line.checked_sub(1) else {
+            let left = self.geometry.map_or(0, |it| it.window.x) + card.x;
+            let switches = !cell.models.is_empty() && at.x >= left + card.width / 2;
+            if switches {
+                self.models = !self.models;
+                self.history = None;
+                self.reflow(window, false);
+            }
+            return switches;
+        };
+        let rows = cell.shown(self.models);
+        let rate = self.items.get(index);
+        let rate = rate.filter(|_| rows.get(row).is_some_and(|row| row.switches));
+        if let Some(&Item::LiveRate { per_minute }) = rate {
+            let per_minute = !per_minute;
+            (self.tell)(Event::Unit { per_minute });
+        }
+        rate.is_some()
     }
 
     fn open_history(&mut self, window: HWND, row: Option<usize>) {
@@ -706,6 +747,7 @@ impl State {
         if let Some(row) = row {
             let shut = self.history != Some(row);
             self.open_history(window, shut.then_some(row));
+        } else if pointer == Pointer::Card && cursor().is_some_and(|at| self.switch(window, at)) {
         } else if let Some(card) = self.hover.click(pointer) {
             if let Some(item) = self.items.get(card) {
                 (self.on_open)(*item);
@@ -812,8 +854,9 @@ fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Pal
     let width = bounds.right - bounds.left;
     let filled = (f64::from(width) * meter.shown / 100.0).round() as i32;
     let filled = filled.max(i32::from(meter.shown > 0.0));
-    let color = quota_color(palette, Some(meter.left))
+    let color = quota_color(palette, meter.left)
         .filter(|_| warn)
+        .or(meter.color)
         .unwrap_or(color);
     fill(
         dc,
@@ -825,10 +868,50 @@ fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Pal
     );
 }
 
+/// The dot of a running or waiting session, or the check of a finished one.
+fn badge(side: i32, state: Activity, finished: bool, palette: Palette) -> Option<Picture> {
+    let mut picture = Picture::new(side, side);
+    let scale = side as f32 / 8.0;
+    let mut line = |points: &[[f32; 2]], width: f32, color| {
+        let points: Vec<_> = points.iter().map(|at| at.map(|at| at * scale)).collect();
+        picture.line(&points, width * scale, color, 1.0);
+    };
+    let middle = [[4.0; 2]];
+    line(&middle, 8.0, palette.panel);
+    match state {
+        Activity::Running => line(&middle, 5.0, palette.success()),
+        Activity::Waiting => {
+            line(&middle, 7.0, palette.warning);
+            line(&[[4.0, 2.2], [4.0, 4.2]], 1.2, palette.panel);
+            line(&[[4.0, 5.9]], 1.3, palette.panel);
+        }
+        Activity::Idle if finished => {
+            let check = [[1.6, 4.2], [3.4, 6.0], [6.6, 2.4]];
+            line(&check, 1.4, palette.success());
+        }
+        Activity::Idle => return None,
+    }
+    Some(picture)
+}
+
+/// The curve of the live rate over the whole area.
+fn paint_curve(dc: HDC, area: RECT, curve: &[Pos2], color: Color32, palette: Palette) {
+    let mut picture = Picture::new(area.right - area.left, area.bottom - area.top);
+    let [across, down] = [picture.width as f32, picture.height as f32];
+    let [width, height] = rate_chart::SIZE;
+    let points: Vec<_> = curve
+        .iter()
+        .map(|at| [at.x / width * across, at.y / height * down])
+        .collect();
+    picture.line(&points, down / 40.0, color, 1.0);
+    picture.paint(dc, area.left, area.top, palette.panel);
+}
+
 /// The mark inside a ring of what is left, as wide as the picture.
 fn ring(
     side: i32,
     left: Option<f64>,
+    waiting: bool,
     turn: Option<u8>,
     provider: Provider,
     palette: Palette,
@@ -843,7 +926,15 @@ fn ring(
     if let Some(left) = left.filter(|left| *left > 0.0) {
         arc(left as f32 / 100.0, 1.0);
     }
-    if let Some(turn) = turn {
+    if waiting {
+        picture.arc(
+            center,
+            14.0 * scale,
+            1.0,
+            1.5 * scale,
+            (palette.warning, 1.0),
+        );
+    } else if let Some(turn) = turn {
         let points = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|part| {
             let share = f32::from(turn) / f32::from(TURN_STEPS) + part as f32 / 32.0;
             let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
@@ -1055,7 +1146,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let gap = scale(if compact { 2 } else { 7 });
             let top = (row.start + row.end - side - gap - value.0) / 2;
             let turn = cell.running.then_some(state.turn);
-            let ring = ring(side, cell.left, turn, provider, palette);
+            let ring = ring(side, cell.left, cell.waiting, turn, provider, palette);
             ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(top + side + gap..row.end, 0, &[reading]);
         } else {
@@ -1142,13 +1233,46 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         if let Some(provider) = cell.provider {
             title = marked(title, Mark::Provider(provider.entry().id), 15);
         }
+        // A text at the right end. Returns where it starts.
+        let ending = |font: &Font, bounds: RECT, content: &str, ink| {
+            let taken = font.measure_width(content).unwrap_or(0);
+            let left = (bounds.right - taken).max(bounds.left);
+            text(dc, font, RECT { left, ..bounds }, content, ink, false);
+            left
+        };
+        if cell.models.is_empty() {
+            if !cell.note.is_empty() {
+                title.right = ending(&label, title, &cell.note, palette.secondary) - scale(6);
+            }
+        } else {
+            for (name, chosen) in [("Models", state.models), ("Tools", !state.models)] {
+                let ink = if chosen {
+                    palette.accent
+                } else {
+                    palette.secondary
+                };
+                let name = data.language.phrase(name);
+                title.right = ending(&label, title, name, ink) - scale(8);
+            }
+        }
         text(dc, &value, title, &cell.title, palette.text, false);
         let color = cell.provider.map(|provider| provider.color(palette));
         let color = color.unwrap_or(palette.accent);
-        for (index, line) in cell.rows.iter().enumerate() {
+        let rows = cell.shown(state.models);
+        for (index, line) in rows.iter().enumerate() {
             let below = state.history.is_some_and(|open| index > open);
             let place = index + 1 + if below { HISTORY_LINES } else { 0 };
             let mut bounds = row(geometry.card_row(place));
+            if !line.curve.is_empty() {
+                let area = row(bounds.top..geometry.card_row(place + CURVE_LINES - 1).end);
+                paint_curve(dc, area, &line.curve, color, palette);
+                continue;
+            }
+            // The two rows of a session stand closer together.
+            let joined = |line: Option<&Line>| line.is_some_and(|line| line.kind == Kind::Below);
+            let shift = i32::from(joined(rows.get(index + 1))) - i32::from(joined(Some(line)));
+            bounds.top += shift * scale(3);
+            bounds.bottom += shift * scale(3);
             if let Some(meter) = line.meter {
                 let track = RECT {
                     top: bounds.bottom - scale(4),
@@ -1159,10 +1283,53 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 paint_meter(dc, track, meter, color, palette, warn);
                 bounds.bottom = track.top;
             }
-            if let Some(tool) = line.tool {
-                bounds = marked(bounds, Mark::Tool(tool), 13);
+            if let Some(mark) = line.mark {
+                let left = bounds.left;
+                bounds = marked(bounds, mark, 13);
+                let side = scale(8);
+                let badge = line
+                    .state
+                    .and_then(|(state, finished)| badge(side, state, finished, palette));
+                if let Some(badge) = badge {
+                    let corner = left + font_size(13) - side / 2;
+                    let middle = (bounds.top + bounds.bottom) / 2;
+                    badge.paint(dc, corner, middle + side / 4, palette.panel);
+                }
+            } else if line.kind == Kind::Below {
+                bounds.left += font_size(13) + scale(6);
             }
-            text(dc, &detail, bounds, &line.text, palette.text, false);
+            let (font, ink) = match line.kind {
+                Kind::Plain => (&detail, palette.text),
+                Kind::Figure => (&value, palette.text),
+                Kind::Caption | Kind::Below => (&label, palette.secondary),
+            };
+            if !line.value.is_empty() {
+                let tone = line.gauge.and_then(|(_, color)| color);
+                let font = if line.kind == Kind::Plain {
+                    &detail
+                } else {
+                    &label
+                };
+                let ink = tone.unwrap_or(palette.secondary);
+                bounds.right = ending(font, bounds, &line.value, ink) - scale(6);
+            }
+            if let Some((shown, tone)) = line.gauge {
+                let middle = (bounds.top + bounds.bottom) / 2;
+                let track = RECT {
+                    left: bounds.right - scale(20),
+                    top: middle - scale(1),
+                    right: bounds.right,
+                    bottom: middle + scale(2),
+                };
+                let meter = Meter {
+                    left: None,
+                    shown: shown.into(),
+                    color: tone,
+                };
+                paint_meter(dc, track, meter, palette.secondary, palette, false);
+                bounds.right = track.left - scale(6);
+            }
+            text(dc, font, bounds, &line.text, ink, false);
             if let Some(chart) = line
                 .history
                 .as_ref()
@@ -1496,6 +1663,206 @@ mod tests {
         assert_ne!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
     }
 
+    #[test]
+    fn a_click_in_a_card_switches_the_models_and_the_unit() {
+        use super::super::cards::Line;
+        use super::super::items::{cells, tests::style};
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use crate::windows::surface_facts::tests::with_facts;
+        use std::rc::Rc;
+        let told = Rc::new(RefCell::new(Vec::<Event>::new()));
+        let tell = told.clone();
+        let tell = move |event| tell.borrow_mut().push(event);
+        let dock = Window::new(false, None, |_| {}, tell).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        state.items = vec![Item::TODAY, Item::LiveRate { per_minute: false }];
+        state.layout.items = Some(state.items.clone());
+        let mut cells = with_facts(None, |facts| {
+            cells(&state.items, facts, &style(false, false)).cells
+        });
+        cells[0].models = vec![Line::from("gpt-5.4".to_owned()); 9];
+        cells[1].rows = vec![Line {
+            switches: true,
+            ..Line::from("42 tok/s".to_owned())
+        }];
+        state.data = Some(Readouts {
+            cells,
+            language: Language::English,
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        });
+        let open = |state: &mut State, card| {
+            state.hover.view = View::Card(card);
+            state.reflow(window, false);
+        };
+        // A point in this part of the width and on this line of the card.
+        let at = |state: &State, part: i32, line| {
+            let geometry = state.geometry.unwrap();
+            let (card, row) = (geometry.card.unwrap(), geometry.card_row(line));
+            POINT {
+                x: geometry.window.x + card.x + card.width * part / 10,
+                y: geometry.window.y + (row.start + row.end) / 2,
+            }
+        };
+        open(&mut state, 0);
+        let tools = state.geometry.unwrap().card.unwrap();
+        for (part, line) in [(2, 0), (8, 1)] {
+            let point = at(&state, part, line);
+            assert!(!state.switch(window, point) && !state.models);
+        }
+        let point = at(&state, 8, 0);
+        assert!(state.switch(window, point) && state.models);
+        let models = state.geometry.unwrap().card.unwrap();
+        // The switch stays under the pointer while the card grows.
+        assert!(models.height > tools.height && models.y == tools.y);
+        assert!(state.switch(window, point) && !state.models);
+
+        open(&mut state, 1);
+        let point = at(&state, 5, 1);
+        assert!(state.switch(window, point));
+        assert!(matches!(
+            told.borrow().as_slice(),
+            [Event::Unit { per_minute: true }]
+        ));
+    }
+
+    #[test]
+    fn full_cards_draw_with_their_states_shares_and_curve() {
+        use super::super::items::{cells, tests::style};
+        use crate::live_rate::{Counters, ModelCounters, Tracker};
+        use crate::session_activity::{Context, Live};
+        use crate::usage::{HomeSession, Session};
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use crate::windows::surface_facts::{Details, Facts, tests::with_facts};
+        use chrono::{TimeDelta, Utc};
+        use std::time::Duration;
+
+        let session = |tool: Tool, title: &str, minutes: i64, state, cache: bool| {
+            let at = Utc::now() - TimeDelta::minutes(minutes);
+            let session = serde_json::json!({
+                "tool": tool,
+                "id": title,
+                "last_active_ms": at.timestamp_millis(),
+                "tokens": {"input": 123_456, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0},
+                "models": {},
+            });
+            let session: Session = serde_json::from_value(session).unwrap();
+            let live = Live {
+                state,
+                finished: state == Activity::Idle,
+                context: (!cache).then_some(Context {
+                    tokens: 1_800 * minutes as u64,
+                    window: 200_000,
+                }),
+                cache_ends_ms: Some((Utc::now() + TimeDelta::minutes(4)).timestamp_millis()),
+                ..Live::default()
+            };
+            let mut row = HomeSession::fixture(&session, Default::default(), live);
+            row.title = Some(title.into());
+            (row.model, row.model_count) = (Some("claude-opus-4-5".into()), 1);
+            row
+        };
+        let sessions = [
+            session(
+                Tool::Claude,
+                "Match the cards of the dock with their long names",
+                2,
+                Activity::Running,
+                false,
+            ),
+            session(
+                Tool::Codex,
+                "Answer the question",
+                9,
+                Activity::Waiting,
+                false,
+            ),
+            session(Tool::Claude, "Write the notes", 3, Activity::Idle, false),
+            session(Tool::Claude, "An older one", 200, Activity::Idle, true),
+        ];
+        let mut rates = Tracker::default();
+        let mut counters = ModelCounters::default();
+        let now = Instant::now();
+        rates.observe(counters.clone(), now);
+        for (step, tokens) in [100, 900, 300, 1_400, 700].into_iter().enumerate() {
+            for (tool, model) in [(Tool::Claude, "claude-opus-4-5"), (Tool::Codex, "gpt-5.4")] {
+                let entry: &mut Counters = counters.entry((tool, model.into())).or_default();
+                entry.timed_tokens += tokens;
+                entry.timed_output_tokens += tokens / 4;
+                entry.total_duration_ms += 4_000;
+            }
+            rates.observe(
+                counters.clone(),
+                now + Duration::from_millis(100 * step as u64),
+            );
+        }
+        let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        state.items = vec![
+            Item::RECENT,
+            Item::limits(Provider::CLAUDE),
+            Item::LiveRate { per_minute: false },
+            Item::TODAY,
+        ];
+        state.layout.items = Some(state.items.clone());
+        let mut draw = |name: &str, card, sessions: &[HomeSession], models| {
+            let mut cells = with_facts(None, |facts| {
+                let details = Details {
+                    sessions,
+                    rates: &rates,
+                    ..facts.details
+                };
+                let facts = Facts { details, ..*facts };
+                cells(&state.items, &facts, &style(false, false)).cells
+            });
+            cells[3].models = cells[3].rows.clone();
+            cells[3].models.truncate(1);
+            state.models = models;
+            state.data = Some(Readouts {
+                cells,
+                language: Language::English,
+                palette: Palette::for_dark(true),
+                text_size: Default::default(),
+            });
+            state.hover.view = View::Card(card);
+            state.reflow(window, false);
+            let geometry = state.geometry.unwrap();
+            let drawn = state
+                .picture(geometry, state.data.as_ref().unwrap())
+                .unwrap();
+            let size = (geometry.window.width, geometry.window.height);
+            crate::windows::surface::tests::picture(name, size, |dc| unsafe {
+                BitBlt(dc, 0, 0, size.0, size.1, drawn.dc, 0, 0, SRCCOPY);
+            })
+        };
+        for (card, name) in [(0, "sessions"), (1, "limits")] {
+            let states = draw(&format!("dock-full-{name}"), card, &sessions, false);
+            assert_ne!(states, draw("dock-full-quiet", card, &[], false));
+        }
+        let rate = draw("dock-full-rate", 2, &sessions, false);
+        assert!(rate.iter().collect::<std::collections::BTreeSet<_>>().len() > 20);
+        let tools = draw("dock-full-tools", 3, &sessions, false);
+        assert_ne!(tools, draw("dock-full-models", 3, &sessions, true));
+    }
+
+    #[test]
+    fn a_waiting_session_rings_its_provider_without_turning() {
+        let palette = Palette::for_dark(true);
+        let ring = |waiting, turn: Option<u8>| {
+            ring(42, Some(50.0), waiting, turn, Provider::CLAUDE, palette)
+        };
+        let waiting = ring(true, Some(0));
+        assert_eq!(waiting, ring(true, Some(5)));
+        assert_ne!(waiting, ring(false, None));
+        assert_ne!(waiting, ring(false, Some(0)));
+    }
+
     /// A dock from before new ones began with the limits.
     fn three_rows() -> Layout {
         serde_json::from_str("{}").unwrap()
@@ -1586,7 +1953,10 @@ mod tests {
 
     #[test]
     fn the_texts_fit_the_rail_and_the_card_in_every_language() {
-        use super::super::items::{Detail, cells, tests, tool_rows};
+        use super::super::{
+            cards::{breakdown, tool_parts},
+            items::{Detail, cells, tests},
+        };
         use crate::desktop_ui::Compact;
         use crate::usage::Tool;
         use crate::windows::limit_readings::{self, Window};
@@ -1596,12 +1966,35 @@ mod tests {
         let font = |points: f32, weight| Font::new(points as i32, weight);
         let [caption, detail] = [font(9.0, 600), font(9.5, 400)];
         let [title, row, small] = [font(16.0, 600), font(14.0, 400), font(12.0, 400)];
-        let mut long = Vec::new();
-        let mut check = |language, font: &Font, room: i32, text: &str| {
-            let width = font.measure_width(text).unwrap();
+        let long = RefCell::new(Vec::new());
+        let fits = |language, width: i32, room: i32, text: &str| {
             if width > room {
+                let mut long = long.borrow_mut();
                 long.push(format!("{language:?}: {text} is {width} of {room}"));
             }
+        };
+        let check = |language, font: &Font, room: i32, text: &str| {
+            fits(language, font.measure_width(text).unwrap(), room, text);
+        };
+        let check_line = |language, line: &Line| {
+            let font = match line.kind {
+                Kind::Plain => &row,
+                Kind::Figure => &title,
+                Kind::Caption | Kind::Below => &small,
+            };
+            let end = if line.kind == Kind::Plain {
+                &row
+            } else {
+                &small
+            };
+            let mut width = font.measure_width(&line.text).unwrap();
+            if !line.value.is_empty() {
+                width += 6 + end.measure_width(&line.value).unwrap();
+            }
+            if line.mark.is_some() || line.kind == Kind::Below {
+                width += 19;
+            }
+            fits(language, width, 280 - 30, &line.whole());
         };
         let (rail, card) = (64 - 8, 280 - 30);
         let reset = Some(Utc::now() + TimeDelta::days(20));
@@ -1644,18 +2037,30 @@ mod tests {
                         cell.detail.as_deref().unwrap_or(""),
                     );
                     let logo = if cell.provider.is_some() { 21 } else { 0 };
-                    check(language, &title, card - logo, &cell.title);
                     check(language, &small, card, cell.hint);
-                    for line in &cell.rows {
-                        let logo = if line.tool.is_some() { 19 } else { 0 };
-                        check(language, &row, card - logo, &line.text);
+                    let beside = |text: &str| match text {
+                        "" => 0,
+                        text => small.measure_width(text).unwrap() + 6,
+                    };
+                    let switch = ["Tools", "Models"].map(|name| beside(language.phrase(name)) + 2);
+                    let taken = match cell.models.is_empty() {
+                        true => beside(&cell.note),
+                        false => switch.iter().sum(),
+                    };
+                    check(language, &title, card - logo - taken, &cell.title);
+                    for line in cell.rows.iter().chain(&cell.models) {
+                        // The names of sessions and models can end in dots.
+                        let named = line.state.is_some() || line.mark.is_some();
+                        if !named {
+                            check_line(language, line);
+                        }
                     }
                 }
             }
             let counts = std::array::from_fn::<_, { Tool::ALL.len() }, _>(|_| 12_345_678);
-            for line in tool_rows(language, counts) {
-                let logo = if line.tool.is_some() { 19 } else { 0 };
-                check(language, &row, card - logo, &line.text);
+            let parts = tool_parts(counts, Palette::for_dark(true));
+            for line in breakdown(parts, "{count} other tools", compact) {
+                check_line(language, &line);
             }
             let phrase = |text| language.phrase(text);
             check(language, &caption, rail, phrase("Empty"));
@@ -1668,6 +2073,7 @@ mod tests {
             let days = format!("{} {today} · {none}", phrase("Daily quota usage"));
             check(language, &small, card, &days);
         }
+        let long = long.into_inner();
         assert!(long.is_empty(), "{long:#?}");
     }
 

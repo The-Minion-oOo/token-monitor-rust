@@ -1,11 +1,15 @@
 //! What the Edge Dock, the floating bubble and the tray read from the app.
 
-use super::{Period, RangeUsage, UsageView, export::Freshness, limit_readings::Quota};
+use super::{
+    Period, RangeUsage, UsageView, export::Freshness, limit_readings::Quota, limits_view,
+    model_settings::Aliases,
+};
 use crate::desktop_ui::Compact;
 use crate::live_rate;
-use crate::usage::Tool;
+use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub(super) struct Facts<'a> {
@@ -16,6 +20,22 @@ pub(super) struct Facts<'a> {
     pub(super) rate: Option<live_rate::Reading>,
     /// How short counts are written.
     pub(super) compact: Compact,
+    pub(super) details: Details<'a>,
+}
+
+/// What only the cards of the Edge Dock show.
+#[derive(Clone, Copy)]
+pub(super) struct Details<'a> {
+    /// The sessions of this month as on Home, without their titles while those are hidden.
+    pub(super) sessions: &'a [HomeSession],
+    /// The ones that work before their usage is recorded.
+    pub(super) started: &'a BTreeMap<String, ClaudeProcessSession>,
+    /// Whether titles are shown.
+    pub(super) titles: bool,
+    pub(super) aliases: &'a Aliases,
+    pub(super) rates: &'a live_rate::Tracker,
+    /// Every account of the enabled providers, also without a reading.
+    pub(super) accounts: &'a [limits_view::Account],
 }
 
 impl<'a> Facts<'a> {
@@ -191,6 +211,14 @@ pub(super) mod tests {
             quotas: &quotas,
             rate,
             compact: Compact::default(),
+            details: Details {
+                sessions: &[],
+                started: &BTreeMap::new(),
+                titles: true,
+                aliases: &Aliases::new(),
+                rates: &live_rate::Tracker::default(),
+                accounts: &[],
+            },
         })
     }
 }

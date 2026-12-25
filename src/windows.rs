@@ -129,7 +129,7 @@ use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
-    FullScan, HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch,
+    FullScan, HOME_DEFAULT_ROWS, HOME_MAX_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch,
     RecentModelReports, SessionSharing, Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
@@ -2909,6 +2909,7 @@ impl TrayApp {
         });
         if self.limit_accounts != accounts {
             self.limit_accounts = accounts;
+            self.edge_dock.invalidate();
             let accounts = limits_view::billing_accounts(&self.limit_accounts, computer);
             let mut billing = self.billing.lock().expect("Billing");
             billing.set_limit_accounts(accounts);
@@ -2920,9 +2921,8 @@ impl TrayApp {
                 emit_benchmark(BenchmarkEvent::ToolAccountCards { cards: reported });
             }
         }
-        let connected = states.iter().filter(|state| state.quota.is_some());
-        self.edge_dock
-            .connect(connected.map(|state| state.provider));
+        let read = |state: &limit_readings::State| (state.provider, state.quota.is_some());
+        self.edge_dock.connect(states.iter().map(read));
         limit_readings::running(limits_view::owned(&self.limit_accounts), Utc::now())
     }
 
@@ -3232,7 +3232,10 @@ impl TrayApp {
             let mut sections = self.home_settings.sections();
             sections.any(|section| section == home::Section::Sessions)
         };
-        let preview_rows = if visible && self.page == Page::Usage && home_sessions() {
+        let preview_rows = if self.edge_dock.wants_sessions() {
+            // Each provider has a card with its own latest ones.
+            HOME_MAX_ROWS
+        } else if visible && self.page == Page::Usage && home_sessions() {
             self.home_settings
                 .session_row_count()
                 .max(HOME_DEFAULT_ROWS)
@@ -4352,6 +4355,7 @@ impl TrayApp {
         } else {
             self.session_view.index = None;
         }
+        self.edge_dock.invalidate();
         self.collector.titles_changed();
         if self.detail_view == Some(DetailView::Sessions) {
             self.refresh_detail();
@@ -4561,6 +4565,7 @@ impl eframe::App for TrayApp {
                         }
                         self.home_sessions = preview.recorded.into();
                         self.session_view.set_claude_processes(preview.claude);
+                        self.edge_dock.invalidate();
                     }
                 }
                 Update::Reset => {
@@ -5476,6 +5481,14 @@ impl eframe::App for TrayApp {
             quotas,
             rate: *rate,
             compact: *compact,
+            details: surface_facts::Details {
+                sessions: &self.home_sessions,
+                started: &self.session_view.claude_processes,
+                titles: !self.session_settings.titles_hidden(),
+                aliases: &self.model_settings.aliases,
+                rates: &self.live_rate,
+                accounts: &self.limit_accounts,
+            },
         };
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock

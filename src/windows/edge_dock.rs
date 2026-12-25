@@ -1,3 +1,4 @@
+mod cards;
 mod geometry;
 mod hover;
 mod items;
@@ -11,7 +12,7 @@ use super::{
     currency, dispatch,
     limit_readings::{self, Provider, Quota},
     limit_settings::{self, QuotaHistory},
-    profile_json,
+    profile_json, session_settings,
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
 };
@@ -172,6 +173,10 @@ pub(super) enum Shortcut {
 #[derive(Debug)]
 pub(super) enum Event {
     Moved(Moved),
+    /// A click on the live rate, to read it in the other unit.
+    Unit {
+        per_minute: bool,
+    },
     /// A display was added, removed or changed.
     Displays,
 }
@@ -338,7 +343,9 @@ pub(super) struct Dock {
     /// Whether `windows` has the docks that the settings and displays need.
     placed: bool,
     sender: Sender<Action>,
-    last_style: Option<(Palette, Language, TextSize, currency::Display, bool, bool)>,
+    /// The providers that are on, in the order of the limits.
+    providers: Vec<Provider>,
+    last_style: Option<(Palette, Language, TextSize, currency::Display, [bool; 3])>,
     last_forecast: Option<String>,
     expiry: Option<Instant>,
     dirty: bool,
@@ -363,6 +370,7 @@ impl Dock {
             windows: BTreeMap::new(),
             placed: false,
             sender,
+            providers: Vec::new(),
             last_style: None,
             last_forecast: None,
             expiry: None,
@@ -392,11 +400,25 @@ impl Dock {
         ]
     }
 
-    /// Tells which providers have a reading, even an old one.
-    pub(super) fn connect(&mut self, providers: impl Iterator<Item = Provider>) {
+    /// Whether a card lists sessions with their titles.
+    pub(super) fn wants_sessions(&self) -> bool {
+        let listed = |item: &Item| match item {
+            Item::Sessions { .. } | Item::CacheHit => true,
+            Item::Limits { provider, .. } => provider.tool().is_some(),
+            _ => false,
+        };
+        self.enabled() && !self.unavailable && self.saved.items().iter().any(listed)
+    }
+
+    /// Tells which providers are on, and whether each has a reading, even an old one.
+    pub(super) fn connect(&mut self, states: impl Iterator<Item = (Provider, bool)>) {
         let mut connected = Vec::new();
-        for provider in providers {
-            if !connected.contains(&provider) {
+        self.providers.clear();
+        for (provider, read) in states {
+            if !self.providers.contains(&provider) {
+                self.providers.push(provider);
+            }
+            if read && !connected.contains(&provider) {
                 connected.push(provider);
             }
         }
@@ -446,6 +468,18 @@ impl Dock {
                 let mut next = self.saved.clone();
                 next.apply(&moved);
                 next != self.saved && self.save_layout(next)
+            }
+            Event::Unit { per_minute } => {
+                let mut next = self.saved.clone();
+                let mut items = next.items();
+                for item in &mut items {
+                    if let Item::LiveRate { per_minute: unit } = item {
+                        *unit = per_minute;
+                    }
+                }
+                next.items = Some(items);
+                self.save_layout(next);
+                false
             }
             Event::Displays => {
                 self.displays = None;
@@ -537,7 +571,8 @@ impl Dock {
             card(ui, "Items & indicators", |ui| {
                 let (items, new) = (next.items(), next.is_new());
                 let hidden = &mut next.hidden_accounts;
-                if let Some(items) = items::editor(ui, &items, new, quotas, hidden) {
+                if let Some(items) = items::editor(ui, &items, new, &self.providers, quotas, hidden)
+                {
                     if items.is_none() {
                         next.order = None;
                     }
@@ -656,7 +691,9 @@ impl Dock {
         let show_used = limit_settings::show_used(ctx);
         let language = language_of(ctx);
         let masked = limit_settings::masks_emails(ctx);
-        let style = (palette, language, text_size, currency, show_used, masked);
+        let context_left = session_settings::context_left(ctx);
+        let choices = [show_used, masked, context_left];
+        let style = (palette, language, text_size, currency, choices);
         let forecast = super::reset_forecast::line(ctx);
         if !self.dirty
             && self.last_style == Some(style)
@@ -673,13 +710,15 @@ impl Dock {
         self.last_forecast.clone_from(&forecast);
         let items = self.saved.items();
         let style = items::Style {
+            palette,
+            context_left,
             currency,
             show_used,
             automatic: self.saved.items.is_none() && self.saved.order.is_some(),
             history: self.saved.quota_history != QuotaHistory::Off,
             forecast,
             running: self.saved.running_mark,
-            mask_emails: limit_settings::masks_emails(ctx),
+            mask_emails: masked,
             hidden: self.saved.hidden_accounts.clone(),
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
@@ -1080,6 +1119,23 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_live_rate_saves_the_other_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        let items = |per_minute| Some(vec![Item::TODAY, Item::LiveRate { per_minute }]);
+        assert!(dock.save_layout(Layout {
+            items: items(false),
+            ..Layout::default()
+        }));
+        for per_minute in [true, false] {
+            dock.handle(Event::Unit { per_minute });
+            let reopened = Dock::open(root.path(), sender.clone(), true);
+            assert_eq!(reopened.saved.items, items(per_minute));
+        }
+    }
+
+    #[test]
     fn a_new_dock_shows_the_connected_limits_and_a_saved_one_keeps_its_rows() {
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();
@@ -1090,14 +1146,14 @@ mod tests {
         assert_eq!(dock.saved.items(), []);
         let named = |name| Provider::find(name).unwrap();
         let providers = ["claude", "claude", "codex", "deepseek", "openrouter"].map(named);
-        dock.connect(providers.into_iter());
+        dock.connect(providers.map(|provider| (provider, true)).into_iter());
         let limits = ["claude", "codex", "deepseek"].map(|name| Item::limits(named(name)));
         assert_eq!(dock.saved.items(), limits);
         // It stays a new dock after another setting and a restart.
         assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
         assert_eq!(dock.saved.items(), limits);
         let mut dock = Dock::open(root.path(), sender.clone(), true);
-        dock.connect([Provider::CODEX].into_iter());
+        dock.connect([(Provider::CODEX, true)].into_iter());
         assert_eq!(dock.saved.items(), [Item::limits(Provider::CODEX)]);
 
         // The rows of a dock from before stay, with and without its order in the file.
@@ -1110,7 +1166,7 @@ mod tests {
         ] {
             std::fs::write(&dock.path, saved.to_string()).unwrap();
             let mut dock = Dock::open(root.path(), sender.clone(), true);
-            dock.connect([Provider::CLAUDE].into_iter());
+            dock.connect([(Provider::CLAUDE, true)].into_iter());
             assert_eq!(
                 (dock.saved.items().len(), dock.saved.items()[0]),
                 (3, first)

@@ -1,31 +1,32 @@
 //! The items on the rail, their settings and what each card shows.
 
-use crate::desktop_locale::{Language, Text};
-use crate::desktop_look::rows::{choices, note, switch_row};
+use super::cards::{self, Line, Meter, breakdown};
+use crate::desktop_locale::{Language, Text, language};
+use crate::desktop_look::rows::{choices, menu, note, switch_row};
 use crate::desktop_ui::Compact;
-use crate::usage::{ByTool, Session, Tool};
+use crate::hub::shared_settings::has_address;
+use crate::live_rate::RateUnit;
+use crate::session_activity::State;
+use crate::usage::Tool;
 use crate::windows::{
     Period, RangeUsage,
-    composition::{pick, provider_mark},
+    appearance::Palette,
+    composition::provider_mark,
     currency, estimated_cost,
     limit_history::Chart,
     limit_readings::{self, Choice, Provider, Quota},
-    limit_settings, ordered_rows,
+    limit_settings, limits_view, ordered_rows,
     sessions::cache_hit_label,
     surface_facts::{self, Facts, period_name},
 };
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, Local, Utc};
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
-use std::fmt::Display;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(super) const MAX_ITEMS: usize = 24;
 /// A longer card would no longer fit a small work area at a readable size.
-pub(super) const MAX_CARD_ROWS: usize = 12;
-pub(super) const MAX_TOOL_ROWS: usize = 7;
-const RUNNING_FOR: TimeDelta = TimeDelta::minutes(10);
+pub(super) const MAX_CARD_ROWS: usize = 18;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -124,7 +125,7 @@ impl Item {
     }
 
     /// The same metric or provider, whatever its options are.
-    fn same(self, other: Self) -> bool {
+    pub(super) fn same(self, other: Self) -> bool {
         match (self, other) {
             (Self::Usage { period: a, .. }, Self::Usage { period: b, .. }) => a == b,
             (Self::Limits { provider: a, .. }, Self::Limits { provider: b, .. }) => a == b,
@@ -241,7 +242,7 @@ impl Item {
                     switch_row(ui, "Show token usage in card", show_usage);
                     switch_row(ui, "Show recent sessions in card", show_sessions);
                 }
-                pick(ui, "Quota window", window, &Choice::ALL);
+                window_menu(ui, *provider, window, quotas);
                 let own: Vec<_> = quotas
                     .iter()
                     .filter(|quota| quota.provider == *provider)
@@ -301,6 +302,8 @@ pub(super) fn editor(
     ui: &mut Ui,
     items: &[Item],
     automatic: bool,
+    // The providers that are on, in their order.
+    enabled: &[Provider],
     quotas: &[Quota],
     hidden: &mut Vec<u64>,
 ) -> Option<Option<Vec<Item>>> {
@@ -331,7 +334,12 @@ pub(super) fn editor(
                 let choices = choices.into_iter().filter(missing);
                 choices.map(|item| (item, item.name())).collect()
             };
-            let limits = limit_readings::offered(quotas, None).into_iter();
+            let limits = if enabled.is_empty() {
+                limit_readings::offered(quotas, None)
+            } else {
+                enabled.to_vec()
+            };
+            let limits = limits.into_iter();
             let usage = Period::HOME.map(|period| Item::Usage {
                 period,
                 show_cost: true,
@@ -361,43 +369,6 @@ pub(super) fn editor(
     }
 }
 
-/// One row of a card. `meter` is what remains and the share to fill.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Line {
-    /// Whose logo is in front of the text.
-    pub(super) tool: Option<Tool>,
-    pub(super) text: String,
-    pub(super) meter: Option<Meter>,
-    /// What the row shows when it opens.
-    pub(super) history: Option<Chart>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Meter {
-    pub(super) left: f64,
-    pub(super) shown: f64,
-}
-
-impl From<String> for Line {
-    fn from(text: String) -> Self {
-        Self {
-            tool: None,
-            text,
-            meter: None,
-            history: None,
-        }
-    }
-}
-
-impl Line {
-    fn of(tool: Tool, text: String) -> Self {
-        Self {
-            tool: Some(tool),
-            ..text.into()
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cell {
     /// The name in the replays. It stays English.
@@ -412,15 +383,31 @@ pub(super) struct Cell {
     pub(super) provider: Option<Provider>,
     /// What remains of the quota on the rail.
     pub(super) left: Option<f64>,
-    /// A session of this provider's tool was used within the last ten minutes.
+    /// A session of this provider's tool is running.
     pub(super) running: bool,
+    /// One of its sessions waits for an answer.
+    pub(super) waiting: bool,
     /// The quota is an old one of another computer, so it warns of nothing.
     pub(super) stale: bool,
     /// It has the picture of a button in place of a value.
     pub(super) button: bool,
     pub(super) title: String,
+    /// What stands at the end of the title.
+    pub(super) note: String,
     pub(super) hint: &'static str,
     pub(super) rows: Vec<Line>,
+    /// The rows with the models in place of the tools, when there are any.
+    pub(super) models: Vec<Line>,
+}
+
+impl Cell {
+    pub(super) fn shown(&self, models: bool) -> &[Line] {
+        if models && !self.models.is_empty() {
+            &self.models
+        } else {
+            &self.rows
+        }
+    }
 }
 
 pub(super) struct Cells {
@@ -430,6 +417,9 @@ pub(super) struct Cells {
 }
 
 pub(super) struct Style {
+    pub(super) palette: Palette,
+    /// The gauges show what is left of a context.
+    pub(super) context_left: bool,
     pub(super) currency: currency::Display,
     pub(super) show_used: bool,
     /// The rail was never edited, so its cards keep their first look.
@@ -459,7 +449,12 @@ pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
 }
 
 impl Item {
-    fn cell(self, facts: &Facts<'_>, style: &Style, now: DateTime<Utc>) -> (Cell, Option<Instant>) {
+    pub(super) fn cell(
+        self,
+        facts: &Facts<'_>,
+        style: &Style,
+        now: DateTime<Utc>,
+    ) -> (Cell, Option<Instant>) {
         let language = facts.compact.language;
         let mut cell = Cell {
             label: self.rail_label(),
@@ -473,11 +468,14 @@ impl Item {
             provider: None,
             left: None,
             running: false,
+            waiting: false,
             stale: false,
             button: false,
             title: language.phrase(self.name()).into(),
+            note: String::new(),
             hint: language.phrase("Click to open Home"),
             rows: Vec::new(),
+            models: Vec::new(),
         };
         let snapshot = facts.usage.snapshot;
         let mut expiry = None;
@@ -490,10 +488,24 @@ impl Item {
                 if let Some(totals) = usage.totals {
                     let total = totals.into_iter().sum::<u128>();
                     cell.value = facts.compact.tray_count(total);
-                    cell.rows.push(tokens(language, total).into());
-                    cell.rows.extend(tool_rows(language, totals));
+                    cell.rows.push(cards::total(facts.compact, total));
                     cell.rows
                         .extend(cost_row(language, &usage, style).map(Line::from));
+                    let aliases = facts.details.aliases;
+                    let models = usage.pricing.map_or(Vec::new(), |report| {
+                        cards::model_parts(report, aliases, style.palette)
+                    });
+                    let models = breakdown(models, "{count} other models", facts.compact);
+                    if !models.is_empty() {
+                        cell.models = [cell.rows.clone(), models].concat();
+                    }
+                    let tools = cards::tool_parts(totals, style.palette);
+                    let tools = breakdown(tools, "{count} other tools", facts.compact);
+                    if tools.is_empty() {
+                        let empty = language.phrase("No usage recorded");
+                        cell.rows.push(empty.to_owned().into());
+                    }
+                    cell.rows.extend(tools);
                 } else {
                     let text = language.text(Text::UsageUnavailable);
                     cell.rows.push(text.to_owned().into());
@@ -504,16 +516,19 @@ impl Item {
             }
             Self::LiveRate { per_minute } => {
                 cell.value = facts.rate_text(per_minute).0;
-                let row = if let Some(reading) = facts.rate {
-                    expiry = Some(reading.expires);
-                    let [second, minute] =
-                        [false, true].map(|per_minute| facts.rate_text(per_minute));
-                    cell.rows.push(format!("{} {}", second.0, second.1).into());
-                    format!("{} {}", minute.0, minute.1)
-                } else {
-                    language.phrase("Waiting for activity").into()
+                let unit = match per_minute {
+                    true => RateUnit::TokensPerMinute,
+                    false => RateUnit::TokensPerSecond,
                 };
-                cell.rows.push(row.into());
+                let (state, rows, until) = cards::live_rate(facts, unit);
+                cell.rows = rows;
+                if cell.rows.is_empty() {
+                    cell.rows.push(language.phrase(state).to_owned().into());
+                } else {
+                    cell.note = language.phrase(state).into();
+                }
+                let rate = facts.rate.map(|reading| reading.expires);
+                expiry = [until, rate].into_iter().flatten().min();
             }
             Self::Sessions {
                 running_only,
@@ -527,25 +542,20 @@ impl Item {
                     cell.rows.push(text.to_owned().into());
                     return (cell, None);
                 };
-                let running: Vec<_> = running(&snapshot.sessions, now).collect();
-                if running_only || detail != Detail::None {
-                    expiry = running.iter().filter_map(|(_, ends)| *ends).min();
-                }
-                let running: Vec<_> = running.into_iter().map(|(session, _)| session).collect();
-                let shown = if running_only {
-                    running.clone()
-                } else {
-                    snapshot.sessions.iter().collect()
-                };
+                let rows = cards::sessions(facts, now);
+                let limit = if style.automatic { 3 } else { 6 };
+                let shown = cards::recent(&rows, limit, running_only);
+                let running = || rows.iter().filter(|row| row.state == State::Running);
+                expiry = cards::expiry(running().chain(shown.iter().copied()));
                 let counted = if detail == Detail::None {
                     snapshot.sessions.len()
                 } else {
-                    running.len()
+                    running().count()
                 };
                 cell.value = counted.to_string();
                 match detail {
                     Detail::None => (),
-                    Detail::Tools => cell.working = Some(working_tools(&running)),
+                    Detail::Tools => cell.working = Some(cards::tools_of(running())),
                     Detail::Rate => {
                         let rate = facts.rate.map(|reading| reading.expires);
                         expiry = [expiry, rate].into_iter().flatten().min();
@@ -553,8 +563,12 @@ impl Item {
                         cell.detail = Some(format!("{value} {unit}"));
                     }
                 }
-                let limit = if style.automatic { 3 } else { 6 };
-                cell.rows = session_rows(language, shown, limit, by_tool);
+                if by_tool {
+                    cell.rows = cards::sessions_by_tool(&shown, facts.compact, style, now);
+                } else {
+                    cell.note = cards::running_count(language, &rows);
+                    cell.rows = cards::session_rows(shown, facts.compact, style, now);
+                }
                 if cell.rows.is_empty() {
                     let empty = if running_only {
                         "Nothing running right now"
@@ -571,13 +585,8 @@ impl Item {
                     snapshot.tools.values().all(|row| read.add(*row).is_ok())
                 });
                 if let Some(rate) = cache_hit_label(read).filter(|_| summed) {
+                    cell.rows = cards::cache(facts, read, &rate);
                     cell.value = rate;
-                    let input = u128::from(read.input) + u128::from(read.cache_write);
-                    for (name, count) in [("Hit", read.cache_read.into()), ("Miss", input)] {
-                        let row =
-                            format!("{} · {}", language.phrase(name), tokens(language, count));
-                        cell.rows.push(row.into());
-                    }
                 } else {
                     let text = language.phrase("No cache data today");
                     cell.rows.push(text.to_owned().into());
@@ -626,46 +635,68 @@ impl Item {
                         cell.value = window.value(language, style.show_used);
                         cell.left = window.left();
                     }
-                    if quota.stale {
-                        cell.stale = true;
-                        let account = quota.accounts.first();
-                        let device =
-                            account.and_then(|account| account.origin.as_ref()?.device.as_deref());
-                        let parts = [language.phrase("Stale")].into_iter().chain(device);
-                        cell.rows.push(parts.collect::<Vec<_>>().join(" · ").into());
+                    cell.stale = quota.stale;
+                    if accounts == 1 {
+                        cell.note = plan(quota);
                     }
                     let name = |quota: &Quota| {
                         let index = own.clone().position(|other| other == quota);
                         let index = index.unwrap_or(0);
                         quota.owner.label(language, index, style.mask_emails)
                     };
-                    if accounts > 1 {
-                        let label = match account {
-                            Headline::One(_) => name(quota),
-                            _ if current => language.phrase("Current account").into(),
-                            _ => {
-                                language.fill("Lowest of {count} accounts", &[("count", &accounts)])
-                            }
+                    if accounts > 1 && !matches!(account, Headline::One(_)) {
+                        let label = if current {
+                            language.phrase("Current account").into()
+                        } else {
+                            language.fill("Lowest of {count} accounts", &[("count", &accounts)])
                         };
-                        cell.rows.push(label.into());
+                        cell.rows.push(Line::caption(label, String::new()));
                     }
                     let rows = |quota: &Quota, most| -> Vec<Line> {
                         let line = |window: &limit_readings::Window| Line {
-                            tool: None,
-                            text: window.row(language, style.show_used),
                             meter: meter(window, style),
                             history: Chart::new(quota, window, now).filter(|_| style.history),
+                            ..window.row(language, style.show_used).into()
                         };
-                        quota.windows.iter().take(most).map(line).collect()
+                        let windows = quota.windows.iter().take(most).map(line);
+                        let mut rows = Vec::new();
+                        if quota.stale || accounts == 1 {
+                            rows.push(Line::caption(read_at(language, quota), String::new()));
+                        }
+                        rows.extend(windows);
+                        let details = quota.accounts.first();
+                        let credits = details.and_then(|account| account.credits.clone());
+                        rows.extend(credits.map(|credits| Line {
+                            value: credits,
+                            ..language.phrase("Credits").to_owned().into()
+                        }));
+                        let resets = details.and_then(|account| account.reset_credits);
+                        let resets = resets.filter(|&resets| resets > 0);
+                        rows.extend(resets.map(|resets| {
+                            let text = limits_view::resets_text(language, resets);
+                            Line::caption(text, String::new())
+                        }));
+                        rows
                     };
+                    let title = |quota: &Quota| Line {
+                        value: plan(quota),
+                        ..name(quota).into()
+                    };
+                    if accounts > 1 {
+                        cell.rows.push(title(quota));
+                    }
                     cell.rows
                         .extend(rows(quota, if accounts > 1 { 2 } else { 5 }));
                     // The other accounts follow with their names.
                     for other in own.clone().filter(|other| *other != quota).take(2) {
-                        cell.rows.push(name(other).into());
+                        cell.rows.push(title(other));
                         cell.rows.extend(rows(other, 2));
                     }
                 } else {
+                    let mut known = facts.details.accounts.iter();
+                    let known = known.find(|account| account.entry().id == provider.entry().id);
+                    let status = known.map_or("", |own| limits_view::status_text(own.status));
+                    cell.note = language.phrase(status).into();
                     let empty = if provider == Provider::CODEX {
                         "No recent local quota reading"
                     } else {
@@ -679,17 +710,26 @@ impl Item {
                 let Some(tool) = provider.tool() else {
                     return (cell, expiry);
                 };
-                let sessions = snapshot.map_or(&[][..], |snapshot| &snapshot.sessions);
-                let running = running(sessions, now).filter(|(row, _)| row.tool == tool);
-                for (_, ends) in running.filter(|_| style.running) {
-                    cell.running = true;
-                    expiry = [expiry, ends].into_iter().flatten().min();
+                let mut sessions = cards::sessions(facts, now);
+                sessions.retain(|row| row.tool == tool);
+                let working =
+                    |state| style.running && sessions.iter().any(|row| row.state == state);
+                cell.running = working(State::Running);
+                cell.waiting = working(State::Waiting);
+                // The usage of the tool takes two rows, and the title of the sessions one.
+                let room = MAX_CARD_ROWS.saturating_sub(cell.rows.len() + 3) / 2;
+                let limit = if show_sessions { room.min(3) } else { 0 };
+                let shown = cards::recent(&sessions, limit, false);
+                if !shown.is_empty() {
+                    let title = language.text(Text::Sessions).to_owned();
+                    let running = cards::running_count(language, &sessions);
+                    cell.rows.push(Line::caption(title, running));
                 }
-                if show_sessions && let Some(snapshot) = snapshot {
-                    let own = snapshot.sessions.iter().filter(|row| row.tool == tool);
-                    cell.rows
-                        .extend(session_rows(language, own.collect(), 3, false));
-                }
+                let active = sessions.iter().filter(|row| row.state != State::Idle);
+                let changes = cards::expiry(active.chain(shown.iter().copied()));
+                expiry = [expiry, changes].into_iter().flatten().min();
+                let rows = cards::session_rows(shown, facts.compact, style, now);
+                cell.rows.extend(rows);
                 if show_usage {
                     for period in [Period::Today, Period::Month] {
                         cell.rows
@@ -706,67 +746,60 @@ impl Item {
 fn meter(window: &limit_readings::Window, style: &Style) -> Option<Meter> {
     let (shown, _) = limit_settings::shown(window.used?, style.show_used);
     let left = window.left()?;
-    Some(Meter { left, shown })
-}
-
-fn tokens(language: Language, count: impl Display) -> String {
-    let count = language.count(count);
-    language.fill("{count} tokens", &[("count", &count)])
-}
-
-/// Sessions used within the last ten minutes and when each one stops counting.
-fn running(
-    sessions: &[Session],
-    now: DateTime<Utc>,
-) -> impl Iterator<Item = (&Session, Option<Instant>)> {
-    sessions.iter().filter_map(move |session| {
-        let at = DateTime::from_timestamp_millis(session.last_active_ms?)?;
-        let left = (at + RUNNING_FOR - now).to_std().ok()?;
-        let ends = left + Duration::from_millis(1);
-        (at <= now).then(|| (session, Instant::now().checked_add(ends)))
+    Some(Meter {
+        left: Some(left),
+        shown,
+        color: None,
     })
 }
 
-fn working_tools(running: &[&Session]) -> Vec<Tool> {
-    let mut tools = Vec::new();
-    for session in running {
-        if !tools.contains(&session.tool) {
-            tools.push(session.tool);
-        }
-    }
-    tools
+/// The plan of an account. An address in its place says nothing about the plan.
+fn plan(quota: &Quota) -> String {
+    let plan = quota.accounts.first().and_then(|own| own.plan.clone());
+    plan.filter(|plan| !has_address(plan)).unwrap_or_default()
 }
 
-fn session_rows(
-    language: Language,
-    mut sessions: Vec<&Session>,
-    limit: usize,
-    by_tool: bool,
-) -> Vec<Line> {
-    sessions.truncate(limit);
-    if by_tool {
-        sessions.sort_by_key(|session| (session.tool, Reverse(session.last_active_ms)));
+/// When a quota was read, as a clock time, so an open card needs no timer. An old one says
+/// which device it is from.
+fn read_at(language: Language, quota: &Quota) -> String {
+    if !quota.stale {
+        let time = quota.checked.with_timezone(&Local).format("%H:%M");
+        return language.fill("Updated {time}", &[("time", &time)]);
     }
-    let mut heading = None;
-    let mut rows = Vec::new();
-    for session in sessions {
-        let time = session
-            .last_active_ms
-            .and_then(DateTime::from_timestamp_millis)
-            .map(|time| format!("{} · ", time.with_timezone(&Local).format("%H:%M")))
-            .unwrap_or_default();
-        let tokens = tokens(language, session.total());
-        if by_tool {
-            if heading.replace(session.tool) != Some(session.tool) {
-                rows.push(Line::of(session.tool, session.tool.name().into()));
-            }
-            rows.push(format!("    {time}{tokens}").into());
-        } else {
-            let text = format!("{time}{} · {tokens}", session.tool.name());
-            rows.push(Line::of(session.tool, text));
+    let origin = quota.accounts.first().and_then(|own| own.origin.as_ref());
+    let device = origin.and_then(|origin| origin.device.as_deref());
+    let parts = [language.phrase("Stale")].into_iter().chain(device);
+    parts.collect::<Vec<_>>().join(" · ")
+}
+
+/// The windows that the accounts of a provider have now.
+fn window_menu(ui: &mut Ui, provider: Provider, chosen: &mut Choice, quotas: &[Quota]) {
+    let language = language(ui);
+    let own = quotas.iter().filter(|quota| quota.provider == provider);
+    let mut choices: Vec<(Choice, String)> = [Choice::Primary, Choice::Lowest]
+        .into_iter()
+        .filter_map(|choice| {
+            let (_, name) = Choice::ALL.iter().find(|(known, _)| *known == choice)?;
+            Some((choice, language.phrase(name).to_owned()))
+        })
+        .collect();
+    for window in own.flat_map(|quota| &quota.windows) {
+        let choice = Choice::Window(window.id());
+        if window.used.is_some() && !choices.iter().any(|(known, _)| *known == choice) {
+            choices.push((choice, window.title(language, false)));
         }
     }
-    rows
+    if !choices.iter().any(|(known, _)| known == chosen) {
+        let kind = Choice::ALL.iter().find(|(known, _)| known == chosen);
+        let name = kind.map_or("Selected window unavailable", |(_, name)| name);
+        choices.push((*chosen, language.phrase(name).to_owned()));
+    }
+    let shown = choices.iter().find(|(known, _)| known == chosen);
+    let shown = shown.map_or("", |(_, name)| name);
+    let names = choices.iter().map(|(_, name)| name);
+    if let Some(index) = menu(ui, "Quota window", shown, names) {
+        *chosen = choices[index].0;
+    }
 }
 
 fn cost_row(language: Language, usage: &RangeUsage<'_>, style: &Style) -> Option<String> {
@@ -795,7 +828,7 @@ fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> O
     let count = usage.totals?[tool.index()];
     let language = facts.compact.language;
     let period = language.text(period.title());
-    let mut row = format!("{period} · {}", tokens(language, count));
+    let mut row = format!("{period} · {}", cards::tokens(language, count));
     let price = usage.pricing.and_then(|report| report.tools.get(&tool));
     if let Some(price) = price.filter(|price| u128::from(price.unpriced_tokens) < count) {
         let cost = style.currency.dashboard_cost(language, price.cost_usd);
@@ -808,44 +841,20 @@ fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> O
     Some(row)
 }
 
-pub(super) fn tool_rows(language: Language, counts: ByTool<u128>) -> Vec<Line> {
-    let mut tools: Vec<_> = Tool::ALL
-        .into_iter()
-        .zip(counts)
-        .filter(|&(tool, count)| tool.is_core() || count > 0)
-        .collect();
-    if tools.len() > MAX_TOOL_ROWS {
-        tools.retain(|&(_, count)| count > 0);
-    }
-    let mut rest = Vec::new();
-    if tools.len() > MAX_TOOL_ROWS {
-        tools.sort_by_key(|&(_, count)| Reverse(count));
-        rest = tools.split_off(MAX_TOOL_ROWS - 1);
-    }
-    let mut rows: Vec<_> = tools
-        .into_iter()
-        .map(|(tool, count)| {
-            let text = format!("{} · {}", tool.name(), tokens(language, count));
-            Line::of(tool, text)
-        })
-        .collect();
-    if !rest.is_empty() {
-        let total: u128 = rest.iter().map(|(_, count)| count).sum();
-        let others = language.fill("{count} other tools", &[("count", &rest.len())]);
-        rows.push(format!("{others} · {}", tokens(language, total)).into());
-    }
-    rows
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::desktop_ui::Compact;
+    use crate::windows::edge_dock::cards::MAX_TOOL_ROWS;
     use crate::windows::surface_facts::tests::{with_facts, with_partial_facts};
     use eframe::egui;
+    use std::time::Duration;
 
     pub(in crate::windows) fn style(show_used: bool, automatic: bool) -> Style {
         let root = tempfile::tempdir().unwrap();
         Style {
+            palette: Palette::for_dark(true),
+            context_left: false,
             currency: currency::Settings::open(root.path()).display(),
             show_used,
             automatic,
@@ -923,13 +932,15 @@ pub(super) mod tests {
                     ..*facts
                 };
                 let (cell, _) = item.cell(facts, &style, Utc::now());
-                let rows: Vec<_> = cell.rows.into_iter().map(|row| row.text).collect();
+                let rows: Vec<_> = cell.rows.iter().map(Line::whole).collect();
                 (cell.value, rows.join("|"))
             })
         };
         let (value, rows) = read(Headline::Lowest, &[]);
         assert_eq!(value, "20%");
-        assert!(rows.starts_with("Lowest of 3 accounts|5h 20% left|***@example.com|5h 70% left"));
+        assert!(rows.starts_with(
+            "Lowest of 3 accounts|***@example.com|5h 20% left|***@example.com|5h 70% left"
+        ));
         let (value, rows) = read(Headline::Lowest, &[2]);
         assert_eq!(value, "50%");
         assert!(rows.starts_with("Lowest of 2 accounts") && !rows.contains("20%"));
@@ -944,8 +955,8 @@ pub(super) mod tests {
         })
     }
 
-    fn texts(cell: &Cell) -> Vec<&str> {
-        cell.rows.iter().map(|row| row.text.as_str()).collect()
+    fn texts(cell: &Cell) -> Vec<String> {
+        cell.rows.iter().map(Line::whole).collect()
     }
 
     #[test]
@@ -956,15 +967,17 @@ pub(super) mod tests {
         assert_eq!(today.title, "Today's usage");
         assert_eq!(
             texts(&today),
-            ["400 tokens", "Codex · 140 tokens", "Claude · 260 tokens"]
+            ["400 tokens", "Claude · 260 · 65%", "Codex · 140 · 35%"]
         );
         let sessions = row(Item::RECENT);
         assert_eq!((sessions.label, sessions.value.as_str()), ("Sessions", "3"));
-        assert_eq!(sessions.rows.len(), 3);
+        // Each has its name above its age.
+        assert_eq!(sessions.rows.len(), 6);
         let quota = row(Item::QUOTA);
         assert_eq!((quota.label, quota.value.as_str()), ("Quota", "9%"));
-        assert!(texts(&quota)[0].starts_with("5h 64% left · resets "));
-        assert_eq!(texts(&quota)[1], "7d 9% left");
+        assert!(texts(&quota)[0].starts_with("Updated "));
+        assert!(texts(&quota)[1].starts_with("5h 64% left · resets "));
+        assert_eq!(texts(&quota)[2], "7d 9% left");
         for cell in [today, sessions, quota] {
             assert_eq!(cell.detail, None);
         }
@@ -978,21 +991,29 @@ pub(super) mod tests {
         ] {
             let (cell, expiry) = read(Item::limits(Provider::CODEX), show_used, false);
             assert_eq!((cell.label, cell.value.as_str()), ("Codex", value));
-            assert!(texts(&cell)[0].starts_with(first));
-            assert_eq!(cell.rows[0].meter, Some(Meter { left: 64.0, shown }));
+            assert!(texts(&cell)[1].starts_with(first));
+            let meter = Meter {
+                left: Some(64.0),
+                shown,
+                color: None,
+            };
+            assert_eq!(cell.rows[1].meter, Some(meter));
             // The ring shows what is left, whatever the text says.
             assert_eq!(
                 (cell.left, cell.provider),
                 (Some(64.0), Some(Provider::CODEX))
             );
             assert!(expiry.is_some());
-            assert!(texts(&cell).contains(&"Today · 140 tokens"));
-            assert_eq!(cell.rows.len(), 4);
+            assert!(texts(&cell).contains(&"Today · 140 tokens".to_owned()));
+            assert_eq!(cell.rows.len(), 7);
         }
         let missing = Provider::find("deepseek").unwrap();
         let (cell, expiry) = read(Item::limits(missing), false, false);
         assert_eq!(cell.value, "--");
-        assert_eq!((texts(&cell), expiry), (vec!["No recent reading"], None));
+        assert_eq!(
+            (texts(&cell), expiry),
+            (vec!["No recent reading".to_owned()], None)
+        );
     }
 
     #[test]
@@ -1014,9 +1035,86 @@ pub(super) mod tests {
         });
         assert_eq!(cell.value, "50%");
         assert_eq!(
-            texts(&cell)[..3],
+            [&texts(&cell)[..1], &texts(&cell)[2..4]].concat(),
             ["Lowest of 2 accounts", "5h 50% left", "7d 80% left"]
         );
+    }
+
+    #[test]
+    fn a_dock_can_follow_one_window_of_an_account() {
+        use crate::desktop_look::rows::drawn;
+        let provider = Provider::find("deepseek").unwrap();
+        let windows = [(300, 10.0), (10_080, 90.0)];
+        let windows =
+            windows.map(|(minutes, used)| limit_readings::Window::timed(minutes, used, None));
+        let weekly = Choice::Window(windows[1].id());
+        assert_ne!(windows[0].id(), windows[1].id());
+        let quotas = [limit_readings::tests::quota(provider, windows.into())];
+        let mut item = Item::limits(provider);
+        let Item::Limits { window, .. } = &mut item else {
+            unreachable!()
+        };
+        *window = weekly;
+        // It is still the same window after a restart.
+        let saved = serde_json::to_value(item).unwrap();
+        assert_eq!(serde_json::from_value::<Item>(saved).unwrap(), item);
+        let value = with_facts(None, |facts| {
+            let facts = Facts {
+                quotas: &quotas,
+                ..*facts
+            };
+            item.cell(&facts, &style(false, false), Utc::now()).0.value
+        });
+        assert_eq!(value, "10%");
+
+        let shown = |quotas: &[Quota], chosen: Choice| {
+            let mut left = chosen;
+            let labels = drawn(|ui| window_menu(ui, provider, &mut left, quotas));
+            assert_eq!(left, chosen);
+            labels.into_keys().collect::<Vec<_>>()
+        };
+        let title = quotas[0].windows[1].title(Language::English, false);
+        assert!(shown(&quotas, weekly).contains(&title));
+        // The account no longer has it.
+        let missing = "Selected window unavailable".to_owned();
+        assert!(shown(&[], weekly).contains(&missing));
+        assert!(!shown(&[], Choice::Primary).contains(&missing));
+    }
+
+    #[test]
+    fn every_provider_that_is_on_can_be_added() {
+        let enabled = ["deepseek", "claude"].map(|name| Provider::find(name).unwrap());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |events| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                editor(ui, &[], false, &enabled, &[], &mut Vec::new());
+            });
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap().nodes
+        };
+        let nodes = frame(Vec::new());
+        let add = nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Add item"));
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: add.unwrap().0,
+            data: None,
+        };
+        frame(vec![egui::Event::AccessKitActionRequest(request)]);
+        let nodes = frame(Vec::new());
+        let offered = |name| nodes.iter().any(|(_, node)| node.label() == Some(name));
+        assert!(offered("DeepSeek") && offered("Claude") && !offered("Codex"));
     }
 
     #[test]
@@ -1053,7 +1151,8 @@ pub(super) mod tests {
         });
         assert_eq!((total.label, total.value.as_str()), ("Total", "1.2M"));
         assert_eq!(total.detail.as_deref(), Some("$12.3"));
-        assert_eq!(texts(&total).last(), Some(&"$12.34"));
+        assert_eq!(texts(&total)[..2], ["1,240,000 tokens · 1.2M", "$12.34"]);
+        assert_eq!(texts(&total)[2], "Codex · 1M · 81%");
         let month = cell(Item::Usage {
             period: Period::Month,
             show_cost: true,
@@ -1064,7 +1163,10 @@ pub(super) mod tests {
         );
         let cache = cell(Item::CacheHit);
         assert_eq!(cache.value, "75%");
-        assert_eq!(texts(&cache), ["Hit · 300 tokens", "Miss · 100 tokens"]);
+        assert_eq!(
+            texts(&cache),
+            ["75%", "Hit · 300 tokens", "Miss · 100 tokens"]
+        );
 
         let sessions = |running_only, by_tool, detail| {
             let item = Item::Sessions {
@@ -1077,14 +1179,17 @@ pub(super) mod tests {
         let (running, expiry) = sessions(true, false, Detail::Tools);
         assert_eq!(running.value, "2");
         assert_eq!(running.working, Some(vec![Tool::Claude, Tool::Codex]));
-        assert_eq!(running.rows.len(), 2);
+        assert_eq!(
+            (running.rows.len(), running.note.as_str()),
+            (4, "2 running")
+        );
         assert!(expiry.unwrap() <= Instant::now() + Duration::from_secs(361));
         assert!(cell(Item::limits(Provider::CODEX)).running);
         let (grouped, _) = sessions(false, true, Detail::Rate);
         assert_eq!(grouped.detail.as_deref(), Some("— tok/s"));
         assert_eq!(grouped.working, None);
-        assert_eq!(grouped.rows.len(), 5);
-        assert_eq!(texts(&grouped)[0], "Codex");
+        assert_eq!(grouped.rows.len(), 8);
+        assert_eq!(texts(&grouped)[0], "Claude · 1 running");
 
         let idle = cell(Item::LiveRate { per_minute: false });
         assert_eq!((idle.label, idle.value.as_str()), ("tok/s", "—"));
@@ -1097,7 +1202,7 @@ pub(super) mod tests {
             Item::LiveRate { per_minute: true }.cell(facts, &style(false, false), Utc::now())
         });
         assert_eq!((active.label, active.value.as_str()), ("TPM", "12.3K"));
-        assert_eq!(texts(&active), ["43 tok/s", "12.3K TPM"]);
+        assert_eq!(texts(&active), ["Waiting for activity"]);
         assert_eq!(expiry, Some(reading.expires));
     }
 
@@ -1176,7 +1281,7 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(edited) = editor(ui, items, *automatic, &[], &mut Vec::new()) {
+                if let Some(edited) = editor(ui, items, *automatic, &[], &[], &mut Vec::new()) {
                     *automatic = edited.is_none();
                     *items = edited.unwrap_or_else(|| vec![Item::TODAY, Item::RECENT, Item::QUOTA]);
                 }
@@ -1242,7 +1347,7 @@ pub(super) mod tests {
         assert_eq!(items, [Item::TODAY, Item::RECENT, Item::QUOTA]);
 
         let labels = drawn(|ui| {
-            assert_eq!(editor(ui, &[], false, &[], &mut Vec::new()), None);
+            assert_eq!(editor(ui, &[], false, &[], &[], &mut Vec::new()), None);
         });
         assert!(
             labels
@@ -1266,7 +1371,7 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(Some(edited)) = editor(ui, items, false, &[], &mut Vec::new()) {
+                if let Some(Some(edited)) = editor(ui, items, false, &[], &[], &mut Vec::new()) {
                     *items = edited;
                 }
             });
@@ -1313,26 +1418,16 @@ pub(super) mod tests {
             if extra > 0 {
                 counts[extra + 1] = extra as u64;
             }
-            let lines = tool_rows(Language::English, counts.map(u128::from));
-            assert!(lines.iter().all(|line| match line.tool {
-                Some(tool) => line.text.starts_with(tool.name()),
-                None => line.text.contains("other tools"),
-            }));
-            let rows: Vec<_> = lines.into_iter().map(|line| line.text).collect();
-            assert_eq!(rows.len(), (extra + 2).min(MAX_TOOL_ROWS));
-            if extra + 2 <= MAX_TOOL_ROWS {
-                assert_eq!(rows[..2], ["Codex · 140 tokens", "Claude · 260 tokens"]);
-                assert!(!rows.iter().any(|row| row.contains("other tools")));
-            } else {
-                assert_eq!(rows[0], "Claude · 260 tokens");
-                let hidden = extra as u64 - 4;
-                assert_eq!(
-                    rows[MAX_TOOL_ROWS - 1],
-                    format!(
-                        "{hidden} other tools · {} tokens",
-                        crate::windows::format_tokens(hidden * (hidden + 1) / 2)
-                    )
-                );
+            let parts = cards::tool_parts(counts.map(u128::from), Palette::for_dark(true));
+            let lines = breakdown(parts, "{count} other tools", Compact::default());
+            assert_eq!(lines.len(), (extra + 2).min(MAX_TOOL_ROWS));
+            assert_eq!(lines[0].text, "Claude");
+            assert!(lines[0].value.starts_with("260 · "));
+            let last = lines.last().unwrap();
+            let hidden = (extra + 2).saturating_sub(MAX_TOOL_ROWS - 1);
+            assert_eq!(last.mark.is_none(), extra + 2 > MAX_TOOL_ROWS);
+            if last.mark.is_none() {
+                assert_eq!(last.text, format!("{hidden} other tools"));
             }
         }
     }

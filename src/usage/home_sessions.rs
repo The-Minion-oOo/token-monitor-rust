@@ -86,6 +86,9 @@ pub(crate) struct HomeSession {
     pub title: Option<String>,
     /// The name of its project, read for a session without a title.
     pub project: Option<String>,
+    /// The session that started it as a subagent.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) parent: Option<String>,
     pub(crate) setup: Setup,
     live: Live,
     lease: Option<claude_activity::Lease>,
@@ -116,6 +119,7 @@ impl HomeSession {
             model_count,
             title: session.metadata.title.clone(),
             project: None,
+            parent: session.metadata.parent.clone(),
             setup: Setup::default(),
             live: Live::default(),
             lease: None,
@@ -695,6 +699,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Waiting,
@@ -764,6 +769,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 finished: true,
@@ -794,6 +800,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Running,
@@ -832,6 +839,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 finished: true,
