@@ -1,3 +1,4 @@
+use super::super::appearance::text_that_does_not_fit;
 use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
 use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
@@ -485,6 +486,43 @@ fn the_page_is_worked_out_once_and_then_rests() {
         billing.owner = Some(ViewportId::ROOT);
         let delay = (0..60).map(|_| paint(&mut billing, egui::vec2(1200.0, 900.0)));
         assert_eq!(delay.last(), Some(std::time::Duration::MAX), "{step:?}");
+    }
+}
+
+#[test]
+fn larger_text_fits_the_subscriptions_of_both_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let credit = json!([{"id": "t", "date": "2026-03-02", "amountMinor": 500}]);
+    save_shared(
+        root.path(),
+        json!([
+            plan("a", "codex", "2020-01-01", 2000),
+            plan("b", "claude", "2026-01-28", 10_000),
+            top_ups("c", "deepseek", credit),
+        ]),
+    );
+    let mut billing = open(root.path());
+    let frame = billing.frame(day(TODAY), rates(root.path()), None, None);
+    let mut view = DashboardView::default();
+    for width in [500.0, 1200.0] {
+        let size = egui::vec2(width, 1_600.0);
+        let (fixed, overlaps) = text_that_does_not_fit(size, |ui| {
+            billing.dashboard(ui, frame, &mut view, false);
+        });
+        // The figures at the top have a size of their own.
+        let figures = fixed.iter().all(|text| text.starts_with('$'));
+        assert!(figures, "{width}: {fixed:?}");
+        assert!(overlaps.is_empty(), "{width}: {overlaps:#?}");
+    }
+    for width in [340.0, 430.0] {
+        let size = egui::vec2(width, 1_600.0);
+        let (fixed, overlaps) = text_that_does_not_fit(size, |ui| {
+            billing.hero(ui, frame);
+            billing.page(ui, frame, Kind::Subscription);
+        });
+        let figures = fixed.iter().all(|text| text.starts_with('$'));
+        assert!(figures, "{width}: {fixed:?}");
+        assert!(overlaps.is_empty(), "{width}: {overlaps:#?}");
     }
 }
 

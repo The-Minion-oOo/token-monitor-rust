@@ -239,13 +239,29 @@ fn named(ctx: &Context, name: &str) -> FontFamily {
 
 /// The window's text at `size`, for text that is painted.
 pub(crate) fn font(ui: &Ui, size: f32) -> FontId {
-    FontId::new(size, TextStyle::Body.resolve(ui.style()).family)
+    FontId::new(scaled(ui, size), TextStyle::Body.resolve(ui.style()).family)
 }
 
 /// The window's bold text at `size`, for text that is painted.
 pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
     let sans = matches!(font(ui, size).family, FontFamily::Name(name) if &*name == SANS);
-    FontId::new(size, named(ui, if sans { DISPLAY } else { BOLD }))
+    let family = named(ui, if sans { DISPLAY } else { BOLD });
+    FontId::new(scaled(ui, size), family)
+}
+
+fn scale_id() -> eframe::egui::Id {
+    eframe::egui::Id::unique("text-scale")
+}
+
+/// Sets the factor of the chosen text size.
+pub(crate) fn set_text_scale(ctx: &Context, factor: f32) {
+    ctx.data_mut(|data| data.insert_temp(scale_id(), factor));
+}
+
+/// A size of the design in the chosen text size. It also fits the height of a row to its text.
+pub(crate) fn scaled(ui: &Ui, points: f32) -> f32 {
+    let factor = ui.data(|data| data.get_temp::<f32>(scale_id()));
+    points * factor.unwrap_or(1.0)
 }
 
 /// `style` with proportional text, which the Dashboard window uses.

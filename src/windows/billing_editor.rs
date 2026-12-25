@@ -15,7 +15,7 @@ use super::{currency, dashboard_drawer as drawer, limit_settings};
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::rows::{self, note};
-use crate::desktop_look::{Look, bold, bold_font, font, paint};
+use crate::desktop_look::{Look, bold, bold_font, font, paint, scaled};
 use chrono::NaiveDate;
 use eframe::egui::{
     self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -591,7 +591,7 @@ impl Editor {
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(error).size(11.0).color(color));
+                    ui.label(RichText::new(error).size(scaled(ui, 11.0)).color(color));
                 });
         }
         outcome
@@ -642,7 +642,7 @@ impl Editor {
             }
             ui.add_space(7.0);
             let heading = language.phrase(heading).to_uppercase();
-            ui.label(bold(ui, heading).size(10.0).color(look.muted));
+            ui.label(bold(ui, heading).size(scaled(ui, 10.0)).color(look.muted));
             ui.add_space(4.0);
             let width = ui.available_width();
             let columns = (((width + GAP) / (68.0 + GAP)) as usize).max(1);
@@ -879,7 +879,7 @@ impl Editor {
                 );
                 let price = plan_price(language, &period.terms);
                 let name = shown_plan(ui, &period.terms.plan_name);
-                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), PLAN));
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, PLAN)));
                 paint_plan(ui, rect, &name, &dates, &price, live.then_some(color));
                 let id = ui.make_persistent_id(("plan", index));
                 let label = format!("{name} {dates} {price}");
@@ -1504,7 +1504,7 @@ fn style(ui: &mut Ui) {
 }
 
 fn title(ui: &mut Ui, text: &str) {
-    let text = bold(ui, phrase(ui, text)).size(11.0);
+    let text = bold(ui, phrase(ui, text)).size(scaled(ui, 11.0));
     ui.label(text);
     ui.add_space(4.0);
 }

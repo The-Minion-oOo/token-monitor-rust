@@ -9,7 +9,7 @@ use super::appearance::Palette;
 use super::motion;
 use super::theme;
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, bold, bold_font, icons, marks, rows};
+use crate::desktop_look::{self, Look, bold, bold_font, icons, marks, rows, scaled};
 use crate::usage::Tool;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 
@@ -222,9 +222,11 @@ impl Drawer {
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.add(egui::Label::new(bold(ui, head.title).size(15.0)).wrap());
+                        ui.add(
+                            egui::Label::new(bold(ui, head.title).size(scaled(ui, 15.0))).wrap(),
+                        );
                         if !head.subtitle.is_empty() {
-                            let subtitle = RichText::new(head.subtitle).size(11.0);
+                            let subtitle = RichText::new(head.subtitle).size(scaled(ui, 11.0));
                             ui.add(egui::Label::new(subtitle.color(palette.secondary)).wrap());
                         }
                     });
@@ -278,7 +280,7 @@ pub(super) fn click_row(
     name: &str,
 ) -> egui::Response {
     let id = ui.make_persistent_id(id);
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, height)));
     let row = ui.interact(rect.expand2(INSET), id, egui::Sense::click());
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     row_background(ui, &row, 9.0);
@@ -380,7 +382,7 @@ impl BarRow<'_> {
     }
 
     pub(super) fn label(&self, ui: &mut Ui, height: f32) {
-        let size = vec2(ui.available_width(), height);
+        let size = vec2(ui.available_width(), scaled(ui, height));
         let (rect, row) = ui.allocate_exact_size(size, egui::Sense::hover());
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, self.name()));
         self.paint(ui, rect, row.id, false);
@@ -481,7 +483,7 @@ pub(super) fn ghost_rows(ui: &mut Ui, count: usize, height: f32, paint: impl Fn(
     let color = Palette::workspace(ui).secondary;
     for row in 0..count {
         let fade = 1.0 - 0.7 * row as f32 / count as f32;
-        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, height)));
         paint(
             ui,
             rect,
@@ -556,7 +558,7 @@ pub(super) fn summary(
             ui.set_min_width(ui.available_width());
             let half = ui.available_width() / 2.0;
             let pair = |ui: &mut Ui, height: f32, cells: &mut dyn FnMut(&mut Ui, usize)| {
-                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, height)));
                 for cell in 0..2 {
                     let left = rect.left() + cell as f32 * (half + 19.0);
                     let area = Rect::from_min_max(
@@ -576,7 +578,7 @@ pub(super) fn summary(
             ];
             let rect = pair(ui, 47.0, &mut |ui, cell| {
                 let (label, value) = totals[cell];
-                let label = RichText::new(language.text(label)).size(12.0);
+                let label = RichText::new(language.text(label)).size(scaled(ui, 12.0));
                 ui.label(label.color(palette.secondary));
                 ui.add_space(5.0);
                 let size = if value.chars().count() > 10 {
@@ -591,7 +593,8 @@ pub(super) fn summary(
                 let small = size * 0.73;
                 let mut format = egui::TextFormat::simple(bold_font(ui, small), palette.secondary);
                 // Keeps the smaller symbol on the baseline of the number.
-                format.line_height = Some(small * 1.33 + (size - small) * 0.25);
+                let line = small * 1.33 + (size - small) * 0.25;
+                format.line_height = Some(scaled(ui, line));
                 job.append(symbol, 0.0, format);
                 let format = egui::TextFormat::simple(bold_font(ui, size), palette.text);
                 job.append(number, gap, format);
@@ -617,8 +620,15 @@ pub(super) fn summary(
                 if let Some((label, value)) = details.get(cell) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(*label).size(11.5).color(palette.secondary));
-                        ui.add(egui::Label::new(RichText::new(*value).size(11.5)).truncate());
+                        ui.label(
+                            RichText::new(*label)
+                                .size(scaled(ui, 11.5))
+                                .color(palette.secondary),
+                        );
+                        ui.add(
+                            egui::Label::new(RichText::new(*value).size(scaled(ui, 11.5)))
+                                .truncate(),
+                        );
                     });
                 }
             });
@@ -632,7 +642,9 @@ pub(super) fn summary(
 pub(super) fn totals(ui: &mut Ui, tokens: &str, cost: &str, partial: bool) {
     let look = Look::of(ui);
     let language = desktop_locale::language(ui);
-    let area = ui.allocate_space(vec2(ui.available_width(), 55.0)).1;
+    let area = ui
+        .allocate_space(vec2(ui.available_width(), scaled(ui, 55.0)))
+        .1;
     let size = vec2((area.width() - 10.0) / 2.0, area.height());
     for (left, label, value) in [
         (area.left(), Text::DashboardActivityTokens, tokens),
@@ -645,9 +657,9 @@ pub(super) fn totals(ui: &mut Ui, tokens: &str, cost: &str, partial: bool) {
         let inner = egui::UiBuilder::new().max_rect(card.shrink2(vec2(11.0, 9.0)));
         let mut ui = ui.new_child(inner);
         ui.spacing_mut().item_spacing.y = 3.0;
-        let label = RichText::new(language.text(label).to_uppercase()).size(10.0);
+        let label = RichText::new(language.text(label).to_uppercase()).size(scaled(&ui, 10.0));
         ui.label(label.color(look.muted));
-        ui.add(egui::Label::new(bold(&ui, value).size(15.0)).truncate());
+        ui.add(egui::Label::new(bold(&ui, value).size(scaled(&ui, 15.0))).truncate());
     }
     if partial {
         partly_priced(ui);
@@ -657,7 +669,10 @@ pub(super) fn totals(ui: &mut Ui, tokens: &str, cost: &str, partial: bool) {
 fn partly_priced(ui: &mut Ui) {
     ui.add_space(8.0);
     let note = RichText::new(desktop_locale::text(ui, Text::DashboardActivityPartial));
-    ui.label(note.size(11.0).color(Palette::workspace(ui).secondary));
+    ui.label(
+        note.size(scaled(ui, 11.0))
+            .color(Palette::workspace(ui).secondary),
+    );
 }
 
 /// Starts a part of the drawer below a line.
@@ -671,7 +686,7 @@ pub(super) fn section(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) 
 
 pub(super) fn heading(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(bold(ui, title).size(12.0));
+        ui.label(bold(ui, title).size(scaled(ui, 12.0)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
     });
     ui.add_space(8.0);

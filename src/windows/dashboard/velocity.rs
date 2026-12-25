@@ -3,7 +3,7 @@ use super::super::token_rate::{amount, reading};
 use super::super::{Palette, dashboard_work, motion, rate_chart};
 use super::status_label;
 use crate::desktop_locale::{self, Text, phrase};
-use crate::desktop_look::{self, Look, bold, bold_font, icons, paint};
+use crate::desktop_look::{self, Look, bold, bold_font, icons, paint, scaled};
 use crate::live_rate::{Counters, HISTORY, ModelRate, RateUnit, Velocity};
 use eframe::egui::{self, Pos2, Rect, RichText, Ui, epaint, vec2};
 use std::time::Instant;
@@ -28,7 +28,11 @@ pub(super) fn card(
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.horizontal(|ui| {
         let title = language.text(Text::DashboardLiveVelocity).to_uppercase();
-        ui.label(bold(ui, title).size(11.0).color(palette.secondary));
+        ui.label(
+            bold(ui, title)
+                .size(scaled(ui, 11.0))
+                .color(palette.secondary),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let status = if running > 0 {
                 dashboard_work::active_text(language, running)
@@ -70,7 +74,11 @@ pub(super) fn card(
                 || "—".into(),
                 |usage| format!("≈ {}", reading(ui, usage, unit.other())),
             );
-            ui.label(RichText::new(second).size(11.0).color(palette.secondary));
+            ui.label(
+                RichText::new(second)
+                    .size(scaled(ui, 11.0))
+                    .color(palette.secondary),
+            );
         });
         let (rect, _) = ui.allocate_exact_size(egui::vec2(chart, 54.0), egui::Sense::hover());
         sparkline(ui, rect, velocity, live, unit);
@@ -99,7 +107,7 @@ fn figure(ui: &mut Ui, usage: Option<Counters>, unit: RateUnit) -> bool {
         ),
     ] {
         let mut format = egui::TextFormat::simple(font, color);
-        format.line_height = Some(height);
+        format.line_height = Some(scaled(ui, height));
         text.append(part, space, format);
     }
     let figure = ui.add(egui::Button::new(text).frame(false));
@@ -185,16 +193,17 @@ fn models(ui: &mut Ui, models: &[ModelRate], unit: RateUnit) {
         .collect();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.label.cmp(&b.0.label)));
     ui.spacing_mut().item_spacing.y = 5.0;
-    let height = 3.0 * MODEL_ROW + 10.0;
+    let row_height = scaled(ui, MODEL_ROW);
+    let height = 3.0 * row_height + 10.0;
     egui::ScrollArea::vertical()
         .id_salt("velocity-models")
         .auto_shrink([false, false])
         .max_height(height)
         .min_scrolled_height(height)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show_rows(ui, MODEL_ROW, rows.len(), |ui, range| {
+        .show_rows(ui, row_height, rows.len(), |ui, range| {
             for &(row, _) in &rows[range] {
-                let size = egui::vec2(ui.available_width(), MODEL_ROW);
+                let size = egui::vec2(ui.available_width(), row_height);
                 let (place, response) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let rate = reading(ui, row.usage, unit);
                 let name = format!("{} · {rate}", row.label);

@@ -3,6 +3,7 @@ use super::{
     dashboard_display_mode, dashboard_flow, dashboard_ribbon, desktop_locale, emit_benchmark,
 };
 use crate::desktop_look::rows::note;
+use crate::desktop_look::scaled;
 use crate::windows::limits_view::list;
 use eframe::egui::{self, Align, ComboBox, Layout, Popup, Response, ScrollArea, Sense, Ui};
 use serde::Serialize;
@@ -168,7 +169,7 @@ impl WindowContent {
         ui.label(
             egui::RichText::new(language.text(Text::DashboardSettingsTitle))
                 .strong()
-                .size(14.0),
+                .size(scaled(ui, 14.0)),
         );
         ui.add_space(6.0);
         group_heading(ui, Text::DashboardRangeButtons);
@@ -326,7 +327,7 @@ impl WindowContent {
         ui.label(
             egui::RichText::new(language.text(Text::DashboardLimitProviderOrder))
                 .strong()
-                .size(14.0),
+                .size(scaled(ui, 14.0)),
         );
         note(ui, language.text(Text::DashboardProviderOrderHint));
         let (entries, ordered) = &self.limit_order;
@@ -356,7 +357,7 @@ fn group_heading(ui: &mut Ui, text: Text) {
     let palette = Palette::workspace(ui);
     ui.label(
         egui::RichText::new(desktop_locale::text(ui, text).to_uppercase())
-            .size(9.0)
+            .size(scaled(ui, 9.0))
             .color(palette.secondary),
     );
 }

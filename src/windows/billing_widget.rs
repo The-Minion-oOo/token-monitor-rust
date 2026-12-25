@@ -12,7 +12,7 @@ use super::date_control::TabBar;
 use super::subscriptions::{Record, Status};
 use super::{currency, dashboard_drawer as drawer, limit_settings, motion};
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
-use crate::desktop_look::{Look, bold_font, display, font, icons, rows};
+use crate::desktop_look::{Look, bold_font, display, font, icons, rows, scaled};
 use chrono::Datelike;
 use eframe::egui::{
     self, Align2, Color32, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -403,14 +403,14 @@ fn worth(ui: &mut Ui, data: Data<'_>, scope: Scope) {
     let look = Look::of(ui);
     let language = desktop_locale::language(ui);
     let small = font(ui, 9.0);
-    let area = line(ui, 36.0);
+    let area = line(ui, scaled(ui, 36.0));
     let color = if value.multiple() >= 1.0 {
         Palette::workspace(ui).success()
     } else {
         look.text
     };
     let multiple = value.multiple_text();
-    let (above, below) = (area.top() + 10.0, area.top() + 24.0);
+    let (above, below) = (area.top() + scaled(ui, 10.0), area.top() + scaled(ui, 24.0));
     let end = Align2::RIGHT_CENTER;
     let at = pos2(area.right(), above - 1.0);
     let figure = bold_font(ui, 15.0);
@@ -508,7 +508,7 @@ fn service(ui: &mut Ui, data: Data<'_>, group: &Group, view: &mut View) -> Optio
                 let title = egui::RichText::new(title).font(font(ui, 9.0));
                 let title = title.color(look.muted);
                 let id = ui.make_persistent_id("ended");
-                let toggle = rows::disclosure(ui, id, None, title, "", "", open, 27.0);
+                let toggle = rows::disclosure(ui, id, None, title, "", "", open, scaled(ui, 27.0));
                 if toggle.clicked() && !view.unfolded.remove(&group.key) {
                     view.unfolded.insert(group.key.clone());
                 }
@@ -531,8 +531,11 @@ fn service_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
     let money = |usd| money(language, data.key.frame.rates, usd);
     let lead = &data.records[group.lead];
     let name = services::shown(language, lead);
-    let area = line(ui, HEAD);
-    let tile = Rect::from_min_size(area.min + vec2(0.0, 10.0), Vec2::splat(28.0));
+    let area = line(ui, scaled(ui, HEAD));
+    let tile = Rect::from_min_size(
+        area.min + vec2(0.0, scaled(ui, HEAD) / 2.0 - 13.0),
+        Vec2::splat(28.0),
+    );
     services::paint_tile(ui, tile, &lead.provider, name, color);
     let mut facts = Vec::new();
     if group.accounts > 1 {
@@ -565,7 +568,7 @@ fn service_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
     let (above, below) = if facts.is_empty() {
         (middle, middle)
     } else {
-        (middle - 7.0, middle + 8.0)
+        (middle - scaled(ui, 7.0), middle + scaled(ui, 8.0))
     };
     let title = bold_font(ui, 12.0);
     drawer::text(ui, pos2(left, above), at, name, title, look.text, width);
@@ -630,7 +633,7 @@ fn record(ui: &mut Ui, data: Data<'_>, group: &Group, member: &Member, color: Co
             ui.multiply_opacity(0.5);
         }
         let mut area = row.rect.shrink2(drawer::INSET);
-        area.set_height(ROW);
+        area.set_height(scaled(ui, ROW));
         let middle = area.right_center();
         let center = middle - vec2(11.0, 0.0);
         let state = cards::ring(ui, data, record, member.status, text.days, color, center);
@@ -647,7 +650,7 @@ fn record(ui: &mut Ui, data: Data<'_>, group: &Group, member: &Member, color: Co
         let sizes = [11.0, 9.0];
         cards::caption_in(ui, area, &text.title, &text.tags, (&detail, quiet), sizes);
         for (index, (line, color)) in lines.iter().enumerate() {
-            let y = area.top() + ROW + LINE * index as f32 + 1.0;
+            let y = area.top() + scaled(ui, ROW + LINE * index as f32) + 1.0;
             let at = pos2(area.left(), y);
             let left = Align2::LEFT_CENTER;
             drawer::text(ui, at, left, line, small.clone(), *color, width);
@@ -664,7 +667,7 @@ fn ended_services(ui: &mut Ui, data: Data<'_>, ended: &[Group], open: &mut bool)
     let language = desktop_locale::language(ui);
     let title = language.fill("{count} ended", &[("count", &ended.len())]);
     let id = ui.make_persistent_id("ended-services");
-    let (_, area) = ui.allocate_space(vec2(ui.available_width(), FOLD));
+    let (_, area) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, FOLD)));
     let response = ui.interact(area, id, Sense::click());
     if response.clicked() {
         *open = !*open;
@@ -732,7 +735,7 @@ fn bars(ui: &mut Ui, data: Data<'_>, months: &[Month]) {
     let small = font(ui, 8.0);
     let slot = (area.width() + 4.0) / months.len() as f32;
     let track = Rect::from_min_max(
-        area.min + vec2(0.0, 17.0),
+        area.min + vec2(0.0, scaled(ui, 17.0)),
         area.max - vec2(0.0, small.size * 1.2 + 6.0),
     );
     let columns = months.iter().enumerate().map(|(index, month)| {

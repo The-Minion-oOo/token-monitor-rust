@@ -7,7 +7,7 @@ use super::model_settings::Aliases;
 use super::sessions::{RowLive, model_text, paint_status};
 use super::{currency, detail_tokens, session_settings, token_rate};
 use crate::desktop_locale::{self, Language, Text, phrase};
-use crate::desktop_look::{self, Look, bold, bold_font, rows as controls};
+use crate::desktop_look::{self, Look, bold, bold_font, rows as controls, scaled};
 use crate::projects::Project;
 use crate::session_activity::{Setup, State};
 use crate::session_history::GroupKind;
@@ -376,9 +376,9 @@ impl View {
             }
         };
         controls::strip_row(ui, 10.0, |ui| {
-            ui.label(bold(ui, language.text(heading)).size(12.0));
+            ui.label(bold(ui, language.text(heading)).size(scaled(ui, 12.0)));
             if !summary.is_empty() {
-                let summary = RichText::new(summary).size(11.0);
+                let summary = RichText::new(summary).size(scaled(ui, 11.0));
                 ui.label(summary.color(palette.secondary));
             }
             let options = [
@@ -617,7 +617,7 @@ impl View {
         drawer::pill(ui, at, you, palette.secondary, fill);
         drawer::text(
             ui,
-            pos2(left, rect.top() + 24.0),
+            pos2(left, rect.top() + scaled(ui, 24.0)),
             Align2::LEFT_CENTER,
             &sub,
             desktop_look::font(ui, 10.5),
@@ -686,7 +686,7 @@ fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str) -> f32 {
     );
     let cost = drawer::text(
         ui,
-        pos2(rect.right(), rect.top() + 25.0),
+        pos2(rect.right(), rect.top() + scaled(ui, 25.0)),
         Align2::RIGHT_CENTER,
         cost,
         desktop_look::font(ui, 10.5),
@@ -757,7 +757,7 @@ fn workspace_row(
         let at = pos2(title.right() + 6.0, title.center().y);
         drawer::live_chip(ui, at, &active, color);
     }
-    let line = rect.top() + 25.0;
+    let line = rect.top() + scaled(ui, 25.0);
     let small = desktop_look::font(ui, 10.5);
     let mut x = rect.left();
     for &(tool, tokens) in tools.iter().take(TOOL_MARKS) {

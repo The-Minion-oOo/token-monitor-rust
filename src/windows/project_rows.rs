@@ -1,5 +1,5 @@
 use super::{detail_tokens, motion, overflow_text, project_shares::Share};
-use crate::desktop_look::{Look, icons, outlined};
+use crate::desktop_look::{Look, icons, outlined, scaled};
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::hash::Hash;
@@ -20,7 +20,7 @@ fn heading_height(ui: &Ui) -> f32 {
 pub(super) const BADGE_PADDING: egui::Vec2 = egui::vec2(5.0, 1.0);
 
 pub(super) fn badge(ui: &Ui, text: &str) -> Arc<egui::Galley> {
-    let text = RichText::new(text.to_uppercase()).size(9.0);
+    let text = RichText::new(text.to_uppercase()).size(scaled(ui, 9.0));
     egui::WidgetText::from(text.color(Look::of(ui).muted)).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),

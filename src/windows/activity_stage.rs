@@ -7,7 +7,7 @@ use super::{
 };
 use crate::calendar::{home_activity_month, home_activity_start};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{self, bold};
+use crate::desktop_look::{self, bold, scaled};
 use crate::hub::history::dashboard::trends::TrendAmount;
 use crate::usage::{ByTool, ModelTrends};
 use chrono::{Datelike, NaiveDate};
@@ -123,17 +123,18 @@ impl Cell {
                 }
                 ui.label(
                     RichText::new(name)
-                        .size(11.0)
+                        .size(scaled(ui, 11.0))
                         .color(palette.text.gamma_multiply(0.85)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(bold(ui, value).size(11.0));
+                    ui.label(bold(ui, value).size(scaled(ui, 11.0)));
                 });
             });
         };
         ui.set_width(170.0);
-        ui.label(bold(ui, language.date(self.day)).size(11.0));
-        let small = |text: String| RichText::new(text).size(10.0).color(palette.secondary);
+        ui.label(bold(ui, language.date(self.day)).size(scaled(ui, 11.0)));
+        let points = scaled(ui, 10.0);
+        let small = |text: String| RichText::new(text).size(points).color(palette.secondary);
         let Some(tokens) = self.total else {
             ui.label(small(
                 language.text(Text::DashboardActivityMissing).to_owned(),
@@ -399,12 +400,17 @@ impl View {
                     language.text(Text::DashboardActivityActiveDays),
                     language.text(Text::DashboardActivityAverage),
                 );
-                ui.label(RichText::new(summary).size(10.5).color(palette.secondary));
+                ui.label(
+                    RichText::new(summary)
+                        .size(scaled(ui, 10.5))
+                        .color(palette.secondary),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
+                let points = scaled(ui, 10.0);
                 let label = |text| {
-                    let text = RichText::new(language.text(text)).size(10.0);
+                    let text = RichText::new(language.text(text)).size(points);
                     text.color(palette.secondary)
                 };
                 ui.label(label(Text::DashboardActivityMore));

@@ -254,6 +254,7 @@ impl TextSize {
     }
 
     pub(super) fn apply(self, ctx: &Context) {
+        crate::desktop_look::set_text_scale(ctx, self.factor());
         ctx.all_styles_mut(|style| {
             for (kind, font) in &mut style.text_styles {
                 let size = match kind {
@@ -317,7 +318,7 @@ impl Default for Profile {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-struct Zoom(u8);
+pub(super) struct Zoom(u8);
 
 impl Zoom {
     const RANGE: std::ops::RangeInclusive<u8> = 70..=160;
@@ -325,6 +326,50 @@ impl Zoom {
     fn bounded(value: u8) -> Self {
         Self(value.clamp(*Self::RANGE.start(), *Self::RANGE.end()))
     }
+
+    /// The zoom every window shows now.
+    fn shown(ctx: &Context) -> Self {
+        Self::bounded((ctx.zoom_factor() * 100.0).round() as u8)
+    }
+
+    /// The zoom that a key asked for in this window. A key that changes nothing stays unread.
+    fn pressed(self, ctx: &Context) -> Option<Self> {
+        ctx.input_mut(|input| {
+            use egui::{Event, Key};
+            let mut zoom = None;
+            input.events.retain(|event| {
+                let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if zoom.is_some() || !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+                    return true;
+                }
+                let next = match key {
+                    Key::Plus | Key::Equals => Self::bounded(self.0 + 10),
+                    Key::Minus if !modifiers.shift => Self::bounded(self.0 - 10),
+                    Key::Num0 if !modifiers.shift => Self::default(),
+                    _ => return true,
+                };
+                if next == self {
+                    return true;
+                }
+                zoom = Some(next);
+                false
+            });
+            zoom
+        })
+    }
+}
+
+/// The zoom keys pressed in the Dashboard. The main window saves and applies them.
+pub(super) fn dashboard_zoom(ctx: &Context) -> Option<Zoom> {
+    Zoom::shown(ctx).pressed(ctx)
 }
 
 impl Default for Zoom {
@@ -613,42 +658,16 @@ impl Settings {
         if self.unreadable || recording {
             return;
         }
-        let current = self.draft.zoom;
-        let pressed = ctx.input_mut(|input| {
-            use egui::{Event, Key};
-            let mut zoom = None;
-            input.events.retain(|event| {
-                let Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                else {
-                    return true;
-                };
-                if zoom.is_some() || !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
-                    return true;
-                }
-                let next = match key {
-                    Key::Plus | Key::Equals => Zoom::bounded(current.0 + 10),
-                    Key::Minus if !modifiers.shift => Zoom::bounded(current.0 - 10),
-                    Key::Num0 if !modifiers.shift => Zoom::default(),
-                    _ => return true,
-                };
-                if next == current {
-                    return true;
-                }
-                zoom = Some(next);
-                false
-            });
-            zoom
-        });
-        let Some(zoom) = pressed else {
-            return;
-        };
-        self.draft.zoom = zoom;
-        self.settle(ctx);
+        if let Some(zoom) = self.draft.zoom.pressed(ctx) {
+            self.set_zoom(ctx, zoom);
+        }
+    }
+
+    pub(super) fn set_zoom(&mut self, ctx: &Context, zoom: Zoom) {
+        if !self.unreadable && self.draft.zoom != zoom {
+            self.draft.zoom = zoom;
+            self.settle(ctx);
+        }
     }
 
     /// `usage` adds the usage display settings that another part of the app saves.
@@ -1115,6 +1134,74 @@ fn chip(ui: &mut Ui, preset: Choice, language: Language, active: bool) -> bool {
     chip.response.clicked()
 }
 
+/// Draws `content` in the smallest and the largest text size. Returns the texts that stay as they
+/// are, and those that then run into another one.
+#[cfg(test)]
+pub(super) fn text_that_does_not_fit(
+    size: egui::Vec2,
+    mut content: impl FnMut(&mut Ui),
+) -> (Vec<String>, Vec<String>) {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, found: &mut Vec<(String, f32, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let place = text.visual_bounding_rect().intersect(clip);
+                let format = &text.galley.job.sections[0].format;
+                let size = format.font_id.size;
+                if place.is_positive() {
+                    found.push((text.galley.text().to_owned(), size, place));
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, clip, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let [small, large] = [TextSize::Standard, TextSize::Largest].map(|text_size| {
+        let ctx = Context::default();
+        text_size.apply(&ctx);
+        let mut found = Vec::new();
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, &mut content);
+            output.textures_delta.clear();
+            found.clear();
+            for shape in &output.shapes {
+                collect(&shape.shape, shape.clip_rect, &mut found);
+            }
+        }
+        found
+    });
+    // The same words can appear in several sizes, so the largest ones are compared.
+    let largest = |texts: &[(String, f32, egui::Rect)], wanted: &str| {
+        let same = texts.iter().filter(|(text, ..)| text == wanted);
+        same.map(|(_, size, _)| *size).fold(0.0, f32::max)
+    };
+    let fixed = small
+        .iter()
+        .filter(|(text, ..)| largest(&large, text) == largest(&small, text));
+    let fixed = fixed.map(|(text, ..)| text.clone()).collect();
+    let overlaps = |texts: &[(String, f32, egui::Rect)]| {
+        let mut pairs = std::collections::BTreeSet::new();
+        for (index, (text, _, place)) in texts.iter().enumerate() {
+            for (other, _, near) in &texts[..index] {
+                if place.shrink(0.5).intersects(near.shrink(0.5)) {
+                    pairs.insert(format!("{other} | {text}"));
+                }
+            }
+        }
+        pairs
+    };
+    let before = overlaps(&small);
+    let after = overlaps(&large).into_iter();
+    (fixed, after.filter(|pair| !before.contains(pair)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,11 +1464,22 @@ mod tests {
         );
         assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 135);
 
+        // The Dashboard passes its keys on, starting from the zoom it shows.
+        let mut pressed = None;
+        let mut output = ctx.run_ui(input.clone(), |_| {
+            pressed = dashboard_zoom(&ctx).or(pressed);
+        });
+        output.textures_delta.clear();
+        assert_eq!(pressed, Some(Zoom(145)));
+        settings.set_zoom(&ctx, Zoom(145));
+        assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 145);
+
         let corrupt = b"{";
         fs::write(&settings.path, corrupt).unwrap();
         let mut unreadable = Settings::open(root.path(), &ctx);
         let mut output = ctx.run_ui(input, |_| unreadable.zoom_shortcuts(&ctx, false));
         output.textures_delta.clear();
+        unreadable.set_zoom(&ctx, Zoom(90));
         assert_eq!(fs::read(settings.path).unwrap(), corrupt);
     }
 

@@ -4,7 +4,7 @@ mod graph;
 use super::dashboard_work::Rows;
 use super::{appearance::Palette, dashboard_attribution, dashboard_work, detail_tokens, surface};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{Look, bold};
+use crate::desktop_look::{Look, bold, scaled};
 use crate::usage::WorkReport;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
 use graph::{Edge, Graph, Kind, Node, Usage};
@@ -325,7 +325,8 @@ fn draw_graph(
         &graph.endpoints[..],
     ];
     let mut action = None;
-    let heights = [cards::HUB_HEIGHT, cards::HUB_HEIGHT, cards::ENDPOINT_HEIGHT];
+    let heights = [cards::HUB_HEIGHT, cards::HUB_HEIGHT, cards::ENDPOINT_HEIGHT]
+        .map(|height| scaled(ui, height));
     let lane_height = std::array::from_fn::<_, 3, _>(|index| {
         let count = lists[index].len().max(1) as f32;
         18.0 + (6.0 + count * heights[index] + (count - 1.0) * 8.0).min(292.0)
@@ -548,7 +549,7 @@ fn draw_column(
     ui.horizontal(|ui| {
         ui.set_width(header);
         let color = palette.secondary.gamma_multiply(0.72);
-        let heading = |ui: &Ui, text: String| bold(ui, text).size(9.5).color(color);
+        let heading = |ui: &Ui, text: String| bold(ui, text).size(scaled(ui, 9.5)).color(color);
         ui.add_space(3.0);
         ui.label(heading(ui, language.text(title).to_uppercase()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -748,6 +749,22 @@ mod tests {
             events,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn larger_text_fits_the_flow() {
+        let counts = Tool::ALL.map(|tool| match tool {
+            Tool::Codex => 70,
+            Tool::Claude => 30,
+            _ => 0,
+        });
+        let mut page = Page::new(Some(counts));
+        let mut view = View::default();
+        let size = egui::vec2(1000.0, 500.0);
+        let (fixed, overlaps) =
+            crate::windows::appearance::text_that_does_not_fit(size, |ui| page.draw(ui, &mut view));
+        assert!(fixed.is_empty(), "{fixed:?}");
+        assert!(overlaps.is_empty(), "{overlaps:#?}");
     }
 
     #[test]

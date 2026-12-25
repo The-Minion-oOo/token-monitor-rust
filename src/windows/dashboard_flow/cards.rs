@@ -6,7 +6,7 @@ use super::super::sessions::{RowLive, context_color, paint_status};
 use super::graph::{Details, Graph, Key, Node};
 use super::{Data, Palette, detail_tokens};
 use crate::desktop_locale::{self, Text, phrase};
-use crate::desktop_look::{Look, bold, bold_font, font, icons};
+use crate::desktop_look::{Look, bold, bold_font, font, icons, scaled};
 use crate::session_history::GroupKind;
 use crate::usage::Tool;
 use eframe::egui::{self, Align2, Color32, Rect, Response, RichText, Stroke, Ui, pos2, vec2};
@@ -187,7 +187,7 @@ pub(super) fn draw(
         egui::StrokeKind::Inside,
     );
     let inner = rect.shrink2(PADDING);
-    let title = inner.top() + 7.0;
+    let title = inner.top() + scaled(ui, 7.0);
     let (mark, size) = match &node.key {
         Key::Device => (Mark::Device, 12.0),
         Key::Workspace(_) => (Mark::Workspace, 10.0),
@@ -223,7 +223,7 @@ pub(super) fn draw(
         palette.text,
         value.left() - 7.0 - x,
     );
-    let line = title + 17.0;
+    let line = title + scaled(ui, 17.0);
     let small = font(ui, 10.0);
     let status = live.filter(|live| live.context.is_some()).and_then(|live| {
         let corner = pos2(inner.right(), line - small.size * 0.6);
@@ -279,7 +279,7 @@ pub(super) fn draw(
         color,
         width,
     );
-    if height == HUB_HEIGHT {
+    if height == scaled(ui, HUB_HEIGHT) {
         bar(ui, node, tools, inner, limit, (accent, active));
     }
     response
@@ -351,14 +351,14 @@ pub(super) fn ghost(ui: &mut Ui, height: f32) {
             color,
         );
     };
-    let title = inner.top() + 7.0;
-    let meta = title + 17.0;
+    let title = inner.top() + scaled(ui, 7.0);
+    let meta = title + scaled(ui, 17.0);
     bar(inner.left(), title, 10.0, 10.0);
     bar(inner.left() + 15.0, title, inner.width() * 0.42, 6.0);
     bar(inner.right() - 34.0, title, 34.0, 6.0);
     bar(inner.left(), meta, inner.width() * 0.3, 6.0);
     bar(inner.right() - 26.0, meta, 26.0, 6.0);
-    if height == HUB_HEIGHT {
+    if height == scaled(ui, HUB_HEIGHT) {
         bar(inner.left(), inner.bottom() - 1.25, inner.width(), 2.5);
     }
 }
@@ -378,10 +378,11 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
     let language = desktop_locale::language(ui);
     let units = detail_tokens::Mode::read(ui);
     let palette = Palette::workspace(ui);
-    let small = |text: &str| RichText::new(text).size(11.0);
+    let points = scaled(ui, 11.0);
+    let small = |text: &str| RichText::new(text).size(points);
     let muted = |text: &str| small(text).color(palette.secondary);
     ui.set_width(236.0);
-    ui.label(bold(ui, &node.label).size(13.0));
+    ui.label(bold(ui, &node.label).size(scaled(ui, 13.0)));
     let device = Some(graph.device.label.clone());
     let meta = match &node.details {
         Details::Device => [graph.device_workspace.clone(), data.page.rate_text(ui)],
@@ -405,11 +406,11 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
     sides(
         ui,
         |ui| {
-            ui.label(bold(ui, total).size(16.0));
+            ui.label(bold(ui, total).size(scaled(ui, 16.0)));
             ui.label(muted(language.text(Text::DashboardActivityTokens)));
         },
         |ui| {
-            ui.label(bold(ui, cost).size(12.0));
+            ui.label(bold(ui, cost).size(scaled(ui, 12.0)));
         },
     );
     if node.usage.unpriced > 0 && priced.is_some() {

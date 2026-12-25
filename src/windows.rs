@@ -200,6 +200,7 @@ enum Action {
     CloseDashboardWindow,
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
+    DashboardZoom(appearance::Zoom),
     DashboardDevice(usize),
     DashboardFollowMain(bool),
     DashboardToggleRange(Period),
@@ -4827,6 +4828,11 @@ impl eframe::App for TrayApp {
                     self.dashboard_window
                         .observe(ctx, observation, self.benchmark);
                     self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardZoom(zoom) => {
+                    if !self.shortcuts.is_recording() {
+                        self.appearance.set_zoom(ctx, zoom);
+                    }
                 }
                 Action::NavigateFromDashboardWindow(destination) => {
                     self.open_from_overview(ctx, Some(destination));

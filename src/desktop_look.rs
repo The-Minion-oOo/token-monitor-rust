@@ -9,7 +9,7 @@ pub(crate) mod rows;
 use eframe::egui::{self, Color32, Context, Id, Rect, Response, Shape, Stroke, Theme, Ui};
 pub(crate) use fonts::{bold, display, font, install};
 #[cfg(windows)]
-pub(crate) use fonts::{bold_font, install_sans, sans_style};
+pub(crate) use fonts::{bold_font, install_sans, sans_style, scaled, set_text_scale};
 pub(crate) use icons::paint;
 
 /// The theme colors that the shared controls use.

@@ -3,7 +3,7 @@
 use super::{Account, by_remaining, countdown, font, next_countdown, reading, resets_text};
 use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
-use crate::desktop_look::{Look, bold, icons, outlined, paint};
+use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
 use crate::windows::appearance::Palette;
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
@@ -86,7 +86,7 @@ pub(in crate::windows) fn dashboard(
     let panel = Panel::new(ui, accounts, options);
     let small = font(ui, 10.0);
     ui.horizontal(|ui| {
-        ui.label(bold(ui, text(ui, Text::Limits)).size(12.0));
+        ui.label(bold(ui, text(ui, Text::Limits)).size(scaled(ui, 12.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let status = if panel.is_empty() {
                 text(ui, Text::DashboardLimitsEmpty)

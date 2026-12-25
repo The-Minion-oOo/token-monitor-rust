@@ -6,7 +6,7 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
-use crate::desktop_look::{Look, bold, icons};
+use crate::desktop_look::{Look, bold, icons, scaled};
 use crate::desktop_plugins;
 use crate::usage::{Tool, snapshot_totals};
 use chrono::Local;
@@ -464,7 +464,7 @@ impl TrayApp {
             super::paint_app_icon(ui.painter(), rect.shrink(2.0));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(bold(ui, "Token Monitor Rust").size(12.0));
+                ui.label(bold(ui, "Token Monitor Rust").size(scaled(ui, 12.0)));
                 let about = concat!(
                     "v",
                     env!("CARGO_PKG_VERSION"),

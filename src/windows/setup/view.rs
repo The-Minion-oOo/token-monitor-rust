@@ -4,7 +4,7 @@ use super::{ACCENTS, Choices, Discovery, Event, Found, Scan, Service, Surface, s
 use crate::collection::Cadence;
 use crate::desktop_locale::{self, Language, Text, fill, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
-use crate::desktop_look::{Look, bold, bold_font, font, icons, rows};
+use crate::desktop_look::{self, Look, bold, icons, rows};
 use crate::windows::appearance::Palette;
 use crate::windows::dashboard_backdrop::Background;
 use crate::windows::theme::{Choice, hex, is_light};
@@ -16,6 +16,16 @@ use eframe::egui::{
 };
 
 pub(super) const SIZE: Vec2 = vec2(680.0, 520.0);
+
+/// The window has one size, so its own text keeps the size of the design too.
+fn font(ui: &Ui, size: f32) -> egui::FontId {
+    egui::FontId::new(size, desktop_look::font(ui, 0.0).family)
+}
+
+fn bold_font(ui: &Ui, size: f32) -> egui::FontId {
+    egui::FontId::new(size, desktop_look::bold_font(ui, 0.0).family)
+}
+
 const LAST: usize = 3;
 const FOOTER: f32 = 58.0;
 /// Tools that fit in the grid, and marks that fit in the row of the first step.
