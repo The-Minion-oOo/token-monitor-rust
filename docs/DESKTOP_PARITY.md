@@ -27,6 +27,17 @@ Both apps use the collector of the Windows app, so every tool counts there too. 
 
 Windows and macOS come with SQLite. The Linux app brings its own copy, so it reads the databases of the tools the same way on every distribution, and the AppImage needs nothing from the system for it. The folders of the tools follow Javis v0.114.0 on each system: Application Support on macOS, and the XDG folders on Linux. CatPaw and the Kimi app have no Linux version.
 
+## Limits on macOS and Linux
+
+The checks of the Windows app build on both systems now. Their pages come with the shared window, so the macOS and Linux apps don’t show limits yet.
+
+- [x] Every check, its schedule, the saved history and the accounts, from the same code as on Windows.
+- [x] Saved keys and credentials that only the user can open.
+- [ ] The Limits page, Home and the settings in both apps.
+- [ ] A check of each provider with a real account on a Mac and on Linux.
+
+A saved credential is encrypted with a key that only the keyring of the system has: the Keychain on macOS and the Secret Service on Linux. Without a keyring, or while it is locked, the app says so and saves nothing. Requests follow the same rules as on Windows for hosts, redirects, size, time and the chosen proxy. The macOS and Linux apps look for the CLIs of the providers on the path and in the folders that their installers use, because an app that wasn’t started from a terminal has a short path.
+
 ## First setup on Windows
 
 The setup follows Javis v0.113.0: the same four steps, choices, wording and first values. These parts differ:

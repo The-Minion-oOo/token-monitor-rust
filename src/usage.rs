@@ -57,7 +57,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-pub(crate) use crate::platform::{known_folder, local_directory};
+pub(crate) use crate::platform::known_folder;
 pub(crate) use agent_sources::pi_header;
 #[cfg(windows)]
 pub(crate) use source_paths::personal;

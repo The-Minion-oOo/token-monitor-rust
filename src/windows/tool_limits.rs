@@ -1,5 +1,5 @@
 mod alibaba_team;
-mod cli;
+pub(super) mod cli;
 mod copilot;
 mod hermes;
 mod kiro;
@@ -440,7 +440,7 @@ impl Error {
                 "No quota or balance was available."
             }
             Self::Invalid => "The provider returned an invalid quota response.",
-            Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
+            Self::MissingCli => "The supported CLI was not found on your PATH.",
             Self::OldCli => "Update the CLI to a version with a supported usage command.",
             Self::CopilotCliVersion => "This quota check uses GitHub Copilot CLI 1.0.125.",
             Self::KiroReport => {
@@ -717,12 +717,12 @@ impl Team {
 pub(super) fn report(id: &str) -> Option<[&'static str; 3]> {
     match Provider::find(id)?.source {
         Source::KiroReport => Some([
-            "Paste the plan and credits from Kiro’s interactive /usage report. Windows reads the text locally.",
+            "Paste the plan and credits from Kiro’s interactive /usage report. The text is read on this computer.",
             "Kiro usage report",
             "Import usage report",
         ]),
         Source::TypeSafeReport => Some([
-            "Paste the billing JSON from your selected TypeSafe organization. Windows reads the report locally.",
+            "Paste the billing JSON from your selected TypeSafe organization. The report is read on this computer.",
             "TypeSafe billing JSON",
             "Import billing report",
         ]),
@@ -788,6 +788,7 @@ impl Reports {
     }
 
     /// The name of each account of a fixture, in the order the page shows them.
+    #[cfg(windows)]
     pub(super) fn account_names(&self, accounts: &[super::limits_view::Account]) -> Vec<String> {
         let kept = |provider| self.readings.iter().any(|quota| quota.provider == provider);
         let own = accounts.iter().filter(|own| kept(own.provider));
@@ -909,7 +910,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
         _ => source.endpoint().map(|(host, _, _)| host.into()),
     };
     if let Some(host) = host {
-        let text = "Encrypted for this Windows user and sent only to {host}.";
+        let text = "Encrypted for you on this computer and sent only to {host}.";
         rows::note(ui, fill(ui, text, &[("host", &host)]));
     }
 }

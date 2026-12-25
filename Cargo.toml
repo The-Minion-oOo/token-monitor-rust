@@ -9,7 +9,7 @@ repository = "https://github.com/The-Minion-oOo/token-monitor-rust"
 default-run = "token-monitor-rust"
 
 [features]
-linux-desktop = ["dep:chrono-tz", "dep:eframe", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:zbus", "dep:zeroize", "dep:zstd"]
+linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:zbus", "dep:zeroize", "dep:zstd"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -45,7 +45,9 @@ tray-icon = { version = "0.28", default-features = false }
 vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+aws-lc-rs = { version = "1", optional = true, default-features = false, features = ["aws-lc-sys"] }
 chrono-tz = { version = "0.10", optional = true }
+copilot-sdk = { version = "=2.0.12", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 ksni = { version = "0.3.9", optional = true }
 # SQLite itself, so every distribution reads the databases with the same version.
@@ -65,7 +67,9 @@ zeroize = { version = "1.9", optional = true }
 zstd = { version = "0.13.3", optional = true, default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 chrono-tz = "0.10"
+copilot-sdk = { version = "=2.0.12", default-features = false }
 global-hotkey = { version = "0.11", features = ["serde"] }
 libloading = "0.8"
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
@@ -83,6 +87,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["CA
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
 percent-encoding = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["system-proxy"] }
+security-framework = { version = "3", default-features = false }
 sha1 = "0.10"
 zeroize = "1.9"
 zstd = { version = "0.13.3", default-features = false }

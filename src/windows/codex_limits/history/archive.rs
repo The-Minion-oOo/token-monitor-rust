@@ -1,13 +1,12 @@
 //! The history of the background checks. Its keys can't be guessed without a secret that
-//! only this Windows user can open.
+//! only this user can open.
 
 use super::{Accounts, FILE_LIMIT, SEEN, Sample, VISIBLE, add, drop_oldest, expire, hash};
-use crate::dpapi;
 use crate::windows::codex_limits::rpc;
 use crate::windows::limit_checks::{Job, Origin};
-use crate::windows::limit_credentials::{seal, unseal};
+use crate::windows::limit_credentials::{seal, unseal, vault};
 use crate::windows::limit_readings::Quota;
-use crate::windows::{atomic_file, profile_json};
+use crate::windows::profile_json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,7 +22,7 @@ const LOCAL: &str = "local";
 
 #[derive(Deserialize, Serialize)]
 struct File {
-    /// Sealed for the current Windows user.
+    /// Sealed for the current user.
     secret: String,
     accounts: Accounts,
 }
@@ -32,7 +31,7 @@ pub(in crate::windows) struct Archive {
     path: PathBuf,
     /// Held while the file is read and written.
     file: Mutex<()>,
-    /// Windows couldn't open the secret the last time, so nothing is saved.
+    /// The system couldn't open the secret the last time, so nothing is saved.
     closed: AtomicBool,
     /// The saved accounts there are, or `None` when their file couldn't be read.
     saved: Mutex<Option<Vec<u64>>>,
@@ -104,7 +103,7 @@ impl Archive {
     }
 
     /// The file and its opened secret. A file that is damaged or from another version is
-    /// `InvalidData`. So is one that Windows still doesn't open when it has no reading left to
+    /// `InvalidData`. So is one that still doesn't open when it has no reading left to
     /// show, as after it was copied from another computer. Until then it may open later.
     fn read(&self) -> io::Result<Option<([u8; 32], File)>> {
         match profile_json::read_limited::<File>(&self.path, FILE_LIMIT) {
@@ -143,7 +142,7 @@ impl Archive {
             return Ok(opened);
         }
         let mut secret = [0; 32];
-        dpapi::random(&mut secret)?;
+        vault::random(&mut secret)?;
         let file = File {
             secret: seal(SCOPE, &secret)?,
             accounts: Accounts::new(),
@@ -157,7 +156,7 @@ impl Archive {
             drop_oldest(&mut file.accounts);
             data = serde_json::to_vec(&file)?;
         }
-        atomic_file::write(&self.path, &data)
+        profile_json::write_bytes(&self.path, data, u64::MAX)
     }
 
     /// Adds a background reading to the history of its account and keeps that beside the

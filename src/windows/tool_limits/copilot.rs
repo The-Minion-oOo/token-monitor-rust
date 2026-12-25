@@ -1,8 +1,6 @@
 use std::env;
 use std::fs;
 use std::future::Future;
-use std::mem::size_of;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,19 +11,11 @@ use copilot_sdk::{Client, ClientMode, rpc::AccountGetQuotaResult};
 use tokio::io::{AsyncReadExt, AsyncWrite};
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
-use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread,
-    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
-};
 
+use crate::platform::{ChildJob, spawn_in_job};
 use crate::windows::proxy;
 
 use super::{
-    super::child_job::ChildJob,
     Error, cli,
     readings::{Amount, Snapshot, meter},
 };
@@ -176,6 +166,8 @@ fn command(exe: &Path, home: &Path) -> Result<Command, Error> {
             command.env(name, value);
         }
     }
+    #[cfg(unix)]
+    cli::add_folder(command.as_std_mut(), exe);
     proxy::apply(command.as_std_mut()).map_err(|_| Error::Unavailable)?;
     Ok(command)
 }
@@ -186,18 +178,10 @@ struct Probe {
 }
 
 impl Probe {
-    async fn start(mut command: Command) -> Result<Self, Error> {
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        let mut child = command.spawn().map_err(|_| Error::CliFailed)?;
-        drop(command);
-        if let Some(job) = child.raw_handle().and_then(ChildJob::attach)
-            && child.id().is_some_and(resume_primary_thread)
-        {
-            Ok(Self { child, job })
-        } else {
-            let _ = timeout(Duration::from_secs(2), child.kill()).await;
-            Err(Error::CliFailed)
-        }
+    async fn start(command: Command) -> Result<Self, Error> {
+        let started = spawn_in_job(command).await;
+        let (child, job) = started.ok_or(Error::CliFailed)?;
+        Ok(Self { child, job })
     }
 
     async fn stop(mut self) -> Result<(), Error> {
@@ -207,44 +191,6 @@ impl Probe {
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::CliFailed)?;
         Ok(())
-    }
-}
-
-fn resume_primary_thread(pid: u32) -> bool {
-    // The child has not executed. Verify the owner of its only thread before resuming it.
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let snapshot = OwnedHandle::from_raw_handle(snapshot);
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        let mut primary = None;
-        let mut next = Thread32First(snapshot.as_raw_handle(), &mut entry);
-        while next != 0 {
-            if entry.th32OwnerProcessID == pid && primary.replace(entry.th32ThreadID).is_some() {
-                return false;
-            }
-            entry.dwSize = size_of::<THREADENTRY32>() as u32;
-            next = Thread32Next(snapshot.as_raw_handle(), &mut entry);
-        }
-        let Some(thread_id) = primary else {
-            return false;
-        };
-        let thread = OpenThread(
-            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME,
-            0,
-            thread_id,
-        );
-        if thread.is_null() {
-            return false;
-        }
-        let thread = OwnedHandle::from_raw_handle(thread);
-        GetProcessIdOfThread(thread.as_raw_handle()) == pid
-            && ResumeThread(thread.as_raw_handle()) == 1
     }
 }
 
