@@ -1917,9 +1917,8 @@ I ran `token-monitor-agent` and the `tm` command of Javis v0.114.0 in a console 
 
 ![Rust and Javis v0.114.0 side by side: the terminal dashboard of the Hub and of this device.](assets/windows-matched/terminal-dashboard.jpg)
 
-These parts of the dashboard are still different:
+Since then, the agent sends the days to a Hub too, so its Hub has the 30-day chart when only agents report. These parts of the dashboard are still different:
 
-- The Rust agent sends no history to a Hub, so its Hub has the 30-day chart only when a device with the app sends one. The page of this device always has it.
 - The Rust Hub does not keep the build, processor and app version of a device. Javis shows them in its details.
 - The Hub in Javis also counts all devices beside the ones that are live.
 
