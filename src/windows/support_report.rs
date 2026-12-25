@@ -391,6 +391,7 @@ impl Sources<'_> {
                 LimitStatus::SignedOut | LimitStatus::Rejected => ["failed", "unauthorized"],
                 LimitStatus::RateLimited => ["failed", "rateLimited"],
                 LimitStatus::Unavailable => ["failed", "unavailable"],
+                LimitStatus::Locked => ["failed", "keyringLocked"],
             };
             body.line("  - provider", limit.provider.entry().id);
             body.line("    state", state);

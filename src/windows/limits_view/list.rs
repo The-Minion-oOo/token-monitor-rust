@@ -413,6 +413,17 @@ impl List {
                     credential: Some(Credential::default()),
                 });
             }
+            let locked = |own: &Account| own.slot.is_some() && own.status == Status::Locked;
+            if parts
+                .accounts
+                .iter()
+                .any(|own| own.entry().id == entry.id && locked(own))
+            {
+                note(
+                    ui,
+                    "The keyring of this computer didn’t give the app its key. Your saved accounts are unchanged. Choose Refresh to try again.",
+                );
+            }
             if let Some(message) = parts.credentials.message() {
                 note(ui, message);
             }
