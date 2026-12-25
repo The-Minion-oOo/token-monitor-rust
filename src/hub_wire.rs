@@ -577,11 +577,13 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
 const MAX_PROJECT_BYTES: usize = 192 * 1024;
 
 /// Adds the projects of all time, with the most used first if not all of them fit. The Hub works
-/// out those of today and the month from the sessions.
+/// out those of today and the month from the sessions. Without the details of sessions, only the
+/// tokens are sent.
 #[cfg(windows)]
 pub(crate) fn add_projects(
     device: &mut Value,
     projects: Option<&crate::hub::projects::ProjectReport>,
+    details: bool,
 ) {
     device["projectsEnabled"] = true.into();
     let Some(period) = device["periods"]
@@ -596,7 +598,14 @@ pub(crate) fn add_projects(
     let mut room = MAX_PROJECT_BYTES;
     let mut sent = Map::new();
     for (key, project) in rows {
-        let row = json!(project);
+        let row = if details {
+            json!(project)
+        } else {
+            json!({
+                "label": project.label, "tokens": project.tokens, "costUsd": 0,
+                "unpricedTokens": project.tokens, "clients": project.clients, "models": {},
+            })
+        };
         let left = room.checked_sub(row.to_string().len() + key.len() + 8);
         let Some(left) = left else {
             incomplete = true;
@@ -832,10 +841,21 @@ mod tests {
             let label = format!("Project {index} {}", "x".repeat(900));
             let mut project = crate::hub::projects::Project::of(&label).unwrap();
             project.tokens = index + 1;
+            project.cost_usd = 1.0;
+            project.models.insert("generated".into(), index + 1);
             all.add(project);
         }
         let mut device = json!({"projectsEnabled": false, "periods": {"allTime": {}}});
-        add_projects(&mut device, Some(&all));
+        let mut plain = device.clone();
+        add_projects(&mut plain, Some(&all), false);
+        for (key, project) in plain["periods"]["allTime"]["projects"].as_object().unwrap() {
+            let full = &all.rows[key];
+            assert!(full.cost_usd > 0.0 && !full.models.is_empty());
+            assert_eq!(project["tokens"], full.tokens);
+            assert_eq!(project["unpricedTokens"], full.tokens);
+            assert!(project["costUsd"] == 0 && project["models"] == json!({}));
+        }
+        add_projects(&mut device, Some(&all), true);
         let rows = device["periods"]["allTime"]["projects"]
             .as_object()
             .unwrap();
