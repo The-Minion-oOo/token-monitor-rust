@@ -3,6 +3,9 @@
 
 mod agent;
 mod calendar;
+// Until the devices of a Hub have one.
+#[allow(dead_code)]
+mod device_kind;
 mod hub;
 mod hub_endpoint;
 mod hub_stream;
