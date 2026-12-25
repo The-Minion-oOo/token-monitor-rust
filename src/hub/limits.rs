@@ -2,7 +2,7 @@
 //! all of them. Only known fields are kept, and the choices follow the desktop app's Hub.
 
 use super::devices::DEFAULT_STALE_MS;
-use super::shared_settings::{PROVIDERS, account_label, trim, word};
+use super::shared_settings::{PROVIDERS, account_label, has_address, trim, word};
 use super::{LOCAL_DEVICE_ID, Published};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -104,7 +104,8 @@ fn count_of(input: &Value, keys: &[&str]) -> Value {
     count.map_or(Value::Null, |count| written(count.max(0.0).trunc()))
 }
 
-fn instant(value: &Value) -> Option<DateTime<Utc>> {
+/// A time as a number of seconds or milliseconds, a date, or RFC 3339.
+pub(crate) fn instant(value: &Value) -> Option<DateTime<Utc>> {
     if let Some(number) = value.as_f64() {
         let milliseconds = if number < 2.0e10 {
             number * 1000.0
@@ -165,8 +166,8 @@ fn label(value: &Value) -> String {
 
 fn person(value: &str) -> String {
     let raw: String = trim(value).nfc().collect();
-    let shape = raw.nfkc().collect::<String>().to_ascii_lowercase();
-    if raw.chars().count() > 512 || shape.contains('@') || shape.contains("://") {
+    let link = raw.nfkc().collect::<String>().contains("://");
+    if raw.chars().count() > 512 || link || has_address(&raw) {
         return String::new();
     }
     let clean: String = raw
@@ -693,6 +694,21 @@ impl Summary {
         Self(summary)
     }
 
+    /// The clock of a device can be ahead, so nothing it read is newer than its arrival.
+    pub(super) fn received(mut self, now: DateTime<Utc>) -> Self {
+        let clamp = |at: &mut Value| {
+            if instant(at).is_some_and(|at| at > now) {
+                *at = time(Some(now));
+            }
+        };
+        clamp(&mut self.0["updatedAt"]);
+        let rows = self.0["providers"].as_array_mut();
+        rows.into_iter()
+            .flatten()
+            .for_each(|row| clamp(&mut row["updatedAt"]));
+        self
+    }
+
     fn rows(&self) -> &[Value] {
         self.0["providers"].as_array().map_or(&[], Vec::as_slice)
     }
@@ -820,7 +836,10 @@ fn account_of(row: &Value) -> String {
         "antigravity" => {
             let missing =
                 row["status"] == "notConfigured" && !keyed(row) && windows(row).is_empty();
-            let named = !text(row, "accountEmail").is_empty() && configured(row);
+            // The keys of other sources can stand for a plan when there is no address. This app
+            // leaves the address out, and its CLI reading has a key of the account or device.
+            let known = !text(row, "accountEmail").is_empty() || row["source"] == "cli";
+            let named = known && configured(row);
             if missing || named {
                 key
             } else {
@@ -1368,7 +1387,7 @@ pub(super) struct Local(Option<Arc<Summary>>);
 impl Local {
     #[cfg(windows)]
     pub(super) fn new(limits: &Value) -> Self {
-        Self(Some(Arc::new(Summary::read(limits))))
+        Self(Some(Arc::new(Summary::read(limits).received(Utc::now()))))
     }
 
     pub(super) fn source(&self, stale: bool) -> Option<Source<'_>> {
@@ -1465,6 +1484,31 @@ mod tests {
         let desk = one(vec![reading("claude", &first, "11:50", 40)]);
         let rows = all(&[("desk", false, desk), ("laptop", true, laptop)]);
         assert_eq!(shown(&rows)[0], ("desk", 40, false));
+    }
+
+    #[test]
+    fn a_keyed_antigravity_account_is_one_on_every_device() {
+        let row = |at, used, source: &str, email: &str| {
+            let mut row = reading("antigravity", &key("a"), at, used);
+            row["source"] = source.into();
+            row["accountEmail"] = email.into();
+            one(vec![row])
+        };
+        let both = |desk, laptop| {
+            let rows = all(&[("desk", false, desk), ("laptop", false, laptop)]);
+            let used = rows
+                .iter()
+                .map(|row| row["windows"][0]["usedPercent"].as_i64());
+            used.flatten().collect::<Vec<_>>()
+        };
+        // This app leaves the address out, and the desktop app sends it.
+        let own = |at, used| row(at, used, "cli", "");
+        assert_eq!(both(own("11:57", 10), own("11:58", 20)), [20]);
+        let theirs = row("11:59", 30, "oauth", "ada@example.com");
+        assert_eq!(both(own("11:57", 10), theirs), [30]);
+        // Without an address the key of the desktop app's local reading is only that of a plan.
+        let plan = |at, used| row(at, used, "rpc", "");
+        assert_eq!(both(plan("11:57", 10), plan("11:58", 20)).len(), 2);
     }
 
     #[test]

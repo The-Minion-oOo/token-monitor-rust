@@ -358,6 +358,9 @@ impl Lanes {
             Ok(mut quota) => {
                 // The interval can have changed since the check began.
                 quota.keep_for(max_age(self.settings));
+                if let Some(last) = &lane.quota {
+                    quota.keep_chart(last, Utc::now());
+                }
                 lane.status = Status::Ready;
                 lane.quota = Some(quota);
                 lane.refused = None;
@@ -566,8 +569,10 @@ impl Drop for Checks {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::windows::codex_limits::history::tests::sample;
+    use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
     use crate::windows::limit_credentials::Credentials;
-    use crate::windows::limit_readings::{Window, tests::quota};
+    use crate::windows::limit_readings::{Account, Window, tests::quota};
     use crate::windows::tool_limits::Credential;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -746,6 +751,41 @@ pub(super) mod tests {
         assert!(due[0].cancelled.load(Ordering::Relaxed));
         lanes.finish(&next[1], read(), later, 0.5);
         assert_eq!(states(&lanes), [(Some(second), Status::Ready)]);
+    }
+
+    #[test]
+    fn the_chart_stays_when_the_account_has_no_name_for_once() {
+        let now = Instant::now();
+        let mut lanes = Lanes::default();
+        lanes.configure(&[AGY], Saved::default());
+        let mut read = |named: bool, resets: i64, chart: usize| {
+            let reset = Utc::now() + TimeDelta::hours(resets);
+            let provider = Provider::find("antigravity").unwrap();
+            let mut quota = quota(provider, vec![Window::timed(10_080, 20.0, Some(reset))]);
+            quota.accounts = vec![Account {
+                key: named.then(|| {
+                    AccountIdentity::from_verified_parts(AccountProvider::Antigravity, &["ada"])
+                }),
+                ..Account::default()
+            }];
+            let sample = sample(Utc::now(), 10_080, 20.0, Some(reset));
+            quota.history = vec![sample; chart].into();
+            lanes.refresh(None);
+            assert_eq!(lanes.start(now).len(), 1);
+            lanes.finish(&AGY, Ok(quota), now, 0.5);
+            let shown = lanes.states().remove(0).quota.unwrap();
+            let named = shown.accounts.iter().any(|account| account.key.is_some());
+            (shown.history.len(), named)
+        };
+        assert_eq!(read(true, 50, 3), (3, true));
+        // Whose reading it is stays open, and the chart stays for the next one too.
+        assert_eq!(read(false, 50, 0), (3, false));
+        assert_eq!(read(false, 50, 0), (3, false));
+        // Another account has other resets, and a name always decides.
+        assert_eq!(read(false, 90, 0), (0, false));
+        assert_eq!(read(true, 50, 3), (3, true));
+        assert_eq!(read(true, 50, 1), (1, true));
+        assert_eq!(read(true, 50, 0), (0, true));
     }
 
     #[test]

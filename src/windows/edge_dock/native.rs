@@ -17,6 +17,7 @@ use crate::windows::{
     },
 };
 use eframe::egui::Color32;
+use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -24,8 +25,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_LBUTTON,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
@@ -46,6 +47,52 @@ const DRAG_START: i32 = 4;
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
     popup: Popup<State>,
+}
+
+/// One timer for all docks. It runs as often as the dock that needs it most.
+#[derive(Default)]
+struct PointerCheck {
+    timer: usize,
+    every: u32,
+    docks: Vec<(HWND, u32)>,
+}
+
+thread_local! {
+    static POINTER_CHECK: RefCell<PointerCheck> = RefCell::default();
+}
+
+/// Has a dock look for the pointer again and again, `every` so many milliseconds. `None` ends it for this dock.
+fn check_pointer(window: HWND, every: Option<u32>) {
+    POINTER_CHECK.with_borrow_mut(|check| {
+        check.docks.retain(|(dock, _)| *dock != window);
+        check.docks.extend(every.map(|every| (window, every)));
+        let every = check.docks.iter().map(|(_, every)| *every).min();
+        match every {
+            None if check.timer != 0 => {
+                unsafe { KillTimer(null_mut(), check.timer) };
+                check.timer = 0;
+            }
+            Some(every) if check.timer == 0 || check.every != every => {
+                let due = Some(pointer_due as _);
+                check.timer = unsafe { SetTimer(null_mut(), check.timer, every, due) };
+                check.every = every;
+            }
+            _ => (),
+        }
+    });
+}
+
+unsafe extern "system" fn pointer_due(_: HWND, _: u32, _: usize, _: u32) {
+    let docks = POINTER_CHECK.with_borrow(|check| check.docks.clone());
+    for (dock, _) in docks {
+        unsafe {
+            if IsWindow(dock) == 0 {
+                check_pointer(dock, None);
+            } else {
+                SendMessageW(dock, WM_TIMER, HOVER_TIMER, 0);
+            }
+        }
+    }
 }
 
 /// A press on the rail that is or can become a drag.
@@ -116,7 +163,7 @@ impl Window {
         if changed {
             state.hover = Hover::new(layout.visibility() == Visibility::AutoHide);
             state.pressed = None;
-            state.drag = None;
+            state.release(window);
             state.layout = layout.clone();
             state.items = layout.items();
             state.first = 0;
@@ -359,7 +406,7 @@ impl State {
             let previous_view = self.hover.view;
             self.hover.reset();
             self.pressed = None;
-            self.drag = None;
+            self.release(window);
             if self.hover.view != previous_view {
                 self.reflow(window, false);
             }
@@ -372,13 +419,10 @@ impl State {
     }
 
     fn schedule_hover(&self, window: HWND, now: Instant) {
-        unsafe {
-            KillTimer(window, HOVER_TIMER);
-            if self.geometry.is_none() || self.suppressed() || self.dragging() {
-                return;
-            }
-            let wait = self
-                .hover
+        let wait = if self.geometry.is_none() || self.suppressed() || self.dragging() {
+            None
+        } else {
+            self.hover
                 .wait(now)
                 .map(|wait| (wait.as_millis().max(1) as u32).min(OPEN_POLL_MS))
                 .or(match self.hover.view {
@@ -386,11 +430,9 @@ impl State {
                     View::Card(_) => Some(OPEN_POLL_MS),
                     View::Rail if self.hover.auto_hides() => Some(OPEN_POLL_MS),
                     View::Rail => None,
-                });
-            if let Some(wait) = wait {
-                SetTimer(window, HOVER_TIMER, wait, None);
-            }
-        }
+                })
+        };
+        check_pointer(window, wait);
     }
 
     fn pointer(&self) -> Pointer {
@@ -494,11 +536,18 @@ impl State {
         self.drag.as_ref().is_some_and(|drag| drag.at.is_some())
     }
 
+    /// Ends a press on the rail, and gives the pointer back unless another window has it by now.
+    fn release(&mut self, window: HWND) {
+        if self.drag.take().is_some() && unsafe { GetCapture() } == window {
+            unsafe { ReleaseCapture() };
+        }
+    }
+
     fn press(&mut self, window: HWND) {
         let pointer = self.pointer();
         self.pressed = Some((self.hover.view, pointer));
         // Only the open rail moves. The handle opens it first.
-        self.drag = None;
+        self.release(window);
         if matches!(pointer, Pointer::Rail | Pointer::Cell(_))
             && let Some(geometry) = self.geometry
             && let Some(start) = cursor()
@@ -554,9 +603,7 @@ impl State {
         let dragged = self.dragging();
         let spot = self.spot().filter(|_| dragged);
         let moved = spot.map(|spot| self.layout.dropped(&self.displays, &self.home, spot));
-        if self.drag.take().is_some() {
-            unsafe { ReleaseCapture() };
-        }
+        self.release(window);
         if let Some(moved) = moved {
             // The settings follow with the same place, so the rail stays open meanwhile.
             self.layout.apply(&moved);
@@ -570,7 +617,7 @@ impl State {
     fn cancel_drag(&mut self, window: HWND) {
         self.pressed = None;
         let dragged = self.dragging();
-        self.drag = None;
+        self.release(window);
         if dragged {
             self.reflow(window, true);
         }
@@ -855,8 +902,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         let row = geometry.rail_row(row_index);
         let known = !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
-        let ink = quota_color(palette, cell.left).filter(|_| warn);
-        let ink = ink.unwrap_or(match (known, focused) {
+        let ink = quota_color(palette, cell.left).filter(|_| warn && !cell.stale);
+        let ink = ink.unwrap_or(match (known && !cell.stale, focused) {
             (false, _) => palette.secondary,
             (true, true) => palette.accent,
             (true, false) => palette.text,
@@ -947,6 +994,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     bottom: bounds.bottom - scale(1),
                     ..bounds
                 };
+                let warn = warn && !cell.stale;
                 paint_meter(dc, track, meter, color, palette, warn);
                 bounds.bottom = track.top;
             }
@@ -1088,6 +1136,81 @@ mod tests {
             state.reflow(window, false);
             assert_eq!(state.geometry.unwrap().window, last);
         }
+    }
+
+    #[test]
+    fn a_drag_that_ends_early_gives_the_pointer_back() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let mut dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let press = |dock: &Window| {
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = two_displays();
+            let start = POINT { x: 0, y: 0 };
+            state.drag = Some(Drag {
+                start,
+                grab: 0,
+                at: None,
+            });
+            unsafe { SetCapture(window) };
+        };
+        let held = || unsafe { GetCapture() } == window;
+        press(&dock);
+        assert!(held());
+        unsafe { SendMessageW(window, WM_CANCELMODE, 0, 0) };
+        assert!(!held());
+        press(&dock);
+        let layout = Layout {
+            all_displays: true,
+            ..Layout::default()
+        };
+        let readouts = Readouts {
+            cells: Vec::new(),
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        };
+        dock.update(&layout, readouts);
+        assert!(dock.popup.state.borrow().drag.is_none() && !held());
+    }
+
+    #[test]
+    fn one_timer_looks_for_the_pointer_for_every_dock() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let docks = ["DISPLAY1", "DISPLAY2"].map(|home| {
+            let dock = Window::new(false, Some(home.into()), |_| {}, |_| {}).unwrap();
+            keep_off_screen(dock.popup.window);
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = two_displays();
+            state.layout.all_displays = true;
+            state.reflow(dock.popup.window, false);
+            assert!(state.geometry.is_some() && state.hover.auto_hides());
+            state.schedule_hover(dock.popup.window, Instant::now());
+            drop(state);
+            dock
+        });
+        let timers = || {
+            let mut timers = std::collections::BTreeSet::new();
+            let end = Instant::now() + std::time::Duration::from_millis(400);
+            while Instant::now() < end {
+                let mut message = MSG::default();
+                let filter = (WM_TIMER, WM_TIMER);
+                while unsafe {
+                    PeekMessageW(&mut message, null_mut(), filter.0, filter.1, PM_REMOVE)
+                } != 0
+                {
+                    timers.insert((message.hwnd as usize, message.wParam));
+                    unsafe { DispatchMessageW(&message) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            timers.len()
+        };
+        assert_eq!(timers(), 1);
+        drop(docks);
+        // It ends with the last dock.
+        timers();
+        assert_eq!(timers(), 0);
     }
 
     #[test]

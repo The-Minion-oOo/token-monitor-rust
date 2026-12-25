@@ -98,6 +98,8 @@ pub(super) struct Billing {
     directory: PathBuf,
     document: Document,
     shared: Shared,
+    /// The Hub that has no yes to share the list.
+    unshared: Option<String>,
     /// Why the saved list can't be changed.
     problem: Option<&'static str>,
     /// The last change that failed outside the editor.
@@ -167,6 +169,7 @@ impl Billing {
             directory: directory.into(),
             document,
             shared: Shared::default(),
+            unshared: None,
             problem,
             message: None,
             revision: 0,
@@ -222,7 +225,11 @@ impl Billing {
         let mut next = saved;
         next.subscriptions = records;
         next.updated_at = stamp(&next.updated_at);
-        next.hub.clear();
+        let hub = std::mem::take(&mut next.hub);
+        if !hub.is_empty() {
+            // It was asked about already.
+            next.shares.entry(hub).or_insert(true);
+        }
         write(&self.directory, &next)?;
         self.document = next;
         self.armed.0 = None;
@@ -489,6 +496,7 @@ impl Billing {
                 }
             });
         }
+        self.ask_to_share(ui);
         self.ask_about_set_aside(ui);
         if self
             .owner

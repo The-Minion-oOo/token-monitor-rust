@@ -1,17 +1,22 @@
 //! Lets a Hub count this computer once, although the app and the agent can both send its usage.
 //!
 //! They read the same logs. So they share one device ID, which makes one's usage replace the
-//! other's, and only one of them sends at a time.
+//! other's, and only one of them sends to a Hub at a time. Another Hub can have another sender.
 
 use crate::profile_json;
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io;
+use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use uuid::Uuid;
 
 const FILE: &str = "hub-device.json";
-const LOCK: &str = "hub-usage.lock";
+const LOCK: &str = "hub-usage-";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Device {
@@ -37,10 +42,42 @@ pub(crate) fn folder() -> Option<PathBuf> {
     }
 }
 
-/// Takes the right to send this computer's usage. The error is `WouldBlock` while another program
-/// has it. It is free again when that program ends, also after a crash.
-pub(crate) fn claim(folder: &Path) -> io::Result<File> {
-    profile_json::lock_directory(folder, LOCK)
+/// Whether the agent can have made this file in the app's folder.
+#[cfg(windows)]
+pub(crate) fn is_shared_file(name: &str) -> bool {
+    name == FILE || name.starts_with(LOCK)
+}
+
+/// The Hub at a port of this computer, whichever of its addresses is used.
+pub(crate) fn hub_here(port: u16) -> String {
+    format!("here:{port}/")
+}
+
+/// A Hub in the same words for every program on this computer. `address` is where its API is.
+pub(crate) fn hub_name(address: &Url) -> String {
+    let host = address.host_str().unwrap_or_default();
+    let ip: Option<IpAddr> = host.trim_matches(['[', ']']).parse().ok();
+    // Only an address of this computer can be bound.
+    let here = |ip: IpAddr| ip.is_loopback() || UdpSocket::bind((ip, 0)).is_ok();
+    let port = address.port_or_known_default().unwrap_or_default();
+    let path = address.path().trim_end_matches("/api").trim_matches('/');
+    if host == "localhost" || ip.is_some_and(here) {
+        hub_here(port) + path
+    } else {
+        format!("{host}:{port}/{path}")
+    }
+}
+
+/// The file whose lock is the right to send to this Hub.
+fn lock_name(hub: &str) -> String {
+    let hash = format!("{:x}", Sha256::digest(hub));
+    format!("{LOCK}{}.lock", &hash[..16])
+}
+
+/// Takes the right to send this computer's usage to a Hub. The error is `WouldBlock` while another
+/// program has it. It is free again when that program ends, also after a crash.
+pub(crate) fn claim(folder: &Path, hub: &str) -> io::Result<File> {
+    profile_json::lock_directory(folder, &lock_name(hub))
 }
 
 /// The device ID of this computer, if a program has chosen it already.
@@ -56,58 +93,90 @@ pub(crate) fn set_device(folder: &Path, id: Uuid) -> io::Result<()> {
     profile_json::write(&folder.join(FILE), &Device { id: Some(id) })
 }
 
-/// The app's side. The app opens either way, and only leaves its usage out while an agent sends it.
+/// The app's side for one Hub. The app opens either way, and only leaves its usage out while an
+/// agent sends it.
 #[cfg(windows)]
 pub(crate) struct Sender {
     folder: PathBuf,
-    lock: Option<File>,
-    sends: bool,
-    /// When another program was last seen to have the right.
-    busy: Option<std::time::Instant>,
+    /// The Hub it asked for.
+    hub: Option<String>,
+    right: Right,
+}
+
+#[cfg(windows)]
+enum Right {
+    None,
+    /// Another program has it. Its lock comes from here once that program ends.
+    Waits(Receiver<File>),
+    /// Without the folder there is no lock, and the app sends all the same.
+    Has {
+        _lock: Option<File>,
+    },
 }
 
 #[cfg(windows)]
 impl Sender {
-    pub const RETRY: std::time::Duration = std::time::Duration::from_secs(15);
-
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
-            lock: None,
-            sends: false,
-            busy: None,
+            hub: None,
+            right: Right::None,
         }
     }
 
     /// Whether the app sends this computer's usage.
     pub fn sends(&self) -> bool {
-        self.sends
+        matches!(self.right, Right::Has { .. })
     }
 
     /// Whether another program sends it instead.
     pub fn elsewhere(&self) -> bool {
-        self.busy.is_some()
+        matches!(self.right, Right::Waits(_))
     }
 
-    /// Asks for the right to send, or gives it back. Returns whether the app has just got it.
-    pub fn follow(&mut self, wants: bool) -> bool {
-        if !wants {
-            (self.lock, self.sends, self.busy) = (None, false, None);
+    /// Asks for the right to send to this Hub, or gives it back. Returns whether the app has just
+    /// got it. `wake` is called when it is free later.
+    pub fn follow(&mut self, hub: Option<&str>, wake: impl FnOnce() + Send + 'static) -> bool {
+        if self.hub.as_deref() != hub {
+            self.right = Right::None;
+            self.hub = hub.map(str::to_owned);
         }
-        if !wants || self.sends || self.busy.is_some_and(|at| at.elapsed() < Self::RETRY) {
-            return false;
-        }
-        self.busy = None;
-        match claim(&self.folder) {
-            Ok(lock) => self.lock = Some(lock),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                self.busy = Some(std::time::Instant::now());
+        let lock = match (&self.right, hub) {
+            (Right::Waits(lock), _) => match lock.try_recv() {
+                Ok(lock) => Some(lock),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => None,
+            },
+            (Right::None, Some(hub)) => match claim(&self.folder, hub) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.right = Right::Waits(self.wait(hub, wake));
+                    return false;
+                }
+                // Without the folder nothing can be agreed, and the app sends as it always did.
+                claimed => claimed.ok(),
+            },
+            _ => return false,
+        };
+        self.right = Right::Has { _lock: lock };
+        true
+    }
+
+    /// Waits for the lock without asking for it again and again. It is given back at once when
+    /// nobody wants it any more.
+    fn wait(&self, hub: &str, wake: impl FnOnce() + Send + 'static) -> Receiver<File> {
+        let (send, lock) = channel();
+        let path = self.folder.join(lock_name(hub));
+        std::thread::spawn(move || {
+            let mut options = File::options();
+            if let Ok(file) = options.read(true).write(true).open(path)
+                && file.lock().is_ok()
+            {
+                let _ = send.send(file);
             }
-            // Without the folder nothing can be agreed, and the app sends as it always did.
-            Err(_) => (),
-        }
-        self.sends = self.busy.is_none();
-        self.sends
+            drop(send);
+            wake();
+        });
+        lock
     }
 }
 
@@ -116,7 +185,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_program_at_a_time_sends_under_one_id() {
+    fn one_program_at_a_time_sends_to_a_hub_under_one_id() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("usage");
         assert_eq!(device(&folder), None);
@@ -124,24 +193,69 @@ mod tests {
         set_device(&folder, id).unwrap();
         assert_eq!(device(&folder), Some(id));
 
-        let agent = claim(&folder).unwrap();
-        let second = claim(&folder).unwrap_err();
+        let agent = claim(&folder, "one").unwrap();
+        let second = claim(&folder, "one").unwrap_err();
         assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        // The other Hub knows nothing of this one.
+        drop(claim(&folder, "two").unwrap());
         #[cfg(windows)]
         {
+            let (woken, wakes) = channel();
+            let wake = || {
+                let woken = woken.clone();
+                move || woken.send(()).unwrap()
+            };
             let mut app = Sender::new(folder.clone());
-            assert!(!app.follow(false) && !app.elsewhere());
-            assert!(!app.follow(true) && app.elsewhere() && !app.sends());
+            assert!(!app.follow(None, wake()) && !app.elsewhere() && !app.sends());
+            assert!(!app.follow(Some("one"), wake()) && app.elsewhere() && !app.sends());
+            let mut other = Sender::new(folder.clone());
+            assert!(other.follow(Some("two"), wake()) && other.sends());
+            assert!(wakes.try_recv().is_err());
             drop(agent);
-            app.busy = std::time::Instant::now().checked_sub(Sender::RETRY);
-            assert!(app.follow(true) && !app.elsewhere() && app.sends());
-            assert!(!app.follow(true) && app.sends());
-            assert!(claim(&folder).is_err());
+            wakes.recv().unwrap();
+            assert!(app.follow(Some("one"), wake()) && !app.elsewhere() && app.sends());
+            assert!(!app.follow(Some("one"), wake()) && app.sends());
+            assert!(claim(&folder, "one").is_err());
             // An app that no longer sends usage makes room for an agent.
-            assert!(!app.follow(false) && !app.sends());
-            claim(&folder).unwrap();
+            assert!(!app.follow(None, wake()) && !app.sends());
+            let agent = claim(&folder, "one").unwrap();
+            // It also does when it stopped asking before the agent ended.
+            assert!(!app.follow(Some("one"), wake()) && !app.follow(None, wake()));
+            drop(agent);
+            wakes.recv().unwrap();
+            claim(&folder, "one").unwrap();
+            assert!(is_shared_file(&lock_name("one")) && is_shared_file(FILE));
         }
         #[cfg(not(windows))]
         drop(agent);
+    }
+
+    #[test]
+    fn a_hub_has_one_name_for_the_app_and_the_agent() {
+        let name = |address: &str| {
+            let endpoint = crate::hub_endpoint::Endpoint::new(address, "generated-secret");
+            endpoint.unwrap().hub_name()
+        };
+        for own in [
+            "http://127.0.0.1:17321",
+            "http://localhost:17321/",
+            "http://[::1]:17321",
+        ] {
+            assert_eq!(name(own), hub_here(17321), "{own}");
+        }
+        assert_ne!(name("http://127.0.0.1:17322"), hub_here(17321));
+        let far = name("https://Hub.Example.com/");
+        assert_eq!(far, name("https://hub.example.com:443"));
+        for other in [
+            "https://hub.example.com:8443",
+            "https://hub.example.com/second",
+            "https://192.0.2.1:443",
+        ] {
+            assert!(
+                name(other) != far && !name(other).starts_with("here"),
+                "{other}"
+            );
+        }
+        assert!(!lock_name(&far).contains("example"));
     }
 }

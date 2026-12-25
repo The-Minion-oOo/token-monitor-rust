@@ -540,6 +540,9 @@ impl Dock {
                 for window in windows {
                     ui.label(window.brief(limit_settings::show_used(ui.ctx())));
                 }
+                if quota.is_some_and(|quota| quota.stale) {
+                    ui.label(phrase(ui, "Stale"));
+                }
             });
         }
         self.wants() != wanted

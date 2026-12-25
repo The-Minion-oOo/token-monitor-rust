@@ -4,7 +4,8 @@
 use super::currency;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_readings::{Account, Kind, Origin, Provider, Quota, State, Status, Window};
-use crate::hub::limits::SharedLimits;
+use crate::hub::limits::{SharedLimits, instant};
+use crate::hub::shared_settings::has_address;
 use crate::hub::{Hub, LOCAL_DEVICE_ID};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ const SERVICES: [(&str, &str); 4] = [
 pub(super) struct Shared {
     own: Option<Vec<State>>,
     written: Value,
+    /// When a change was last reported.
+    told: Option<Instant>,
     hosted: Feed,
     connected: Feed,
 }
@@ -51,15 +54,20 @@ impl Feed {
 }
 
 impl Shared {
-    /// Takes over what this computer read. Returns whether that changed.
+    /// Takes over what this computer read. Returns whether a Hub has to hear of it, which is after
+    /// a change or before the last reading gets old there.
     pub(super) fn update(&mut self, own: &[State], computer: &str, interval: Duration) -> bool {
         if self.own.as_deref() == Some(own) {
             return false;
         }
         self.own = Some(own.to_vec());
         let written = write(own, computer, interval);
-        let changed = self.written != written;
+        let told = self.told.filter(|told| told.elapsed() < AGAIN);
+        let changed = told.is_none() || timeless(&self.written) != timeless(&written);
         self.written = written;
+        if changed {
+            self.told = Some(Instant::now());
+        }
         changed
     }
 
@@ -99,13 +107,23 @@ impl Shared {
     }
 }
 
+/// The limits without the times they were read at.
+fn timeless(limits: &Value) -> Value {
+    let mut limits = limits.clone();
+    let rows = limits["providers"].as_array_mut().into_iter().flatten();
+    for row in rows.filter_map(Value::as_object_mut) {
+        row.shift_remove("updatedAt");
+    }
+    limits
+}
+
 fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Text that is safe to share: short and without an address.
 fn plain(text: &str, limit: usize) -> &str {
-    if text.contains('@') || text.chars().count() > limit {
+    if has_address(text) || text.chars().count() > limit {
         return "";
     }
     text
@@ -270,11 +288,6 @@ fn read(limits: &SharedLimits, own: &[&str]) -> Vec<State> {
     others.filter_map(|row| read_account(row, limits)).collect()
 }
 
-fn time(value: &Value) -> Option<DateTime<Utc>> {
-    let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
-    Some(time.with_timezone(&Utc))
-}
-
 fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
     let text = |key: &str| row[key].as_str().filter(|text| !text.is_empty());
     let id = text("provider")?;
@@ -333,7 +346,9 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
     } else {
         MAX_AGE
     };
-    let mut quota = Quota::read(provider, time(&row["updatedAt"])?, age, windows);
+    // The clock of the other computer can be ahead.
+    let checked = instant(&row["updatedAt"])?.min(Utc::now());
+    let mut quota = Quota::read(provider, checked, age, windows);
     quota.accounts.push(account);
     Some(State {
         provider,
@@ -375,7 +390,7 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     };
     let label = window["label"].as_str().unwrap_or_default();
     let used = window["usedPercent"].as_f64();
-    let reset = time(&window["resetsAt"]);
+    let reset = instant(&window["resetsAt"]);
     let length = window["windowMinutes"].as_f64().filter(|m| *m > 0.0);
     let whole = length.filter(|minutes| minutes.fract() == 0.0 && *minutes < 1.0e6);
     let timed = matches!(provider, Provider::CODEX | Provider::CLAUDE);
@@ -430,8 +445,17 @@ fn key_of(state: &State) -> Option<&str> {
     own.or_else(|| origin?.key.as_deref())
 }
 
-/// One account is shown once, with its newest reading. An account that only another computer
-/// has comes after those of this one.
+/// Whether two readings belong to one account. `None` when nothing tells.
+fn same_account(a: &State, b: &State, now: DateTime<Utc>) -> Option<bool> {
+    if let (Some(a), Some(b)) = (key_of(a), key_of(b)) {
+        return Some(a == b);
+    }
+    a.quota.as_ref()?.resets_with(b.quota.as_ref()?, now)
+}
+
+/// One account is shown once. What this computer read itself comes first while it is current,
+/// then the newest reading. An account that only another computer has comes after those of this
+/// one, unless it could be one of them.
 fn combine<'a>(
     states: Vec<State>,
     others: impl Iterator<Item = &'a State>,
@@ -445,21 +469,20 @@ fn combine<'a>(
     for own in states.chunk_by(|a, b| a.provider.entry().id == b.provider.entry().id) {
         let id = own[0].provider.entry().id;
         let mut own: Vec<State> = own.iter().flat_map(by_account).collect();
-        // The only reading here doesn't say whose it is, so it can be any of the others.
-        let unknown = own
-            .iter()
-            .any(|state| state.quota.is_some() && key_of(state).is_none());
         let of_provider = others
             .iter()
             .filter(|other| other.provider.entry().id == id);
         for other in of_provider {
-            let key = key_of(other);
-            let same = own
-                .iter_mut()
-                .find(|state| key.is_some() && key_of(state) == key);
-            let known = own_reading(same, other, now);
-            if !known && !unknown && (key.is_some() || own.iter().all(|own| own.quota.is_none())) {
-                own.push((*other).clone());
+            let known = own
+                .iter()
+                .enumerate()
+                .filter(|(_, own)| own.quota.is_some());
+            let known = known.map(|(index, own)| (index, same_account(own, other, now)));
+            let known: Vec<_> = known.filter(|(_, same)| *same != Some(false)).collect();
+            let sure = known.iter().find(|(_, same)| *same == Some(true));
+            match sure.or(known.first()) {
+                Some(&(index, _)) => take_newer(&mut own[index], other, now),
+                None => own.push((*other).clone()),
             }
         }
         // Why there is no reading here doesn't matter beside one from another computer. A
@@ -474,19 +497,23 @@ fn combine<'a>(
     shown
 }
 
-/// Gives the account the other reading when that is newer. Returns whether it is one.
-fn own_reading(own: Option<&mut State>, other: &State, now: DateTime<Utc>) -> bool {
-    let Some(own) = own else {
-        return false;
+/// Gives the account the other reading when that is newer. One that this computer took itself
+/// stays while it is current.
+fn take_newer(known: &mut State, other: &State, now: DateTime<Utc>) {
+    let rank = |state: &State| {
+        let quota = state.quota.as_ref()?;
+        let running = |window: &Window| window.reset.is_none_or(|reset| reset > now);
+        let counts = quota.windows.is_empty() || quota.windows.iter().any(running);
+        let current = counts && quota.expires() > now;
+        let account = quota.accounts.first();
+        let own = account.is_none_or(|account| account.origin.is_none());
+        Some((current, current && own, quota.checked))
     };
-    let current = |quota: &Quota| (quota.expires() > now, quota.checked);
-    let [mine, theirs] = [&*own, other].map(|state| state.quota.as_ref().map(current));
-    if theirs > mine {
-        own.quota = other.quota.clone();
-        own.status = other.status;
-        own.provider = other.provider;
+    if rank(other) > rank(known) {
+        known.quota = other.quota.clone();
+        known.status = other.status;
+        known.provider = other.provider;
     }
-    true
 }
 
 fn by_account(state: &State) -> Vec<State> {
@@ -515,7 +542,7 @@ mod tests {
 
     fn state(id: &str, status: Status, windows: Vec<Window>, minutes: i64) -> State {
         let checked = Utc::now() - TimeDelta::minutes(minutes);
-        let checked = time(&stamp(checked).into()).unwrap();
+        let checked = instant(&stamp(checked).into()).unwrap();
         let quota = Quota::read(provider(id), checked, MAX_AGE, windows);
         State {
             provider: provider(id),
@@ -559,7 +586,7 @@ mod tests {
 
     #[test]
     fn a_reading_looks_the_same_on_another_computer() {
-        let reset = time(&"2026-12-24T15:00:00.000Z".into());
+        let reset = instant(&"2026-12-24T15:00:00.000Z".into());
         let mut balance = Window::named("Balance".into(), None, None, Some("¥12.50".into()), None);
         balance.money = Some(("CNY".into(), "12.50".into()));
         let mut spend = Window::named("On-demand".into(), None, Some(25.0), None, reset);
@@ -645,7 +672,11 @@ mod tests {
             combine(own, received(other, stale).iter(), Utc::now())
         };
         let (old, new) = (keyed(codex(10.0, 9), "a"), keyed(codex(30.0, 1), "a"));
+        // What this computer read itself stays while it is current.
         let shown = show(vec![old.clone()], std::slice::from_ref(&new), false);
+        assert_eq!(used(&shown), [Some(10.0)]);
+        let expired = keyed(codex(10.0, 90), "a");
+        let shown = show(vec![expired], std::slice::from_ref(&new), false);
         assert_eq!(used(&shown), [Some(30.0)]);
         let shown = show(vec![new.clone()], std::slice::from_ref(&old), false);
         assert_eq!(used(&shown), [Some(30.0)]);
@@ -669,6 +700,128 @@ mod tests {
             show(vec![missing.clone()], std::slice::from_ref(&missing), false),
             [missing]
         );
+    }
+
+    /// The Codex session quota of a sign-in that doesn't say whose it is.
+    fn resets_in(used: f64, minutes: i64) -> State {
+        let reset = Utc::now() + TimeDelta::minutes(minutes);
+        state(
+            "codex",
+            Status::Ready,
+            vec![Window::timed(300, used, Some(reset))],
+            1,
+        )
+    }
+
+    #[test]
+    fn a_reading_from_the_future_is_as_old_as_its_arrival() {
+        let ahead = keyed(state("codex", Status::Ready, session(30.0), -600), "a");
+        let theirs = received(std::slice::from_ref(&ahead), false);
+        let own = keyed(state("codex", Status::Ready, session(10.0), 9), "a");
+        let shown = combine(vec![own], theirs.iter(), Utc::now());
+        assert_eq!(used(&shown), [Some(10.0)]);
+        // Without a reading here it is shown, and grows old like any other.
+        let missing = state("codex", Status::NotSetUp, vec![], 0);
+        let shown = combine(vec![missing], theirs.iter(), Utc::now());
+        let soon = Utc::now() + TimeDelta::minutes(1);
+        assert_eq!(
+            super::super::limit_readings::current(shown.clone(), soon).len(),
+            1
+        );
+        assert!(shown[0].quota.as_ref().unwrap().checked <= Utc::now());
+    }
+
+    #[test]
+    fn another_account_is_shown_beside_one_without_a_name() {
+        let show = |own: State, other: State| {
+            let theirs = received(std::slice::from_ref(&other), false);
+            used(&combine(vec![own], theirs.iter(), Utc::now()))
+        };
+        // Its quota resets at another time, so it is another account.
+        let other = keyed(resets_in(50.0, 200), "b");
+        assert_eq!(show(resets_in(10.0, 100), other), [Some(10.0), Some(50.0)]);
+        let same = keyed(resets_in(12.0, 100), "b");
+        assert_eq!(show(resets_in(10.0, 100), same), [Some(10.0)]);
+        // The other way round, only this computer knows the account.
+        let own = || keyed(resets_in(10.0, 100), "a");
+        assert_eq!(show(own(), resets_in(50.0, 200)), [Some(10.0), Some(50.0)]);
+        assert_eq!(show(own(), resets_in(12.0, 100)), [Some(10.0)]);
+        // An unused quota has no fixed reset, so it can't tell them apart.
+        assert_eq!(show(resets_in(0.0, 100), resets_in(5.0, 200)), [Some(0.0)]);
+    }
+
+    #[test]
+    fn the_last_reading_of_an_offline_computer_reaches_every_surface() {
+        use super::super::limit_readings::{Choice, current, leading, lowest_account};
+        let stale = |quotas: &[Quota]| quotas.iter().map(|quota| quota.stale).collect::<Vec<_>>();
+        let missing = state("codex", Status::NotSetUp, vec![], 0);
+        let last = |used, id| keyed(state(id, Status::Ready, session(used), 30), "b");
+        let theirs = received(&[last(95.0, "codex")], true);
+        let own = state("claude", Status::Ready, session(10.0), 1);
+        let shown = combine(vec![missing.clone(), own], theirs.iter(), Utc::now());
+        let quotas = current(shown.clone(), Utc::now());
+        assert_eq!(stale(&quotas), [true, false]);
+        assert!(quotas[0].until > Utc::now());
+        assert!(quotas[0].summary(false).ends_with(" · Stale"));
+        // An old reading is never the lowest or the first beside a current one.
+        let (lowest, _) = lowest_account(&quotas, None, Choice::Primary).unwrap();
+        assert!(!lowest.stale && !leading(&quotas)[0].stale);
+        // It is left out once there is a current one of the provider.
+        let mut two = received(&[last(20.0, "codex")], false);
+        two[0].quota.as_mut().unwrap().accounts[0].key = None;
+        two[0].quota.as_mut().unwrap().accounts[0]
+            .origin
+            .as_mut()
+            .unwrap()
+            .key = Some("c".into());
+        let shown = combine(vec![missing], theirs.iter().chain(&two), Utc::now());
+        assert_eq!(shown.len(), 2);
+        assert_eq!(stale(&current(shown, Utc::now())), [false]);
+    }
+
+    #[test]
+    fn an_address_in_any_letters_stays_on_this_computer() {
+        for name in [
+            "ada@example.com",
+            "ada\u{ff20}example.com",
+            "ada\u{fe6b}example.com",
+        ] {
+            let mut own = keyed(state("codex", Status::Ready, session(10.0), 1), "a");
+            let quota = own.quota.as_mut().unwrap();
+            quota.accounts[0].plan = Some(name.into());
+            quota.windows[0].detail = Some(name.into());
+            let row = &write(&[own], "desk", Duration::from_secs(300))["providers"][0];
+            assert_eq!(row["accountLabel"], "", "{name}");
+            assert_eq!(row["windows"][0]["detail"], "", "{name}");
+            assert_eq!(super::super::limit_readings::codex_plan(name), None);
+        }
+        assert_eq!(plain("Pro 200", 64), "Pro 200");
+    }
+
+    #[test]
+    fn a_check_that_found_nothing_new_is_sent_only_before_the_hub_forgets_the_last() {
+        let mut shared = Shared::default();
+        let mut update = |used, minutes| {
+            let states = [state("codex", Status::Ready, session(used), minutes)];
+            shared.update(&states, "here", Duration::from_secs(60))
+        };
+        assert!(update(20.0, 5));
+        assert!(!update(20.0, 4) && !update(20.0, 3));
+        assert!(update(21.0, 2) && !update(21.0, 1));
+        shared.told = Instant::now().checked_sub(AGAIN);
+        let states = [state("codex", Status::Ready, session(21.0), 0)];
+        assert!(shared.update(&states, "here", AGAIN));
+    }
+
+    #[test]
+    fn a_date_is_read_as_the_hub_reads_it() {
+        for at in [
+            json!("2026-12-24T12:00:00Z"),
+            json!(1_798_113_600_000_i64),
+            json!("2026-12-24"),
+        ] {
+            assert!(instant(&at).is_some(), "{at}");
+        }
     }
 
     #[test]

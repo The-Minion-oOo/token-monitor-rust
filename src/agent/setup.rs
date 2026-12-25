@@ -6,15 +6,12 @@ use super::texts::Text;
 use super::words::Word;
 use super::{parse_clients, term, valid_name};
 use crate::hub::HubSettings;
-use crate::hub_endpoint::Endpoint;
+use crate::hub_endpoint::{Endpoint, is_short_secret};
 use crate::language::Language;
 use crate::output::say;
 use std::io::{self, BufRead};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
-
-/// A typed secret with fewer characters gets a warning.
-const SHORT: usize = 16;
 
 /// Where the questions go and the answers come from.
 pub(super) trait Ask {
@@ -56,8 +53,8 @@ pub(super) struct Computer<'a> {
     pub(super) scanner: PathBuf,
     /// Its address in a private network.
     pub(super) address: Option<Ipv4Addr>,
-    /// Whether the app or another agent sends the usage of this computer now.
-    pub(super) sent_elsewhere: bool,
+    /// Whether the app or another agent sends the usage of this computer to a Hub now.
+    pub(super) sent_elsewhere: &'a dyn Fn(&str) -> bool,
     /// Tries the address and the secret of a Hub.
     pub(super) check: &'a dyn Fn(&str, &str) -> Result<(), Text>,
 }
@@ -323,7 +320,7 @@ fn own_secret<A: Ask>(
         }
         _ => loop {
             let secret = questions.secret(false)?;
-            if secret.as_ref().is_some_and(|secret| secret.len() < SHORT) {
+            if secret.as_deref().is_some_and(is_short_secret) {
                 questions.say(Text::ShortSecret);
                 if !questions.yes(Text::UseAnyway, false)? {
                     continue;
@@ -381,12 +378,13 @@ fn usage<A: Ask>(
     settings: &mut Settings,
     computer: &Computer<'_>,
 ) -> io::Result<()> {
-    if computer.sent_elsewhere {
-        questions.say(if settings.role.is_some_and(Role::serves) {
-            Text::BothWaits
-        } else {
-            Text::AgentWaits
-        });
+    let (hub, waits) = if settings.role.is_some_and(Role::serves) {
+        (format!("http://{}", settings.bind), Text::BothWaits)
+    } else {
+        (settings.hub.clone(), Text::AgentWaits)
+    };
+    if (computer.sent_elsewhere)(&hub) {
+        questions.say(waits);
     }
     let name = Some(settings.name.clone())
         .filter(|name| !name.is_empty())
@@ -515,7 +513,7 @@ mod tests {
             name: Some("generated-pc".into()),
             scanner: "tokscale".into(),
             address: Some(Ipv4Addr::new(100, 64, 0, 7)),
-            sent_elsewhere: true,
+            sent_elsewhere: &|hub| hub == "http://192.168.1.5:17324",
             check,
         };
         let result = run(&mut script, folder, &computer);
@@ -591,6 +589,8 @@ mod tests {
         let (saved, moved) = answer(&folder, &other, &check);
         assert!(saved.unwrap());
         assert!(!moved.contains("keeps the saved one"));
+        // That Hub gets this usage from nobody else.
+        assert!(!moved.contains("It is counted once"));
         let sent: Vec<_> = tried.take().into_iter().map(|(_, secret)| secret).collect();
         assert_eq!(
             sent,
@@ -694,7 +694,8 @@ mod tests {
             let copy = root
                 .path()
                 .join(format!("agent.unreadable-{}.json", number + 1));
-            assert!(shown.contains(&copy.display().to_string()), "{shown}");
+            let kept = format!("{}. It can hold an old secret", copy.display());
+            assert!(shown.contains(&kept), "{shown}");
             assert_eq!(std::fs::read_to_string(copy).unwrap(), old);
             let settings = Settings::open(root.path()).unwrap();
             assert_eq!(settings.role, Some(Role::Both));

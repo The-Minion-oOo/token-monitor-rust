@@ -373,11 +373,12 @@ impl Receiver {
         self.profiles.computer()
     }
 
-    pub(super) fn shares_usage(&self, own_hub: Option<SocketAddr>) -> bool {
-        self.local_device().is_some()
-            && self.connection.as_ref().is_some_and(|connection| {
-                !own_hub.is_some_and(|address| connection.sends_to(address))
-            })
+    /// The connected Hub that this computer's usage goes to, unless it is the one in this app.
+    pub(super) fn shares_usage(&self, own_hub: Option<SocketAddr>) -> Option<&str> {
+        let connection = self.connection.as_ref()?;
+        let own = own_hub.is_some_and(|address| connection.sends_to(address));
+        self.local_device().filter(|_| !own)?;
+        Some(connection.hub_name())
     }
 
     pub(super) fn shares_sessions(&self, own_hub: Option<SocketAddr>) -> bool {

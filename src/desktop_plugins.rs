@@ -1020,7 +1020,7 @@ pub(crate) use picker::choose as choose_windows;
 pub(crate) use picker::choose as choose_mac;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(super) fn install(plugins: &mut Plugins) {
@@ -1028,6 +1028,21 @@ mod tests {
             saved.quota_alerts = Some(Installation {
                 digest: QUOTA_ALERTS[0].digest.into(),
                 placement: Surface::Settings,
+                enabled: true,
+            });
+        }));
+    }
+
+    /// Model Intelligence with generated scores, which may read what each model used.
+    #[cfg(windows)]
+    pub(crate) fn install_models(plugins: &mut Plugins) {
+        let scores = model_intelligence::tests::source("2026-12-10");
+        plugins.models.install(Some(&scores)).unwrap();
+        assert!(plugins.edit(|saved| {
+            saved.model_usage = true;
+            saved.model_intelligence = Some(Installation {
+                digest: MODEL_INTELLIGENCE[0].digest.into(),
+                placement: Surface::DashboardPage,
                 enabled: true,
             });
         }));

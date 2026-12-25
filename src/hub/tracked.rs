@@ -8,12 +8,13 @@ use std::collections::BTreeSet;
 
 const LIMIT: usize = 256;
 
-/// The tools in `trackedClients`, or `None` when the upload doesn't say.
+/// The tools in `trackedClients`, or `None` when the upload doesn't say. A value of another type
+/// doesn't say it either.
 pub(super) fn read(raw: &Value) -> Option<BTreeSet<String>> {
     let names: Vec<&str> = match raw.get("trackedClients")? {
         Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
         Value::String(names) => names.split(',').collect(),
-        _ => Vec::new(),
+        _ => return None,
     };
     let names = names.into_iter().take(LIMIT);
     Some(names.filter_map(normalized_client).collect())

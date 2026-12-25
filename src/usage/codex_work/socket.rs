@@ -5,7 +5,7 @@ use reqwest::header::{CONNECTION, HeaderMap, HeaderValue, UPGRADE};
 use reqwest::{Client, StatusCode, Upgraded};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 
 /// A page of a hundred tasks stays far below this.
@@ -40,7 +40,8 @@ fn accepted(key: &str) -> String {
     STANDARD.encode(hash)
 }
 
-/// Opens a WebSocket. The headers can hold a sign-in, so no error tells more than its kind.
+/// Opens a WebSocket. The headers can hold a sign-in, so no error tells more than its kind, which
+/// is `PermissionDenied` for a sign-in that the server refused.
 pub(super) async fn connect(
     client: &Client,
     url: &str,
@@ -56,6 +57,9 @@ pub(super) async fn connect(
         .header("Sec-WebSocket-Version", "13")
         .header("Sec-WebSocket-Key", &key);
     let response = request.send().await.map_err(failed)?;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let answer = response.headers().get("Sec-WebSocket-Accept");
     if response.status() != StatusCode::SWITCHING_PROTOCOLS
         || answer.is_none_or(|answer| answer.as_bytes() != accepted(&key).as_bytes())
@@ -91,8 +95,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         let mut frame = head(0x80 | kind, 0x80, data.len());
         frame.extend(mask);
         frame.extend(data.iter().zip(mask.iter().cycle()).map(|(a, b)| a ^ b));
-        self.stream.write_all(&frame).await?;
-        self.stream.flush().await
+        let written = async {
+            self.stream.write_all(&frame).await?;
+            self.stream.flush().await
+        };
+        // A part of a frame can be out by then, so the connection is of no more use.
+        timeout(super::observer::ANSWER, written).await?
     }
 
     /// The next message, or `None` when none came until then. Nothing that already came is lost.
@@ -247,6 +255,22 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_that_reads_nothing_holds_nobody_up() {
+        let (near, far) = tokio::io::duplex(64);
+        let (mut socket, mut server) = (Socket::new(near), Server(far));
+        let served = tokio::spawn(async move {
+            // Its pings are answered, and nobody takes the answers.
+            for _ in 0..20 {
+                server.send(0x80 | PING, &[1; 40]).await;
+            }
+            server
+        });
+        let wait = tokio::time::timeout(Duration::from_secs(5), socket.receive(soon()));
+        assert!(wait.await.expect("the answer has no limit").is_err());
+        served.abort();
+    }
+
+    #[tokio::test]
     async fn a_broken_or_endless_message_ends_the_connection() {
         for frame in [
             &[0x81, 0x81, 0, 0, 0, 0, 1][..],
@@ -256,6 +280,31 @@ pub(super) mod tests {
             let (mut socket, mut server) = pair();
             server.0.write_all(frame).await.unwrap();
             assert!(socket.receive(soon()).await.is_err(), "{frame:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_is_told_apart_from_other_answers() {
+        for (status, kind) in [
+            ("401 Unauthorized", io::ErrorKind::PermissionDenied),
+            ("403 Forbidden", io::ErrorKind::ConnectionRefused),
+            ("503 Unavailable", io::ErrorKind::ConnectionRefused),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            });
+            let client = Client::builder().no_proxy().build().unwrap();
+            let refused = connect(&client, &url, HeaderMap::new()).await.err();
+            assert_eq!(refused.unwrap().kind(), kind, "{status}");
+            server.await.unwrap();
         }
     }
 

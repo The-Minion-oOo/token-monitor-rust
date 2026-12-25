@@ -28,6 +28,8 @@ const POLL: Duration = Duration::from_secs(10);
 struct Consent {
     folder: Option<Folder>,
     enabled: bool,
+    /// Asked for on its own, because sync first shared only usage.
+    subscriptions: bool,
 }
 
 #[derive(Clone, Default)]
@@ -35,6 +37,7 @@ struct Request {
     generation: u64,
     folder: Option<Folder>,
     usage: Option<Usage>,
+    subscriptions: bool,
     /// An answer about subscriptions that were set aside, with its number.
     choice: Option<(u64, Choice)>,
     /// The answers that belong to an earlier folder and no longer count.
@@ -95,6 +98,7 @@ impl Sync {
         let folder = config.folder.clone().filter(|_| config.enabled);
         let (request, inbox) = watch::channel(Request {
             folder,
+            subscriptions: config.subscriptions,
             ..Request::default()
         });
         let result = Arc::new(Mutex::new(View::default()));
@@ -150,6 +154,7 @@ impl Sync {
                 generation: self.generation,
                 folder: self.config.folder.clone().filter(|_| self.config.enabled),
                 usage,
+                subscriptions: self.config.subscriptions,
                 choice: None,
                 past: self.choices,
             };
@@ -162,7 +167,7 @@ impl Sync {
             Ok(folder) => self.save(
                 Consent {
                     folder: Some(folder),
-                    enabled: false,
+                    ..Consent::default()
                 },
                 None,
             ),
@@ -186,6 +191,16 @@ impl Sync {
                 reports,
             );
         }
+    }
+
+    fn share_subscriptions(&mut self, subscriptions: bool, reports: Option<&Reports>) {
+        self.save(
+            Consent {
+                subscriptions,
+                ..self.config.clone()
+            },
+            reports,
+        );
     }
 
     pub(super) fn record(&self, reports: Option<&Reports>) {
@@ -224,7 +239,7 @@ impl Sync {
             ui.label(folder.name().unwrap_or("Selected folder"));
             let mut enabled = self.config.enabled;
             if ui
-                .checkbox(&mut enabled, "Sync usage and subscriptions between Macs")
+                .checkbox(&mut enabled, "Sync usage between Macs")
                 .changed()
             {
                 self.set_enabled(enabled, reports);
@@ -238,7 +253,18 @@ impl Sync {
                 self.refresh();
             }
             ui.label("Turning off sync leaves what was last shared in the folder.");
-            self.subscriptions(ui);
+            ui.separator();
+            let mut subscriptions = self.config.subscriptions;
+            if ui
+                .checkbox(&mut subscriptions, "Sync subscriptions between Macs")
+                .changed()
+            {
+                self.share_subscriptions(subscriptions, reports);
+            }
+            ui.label("Every Mac with this folder can then read and change the list: plans, prices, dates, notes and account names.");
+            if self.config.subscriptions {
+                self.subscriptions(ui);
+            }
         }
         if let Some(notice) = self.notice {
             ui.label(notice);
@@ -250,7 +276,6 @@ impl Sync {
         if *shared == Shared::default() {
             return;
         }
-        ui.separator();
         ui.label("Shared subscriptions");
         for name in &shared.names {
             ui.label(name);
@@ -382,7 +407,9 @@ async fn run(
                         view.summary = store.summary(current.usage.as_ref(), now, true);
                     }
                 }
-                if let Ok(shelf) = store.shelf(active) {
+                if current.subscriptions
+                    && let Ok(shelf) = store.shelf(active)
+                {
                     let choice = current.choice.filter(|(number, _)| *number > view.answered);
                     view.subscriptions =
                         subscriptions.sync(&shelf, choice.map(|(_, choice)| choice));

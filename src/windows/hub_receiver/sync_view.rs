@@ -11,6 +11,7 @@ use crate::desktop_look::rows::{
 use crate::desktop_look::{Look, icons};
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_client::{Connection, Status, UploadStatus};
+use crate::hub_endpoint::is_short_secret;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{
     Align, Button, Color32, Layout, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
@@ -267,6 +268,12 @@ impl Receiver {
                 ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
             }
         });
+        if !self.secret.is_empty() && is_short_secret(&self.secret) {
+            note(
+                ui,
+                "This secret is short, so it can be guessed. Set one of at least 16 characters on the Hub.",
+            );
+        }
         ui.add_space(3.0);
         let removable = self.editing.filter(|_| self.profiles.hubs().len() > 1);
         rows::actions(ui, |ui| {
@@ -772,6 +779,15 @@ mod tests {
 
         receiver.address = "http://127.0.0.1:9".to_owned();
         assert!(drawn(|ui| receiver.connection_ui(ui))["Save"]);
+        // A short secret still works.
+        for (secret, warns) in [("generated-short", true), ("generated-longer", false)] {
+            receiver.secret = secret.to_owned().into();
+            let labels = drawn(|ui| receiver.connection_ui(ui));
+            let warned = labels
+                .keys()
+                .any(|text| text.starts_with("This secret is short"));
+            assert!(labels["Save"] && warned == warns, "{secret}");
+        }
         let labels = drawn(|ui| {
             let mut models = model_settings::Settings::open(root.path(), root.path());
             receiver.additional_ui(ui, &mut models, None, |_| unreachable!());

@@ -24,7 +24,7 @@ use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc::Sender};
+use std::sync::{Arc, Mutex, Weak, mpsc::Sender};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -330,6 +330,8 @@ pub(super) struct Window {
     background_native: dashboard_backdrop::Native,
     background_retry_until: Option<Instant>,
     hosted_devices: Option<HostedPublication>,
+    /// Exists while the Hub in this app is still to say that it has something new.
+    hub_watch: Weak<()>,
     /// The device ID of this computer on a Hub. An agent on it sends what the app shows as its own.
     pub(super) computer: String,
     hosted_history: Option<(String, Arc<crate::hub::history::dashboard::DeviceHistories>)>,
@@ -406,6 +408,7 @@ impl Window {
             background_native: dashboard_backdrop::Native::default(),
             background_retry_until: None,
             hosted_devices: None,
+            hub_watch: Weak::new(),
             computer: String::new(),
             hosted_history: None,
             local_trends: dashboard_trends::scoped::LocalDays::default(),
@@ -477,6 +480,13 @@ impl Window {
     #[cfg(test)]
     pub(super) fn has_frame(&self) -> bool {
         self.content.lock().unwrap().frame.is_some()
+    }
+
+    /// Shows the user's models on the page of Model Intelligence.
+    #[cfg(test)]
+    pub(super) fn show_my_models(&self) {
+        let mut content = self.content.lock().unwrap();
+        content.model_intelligence.show_mine();
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -1126,11 +1136,25 @@ impl Window {
             .map(|(_, ready)| Arc::clone(ready))
     }
 
-    /// The devices of the Hub on this computer, read at most once a second.
-    pub(super) fn hub_devices(&mut self, hub: &crate::hub::Hub) -> DeviceFeed {
-        self.hosted_feed(Instant::now(), chrono::Utc::now(), || {
-            hub.dashboard_inventory()
-        })
+    /// The devices of the Hub on this computer, read again once it has something new, but at most
+    /// once a second.
+    pub(super) fn hub_devices(&mut self, ctx: &Context, hub: &crate::hub::Hub) -> DeviceFeed {
+        let now = Instant::now();
+        let held = self.hosted_devices.as_ref();
+        let wait = held.and_then(|held| held.next_refresh.checked_duration_since(now));
+        if self.hub_watch.strong_count() == 0 {
+            if let Some(wait) = wait.filter(|wait| !wait.is_zero()) {
+                ctx.request_repaint_after(wait);
+            } else {
+                let (watch, ctx) = (Arc::new(()), ctx.clone());
+                self.hub_watch = Arc::downgrade(&watch);
+                hub.on_change(move || {
+                    drop(watch);
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                });
+            }
+        }
+        self.hosted_feed(now, chrono::Utc::now(), || hub.dashboard_inventory())
     }
 
     fn hosted_feed(
@@ -1185,12 +1209,8 @@ impl Window {
         let feed = if feed.is_some() || hosted.is_none() {
             self.hosted_devices = None;
             feed
-        } else if let Some(hub) = hosted {
-            let feed = self.hub_devices(hub);
-            ctx.request_repaint_after(Duration::from_secs(1));
-            Some(feed)
         } else {
-            None
+            hosted.map(|hub| self.hub_devices(ctx, hub))
         };
         if let Some(feed) = feed.as_ref().filter(|feed| feed.ready) {
             let now = chrono::Utc::now();

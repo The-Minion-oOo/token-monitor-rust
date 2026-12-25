@@ -5,9 +5,9 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
-    WindowBatch, add_cost, is_complete_report, read_matched_model_report, read_model_report,
-    read_model_report_with_coverage, retry_after, scanner_tool,
+    Contribution, Counters, Graph, Outline, Performance, SCANNER_ALIASES, ScannerModelReport,
+    ScannerTokens, WholeReports, WindowBatch, add_cost, read_matched_model_report,
+    read_model_report, read_model_report_with_coverage, retry_after, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -765,6 +765,7 @@ fn decode_recent_model_windows(bytes: &[u8]) -> Result<RecentModelWindows, &'sta
         .or_else(|_| {
             // A malformed optional window must not discard the original reports.
             serde_json::from_slice::<WindowBatch<serde_json::Value>>(bytes).map(|raw| WindowBatch {
+                error: raw.error,
                 schema_version: raw.schema_version,
                 windows: raw
                     .windows
@@ -862,6 +863,8 @@ pub struct Config {
     /// Tools whose usage is neither collected nor counted.
     pub untracked: BTreeSet<Tool>,
     pub codex_work: codex_work::Choice,
+    pub(crate) codex_work_walk: Arc<codex_work::Walk>,
+    pub(crate) whole_reports: Arc<WholeReports>,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -1011,6 +1014,8 @@ impl Config {
             home,
             untracked: [Tool::CatPaw].into(),
             codex_work: Default::default(),
+            codex_work_walk: Default::default(),
+            whole_reports: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1239,16 +1244,16 @@ fn project_entries(
     serde_json::from_slice(&bytes).map_err(|_| "The scanner returned unreadable project usage.")
 }
 
+/// Reads the days since `first`, after those `earlier` ones.
 fn scan_history(
     config: &Config,
     calendar: &Calendar,
+    earlier: Vec<NaiveDate>,
     first: NaiveDate,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Snapshot>, &'static str> {
-    let dates: Vec<_> = first
-        .iter_days()
-        .take_while(|day| *day < calendar.day)
-        .collect();
+    let days = first.iter_days().take_while(|day| *day < calendar.day);
+    let dates: Vec<_> = earlier.into_iter().chain(days).collect();
     let arguments = dates
         .iter()
         .enumerate()
@@ -1513,7 +1518,7 @@ fn read_with_sources<T: Output + Send + 'static>(
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
-    codex_work::leave_out_logged(config, &wsl::RunningDistributions::default())?;
+    codex_work::leave_out_logged(config, &wsl::RunningDistributions::default());
     let clients = scanner_clients(config, cursor);
     command.arg("--client").arg(&clients);
     let wsl = if config.scan_wsl {
@@ -1611,19 +1616,27 @@ fn hide_stopped_folders(
 
 /// What was read from the scanner.
 trait Output {
-    /// Whether the scanner finished it, even if it ended with an error afterwards.
-    fn is_complete(&self) -> bool;
+    fn outline(&self) -> Outline;
 }
 
 impl Output for io::Result<Vec<u8>> {
-    fn is_complete(&self) -> bool {
-        self.as_ref().is_ok_and(|report| is_complete_report(report))
+    fn outline(&self) -> Outline {
+        self.as_ref()
+            .map_or_else(|_| Outline::default(), |report| Outline::read(report))
     }
 }
 
-impl<T> Output for serde_json::Result<WindowBatch<T>> {
-    fn is_complete(&self) -> bool {
-        self.is_ok()
+impl Output for serde_json::Result<WindowBatch<Report>> {
+    fn outline(&self) -> Outline {
+        let Ok(batch) = self else {
+            return Outline::default();
+        };
+        let entries = batch.windows.values().flat_map(|report| &report.entries);
+        let tools: BTreeSet<_> = entries.map(|entry| entry.client).collect();
+        Outline {
+            error: batch.error.is_some(),
+            tools: Some(tools.iter().map(|tool| tool.id().to_owned()).collect()),
+        }
     }
 }
 
@@ -1668,6 +1681,7 @@ fn read_scanner<T: Output + Send + 'static>(
         &config.cache.join("stopped-distribution"),
         &wsl::RunningDistributions::default(),
     );
+    let arguments = command.get_args().map(ToOwned::to_owned).collect();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1708,7 +1722,11 @@ fn read_scanner<T: Output + Send + 'static>(
         // The scanner fails too once nothing reads the rest of its report.
         return Err("The scanner's report is too large to read.");
     }
-    if !result? && !value.is_complete() {
+    let ended = result?;
+    if !config
+        .whole_reports
+        .accept(arguments, value.outline(), ended)
+    {
         return Err("The scanner could not finish this report.");
     }
     Ok(value)
@@ -1820,27 +1838,34 @@ fn scan_activity(
     cancelled: impl Fn() -> bool,
 ) -> Result<ActivityReport, &'static str> {
     let first = crate::calendar::activity_scan_start(calendar.day);
-    let warning = scan_history(config, calendar, first, &cancelled)
-        .and_then(|days| {
-            // Empty days need no new file. Saved session totals survive log removal.
-            claim_sessions(config, store);
-            let mut saved = store.drop_moved(&days).is_ok();
-            for day in days {
-                if cancelled() {
-                    break;
-                }
-                let empty = day.total == 0 && day.sessions.is_empty();
-                saved &= if empty && config.preserve_deleted {
-                    store.settle(&day).is_ok()
-                } else {
-                    store.record(&day).is_ok()
-                };
+    let warning = scan_history(
+        config,
+        calendar,
+        store.earlier_days(first),
+        first,
+        &cancelled,
+    )
+    .and_then(|mut days| {
+        // Empty days need no new file. Saved session totals survive log removal.
+        claim_sessions(config, store);
+        let mut saved = store.drop_moved(&days).is_ok();
+        days.retain(|day| day.day >= first);
+        for day in days {
+            if cancelled() {
+                break;
             }
-            saved
-                .then_some(())
-                .ok_or("Some activity days could not be saved.")
-        })
-        .err();
+            let empty = day.total == 0 && day.sessions.is_empty();
+            saved &= if empty && config.preserve_deleted {
+                store.settle(&day).is_ok()
+            } else {
+                store.record(&day).is_ok()
+            };
+        }
+        saved
+            .then_some(())
+            .ok_or("Some activity days could not be saved.")
+    })
+    .err();
     if cancelled() {
         return Err("Activity check stopped.");
     }
@@ -2859,7 +2884,8 @@ impl Collector {
                         let cancelled = || background_cancelled(history_overdue);
                         let first = history::window_start(calendar.day);
                         let collect_sessions = share_days.load(Ordering::Relaxed);
-                        let history = scan_history(&config, calendar, first, cancelled);
+                        let earlier = store.earlier_days(first);
+                        let history = scan_history(&config, calendar, earlier, first, cancelled);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -2873,10 +2899,11 @@ impl Collector {
                             history_scanned = Some(Instant::now());
                             let mut complete = false;
                             match history {
-                                Ok(days) => {
+                                Ok(mut days) => {
+                                    let mut saved = store.drop_moved(&days).is_ok();
+                                    days.retain(|day| day.day >= first);
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
-                                    let mut saved = store.drop_moved(&days).is_ok();
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
@@ -3414,7 +3441,7 @@ mod tests {
         let today = scan_today(&config, &calendar, &stop, false).unwrap();
         assert_eq!(today.snapshot.total, 0);
         let first = calendar.day - chrono::Days::new(2);
-        let days = scan_history(&config, &calendar, first, || false).unwrap();
+        let days = scan_history(&config, &calendar, Vec::new(), first, || false).unwrap();
         assert_eq!(days.len(), 2);
         assert!(scan_lifetime(&config, &calendar, || false).is_ok());
         assert!(scan_recent_models(&config, &calendar, || false).is_ok());
@@ -3714,6 +3741,53 @@ mod tests {
         std::fs::write(root.path().join("report.json"), &whole).unwrap();
         let none = wsl::Roots::default();
         assert!(run_scanner(&config, Command::new(&config.scanner), &none, || true).is_err());
+    }
+
+    #[test]
+    fn a_report_with_an_error_or_without_a_tool_never_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("scanner.cmd");
+        let run = |report: &str, code: u8, today: &str| {
+            let script = format!("@type \"%~dp0report.json\"\r\n@exit /b {code}\r\n");
+            std::fs::write(&config.scanner, script).unwrap();
+            std::fs::write(root.path().join("report.json"), report).unwrap();
+            let mut command = Command::new(&config.scanner);
+            command.args(["--since", today]);
+            let none = wsl::Roots::default();
+            run_scanner(&config, command, &none, || false).is_ok()
+        };
+        let report = |tools: &[&str]| {
+            let rows: Vec<_> = tools.iter().map(|tool| json!({"client": tool})).collect();
+            json!({"groupBy": "client", "entries": rows})
+        };
+        let mut failed = report(&["codex"]);
+        failed["error"] = json!("No access");
+        assert!(!run(&failed.to_string(), 0, "2026-12-01"));
+        // Nothing is known yet about which tools have usage.
+        let (one, both) = (
+            report(&["codex"]).to_string(),
+            report(&["codex", "claude"]).to_string(),
+        );
+        assert!(run(&one, 3, "2026-12-01"));
+        assert!(run(&both, 0, "2026-12-01"));
+        assert!(!run(&one, 3, "2026-12-01"));
+        assert!(run(&both, 3, "2026-12-01") && run(&one, 3, "2026-12-02"));
+        // The scanner finished, so the usage is really gone.
+        assert!(run(&one, 0, "2026-12-01") && run(&one, 3, "2026-12-01"));
+        let windows = |tools| json!({"schemaVersion": 1, "windows": {"all": report(tools)}});
+        assert!(run(
+            &windows(&["codex", "claude"]).to_string(),
+            0,
+            "2026-12-03"
+        ));
+        assert!(!run(&windows(&["codex"]).to_string(), 3, "2026-12-03"));
+        let graph = |tools: &[&str]| {
+            let rows: Vec<_> = tools.iter().map(|tool| json!({"client": tool})).collect();
+            json!({"contributions": [{"clients": rows}]}).to_string()
+        };
+        assert!(run(&graph(&["codex", "claude"]), 0, "2026-12-04"));
+        assert!(!run(&graph(&["claude"]), 3, "2026-12-04"));
     }
 
     #[test]

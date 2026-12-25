@@ -40,7 +40,7 @@ My tests check that every step fits the window in every language, that a finishe
 - The colors get darker on a light background.
 - The secret is encrypted on Windows, and a Hub listens on one address that I choose instead of all of them.
 - It has no limits, no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
-- It counts a computer once. If the app or another agent already sends the usage of this computer, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
+- It counts a computer once. If the app or another agent already sends the usage of this computer to the same Hub, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
 My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md)
 
@@ -54,9 +54,10 @@ A Mac counts in the iCloud totals while its file is in the shared folder. After 
 
 Macs that use the same folder share one list of subscriptions, in the document format of Javis v0.113.0 (`schemaVersion` 2). Each Mac writes only its own file, and the newest document counts. My files stay in my own folder, so the two apps don't read each other's list there.
 
+- Nothing is shared before **Sync subscriptions between Macs** is on. It is separate from the usage, and every Mac asks for itself.
 - The first Mac with subscriptions starts the list. A Mac that joins later gets the shared one.
 - A record that only exists on one Mac is never dropped. That Mac asks whether to add or discard it. It also asks when two Macs changed the list at the same moment, or when a record is deleted before the other Mac shared a change of its own.
-- While a file isn't downloaded yet or can't be read, nothing is written.
+- While a file isn't downloaded yet or can't be read, nothing is written. The newest list among the other files is still shown.
 
 The macOS app shows the shared list under **Settings → iCloud Drive**. It can't edit subscriptions yet, so its own records come from a `billing.json` that I put in the profile, in the format of the Windows app. I tested the list with generated records, and Javis v0.113.0's sync code read and extended it. It still needs a run on a Mac.
 

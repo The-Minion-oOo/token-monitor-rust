@@ -39,6 +39,7 @@ pub(crate) mod limits;
 mod listener;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
+mod refusals;
 pub(crate) mod shared_settings;
 pub(crate) mod subscriptions;
 pub(crate) mod titles;
@@ -833,6 +834,18 @@ impl Hub {
             .map(|frame| Arc::clone(&frame.published))
     }
 
+    /// Calls `wake` once, when the readers get something newer than what they have now.
+    pub(crate) fn on_change(&self, wake: impl FnOnce() + Send + 'static) {
+        let mut changes = self.latest.subscribe();
+        self.queue(move |_| {
+            tokio::spawn(async move {
+                if changes.changed().await.is_ok() {
+                    wake();
+                }
+            });
+        });
+    }
+
     pub(crate) fn remove_device(&self, id: &str) {
         if id != LOCAL_DEVICE_ID {
             let id = id.to_owned();
@@ -889,6 +902,10 @@ fn routes(state: ServerState) -> Router {
         )
         .route("/api/v2/subscriptions", put(subscriptions::put))
         .route("/api/stats/stream", get(stream))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::default(),
+            refusals::slow,
+        ))
         .with_state(state)
 }
 
@@ -1079,6 +1096,27 @@ mod standalone_tests {
             change = tokio::time::timeout(Duration::from_secs(60), changes.changed()) => {
                 change.unwrap().unwrap();
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_wrong_secrets_wait_longer_and_longer() {
+        let settings = HubSettings::new("127.0.0.1:0", "generated-hub-secret".into()).unwrap();
+        let server = Server::open(settings, true).unwrap();
+        let address = format!("http://{}/api/stats", server.address().unwrap());
+        tokio::spawn(server.serve(std::future::pending()));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ask = async |secret: &str| {
+            let request = client.get(&address).bearer_auth(secret);
+            request.send().await.unwrap().status()
+        };
+        for _ in 0..9 {
+            assert_eq!(ask("guess").await, StatusCode::UNAUTHORIZED);
+        }
+        tokio::select! {
+            biased;
+            _ = ask("another-guess") => panic!("the next guess can start"),
+            answer = ask("generated-hub-secret") => assert_eq!(answer, StatusCode::OK),
         }
     }
 

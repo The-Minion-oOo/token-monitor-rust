@@ -210,7 +210,7 @@ def check_saved_setup(home, agent, scanner, clients, env, port, counted):
         status = command('status')
         assert status.returncode == 0, status.stdout + status.stderr
         assert 'answers and accepts the secret' in status.stdout
-        assert 'sends the usage of this computer now' in status.stdout
+        assert 'agent sends the usage of this computer to this Hub now' in status.stdout
         assert 'Codex 420 today' in status.stdout
         refused = command('run', 'agent')
         assert refused.returncode != 0

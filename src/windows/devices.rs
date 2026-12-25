@@ -129,7 +129,7 @@ impl TrayApp {
         let range = self.period.derived();
         let hosted = self.hub.as_ref().map(|hub| hub.address);
         let feed = match (self.hub_receiver.dashboard_devices(hosted), &self.hub) {
-            (None, Some(hub)) => Some(self.dashboard_window.hub_devices(hub)),
+            (None, Some(hub)) => Some(self.dashboard_window.hub_devices(ctx, hub)),
             (feed, _) => feed,
         };
         let history =
@@ -161,10 +161,8 @@ impl TrayApp {
             self.devices.set(rows);
             self.devices.read = Some(inputs);
         }
-        // Home shows no ages. A connected Hub reports its changes, but this one is only read
-        // again with a frame, which matters while it has other devices.
-        let hosted = matches!(&feed, Some(feed) if feed.source == DeviceSource::Hosted);
-        if self.page == Page::Devices || (hosted && self.devices.rows.len() > 1) {
+        // Home shows no ages.
+        if self.page == Page::Devices {
             ctx.request_repaint_after(AGE_REFRESH);
         }
     }

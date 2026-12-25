@@ -439,6 +439,8 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             untracked: [Tool::CatPaw].into(),
             codex_work: Default::default(),
             scan_wsl: false,
+            codex_work_walk: Default::default(),
+            whole_reports: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
@@ -472,8 +474,7 @@ pub fn run() -> eframe::Result {
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
     let state_dir = options.config.state_root();
-    options.new_profile =
-        std::fs::read_dir(&state_dir).map_or(true, |mut files| files.next().is_none());
+    options.new_profile = is_new_profile(&state_dir);
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let instance = std::fs::File::options()
@@ -1532,6 +1533,17 @@ impl<'a> UsageView<'a> {
     }
 }
 
+/// Whether the app has never run with this folder. An agent can have left its files there.
+fn is_new_profile(folder: &std::path::Path) -> bool {
+    std::fs::read_dir(folder).map_or(true, |files| {
+        let mut names = files.flatten().map(|file| file.file_name());
+        names.all(|name| {
+            name.to_str()
+                .is_some_and(crate::this_computer::is_shared_file)
+        })
+    })
+}
+
 struct RangeUsage<'a> {
     totals: Option<ByTool<u128>>,
     pricing: Option<&'a ModelReport>,
@@ -2310,7 +2322,8 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
-    usage_sender: crate::this_computer::Sender,
+    /// For the Hub in this app and for the connected one. An agent can send to one of them.
+    usage_senders: [crate::this_computer::Sender; 2],
     collection_error: Option<&'static str>,
     hub_usage_version: u64,
     hub_session_days: Option<(NaiveDate, crate::hub_client::PriorDays)>,
@@ -2559,7 +2572,8 @@ impl TrayApp {
             detail_revision: 0,
             hub_observed_at: None,
             hub_stale: false,
-            usage_sender: crate::this_computer::Sender::new(state_root.clone()),
+            usage_senders: [&state_root; 2]
+                .map(|folder| crate::this_computer::Sender::new(folder.clone())),
             collection_error: None,
             hub_usage_version: 0,
             hub_session_days: None,
@@ -3467,7 +3481,7 @@ impl TrayApp {
         if let Some(hub) = &mut self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
             && !self.snapshot_saved
-            && self.usage_sender.sends()
+            && self.usage_senders[0].sends()
         {
             hub.set_collection_interval(self.collection_settings.interval());
             let usage = crate::hub::LocalUsage::new(
@@ -3485,18 +3499,27 @@ impl TrayApp {
         if self.quitting {
             return;
         }
-        let wants = self.hub.is_some() || self.hub_receiver.shares_usage(own_hub);
-        let started = self.usage_sender.follow(wants);
-        if self.usage_sender.elsewhere() {
-            ctx.request_repaint_after(crate::this_computer::Sender::RETRY);
-            if let Some(hub) = &self.hub {
+        let hosted = own_hub.map(|address| crate::this_computer::hub_here(address.port()));
+        let connected = self.hub_receiver.shares_usage(own_hub);
+        let hubs = [
+            hosted.as_deref(),
+            connected.filter(|_| connected != hosted.as_deref()),
+        ];
+        let mut started = [false; 2];
+        for ((sender, hub), started) in self.usage_senders.iter_mut().zip(hubs).zip(&mut started) {
+            let ctx = ctx.clone();
+            let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
+            *started = sender.follow(hub, wake);
+        }
+        if let Some(hub) = &self.hub {
+            if self.usage_senders[0].elsewhere() {
                 hub.leave_out_local();
-            }
-        } else if started {
-            if let Some(hub) = &self.hub {
+            } else if started[0] {
                 // The app adds what an agent sent before.
                 hub.remove_device(self.hub_receiver.computer());
             }
+        }
+        if started.contains(&true) {
             self.publish_hub();
             ctx.request_repaint();
         }
@@ -3507,7 +3530,7 @@ impl TrayApp {
 
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         self.follow_usage_sender(own_hub, ctx);
-        let sends = !self.quitting && self.usage_sender.sends();
+        let sends = !self.quitting && self.usage_senders[1].sends();
         let sharing_sessions = sends && self.hub_receiver.shares_sessions(own_hub);
         self.collector.watch_hub_session_days(sharing_sessions);
         if !sharing_sessions {
@@ -5489,6 +5512,15 @@ mod tests {
         // days and a session from five hours ago.
         let limits = r#"{"codex":false,"claude":true}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
+        // Nobody is signed in to Codex, so its tasks are waited for without a request.
+        let tasks = r#"{"codex_work":true,"codex_cloud":true}"#;
+        std::fs::write(state.join("collection.json"), tasks).unwrap();
+        // The app runs a Hub that an agent on this computer already sends to.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        drop(port);
+        let name = crate::this_computer::hub_here(address.port());
+        let agent = crate::this_computer::claim(&state, &name).unwrap();
         // Home with every section.
         let layout = serde_json::json!({
             "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),
@@ -5508,7 +5540,7 @@ mod tests {
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,
-            hub: None,
+            hub: Some(HubSettings::new(&address.to_string(), "generated-secret".into()).unwrap()),
             isolated_profile: true,
             new_profile: true,
             scanner_override: None,
@@ -5675,10 +5707,15 @@ mod tests {
 
         // The test context draws the Dashboard window inside the main one.
         app.open_dashboard_window(&ctx);
+        desktop_plugins::tests::install_models(&mut app.plugins);
+        app.dashboard_window
+            .sync_pages(&ctx, app.plugins.dashboard_pages());
+        app.dashboard_window.show_my_models();
         for pane in [
             dashboard_window::Pane::Overview,
             dashboard_window::Pane::Trends,
             dashboard_window::Pane::Subscriptions,
+            dashboard_window::Pane::Plugin(DashboardPage::ModelIntelligence),
         ] {
             app.dashboard_window.set_pane(&ctx, pane);
             app.sync_detail_visibility(&ctx);
@@ -5689,6 +5726,7 @@ mod tests {
                 assert!(settles(&mut app, focused), "{pane:?} after new usage");
             }
         }
+        assert!(app.dashboard_window.models_request().is_some());
         assert_eq!(app.home_sessions.len(), 1);
         assert!(app.surface_readings.0.iter().any(|quota| quota.until > now));
         // The costs in the Subscriptions section are kept until the usage or a record changes.
@@ -5798,6 +5836,23 @@ mod tests {
                 "{page:?}: {wait:?}"
             );
         }
+
+        assert!(app.collection_settings.config().codex_work.collect);
+        assert!(app.usage_senders[0].elsewhere());
+        app.open_setup(&ctx);
+        assert!(
+            app.setup.shown() && rests(&mut app, true, &rarely).is_some(),
+            "the setup"
+        );
+        app.handle_setup(setup::Event::Skip, &ctx);
+        // The app takes over once the agent has ended.
+        drop(agent);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !app.usage_senders[0].sends() {
+            assert!(Instant::now() < end, "nobody sends the usage");
+            assert!(rests(&mut app, true, &rarely).is_some());
+        }
+        assert!(rests(&mut app, true, &rarely).is_some(), "the Hub");
 
         app.set_visible(&ctx, false);
         // The benchmark waits for a window that this test doesn't have.
@@ -5933,6 +5988,19 @@ mod tests {
         )));
         assert_eq!(view.selected, None);
         assert!(view.home_target_missing);
+    }
+
+    #[test]
+    fn an_agent_that_ran_first_leaves_the_profile_new() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("usage");
+        assert!(is_new_profile(&folder));
+        let lock = crate::this_computer::claim(&folder, "hub").unwrap();
+        crate::this_computer::set_device(&folder, uuid::Uuid::new_v4()).unwrap();
+        assert!(is_new_profile(&folder));
+        std::fs::write(folder.join("app.lock"), "").unwrap();
+        assert!(!is_new_profile(&folder));
+        drop(lock);
     }
 
     #[test]

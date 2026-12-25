@@ -765,6 +765,8 @@ pub(super) mod tests {
             codex_work: Default::default(),
             hide_titles: Default::default(),
             scan_wsl: true,
+            codex_work_walk: Default::default(),
+            whole_reports: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Smart,

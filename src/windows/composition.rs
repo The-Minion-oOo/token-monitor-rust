@@ -801,7 +801,7 @@ impl Reader<'_> {
                 };
                 quotas
                     .filter_map(|quota| Some((quota, left(quota)?)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .min_by(|a, b| (a.0.stale.cmp(&b.0.stale)).then(a.1.total_cmp(&b.1)))
                     .map(|(quota, _)| quota)
                     .into_iter()
                     .collect()
@@ -832,8 +832,9 @@ impl Reader<'_> {
     fn limits(&self, quotas: &[&Quota], wide: bool) -> Vec<Part> {
         let text = |quota: &Quota, choice| {
             let window = quota.headline(choice);
-            window.map_or_else(Text::missing, |window| {
-                Text::known(window.value(self.show_used))
+            window.map_or_else(Text::missing, |window| Text {
+                text: window.value(self.show_used),
+                known: !quota.stale,
             })
         };
         let readings: Vec<_> = match quotas {
@@ -985,7 +986,7 @@ impl Reader<'_> {
                 text.map_or_else(Text::missing, Text::known)
             }
             Metric::Percent | Metric::PercentReset | Metric::Reset => {
-                let Some((_, window)) = reading else {
+                let Some((quota, window)) = reading else {
                     return Text::missing();
                 };
                 let reset = window.reset.filter(|_| row.metric != Metric::Percent);
@@ -995,11 +996,13 @@ impl Reader<'_> {
                     text
                 });
                 let value = window.value(self.used(row.value));
-                match (row.metric, reset) {
+                let mut text = match (row.metric, reset) {
                     (Metric::Reset, reset) => reset.map_or_else(Text::missing, Text::known),
                     (_, Some(reset)) => Text::known(format!("{value} · {reset}")),
                     (_, None) => Text::known(value),
-                }
+                };
+                text.known &= !quota.stale;
+                text
             }
         }
     }

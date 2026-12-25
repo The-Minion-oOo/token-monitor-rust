@@ -1,8 +1,11 @@
 use chrono::NaiveDate;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// How long to wait after a number of failures in a row. The wait doubles up to 64 times
 /// the first one, because a report in an unknown format fails the same way every time.
@@ -386,20 +389,85 @@ impl Tool {
     }
 }
 
-/// Whether this is a complete usage report. The scanner can return one and still end with an
-/// error. An error it reports as JSON is not one.
-pub(crate) fn is_complete_report(json: &[u8]) -> bool {
-    #[derive(Deserialize)]
-    struct Parts {
-        entries: Option<IgnoredAny>,
-        windows: Option<IgnoredAny>,
-        contributions: Option<IgnoredAny>,
-        error: Option<IgnoredAny>,
+/// What a usage report says about itself.
+#[derive(Default)]
+pub(crate) struct Outline {
+    /// An error that the scanner reports as JSON, which can have usage beside it.
+    pub(crate) error: bool,
+    /// The tools with usage, or `None` when this is no usage report or a part of one.
+    pub(crate) tools: Option<BTreeSet<String>>,
+}
+
+impl Outline {
+    pub(crate) fn read(json: &[u8]) -> Self {
+        #[derive(Deserialize)]
+        struct Row<'a> {
+            #[serde(borrow)]
+            client: Option<Cow<'a, str>>,
+            #[serde(borrow, default)]
+            clients: Vec<Row<'a>>,
+        }
+        #[derive(Deserialize)]
+        struct Parts<'a> {
+            #[serde(borrow)]
+            entries: Option<Vec<Row<'a>>>,
+            #[serde(borrow)]
+            windows: Option<BTreeMap<Cow<'a, str>, Parts<'a>>>,
+            #[serde(borrow)]
+            contributions: Option<Vec<Row<'a>>>,
+            error: Option<IgnoredAny>,
+        }
+        fn add(parts: Parts<'_>, outline: &mut Outline) {
+            outline.error |= parts.error.is_some();
+            let rows = [parts.entries, parts.contributions];
+            if parts.windows.is_some() || rows.iter().any(Option::is_some) {
+                let tools = outline.tools.get_or_insert_default();
+                for row in rows.into_iter().flatten().flatten() {
+                    let within = row.clients.into_iter().filter_map(|row| row.client);
+                    for tool in row.client.into_iter().chain(within) {
+                        if !tools.contains(tool.as_ref()) {
+                            tools.insert(tool.into_owned());
+                        }
+                    }
+                }
+            }
+            for window in parts.windows.into_iter().flat_map(BTreeMap::into_values) {
+                add(window, outline);
+            }
+        }
+        let mut outline = Self::default();
+        if let Ok(parts) = serde_json::from_slice(json) {
+            add(parts, &mut outline);
+        }
+        outline
     }
-    serde_json::from_slice::<Parts>(json).is_ok_and(|parts| {
-        let usage = parts.entries.or(parts.windows).or(parts.contributions);
-        usage.is_some() && parts.error.is_none()
-    })
+}
+
+/// The tools in the last whole report for each set of arguments.
+#[derive(Default)]
+pub(crate) struct WholeReports(Mutex<BTreeMap<Vec<OsString>, BTreeSet<String>>>);
+
+impl WholeReports {
+    /// Whether a report counts. The scanner can return a whole one and still end with an error.
+    /// Then no tool of the last whole one may be missing, because its logs may only be locked.
+    pub(crate) fn accept(&self, arguments: Vec<OsString>, outline: Outline, ended: bool) -> bool {
+        let tools = match outline.tools {
+            _ if outline.error => return false,
+            Some(tools) => tools,
+            None => return ended,
+        };
+        let mut known = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if !ended {
+            let last = known.get(&arguments);
+            return last.is_none_or(|last| last.is_subset(&tools));
+        }
+        // The arguments hold dates and folders, so they change over time.
+        if known.len() >= 64 {
+            known.clear();
+        }
+        known.insert(arguments, tools);
+        true
+    }
 }
 
 pub(crate) const SCANNER_ALIASES: [(&str, Tool); 8] = [
@@ -977,6 +1045,8 @@ fn read_model_report_inner<'a>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowBatch<R> {
+    #[cfg(windows)]
+    pub(crate) error: Option<IgnoredAny>,
     pub(crate) schema_version: u8,
     pub(crate) windows: BTreeMap<String, R>,
 }

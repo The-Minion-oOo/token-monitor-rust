@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The names of these logs, and with them the sessions, start with this. Codex's start with
 /// "rollout-".
@@ -74,14 +76,39 @@ pub(super) fn counted(config: &Config) -> BTreeSet<String> {
         .collect()
 }
 
-/// A task with a log of Codex's own counts from that log alone.
-pub(super) fn leave_out_logged(
-    config: &Config,
-    running: &RunningDistributions,
-) -> Result<(), &'static str> {
+/// What earlier walks through the folders of Codex's logs found.
+#[derive(Default)]
+pub(crate) struct Walk(Mutex<Walked>);
+
+#[derive(Default)]
+struct Walked {
+    /// The recorded sessions it looked for.
+    sessions: BTreeSet<String>,
+    since: Option<Instant>,
+    /// When each folder last changed, and the folders in it.
+    folders: BTreeMap<PathBuf, (SystemTime, Vec<PathBuf>)>,
+}
+
+/// A file system that doesn't date its folders is read again after this.
+const WALK_AGAIN: Duration = Duration::from_secs(10 * 60);
+/// Some file systems count whole seconds, and FAT two of them.
+const SAME_TIME: Duration = Duration::from_secs(3);
+
+/// A task with a log of Codex's own counts from that log alone. Only folders that changed are
+/// read, and a log that can't be renamed now is tried again before the next scan.
+pub(super) fn leave_out_logged(config: &Config, running: &RunningDistributions) {
     let counted = counted(config);
     if counted.is_empty() {
-        return Ok(());
+        return;
+    }
+    let walk = &config.codex_work_walk.0;
+    let mut walked = walk.lock().unwrap_or_else(|poison| poison.into_inner());
+    if walked.sessions != counted || walked.since.is_none_or(|at| at.elapsed() >= WALK_AGAIN) {
+        *walked = Walked {
+            sessions: counted.clone(),
+            since: Some(Instant::now()),
+            folders: BTreeMap::new(),
+        };
     }
     let own = logs(config);
     let mut folders: Vec<_> = config
@@ -90,30 +117,49 @@ pub(super) fn leave_out_logged(
         .map(|(_, root)| (root, 0))
         .collect();
     while let Some((folder, depth)) = folders.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if !ordinary(&meta) {
-                continue;
-            }
-            if meta.is_dir() {
-                if depth < 6 {
-                    folders.push((entry.path(), depth + 1));
+        let changed = fs::metadata(&folder).and_then(|meta| meta.modified()).ok();
+        let known = walked.folders.get(&folder);
+        let within = match known.filter(|(at, _)| Some(*at) == changed) {
+            Some((_, within)) => within.clone(),
+            None => {
+                let (within, settled) = leave_out(&folder, &own, &counted);
+                // Another file can still come at the same time on the folder's clock.
+                let old = |at: &SystemTime| at.elapsed().is_ok_and(|age| age > SAME_TIME);
+                if let Some(changed) = changed.filter(|at| settled && old(at)) {
+                    walked.folders.insert(folder, (changed, within.clone()));
                 }
-                continue;
+                within
             }
-            let name = entry.file_name();
-            let log = name.to_str().and_then(|name| name.split('.').next());
-            if let Some(session) =
-                log.map(|log| format!("{PREFIX}{}", transcript_id(Tool::Codex, log)))
-                && counted.contains(&session)
-            {
-                replace(&own.join(session)).map_err(
-                    |_| "Could not leave out a Codex Work task that Codex now logs itself.",
-                )?;
-            }
+        };
+        if depth < 6 {
+            folders.extend(within.into_iter().map(|folder| (folder, depth + 1)));
         }
     }
-    Ok(())
+}
+
+/// Leaves out the recorded tasks with a log in this folder. Returns the folders in it, and
+/// whether every one of these tasks could be left out.
+fn leave_out(folder: &Path, own: &Path, counted: &BTreeSet<String>) -> (Vec<PathBuf>, bool) {
+    let (mut within, mut settled) = (Vec::new(), true);
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !ordinary(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            within.push(entry.path());
+            continue;
+        }
+        let name = entry.file_name();
+        let log = name.to_str().and_then(|name| name.split('.').next());
+        if let Some(session) = log.map(|log| format!("{PREFIX}{}", transcript_id(Tool::Codex, log)))
+            && counted.contains(&session)
+        {
+            let log = own.join(session);
+            settled &= replace(&log).is_ok() || !log.with_extension("jsonl").exists();
+        }
+    }
+    (within, settled)
 }
 
 fn replace(log: &Path) -> io::Result<()> {
@@ -311,7 +357,11 @@ impl Ledger {
             text += &json!({"timestamp": now, "type": kind, "payload": payload}).to_string();
             text.push('\n');
         }
-        append(&self.path(id).with_extension("jsonl"), &text)
+        // Codex's own log can have taken the place of this one meanwhile.
+        let starts = rows
+            .first()
+            .is_some_and(|(kind, _)| *kind == "session_meta");
+        append(&self.path(id).with_extension("jsonl"), &text, starts)
     }
 
     /// Records what is new in an update, and returns whether that was anything. The first update
@@ -382,7 +432,10 @@ impl Ledger {
     }
 
     fn end(&mut self, id: &str, now: DateTime<Utc>) -> io::Result<()> {
-        if let Some(log) = self.logs.get_mut(id)
+        if !self.logs.contains_key(id) {
+            return Ok(());
+        }
+        if let Some(log) = self.log(id)?
             && log.exists
             && !std::mem::replace(&mut log.ended, true)
         {
@@ -400,7 +453,7 @@ impl Ledger {
         }
         self.names.insert(id.to_owned(), name.to_owned());
         let row = json!({"id": id, "thread_name": name});
-        append(&self.folder.join("names.jsonl"), &format!("{row}\n"))
+        append(&self.folder.join("names.jsonl"), &format!("{row}\n"), true)
     }
 
     fn replaced(&mut self, id: &str) -> io::Result<()> {
@@ -413,9 +466,9 @@ impl Ledger {
     }
 }
 
-fn append(path: &Path, text: &str) -> io::Result<()> {
+fn append(path: &Path, text: &str, create: bool) -> io::Result<()> {
     fs::create_dir_all(path.parent().expect("a file in the app's folder"))?;
-    let mut file = File::options().append(true).create(true).open(path)?;
+    let mut file = File::options().append(true).create(create).open(path)?;
     file.write_all(text.as_bytes())
 }
 
@@ -528,10 +581,79 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_log_that_is_in_use_stops_no_scan() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_temp, config, session) = recorded();
+        let running = RunningDistributions::default();
+        let day = config.codex_home.join("sessions/2026/12/01");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(
+            day.join(format!("rollout-2026-12-01T10-00-00-{TASK}.jsonl")),
+            "",
+        )
+        .unwrap();
+        // Others may read and write the file, but not rename it.
+        let log = logs(&config).join(session + ".jsonl");
+        let held = File::options().read(true).share_mode(3).open(log).unwrap();
+        leave_out_logged(&config, &running);
+        assert_eq!(counted(&config).len(), 1);
+        drop(held);
+        leave_out_logged(&config, &running);
+        assert!(counted(&config).is_empty());
+    }
+
+    #[test]
+    fn only_folders_that_changed_are_read_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_temp, config, _) = recorded();
+        let running = RunningDistributions::default();
+        let day = config.codex_home.join("sessions/2026/12/01");
+        fs::create_dir_all(&day).unwrap();
+        let earlier = SystemTime::now() - Duration::from_secs(60);
+        let date = |folder: &Path, at| {
+            // A folder only opens with FILE_FLAG_BACKUP_SEMANTICS.
+            let mut options = File::options();
+            let folder = options.write(true).custom_flags(0x0200_0000).open(folder);
+            folder.unwrap().set_modified(at).unwrap();
+        };
+        let read = || {
+            leave_out_logged(&config, &running);
+            config.codex_work_walk.0.lock().unwrap().folders.len()
+        };
+        // These have just changed, so they are read again.
+        assert_eq!(read(), 0);
+        day.ancestors()
+            .take(4)
+            .for_each(|folder| date(folder, earlier));
+        assert_eq!(read(), 4);
+        let own = format!("rollout-2026-12-01T10-00-00-{TASK}.jsonl");
+        fs::write(day.join(own), "").unwrap();
+        // This folder looks unchanged, so what it holds is not looked at.
+        date(&day, earlier);
+        read();
+        assert_eq!(counted(&config).len(), 1);
+        date(&day, earlier + Duration::from_secs(9));
+        read();
+        assert!(counted(&config).is_empty());
+    }
+
+    #[test]
+    fn the_end_of_a_task_does_not_bring_a_replaced_log_back() {
+        let (_temp, config, session) = recorded();
+        let mut ledger = Ledger::open(&config);
+        let more = reading([90, 20, 4, 40, 9], [30, 0, 0, 10, 0]);
+        ledger.observe(&task(), "gpt", &more, false, at(5)).unwrap();
+        let log = logs(&config).join(session);
+        replace(&log).unwrap();
+        ledger.end(TASK, at(6)).unwrap();
+        assert!(!log.with_extension("jsonl").exists());
+    }
+
+    #[test]
     fn a_hidden_task_or_one_that_codex_logs_itself_does_not_count() {
         let (_temp, mut config, session) = recorded();
         let running = RunningDistributions::default();
-        leave_out_logged(&config, &running).unwrap();
+        leave_out_logged(&config, &running);
         assert_eq!(counted(&config), [session.clone()].into());
         config.codex_work.show = false;
         assert!(counted(&config).is_empty());
@@ -540,11 +662,11 @@ pub(super) mod tests {
         let day = config.codex_home.join("sessions/2026/12/01");
         fs::create_dir_all(&day).unwrap();
         fs::write(day.join("rollout-other.jsonl"), "").unwrap();
-        leave_out_logged(&config, &running).unwrap();
+        leave_out_logged(&config, &running);
         assert_eq!(counted(&config).len(), 1);
         let own = format!("rollout-2026-12-01T10-00-00-{TASK}.jsonl");
         fs::write(day.join(own), "").unwrap();
-        leave_out_logged(&config, &running).unwrap();
+        leave_out_logged(&config, &running);
         assert!(counted(&config).is_empty());
         // The recording stays, but nothing is added to it.
         assert!(logs(&config).join(session + ".replaced").is_file());

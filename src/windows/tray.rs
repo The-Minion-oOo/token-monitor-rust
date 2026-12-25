@@ -230,6 +230,9 @@ impl Layout {
             for window in windows {
                 let _ = write!(row, " · {}", window.brief(show_used));
             }
+            if quota.is_some_and(|quota| quota.stale) {
+                row.push_str(" · Stale");
+            }
             rows.push(row);
         }
         rows

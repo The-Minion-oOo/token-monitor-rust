@@ -49,6 +49,12 @@ struct Revision {
     writer_id: String,
 }
 
+impl Revision {
+    fn order(&self) -> (u64, &str) {
+        (counted(self.counter), &self.writer_id)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Document {
@@ -87,8 +93,8 @@ impl Document {
     }
 
     fn rank(&self) -> (u64, u64, &str) {
-        let Revision { counter, writer_id } = &self.revision;
-        (self.schema_version, counted(*counter), writer_id)
+        let (counter, writer) = self.revision.order();
+        (self.schema_version, counter, writer)
     }
 
     fn token(&self) -> String {
@@ -174,6 +180,15 @@ impl Kept {
         aside.map_or(&[], |aside| &aside.records)
     }
 
+    /// Which document this list came from.
+    fn revision(&self) -> Option<Revision> {
+        let (counter, writer_id) = self.updated_at.split_once(':')?;
+        Some(Revision {
+            counter: counter.parse().ok()?,
+            writer_id: writer_id.into(),
+        })
+    }
+
     /// Keeps records beside those that already wait. A newer copy replaces its record.
     fn set_aside(&mut self, records: Vec<Value>) {
         if records.is_empty() {
@@ -253,6 +268,9 @@ struct Found {
     /// The document that counts, or `None` if nobody has written one.
     newest: Option<Document>,
     ledger: Ledger,
+    /// Whether every file could be read. Otherwise a newer document may exist, so nothing may be
+    /// written.
+    complete: bool,
 }
 
 impl Subscriptions {
@@ -284,7 +302,7 @@ impl Subscriptions {
         profile_json::write(&self.ledger_path, ledger).map_err(|_| UNAVAILABLE)
     }
 
-    /// Reads every document. `Err` means that a newer one may exist, so nothing may be written.
+    /// Reads every document. `Err` means that none can be trusted to be the newest.
     fn discover(&mut self, folder: &impl Folder) -> Result<Found, &'static str> {
         let mut ledger: Ledger = profile_json::read(&self.ledger_path).map_err(|_| UNAVAILABLE)?;
         let names = folder.names().map_err(|_| UNAVAILABLE)?;
@@ -311,7 +329,12 @@ impl Subscriptions {
             }
         }
         if !complete {
-            return Err(UNAVAILABLE);
+            let documents = self.documents.values();
+            return Ok(Found {
+                newest: documents.max_by_key(|document| document.rank()).cloned(),
+                ledger,
+                complete,
+            });
         }
         let own = file_name(&self.writer);
         if let Some(pending) = ledger.pending.clone() {
@@ -342,6 +365,7 @@ impl Subscriptions {
         Ok(Found {
             newest: newest.cloned(),
             ledger,
+            complete,
         })
     }
 
@@ -387,7 +411,7 @@ impl Subscriptions {
     /// Makes a document the list on this Mac. Records that only exist here are set aside first.
     fn install(&self, mut kept: Kept, document: &Document) -> Result<Kept, &'static str> {
         let list = &document.subscriptions;
-        if kept.hub.is_empty() {
+        if kept.hub != ICLOUD {
             let own = missing(&kept.subscriptions, list);
             kept.set_aside(own);
         }
@@ -428,7 +452,27 @@ impl Subscriptions {
             kept.forget_aside();
             self.save(&kept)?;
         }
-        let Found { newest, ledger } = self.discover(folder)?;
+        let Found {
+            newest,
+            ledger,
+            complete,
+        } = self.discover(folder)?;
+        if !complete {
+            // A readable list still counts, unless a newer one was already here or a list of
+            // version 2 can be in the unreadable file.
+            let known = kept.revision().filter(|_| kept.hub == ICLOUD);
+            let newest = newest.filter(|newest| {
+                let known = known.as_ref().map(Revision::order);
+                newest.schema_version == *VERSIONS.end() && known <= Some(newest.revision.order())
+            });
+            if let Some(newest) = newest {
+                let next = self.install(kept.clone(), &newest)?;
+                if next != kept {
+                    self.save(&next)?;
+                }
+            }
+            return Err(UNAVAILABLE);
+        }
         let current = match newest {
             Some(newest) => {
                 let next = self.install(kept.clone(), &newest)?;
@@ -699,6 +743,53 @@ mod tests {
         assert_eq!(drive.files.borrow().len(), 1);
         let left = mac.app.sync(&drive, Some(Choice::Discard));
         assert_eq!((left.aside, left.names.len(), left.notice), (0, 1, None));
+    }
+
+    #[test]
+    fn a_list_from_a_hub_is_set_aside_before_the_shared_one_replaces_it() {
+        let drive = Drive::default();
+        write_as(&drive, "mac-1", 1, 2, &[plan("sub_1", "Shared", LATE)]);
+        let mut mac = Mac::new("mac-2", &[]);
+        let own = [plan("sub_1", "Shared", LATE), plan("sub_2", "Mine", EARLY)];
+        let file = json!({"version": 2, "hub": "a", "updatedAt": "v1", "subscriptions": own});
+        profile_json::write(&mac.profile.path().join("billing.json"), &file).unwrap();
+        let view = mac.sync(&drive);
+        assert_eq!(
+            (view.names.as_slice(), view.aside),
+            (&["Shared".to_owned()][..], 1)
+        );
+        assert_eq!(mac.app.kept().unwrap().aside()[0]["id"], "sub_2");
+    }
+
+    #[test]
+    fn an_unreadable_file_does_not_hold_the_others_back() {
+        let drive = Drive::default();
+        let mut mac = Mac::new("mac-2", &[]);
+        write_as(&drive, "mac-1", 3, 2, &[plan("sub_1", "Shared", LATE)]);
+        mac.sync(&drive);
+        let broken = file_name("mac-3");
+        drive.write(&broken, b"{").unwrap();
+        write_as(&drive, "mac-1", 4, 2, &[plan("sub_1", "Renamed", LATE)]);
+        let view = mac.sync(&drive);
+        assert_eq!(view.names, ["Renamed"]);
+        // It can hold a newer list, so nothing is written yet.
+        assert_eq!(view.notice, Some(UNAVAILABLE));
+        // An older list never comes back in place of one that can't be read now.
+        write_as(&drive, "mac-3", 5, 2, &[plan("sub_1", "Newest", LATE)]);
+        assert_eq!(mac.sync(&drive).names, ["Newest"]);
+        drive.write(&broken, b"{").unwrap();
+        mac.restart();
+        assert_eq!(mac.sync(&drive).names, ["Newest"]);
+        // A damaged counter makes no list newer.
+        let drive = Drive::default();
+        let mut mac = Mac::new("mac-2", &[]);
+        let damaged = [plan("sub_1", "Damaged", LATE)];
+        write_as(&drive, "mac-3", MAX_COUNTER, 2, &damaged);
+        assert_eq!(mac.sync(&drive).names, ["Damaged"]);
+        drive.write(&broken, b"{").unwrap();
+        write_as(&drive, "mac-1", 1, 2, &[plan("sub_1", "Shared", LATE)]);
+        mac.restart();
+        assert_eq!(mac.sync(&drive).names, ["Shared"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use super::*;
 use crate::hub::{Hub, HubSettings};
 use crate::hub_client::{Connection, Endpoint, Status};
+use crate::windows::collection_settings::tests::frame as draw;
 use crate::windows::currency;
 use crate::windows::subscriptions::tests::{period, record, shared as service};
 use serde_json::json;
@@ -25,7 +26,9 @@ fn list(updated_at: &str, records: &[Value]) -> wire::Document {
 }
 
 fn save_local(directory: &Path, records: &[Value]) {
-    let document = json!({"version": 2, "updatedAt": "", "subscriptions": records});
+    let mut document = json!({"version": 2, "updatedAt": "", "subscriptions": records});
+    // These Hubs were asked about before.
+    document["shares"] = json!({"a": true, "b": true, "desktop": true, "remote": true});
     fs::write(directory.join("billing.json"), document.to_string()).unwrap();
 }
 
@@ -66,6 +69,76 @@ fn local(records: &[Value]) -> (tempfile::TempDir, Billing) {
 }
 
 #[test]
+fn a_hub_gets_and_gives_the_list_only_after_a_yes() {
+    let (root, mut billing) = local(&[plan("mine", 100)]);
+    let ctx = Context::default();
+    let silent = |billing: &mut Billing, hub: Option<Link>| {
+        billing.sync(hub, &ctx, |_| panic!("nobody agreed"));
+        assert_eq!(ids(billing.records())[0], "mine");
+    };
+    let theirs = || Ok(list("v1", &[plan("theirs", 1)]));
+    silent(&mut billing, link("new", "v1"));
+    assert_eq!(billing.unshared.as_deref(), Some("new"));
+    // Until then, the list is changed here as without a Hub.
+    let added = billing.put(None, record(plan("later", 1)), false);
+    assert_eq!(added, Ok(Saved::Done));
+
+    // A no is remembered for this Hub, and can be changed.
+    draw(Some(KEEP), |ui| billing.banner(ui));
+    for billing in [&mut billing, &mut Billing::open(root.path())] {
+        silent(billing, link("new", "v1"));
+        assert_eq!(billing.may_share("new"), Some(false));
+        assert_eq!(billing.may_share("newer"), None);
+    }
+    draw(Some(SHARE), |ui| billing.banner(ui));
+    talk(&mut billing, "new", "v1", &[theirs()]);
+    assert_eq!(ids(billing.records()), ["theirs"]);
+    assert_eq!(ids(billing.set_aside()), ["mine", "later"]);
+    assert_eq!(billing.unshared, None);
+
+    // A list that a Hub shared before there was a question stays shared, also after a change here.
+    let (root, mut billing) = local(&[plan("mine", 100)]);
+    let mut document = json!({"version": 2, "updatedAt": "v1", "hub": "old"});
+    document["subscriptions"] = json!([plan("mine", 100)]);
+    fs::write(root.path().join("billing.json"), document.to_string()).unwrap();
+    billing.reload();
+    billing.sync(None, &ctx, |_| false);
+    billing.put(None, record(plan("later", 1)), false).unwrap();
+    assert!(billing.document.hub.is_empty());
+    talk(&mut Billing::open(root.path()), "old", "v1", &[theirs()]);
+}
+
+#[test]
+fn a_list_that_cannot_be_read_is_asked_for_less_and_less_often() {
+    let (_root, mut billing) = local(&[]);
+    let asks = |billing: &mut Billing, epoch, waited: u64| {
+        if let Some((_, at)) = &mut billing.shared.asked {
+            *at -= Duration::from_secs(waited);
+        }
+        let asked = Cell::new(false);
+        for _ in 0..2 {
+            let link = link("a", "v1").map(|link| Link { epoch, ..link });
+            billing.sync(link, &Context::default(), |exchange| {
+                asked.set(true);
+                let _ = exchange.answer.send(Err(Refused::Unreachable));
+                true
+            });
+        }
+        asked.get()
+    };
+    assert!(asks(&mut billing, 1, 0));
+    assert!(!asks(&mut billing, 1, 55) && asks(&mut billing, 1, 10));
+    assert!(!asks(&mut billing, 1, 70) && asks(&mut billing, 1, 60));
+    for _ in 0..9 {
+        asks(&mut billing, 1, 7_200);
+    }
+    assert!(!asks(&mut billing, 1, 3_500) && asks(&mut billing, 1, 200));
+    // A new connection can be a Hub that works again.
+    assert!(asks(&mut billing, 2, 0));
+    assert!(asks(&mut billing, 2, 65));
+}
+
+#[test]
 fn the_first_hub_gets_the_records_made_here() {
     let (root, mut billing) = local(&[plan("mine", 100)]);
     let answers = [Ok(list("", &[])), Ok(list("v1", &[plan("mine", 100)]))];
@@ -79,13 +152,36 @@ fn the_first_hub_gets_the_records_made_here() {
     let mut other = Billing::open(root.path());
     other.sync(link("b", ""), &Context::default(), |_| true);
     assert!(other.records().is_empty() && other.set_aside().is_empty());
-    let sent = talk(
-        &mut Billing::open(root.path()),
-        "b",
-        "",
-        &[Ok(list("", &[]))],
-    );
-    assert!(sent.is_empty());
+    let mut other = Billing::open(root.path());
+    let sent = talk(&mut other, "b", "", &[Ok(list("", &[]))]);
+    assert!(sent.is_empty() && other.records().is_empty());
+    assert_eq!(ids(other.set_aside()), ["mine"]);
+}
+
+#[test]
+fn a_list_of_another_hub_is_set_aside_before_a_new_one_replaces_it() {
+    let start = || {
+        let (root, mut billing) = local(&[]);
+        let theirs = list("v1", &[plan("one", 1), plan("both", 2)]);
+        talk(&mut billing, "a", "v1", &[Ok(theirs)]);
+        (root, billing)
+    };
+    let other = [plan("other", 3), plan("both", 2)];
+    let (root, mut billing) = start();
+    talk(&mut billing, "b", "v7", &[Ok(list("v7", &other))]);
+    for billing in [&mut billing, &mut Billing::open(root.path())] {
+        billing.sync(link("b", "v7"), &Context::default(), |_| true);
+        assert_eq!(ids(billing.records()), ["other", "both"]);
+        assert_eq!(ids(billing.set_aside()), ["one"]);
+    }
+    // Also when the first thing that reaches the new Hub is a record from here.
+    let (_root, mut billing) = start();
+    billing.sync(link("b", ""), &Context::default(), |_| false);
+    billing.put(None, record(plan("new", 1)), false).unwrap();
+    let stored = Ok(list("v1", &[plan("new", 1)]));
+    talk(&mut billing, "b", "", &[stored]);
+    assert_eq!(ids(billing.records()), ["new"]);
+    assert_eq!(ids(billing.set_aside()), ["one", "both"]);
 }
 
 #[test]
@@ -167,8 +263,20 @@ fn an_answer_that_confirms_nothing_changes_nothing() {
         &[Ok(list("v1", &[plan("theirs", 1)]))],
     );
     talk(&mut billing, "a", "", &[Ok(list("", &[]))]);
-    assert!(billing.records().is_empty());
-    assert_eq!(ids(Billing::open(root.path()).records()), ["theirs"]);
+    for billing in [&mut billing, &mut Billing::open(root.path())] {
+        billing.sync(link("a", ""), &Context::default(), |_| true);
+        assert!(billing.records().is_empty());
+        assert_eq!(ids(billing.set_aside()), ["theirs"]);
+    }
+    // Another device starts a new list, and later the earlier one is back.
+    let mut billing = Billing::open(root.path());
+    let new = Ok(list("v2", &[plan("new", 1)]));
+    talk(&mut billing, "a", "v2", &[new]);
+    assert_eq!(ids(billing.set_aside()), ["theirs"]);
+    let back = Ok(list("v1", &[plan("theirs", 1)]));
+    talk(&mut billing, "a", "v1", &[back]);
+    assert_eq!(ids(billing.records()), ["theirs"]);
+    assert!(billing.set_aside().is_empty());
 }
 
 #[test]

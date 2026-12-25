@@ -21,6 +21,11 @@ impl Endpoint {
         url
     }
 
+    /// What the programs on this computer call this Hub, whatever they connect to it for.
+    pub(crate) fn hub_name(&self) -> String {
+        crate::this_computer::hub_name(&self.resource(&[]))
+    }
+
     #[cfg(windows)]
     pub(crate) fn socket(&self) -> Option<SocketAddr> {
         let host = self
@@ -113,6 +118,12 @@ pub(crate) fn network(ip: IpAddr) -> &'static str {
         (_, true) => "lan",
         _ => "remote",
     }
+}
+
+/// Whether a secret can be found by trying. The app makes longer ones, but an older one that a
+/// person typed still works.
+pub(crate) fn is_short_secret(secret: &str) -> bool {
+    secret.len() < 16
 }
 
 fn private_http(url: &Url) -> bool {

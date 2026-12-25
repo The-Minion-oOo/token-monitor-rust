@@ -123,7 +123,9 @@ impl Device {
             project_info,
             tracked: tracked::read(raw),
             app: display_text(&raw["agentRuntime"], 40),
-            limits: raw.get("limits").map(limits::Summary::read),
+            limits: raw
+                .get("limits")
+                .map(|limits| limits::Summary::read(limits).received(now)),
         }
     }
 
@@ -1381,6 +1383,18 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_reading_from_the_future_is_as_old_as_its_arrival() {
+        let now = instant("2026-12-24T12:00:00Z");
+        let row = json!({
+            "provider":"codex", "status":"ok", "updatedAt":"2026-12-24T23:00:00Z",
+            "windows":[{"kind":"session","usedPercent":40}],
+        });
+        let raw = json!({"limits":{"updatedAt":"2027-01-01T00:00:00Z", "providers":[row]}});
+        let limits = format!("{:?}", Device::new("peer", &raw, now).limits);
+        assert_eq!(limits.matches("2026-12-24T12:00:00").count(), 2, "{limits}");
+    }
+
+    #[test]
     fn a_quota_only_upload_keeps_the_tracked_tools_unless_it_names_them() {
         let first = report(
             "2026-12-24T12:00:00Z",
@@ -1390,6 +1404,8 @@ mod tests {
         );
         for (tracked, expected) in [
             (None, json!(["claude", "codex"])),
+            (Some(json!(7)), json!(["claude", "codex"])),
+            (Some(Value::Null), json!(["claude", "codex"])),
             (Some(json!([])), json!([])),
         ] {
             let mut raw = json!({"limitsOnly":true,"updatedAt":"2026-12-24T12:30:00Z"});
