@@ -214,8 +214,17 @@ fn keep_newer<T: Serialize>(
 }
 
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(value)?;
-    if bytes.len() as u64 > FILE_LIMIT {
+    write_bytes(path, serde_json::to_vec_pretty(value)?, FILE_LIMIT)
+}
+
+/// Writes a file without spaces that [`read_limited`] can read with the same limit.
+#[cfg(windows)]
+pub(super) fn write_limited(path: &Path, value: &impl Serialize, limit: u64) -> io::Result<()> {
+    write_bytes(path, serde_json::to_vec(value)?, limit)
+}
+
+fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result<()> {
+    if bytes.len() as u64 > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
     if let Some(parent) = path.parent() {
