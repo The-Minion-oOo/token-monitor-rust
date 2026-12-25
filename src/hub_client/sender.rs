@@ -360,18 +360,31 @@ async fn deliver(
     } else {
         &upload.bytes
     };
-    let mut request = client
-        .post(endpoint.resource(&["ingest"]))
-        .header(AUTHORIZATION, endpoint.authorization.clone())
-        .header(ACCEPT, "application/json")
-        .header(CONTENT_TYPE, "application/json")
-        .header("x-token-monitor-response", "minimal")
-        .timeout(SEND_TIMEOUT)
-        .body(bytes.clone());
-    if upload.session_pages != SessionPages::Disabled {
-        request = request.header("x-token-monitor-fixed-ranges", "1");
+    let post = |bytes: Bytes| {
+        let mut request = client
+            .post(endpoint.resource(&["ingest"]))
+            .header(AUTHORIZATION, endpoint.authorization.clone())
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-token-monitor-response", "minimal")
+            .timeout(SEND_TIMEOUT)
+            .body(bytes);
+        if upload.session_pages != SessionPages::Disabled {
+            request = request.header("x-token-monitor-fixed-ranges", "1");
+        }
+        request.send()
+    };
+    let mut bytes = endpoint.upload_limit.fit(bytes.clone());
+    let sent = post(bytes.clone()).await;
+    let mut response = sent.map_err(|_| UploadStatus::Waiting)?;
+    // Without days nothing can be left out, so this ends.
+    while response.status() == StatusCode::PAYLOAD_TOO_LARGE
+        && let Some(smaller) = endpoint.upload_limit.refused(&bytes)
+    {
+        bytes = smaller;
+        let sent = post(bytes.clone()).await;
+        response = sent.map_err(|_| UploadStatus::Waiting)?;
     }
-    let mut response = request.send().await.map_err(|_| UploadStatus::Waiting)?;
     match response.status() {
         StatusCode::OK => {
             let ack = read_json::<Value>(&mut response, MAX_ACK_BYTES)
@@ -659,6 +672,25 @@ mod tests {
         worker.await.unwrap();
         assert!(received.try_recv().is_err());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_refuses_a_large_update_gets_fewer_days_from_then_on() {
+        let (address, mut received) = crate::hub_wire::small_hub(1024 * 1024).await;
+        let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+        let client = Client::builder().no_proxy().build().unwrap();
+        let mut large = Arc::into_inner(upload(1).unwrap()).unwrap();
+        let update = crate::hub_wire::large_update("generated-sender");
+        large.bytes = update.to_string().into();
+        for _ in 0..2 {
+            assert!(deliver(&client, &endpoint, &large, false).await.is_ok());
+        }
+        let first = received.recv().await.unwrap();
+        assert_eq!(first, (large.bytes.len(), 366));
+        let smaller = received.recv().await.unwrap();
+        assert!(smaller.0 <= 1024 * 1024 && (31..366).contains(&smaller.1));
+        assert_eq!(received.try_recv(), Ok(smaller));
+        assert!(received.try_recv().is_err());
     }
 
     #[tokio::test]
