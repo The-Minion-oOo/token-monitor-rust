@@ -931,7 +931,8 @@ impl CodexTitles {
                         }
                         if let Ok(value) = serde_json::from_slice::<Value>(line)
                             && let Some(id) = value["id"].as_str()
-                            && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
+                            && let Some(title) =
+                                value["thread_name"].as_str().and_then(thread_title)
                         {
                             self.names.insert(id.to_owned(), title);
                         }
@@ -1016,7 +1017,7 @@ impl CodexTitles {
                         thread.title = [row.name, row.title]
                             .into_iter()
                             .flatten()
-                            .find_map(clean_title);
+                            .find_map(thread_title);
                     }
                     if !std::mem::replace(&mut thread.seen, true) {
                         thread.review = match row.thread_source {
@@ -1105,6 +1106,15 @@ pub(crate) fn transcript_id(tool: Tool, stem: &str) -> &str {
     stem
 }
 
+/// The tool of a session that has no usage yet. Codex names it after its log.
+pub(crate) fn process_tool(id: &str) -> Tool {
+    if id.starts_with("rollout-") {
+        Tool::Codex
+    } else {
+        Tool::Claude
+    }
+}
+
 pub(crate) type SharedCodexTitles = BTreeMap<[u8; 32], String>;
 
 pub(crate) fn codex_title_key(id: &str) -> Option<[u8; 32]> {
@@ -1150,7 +1160,8 @@ pub(crate) fn shared_codex_titles(
             return false;
         };
         if let Some(key) = value["id"].as_str().and_then(codex_title_key) {
-            if let Some(title) = crate::hub::titles::canonical_title(&value["thread_name"]) {
+            let title = value["thread_name"].as_str().map(without_file_links);
+            if let Some(title) = crate::hub::titles::canonical_title(&title.into()) {
                 titles.insert(key, title);
             } else {
                 titles.remove(&key);
@@ -1166,6 +1177,44 @@ pub(crate) fn shared_codex_titles(
         && before.len() == after.len()
         && before.modified().ok() == after.modified().ok())
     .then_some(titles)
+}
+
+fn thread_title(title: &str) -> Option<String> {
+    clean_title(&without_file_links(title))
+}
+
+/// Codex writes an attached file into the name of a thread as `[@name](file://…)`.
+fn without_file_links(title: &str) -> String {
+    let mut text = String::new();
+    let mut rest = title;
+    while let Some(start) = rest.find("[@") {
+        let link = &rest[start..];
+        let end = link
+            .find("](file://")
+            .filter(|&name| !link[..name].contains(']'))
+            .and_then(|name| Some(name + link[name..].find(')')? + 1));
+        let (kept, next) = match end {
+            Some(end) => (start, start + end),
+            None => (start + 2, start + 2),
+        };
+        text.push_str(&rest[..kept]);
+        rest = &rest[next..];
+    }
+    text + rest
+}
+
+/// The start of a prompt, from all its text. A prompt can hold a whole transcript.
+fn preview<'a>(parts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut text = String::new();
+    for part in parts {
+        let part = part.trim_start();
+        text.push_str(&part[..part.floor_char_boundary(part.len().min(512 - text.len()))]);
+        if text.len() >= 512 {
+            break;
+        }
+        text.push(' ');
+    }
+    clean_title(&text)
 }
 
 fn clean_title(title: &str) -> Option<String> {
@@ -1191,10 +1240,10 @@ fn has_extension(path: &Path, extension: &str) -> bool {
         .is_some_and(|own| own.eq_ignore_ascii_case(extension))
 }
 
-/// The name of a log without its compression. Only Claude's are read compressed, and only when
-/// the log itself is gone.
+/// The name of a log without its compression. Only those of Claude and Codex are read compressed,
+/// and only when the log itself is gone.
 fn log_name(tool: Tool, path: &Path) -> Option<PathBuf> {
-    let compressed = tool == Tool::Claude && has_extension(path, "zst");
+    let compressed = matches!(tool, Tool::Claude | Tool::Codex) && has_extension(path, "zst");
     let log = if compressed {
         path.with_extension("")
     } else {
@@ -1384,9 +1433,90 @@ struct TurnParser {
     codex_totals: Option<[u64; 4]>,
     claude_rows: HashMap<(bool, String), usize>,
     buddy_rows: HashMap<String, usize>,
-    buddy_tools: Vec<String>,
+    /// Tools that ran since the last counted reply.
+    tools: Vec<String>,
+    codex_prompt: Option<CodexPrompt>,
     prompts: Vec<String>,
     next_prompt: Option<String>,
+}
+
+/// Codex can record a prompt as an event, as a message to the model, or as both in any order.
+struct CodexPrompt {
+    event: bool,
+    paired: bool,
+    text: String,
+}
+
+/// What Codex itself writes in the name of the user.
+const CODEX_CONTEXT: [&str; 10] = [
+    "# agents.md instructions",
+    "<environment_context>",
+    "<hook_prompt",
+    "<image",
+    "</image>",
+    "<skill>",
+    "<subagent_notification>",
+    "<turn_aborted>",
+    "<user_instructions>",
+    "<user_shell_command>",
+];
+
+fn codex_request(text: &str) -> &str {
+    text.split_once("## My request for Codex:")
+        .map_or(text, |(_, prompt)| prompt)
+}
+
+/// A prompt in a Codex log without the context that Codex added, and whether its event gave it.
+fn codex_prompt(value: &Value) -> Option<(bool, String)> {
+    let payload = &value["payload"];
+    let injected = |text: &str| {
+        let text = text.trim_start().as_bytes();
+        CODEX_CONTEXT.iter().any(|start| {
+            text.get(..start.len())
+                .is_some_and(|text| text.eq_ignore_ascii_case(start.as_bytes()))
+        })
+    };
+    match (value["type"].as_str()?, payload["type"].as_str()?) {
+        ("event_msg", "user_message") => {
+            let text = payload["message"].as_str().filter(|text| !injected(text))?;
+            Some((true, preview([codex_request(text)])?))
+        }
+        ("response_item", "message") if payload["role"] == "user" => {
+            // Newer versions name what each part is.
+            let kinds = &payload["internal_chat_message_metadata_passthrough"];
+            let kinds = kinds["content_item_kinds"].as_array();
+            let written = |index: usize, text: &str| match kinds {
+                Some(kinds) => kinds
+                    .get(index)
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("user.")),
+                None => !injected(text),
+            };
+            let parts = payload["content"].as_array()?.iter().enumerate();
+            let parts = parts.filter(|(_, part)| part["type"] == "input_text");
+            let texts = parts.filter_map(|(index, part)| Some((index, part["text"].as_str()?)));
+            let texts = texts.filter(|(index, text)| written(*index, text));
+            Some((false, preview(texts.map(|(_, text)| codex_request(text)))?))
+        }
+        _ => None,
+    }
+}
+
+/// The name of a tool that Codex called.
+fn codex_tool(value: &Value) -> Option<String> {
+    let payload = &value["payload"];
+    let kind = payload["type"].as_str()?;
+    let call = match value["type"].as_str()? {
+        "response_item" => kind.strip_suffix("_call")?,
+        "event_msg" if kind == "mcp_tool_call_end" => "",
+        _ => return None,
+    };
+    let name = ["name", "tool_name", "tool"]
+        .iter()
+        .find_map(|key| payload[key].as_str());
+    // A call of a built-in tool has only a type.
+    let unnamed = !matches!(call, "function" | "custom_tool");
+    clean_title(name.or(unnamed.then_some(call))?)
 }
 
 fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
@@ -1394,15 +1524,6 @@ fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
         return pi::prompt(value);
     }
     let text = match tool {
-        Tool::Codex => {
-            let payload = &value["payload"];
-            if value["type"] != "event_msg" || payload["type"] != "user_message" {
-                return None;
-            }
-            let text = payload["message"].as_str()?;
-            text.split_once("## My request for Codex:")
-                .map_or(text, |(_, prompt)| prompt)
-        }
         Tool::Claude => {
             if value["type"] != "user"
                 || value["isMeta"] == true
@@ -1442,9 +1563,7 @@ fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
     {
         return None;
     }
-    // A turn may carry a full transcript-sized prompt. The view only uses a preview.
-    let end = text.floor_char_boundary(text.len().min(512));
-    clean_title(&text[..end])
+    preview([text])
 }
 
 fn model_name(value: &Value) -> Option<String> {
@@ -1474,7 +1593,7 @@ fn codex_counts(usage: &Value) -> [u64; 4] {
 impl TurnParser {
     fn push_buddy(&mut self, value: &Value, rows: &mut Vec<Turn>) {
         if let Some(prompt) = buddy::prompt(value) {
-            self.buddy_tools.clear();
+            self.tools.clear();
             self.next_prompt = Some(prompt);
             return;
         }
@@ -1483,11 +1602,11 @@ impl TurnParser {
         };
         let Some(id) = response.id else {
             if let Some(mut turn) = response.turn {
-                turn.tools = std::mem::take(&mut self.buddy_tools);
+                turn.tools = std::mem::take(&mut self.tools);
                 add_tool(&mut turn.tools, response.tool);
                 self.push_reply(turn, rows);
             } else {
-                add_tool(&mut self.buddy_tools, response.tool);
+                add_tool(&mut self.tools, response.tool);
             }
             return;
         };
@@ -1533,6 +1652,9 @@ impl TurnParser {
             || last == Some([0; 4])
             || (last.is_none() && total == Some([0; 4]))
         {
+            if last.is_some() || total.is_some() {
+                self.tools.clear();
+            }
             return None;
         }
         let previous = self.codex_totals;
@@ -1577,8 +1699,31 @@ impl TurnParser {
             cache_read,
             reasoning: reasoning.min(output),
             model: self.model.clone(),
+            tools: std::mem::take(&mut self.tools),
             ..Turn::default()
         })
+    }
+
+    /// Starts a prompt unless another Codex record already gave it.
+    fn push_codex_prompt(&mut self, event: bool, text: String) {
+        if let Some(last) = &mut self.codex_prompt {
+            if last.event != event && !last.paired && last.text == text {
+                last.paired = true;
+                last.event = true;
+                return;
+            }
+            // Context that Codex adds to a prompt doesn't rename it.
+            if last.event && !event && self.next_prompt.is_some() {
+                return;
+            }
+        }
+        self.tools.clear();
+        self.next_prompt = Some(text.clone());
+        self.codex_prompt = Some(CodexPrompt {
+            event,
+            paired: false,
+            text,
+        });
     }
 
     fn claude(value: &Value) -> Option<Turn> {
@@ -1609,6 +1754,13 @@ impl TurnParser {
         if tool.is_buddy() {
             self.push_buddy(value, rows);
             return;
+        }
+        if tool == Tool::Codex {
+            if let Some((event, title)) = codex_prompt(value) {
+                self.push_codex_prompt(event, title);
+                return;
+            }
+            add_tool(&mut self.tools, codex_tool(value));
         }
         if let Some(title) = prompt_title(tool, value) {
             self.next_prompt = Some(title);
@@ -1954,9 +2106,126 @@ mod tests {
             rows.iter().map(|row| row.prompt).collect::<Vec<_>>(),
             [1, 1, 2]
         );
-        assert_eq!(prompt_title(Tool::Codex, &json!({"type":"event_msg","payload":{
-            "type":"user_message","message":"Editor context\n## My request for Codex: Summarize the count."
-        }})).as_deref(), Some("Summarize the count."));
+        let event = codex_event("Editor context\n## My request for Codex: Summarize the count.");
+        assert_eq!(
+            codex_prompt(&event),
+            Some((true, "Summarize the count.".to_owned()))
+        );
+    }
+
+    /// Reads Codex records like a whole log, and gives its groups with the tools of each reply.
+    fn codex_groups(records: &[Value]) -> Vec<(Option<String>, Vec<Vec<String>>)> {
+        let mut parser = TurnParser::default();
+        let mut rows = Vec::new();
+        for record in records {
+            parser.push(Tool::Codex, record, &mut rows);
+        }
+        let turns = finish_turns(rows, parser.prompts, true, false);
+        let tools = |group: &PromptGroup| turns.rows[group.replies.clone()].to_vec();
+        turns
+            .groups
+            .iter()
+            .map(|group| {
+                let tools = tools(group).into_iter().map(|row| row.tools).collect();
+                (group.title.clone(), tools)
+            })
+            .collect()
+    }
+
+    fn codex_event(text: &str) -> Value {
+        json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+    }
+
+    fn codex_item(parts: &[&str]) -> Value {
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|text| json!({"type":"input_text","text":text}))
+            .collect();
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":parts}})
+    }
+
+    fn codex_reply(input: u64) -> Value {
+        json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":{"input_tokens":input,"output_tokens":0}}}})
+    }
+
+    #[test]
+    fn codex_replies_name_the_tools_that_ran_before_them() {
+        let call = |kind: &str, name: Value| json!({"type":"response_item","payload":{"type":kind,"name":name}});
+        let groups = codex_groups(&[
+            codex_event("Count the shelves"),
+            call("function_call", "shell".into()),
+            call("function_call", "shell".into()),
+            call("custom_tool_call", "apply_patch".into()),
+            call("web_search_call", Value::Null),
+            call("function_call_output", "ignored".into()),
+            codex_reply(10),
+            codex_reply(20),
+            // A request without usage keeps its tools to itself.
+            call("function_call", "view_image".into()),
+            codex_reply(0),
+            codex_reply(30),
+            call("function_call", "update_plan".into()),
+            codex_event("Count the boxes"),
+            codex_reply(40),
+        ]);
+        let first = ["shell", "apply_patch", "web_search"];
+        assert_eq!(
+            groups,
+            [
+                (
+                    Some("Count the shelves".to_owned()),
+                    vec![
+                        first.into_iter().map(str::to_owned).collect(),
+                        vec![],
+                        vec![]
+                    ]
+                ),
+                (Some("Count the boxes".to_owned()), vec![vec![]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_prompts_are_read_from_either_record_and_counted_once() {
+        let titles = |records: &[Value]| -> Vec<_> {
+            let groups = codex_groups(records).into_iter();
+            groups.map(|(title, _)| title.unwrap_or_default()).collect()
+        };
+        // Only the message to the model, with what Codex put before it.
+        let own = [
+            codex_item(&["# AGENTS.md instructions for C:/shop\n\nBe brief."]),
+            codex_item(&["<environment_context>\n<cwd>C:/shop</cwd>\n</environment_context>"]),
+            codex_item(&["Sort the", "shelves"]),
+            codex_reply(10),
+            codex_item(&["<turn_aborted>\nStopped\n</turn_aborted>"]),
+            codex_reply(20),
+            codex_item(&["continue"]),
+            codex_reply(30),
+            codex_item(&["continue"]),
+            codex_reply(40),
+        ];
+        assert_eq!(titles(&own), ["Sort the shelves", "continue", "continue"]);
+        // Both records in either order, with a reply or added context between them.
+        let both = [
+            codex_item(&["Sort the shelves"]),
+            codex_event("Sort the shelves"),
+            codex_item(&["<new_context>Added</new_context>"]),
+            codex_reply(10),
+            codex_event("continue"),
+            codex_reply(20),
+            codex_item(&["continue"]),
+            codex_reply(30),
+            codex_event("continue"),
+            codex_item(&["continue"]),
+            codex_reply(40),
+        ];
+        assert_eq!(titles(&both), ["Sort the shelves", "continue", "continue"]);
+        // Newer versions say which parts were typed.
+        let mut named = codex_item(&["<new_context>Added</new_context>", "<skill> is a tag"]);
+        named["payload"]["internal_chat_message_metadata_passthrough"] =
+            json!({"content_item_kinds":["context.new","user.text"]});
+        assert_eq!(titles(&[named, codex_reply(10)]), ["<skill> is a tag"]);
     }
 
     #[test]
@@ -2231,6 +2500,59 @@ mod tests {
                 .filter(|(key, _)| **key != retained_key)
                 .all(|(_, source)| source.title.is_none())
         );
+    }
+
+    #[test]
+    fn a_codex_name_loses_the_links_to_its_files() {
+        let link = "[@plan [v2].md](file:///C:/shop/plan.md)";
+        for (name, title) in [
+            (
+                "[@plan.md](file:///C:/shop/plan.md) Sort  [@a](file://b)the shelves",
+                Some("Sort the shelves"),
+            ),
+            ("[@plan.md](file:///C:/shop/plan.md)", None),
+            (
+                "Ask [@sam] about [x](file://y) [@",
+                Some("Ask [@sam] about [x](file://y) [@"),
+            ),
+            (link, Some(link)),
+        ] {
+            assert_eq!(thread_title(name).as_deref(), title, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_compressed_codex_log_is_read_once_the_log_itself_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.codex_home.join("sessions/2026/12/14");
+        fs::create_dir_all(&folder).unwrap();
+        let id = "rollout-2026-12-14T00-00-00-990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let text = [codex_event("Sort the shelves"), codex_reply(10)]
+            .map(|row| row.to_string() + "\n")
+            .concat();
+        let log = folder.join(format!("{id}.jsonl"));
+        let archive = folder.join(format!("{id}.jsonl.zst"));
+        fs::write(
+            &archive,
+            zstd::stream::encode_all(text.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        fs::write(&log, &text).unwrap();
+        let key = (Tool::Codex, id.to_owned());
+        let source = || {
+            let keys = [key.clone()].into_iter();
+            let mut found =
+                TitleCache::default().scan_home(&config, keys, &Default::default(), || false);
+            found.sources.remove(&key).unwrap().transcript.unwrap()
+        };
+        assert!(source().path.ends_with(log.file_name().unwrap()));
+        fs::remove_file(&log).unwrap();
+        let found = source();
+        assert!(found.path.ends_with(archive.file_name().unwrap()));
+        let turns = read_turns(&found, || false).unwrap();
+        assert_eq!(turns.groups[0].title.as_deref(), Some("Sort the shelves"));
+        assert_eq!((turns.total, turns.complete), (10, true));
     }
 
     #[test]
