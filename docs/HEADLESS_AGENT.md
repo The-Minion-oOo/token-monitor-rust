@@ -1,5 +1,7 @@
 # Headless agent
 
+`token-monitor-agent` runs without a window. It can send the usage of a computer to a Hub, be the Hub itself, or do both, and it has a dashboard for the terminal.
+
 Run the agent on the machine that has the usage files. On WSL, run it inside the distribution that owns the logs and databases.
 
 ```sh
@@ -8,7 +10,72 @@ cargo build --release --locked --bin token-monitor-agent
 
 Install the pinned Tokscale build for your platform. Put it on your path or pass its location with `--scanner`. The agent scans local usage with Tokscale in offline mode. [Pinned scanner release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-8ec6738d)
 
-Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment, then use the address and port of your Hub.
+## Set it up in a terminal
+
+```sh
+./target/release/token-monitor-agent setup
+```
+
+Setup asks what this computer does, which Hub it uses, the name of the device, the tools to read and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
+
+| Role | What it does |
+| --- | --- |
+| Agent | Sends the usage of this computer to a Hub |
+| Hub | Collects the usage of other computers |
+| Both | Runs the Hub and adds the usage of this computer to it |
+
+The Hub listens on this computer only, unless I choose a private or Tailscale address. It always needs a secret. Setup never shows a saved one. It says only that there is one, and asks for it again when the address of the Hub changes. If only this computer uses the Hub, Enter creates a secret. On Windows the saved secret is encrypted for the signed-in user. On Linux and macOS it is plain text in a file that only that user can read. `TOKEN_MONITOR_RUST_HUB_SECRET` replaces the saved secret while it is set.
+
+| Command | What it does |
+| --- | --- |
+| `token-monitor-agent` | Starts the saved role, with the dashboard in a terminal and plain lines elsewhere |
+| `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
+| `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
+| `token-monitor-agent status` | Checks the setup, Tokscale and the Hub |
+| `token-monitor-agent once` | Sends the usage one time, for the agent role |
+| `token-monitor-agent preview` | Prints what would be sent |
+
+The setup is in `agent.json`, in one of these folders:
+
+- Windows: `%LOCALAPPDATA%\TokenMonitorRust\agent`
+- Linux: `~/.local/state/token-monitor-rust/agent`
+- macOS: `~/Library/Application Support/Token Monitor Rust/agent`
+
+Nothing starts by itself when I sign in. To have that, I give `token-monitor-agent run` to the service manager of the system. On Linux, a user service in `~/.config/systemd/user/token-monitor-agent.service` can look like this. `systemctl --user enable --now token-monitor-agent` turns it on.
+
+```ini
+[Service]
+ExecStart=%h/bin/token-monitor-agent run
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+## Dashboard in the terminal
+
+The dashboard shows the usage of this computer, with its trend, tools, models and latest sessions. A Hub shows its devices and the details of the selected one. With both roles, Tab switches between them.
+
+| Key | What it does |
+| --- | --- |
+| ← → or 1 2 3 | Today, This Month or All Time |
+| ↑ ↓ | Select a device |
+| Tab | Switch between the Hub and this computer |
+| b | Show or hide the frames |
+| c | Filled chart or a line |
+| q or Ctrl+C | Quit |
+
+It is available in the seven languages of the app. Names in Chinese, Japanese and Korean keep the columns straight. In a small terminal it shows fewer parts, and below 38 columns it asks for more room. `NO_COLOR=1` turns the colors off. A console on Windows that doesn’t say what it is gets simpler characters.
+
+New usage of Codex and Claude shows up within about 15 seconds, unless the interval is longer than five minutes. The screen is only drawn again when something on it changed. Names from logs and from a Hub are shown without their control characters. Session titles, folders and IDs are not shown at all.
+
+Closing the terminal ends the dashboard and a Hub that runs in it. Use `run` as a service for one that stays. After quitting, Ctrl+C or a crash, the terminal is as it was before. If the process is killed, type `reset` on Linux or macOS, or open a new tab on Windows.
+
+There is no dashboard when the output goes to a file or a pipe, in CI, or with `TERM=dumb`. Limits aren’t part of it, because the agent doesn’t collect any.
+
+## Without setup
+
+Options work without anything saved, and nothing saved changes them. Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment, then use the address and port of your Hub.
 
 ```sh
 ./target/release/token-monitor-agent --hub http://127.0.0.1:17324 --state-dir ./agent-data --name "Linux agent"

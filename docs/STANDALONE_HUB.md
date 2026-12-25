@@ -6,6 +6,8 @@ Build the console app on Linux or Windows. It runs without the desktop window or
 cargo build --release --locked --bin token-monitor-hub
 ```
 
+`token-monitor-agent hub` runs the same Hub with a saved setup and a dashboard in the terminal. [Setup and dashboard](HEADLESS_AGENT.md#set-it-up-in-a-terminal)
+
 Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment before starting. Use the same secret when connecting a client. A service manager can supply it to the process.
 
 On Linux, run `./target/release/token-monitor-hub --state-dir ./hub-data`. On Windows, run `target\release\token-monitor-hub.exe --state-dir .\hub-data` from PowerShell. The default listen address is `127.0.0.1:17324`. Use `--bind <IPv4:port>` with a private LAN or Tailscale IPv4 address when another device needs access.
