@@ -6,6 +6,7 @@ use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
 use super::limit_readings::State;
 use super::limit_settings;
+#[cfg(windows)]
 use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
 use super::tool_limits;
@@ -325,6 +326,7 @@ impl Providers {
         }
     }
 
+    #[cfg(windows)]
     /// The usage items of a provider that is read now, and whether each one is shown.
     pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<(String, bool)> {
         let mut items: Vec<(String, bool)> = Vec::new();
@@ -490,6 +492,7 @@ impl Providers {
         limits.set_enabled(codex, claude);
     }
 
+    #[cfg(windows)]
     pub(super) fn apply(&mut self, place: Place, change: Change) -> Result<(), &'static str> {
         match change {
             Change::Move(id, row) => self.move_to(place, id, row),
@@ -734,7 +737,7 @@ mod tests {
     #[test]
     fn local_folders_decide_whether_codex_and_claude_were_found() {
         let root = tempfile::tempdir().unwrap();
-        let config = crate::windows::support_report::tests::config(root.path());
+        let config = Config::fixture(root.path());
         let local = |config: &Config| {
             let mut found = found(config);
             found.retain(|id| [CLAUDE, CODEX].contains(id));

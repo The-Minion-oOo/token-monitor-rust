@@ -163,7 +163,7 @@ impl Profiles {
             return Err("Use a profile name from 1 to 64 characters.");
         }
         if !profile.home.is_absolute() {
-            return Err("Use a full Windows folder path.");
+            return Err("Use a full folder path.");
         }
         let home = local_home(&profile.home)?;
         if self
@@ -325,19 +325,23 @@ fn valid_binding(binding: Option<&str>) -> bool {
 fn is_local_drive(path: &Path) -> bool {
     path.is_absolute()
         && path.as_os_str().as_encoded_bytes().len() <= 4096
-        && matches!(path.components().next(), Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && (cfg!(unix)
+            || matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))))
 }
 
 pub(super) fn local_home(path: &Path) -> Result<PathBuf, &'static str> {
     if !is_local_drive(path) {
-        return Err("Choose a local Windows folder for the Codex profile.");
+        return Err("Choose a local folder for the Codex profile.");
     }
     let resolved = path
         .canonicalize()
         .map_err(|_| "Choose an existing folder.")?;
     if !resolved.is_dir() {
         return Err("Choose an existing folder.");
+    }
+    if cfg!(unix) {
+        return Ok(resolved);
     }
     match resolved.components().next() {
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => Ok(resolved),
@@ -355,19 +359,19 @@ pub(super) fn local_home(path: &Path) -> Result<PathBuf, &'static str> {
             }
             Ok(regular)
         }
-        _ => Err("Choose a local Windows folder for the Codex profile."),
+        _ => Err("Choose a local folder for the Codex profile."),
     }
 }
 
 fn same_home(left: &Path, right: &Path) -> bool {
-    left.to_string_lossy()
-        .eq_ignore_ascii_case(&right.to_string_lossy())
+    let (one, other) = (left.to_string_lossy(), right.to_string_lossy());
+    left == right || !cfg!(target_os = "linux") && one.eq_ignore_ascii_case(&other)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::collection_settings::tests::frame;
+    use crate::desktop_look::rows::clicked as frame;
     use crate::windows::limit_settings::tests::mask;
 
     #[test]

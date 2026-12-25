@@ -2,7 +2,7 @@ use super::listing;
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io;
+use std::io::{self, PipeReader};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -33,11 +33,33 @@ pub(crate) fn child_job(child: &Child) -> Option<ChildJob> {
     Some(ChildJob(Pid::from_child(child)))
 }
 
+impl ChildJob {
+    /// Lets anything a finished command left running, such as a shared service, continue.
+    pub(crate) fn release(self) {
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for ChildJob {
     fn drop(&mut self) {
         // The group keeps its number for as long as one of its processes runs.
         let _ = kill_process_group(self.0, Signal::KILL);
     }
+}
+
+/// Starts a command whose children stay in its group.
+pub(crate) async fn spawn_in_job(
+    mut command: tokio::process::Command,
+) -> Option<(tokio::process::Child, ChildJob)> {
+    in_background(command.as_std_mut());
+    let child = command.spawn().ok()?;
+    let group = Pid::from_raw(child.id()?.try_into().ok()?)?;
+    Some((child, ChildJob(group)))
+}
+
+/// How many bytes can be read from a pipe without waiting. None are left once it is closed.
+pub(crate) fn waiting(pipe: &PipeReader) -> io::Result<usize> {
+    Ok(rustix::io::ioctl_fionread(pipe)? as usize)
 }
 
 /// Whether a path is the file or folder itself and not a link to one.
@@ -147,6 +169,9 @@ pub(crate) const LOCAL_VARIABLE: &str = "XDG_DATA_HOME";
 pub(crate) fn user_home() -> Option<PathBuf> {
     std::env::home_dir().filter(|home| home.is_absolute())
 }
+
+/// The variable with the home folder of the user.
+pub(crate) const HOME_VARIABLE: &str = "HOME";
 
 /// The folder where the apps of this user keep their settings.
 pub(crate) fn roaming_app_data() -> Option<PathBuf> {

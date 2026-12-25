@@ -2,17 +2,14 @@ use super::rpc::Window;
 use crate::desktop_locale::Language;
 use crate::windows::limit_history::same_cycle;
 use crate::windows::limit_readings;
-use crate::windows::{atomic_file, profile_json};
+use crate::windows::profile_json;
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
-use std::ptr;
-use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptHash,
-};
 
 pub(in crate::windows) mod archive;
 
@@ -82,6 +79,20 @@ pub(in crate::windows) fn valid_slot(slot: &str) -> bool {
     valid_id(slot, 32)
 }
 
+/// HMAC-SHA-256 with a secret of up to 64 bytes.
+fn hmac(secret: &[u8], input: &[u8]) -> [u8; 32] {
+    let keyed = |mask: u8| {
+        let mut block = [mask; 64];
+        block
+            .iter_mut()
+            .zip(secret)
+            .for_each(|(byte, key)| *byte ^= key);
+        Sha256::new_with_prefix(block)
+    };
+    let inner = keyed(0x36).chain_update(input).finalize();
+    keyed(0x5c).chain_update(inner).finalize().into()
+}
+
 /// Without a secret, whoever knows the fields can find them in a file.
 fn hash(secret: Option<&[u8]>, domain: &[u8], fields: &[&[u8]]) -> Option<String> {
     let mut input = b"Token Monitor Rust quota history v1".to_vec();
@@ -90,26 +101,10 @@ fn hash(secret: Option<&[u8]>, domain: &[u8], fields: &[&[u8]]) -> Option<String
         input.extend(u32::try_from(field.len()).ok()?.to_le_bytes());
         input.extend(*field);
     }
-    let mut output = [0_u8; 32];
-    let algorithm = match secret {
-        Some(_) => BCRYPT_HMAC_SHA256_ALG_HANDLE,
-        None => BCRYPT_SHA256_ALG_HANDLE,
+    let output = match secret {
+        Some(secret) => hmac(secret, &input),
+        None => Sha256::digest(&input).into(),
     };
-    // The pseudo-handles own no resources. Secret, input and output are live byte buffers.
-    let status = unsafe {
-        BCryptHash(
-            algorithm,
-            secret.map_or(ptr::null(), <[u8]>::as_ptr),
-            u32::try_from(secret.map_or(0, <[u8]>::len)).ok()?,
-            input.as_ptr(),
-            u32::try_from(input.len()).ok()?,
-            output.as_mut_ptr(),
-            output.len() as u32,
-        )
-    };
-    if status < 0 {
-        return None;
-    }
     let mut hex = String::with_capacity(output.len() * 2);
     for byte in output {
         write!(&mut hex, "{byte:02x}").ok()?;
@@ -349,7 +344,7 @@ fn write(path: &Path, mut accounts: Accounts) -> io::Result<()> {
         drop_oldest(&mut accounts);
         data = serde_json::to_vec(&accounts)?;
     }
-    atomic_file::write(path, &data)
+    profile_json::write_bytes(path, data, u64::MAX)
 }
 
 #[cfg(test)]

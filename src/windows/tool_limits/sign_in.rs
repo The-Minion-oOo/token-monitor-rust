@@ -4,8 +4,10 @@
 
 use super::{Credential, Error, MAX_KEY_LENGTH, Source, Team, valid_id, web};
 use crate::desktop_import::read_local_file;
+use crate::platform::{
+    HOME_VARIABLE, LOCAL_FOLDER, LOCAL_VARIABLE, ROAMING_FOLDER, ROAMING_VARIABLE, local_directory,
+};
 use crate::transcripts::opencode_credentials;
-use crate::usage::local_directory;
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -71,7 +73,7 @@ fn grok_account_with(environment: &Environment) -> Result<AccountIdentity, Error
     let home = match setting(environment, "GROK_HOME") {
         Some(home) => PathBuf::from(home),
         None => {
-            let user = setting(environment, "USERPROFILE").ok_or(Error::NoSignIn)?;
+            let user = setting(environment, HOME_VARIABLE).ok_or(Error::NoSignIn)?;
             PathBuf::from(user).join(".grok")
         }
     };
@@ -121,7 +123,7 @@ fn read_with(source: Source, environment: &Environment) -> Result<Credential, Er
         }
         return usable(source, credential);
     }
-    let home = || set("USERPROFILE").map(PathBuf::from).ok_or(Error::NoSignIn);
+    let home = || set(HOME_VARIABLE).map(PathBuf::from).ok_or(Error::NoSignIn);
     let (key, workspace) = match source {
         Source::OpenCode => return usable(source, opencode(&set, home)?),
         Source::Cline => (cline(&cline_file(&set, home)?)?, String::new()),
@@ -372,8 +374,8 @@ fn workbuddy(
         "workbuddy-desktop.info"
     };
     for (variable, folder) in [
-        ("LOCALAPPDATA", "AppData/Local"),
-        ("APPDATA", "AppData/Roaming"),
+        (LOCAL_VARIABLE, LOCAL_FOLDER),
+        (ROAMING_VARIABLE, ROAMING_FOLDER),
     ] {
         let root = match set(variable) {
             Some(root) => PathBuf::from(root),

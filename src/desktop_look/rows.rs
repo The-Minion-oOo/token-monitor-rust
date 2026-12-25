@@ -1232,6 +1232,55 @@ pub(crate) fn fold_row(
     )
 }
 
+/// Draws one frame, or clicks the topmost control with that name and draws the next one.
+#[cfg(test)]
+pub(crate) fn clicked<T>(click: Option<&str>, mut add: impl FnMut(&mut Ui) -> T) -> T {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut draw = |events| {
+        let mut result = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| result = Some(add(ui)),
+        );
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        (result.unwrap(), tree)
+    };
+    let (result, _) = draw(Vec::new());
+    let Some(name) = click else {
+        return result;
+    };
+    // A drawer is only measured in its first frame.
+    let (_, tree) = draw(Vec::new());
+    let (target, node) = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.label() == Some(name) && node.role() != egui::accesskit::Role::Label
+        })
+        .min_by(|(_, a), (_, b)| {
+            let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
+            top(a).total_cmp(&top(b))
+        })
+        .unwrap_or_else(|| panic!("no control named {name}"));
+    assert!(!node.is_disabled(), "{name} is disabled");
+    let click = egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: *target,
+        data: None,
+    };
+    draw(vec![egui::Event::AccessKitActionRequest(click)]).0
+}
+
 /// The labels drawn by a settings panel and whether each one is enabled.
 #[cfg(all(test, windows))]
 pub(crate) fn drawn<R>(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::testing::fixed;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -143,10 +144,10 @@ fn damaged_values_are_kept_aside() {
         credentials.save(None, "deepseek", &key(text)).unwrap();
     }
     edit(root.path(), |saved| {
-        // One flipped bit, and bytes that Windows never encrypted.
+        // One flipped bit, and bytes that were never encrypted.
         let sealed = &mut saved["accounts"][0]["protected"];
         let mut bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
-        bytes[60] ^= 1;
+        *bytes.last_mut().unwrap() ^= 1;
         *sealed = json!(STANDARD.encode(bytes));
         saved["accounts"][1]["protected"] = json!("AQAAANCMnd8=");
     });
@@ -181,10 +182,10 @@ fn damaged_values_are_kept_aside() {
     }
 }
 
-/// Windows finds no key for it, as for another user or while its keys can't be read.
+/// The system finds no key for it, as for another user or while its keys can't be read.
 pub(in super::super) fn close(sealed: &mut Value) {
     let mut bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
-    bytes[24] ^= 1;
+    bytes[if cfg!(windows) { 24 } else { 4 }] ^= 1;
     *sealed = json!(STANDARD.encode(bytes));
 }
 
@@ -397,22 +398,14 @@ fn a_removal_that_did_not_happen_is_an_error() {
     assert!(credentials.remove(1).is_err());
     let id = credentials.save(None, "zai", &key("fixture-one")).unwrap();
     assert!(credentials.remove(7).is_err());
-    let hold = |path: &Path| {
-        use std::os::windows::fs::OpenOptionsExt;
-        fs::File::options()
-            .read(true)
-            .share_mode(1)
-            .open(path)
-            .unwrap()
-    };
     // A file that can't be replaced keeps the account in the list, for another try.
-    let held = hold(&path);
+    let held = fixed(&path);
     assert!(credentials.remove(id).is_err());
     assert_eq!(opened(&credentials, "zai").len(), 1);
     drop(held);
     let copy = root.path().join("limit-credentials.unreadable-1.json");
     fs::copy(&path, &copy).unwrap();
-    let held = hold(&copy);
+    let held = fixed(&copy);
     assert!(credentials.remove(id).is_err());
     assert_eq!(opened(&credentials, "zai").len(), 1);
     drop(held);
@@ -427,7 +420,6 @@ fn a_removal_that_did_not_happen_is_an_error() {
 
 #[test]
 fn a_failed_save_leaves_no_copy_behind() {
-    use std::os::windows::fs::OpenOptionsExt;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("limit-credentials.json");
     Credentials::open(root.path())
@@ -437,7 +429,7 @@ fn a_failed_save_leaves_no_copy_behind() {
         saved["accounts"][0]["protected"] = json!("AQAAANCMnd8=");
     });
     let mut credentials = Credentials::open(root.path());
-    let held = fs::File::options().read(true).share_mode(1).open(&path);
+    let held = fixed(&path);
     for _ in 0..2 {
         assert!(credentials.save(None, "zai", &key("fixture-two")).is_err());
         assert_eq!(files(root.path()), std::slice::from_ref(&path));
@@ -478,7 +470,7 @@ fn a_saved_credential_opens_after_fields_were_added() {
         check: "zai".into(),
         host: "api.z.ai".into(),
         protected: STANDARD.encode(
-            dpapi::protect(
+            vault::protect(
                 &serde_json::to_vec(&value).unwrap(),
                 Some(scope(1, "zai", "api.z.ai").as_bytes()),
             )

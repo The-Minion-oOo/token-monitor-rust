@@ -8,8 +8,11 @@ use super::limit_checks::{self, Timing};
 use super::limit_readings::{
     Account, Provider, Quota, State as ProviderState, Status, Window, codex_plan,
 };
-use super::{BenchmarkEvent, emit_benchmark, limit_settings, proxy};
+#[cfg(windows)]
+use super::{BenchmarkEvent, emit_benchmark};
+use super::{limit_settings, proxy};
 use crate::desktop_look::rows;
+#[cfg(windows)]
 use crate::desktop_plugins::QuotaReading;
 use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -469,6 +472,7 @@ impl Limits {
         }
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
     fn receive_switch(&mut self, benchmark: bool) -> bool {
         let Some(switching) = self.switching.take() else {
             return false;
@@ -516,6 +520,7 @@ impl Limits {
                     Some("Could not check this Codex profile. Verify its sign-in and try again.");
             }
         }
+        #[cfg(windows)]
         if benchmark {
             emit_benchmark(BenchmarkEvent::CodexProfile {
                 status,
@@ -528,6 +533,7 @@ impl Limits {
         status == "active"
     }
 
+    #[cfg(windows)]
     pub fn benchmark_account(&mut self, command: accounts::BenchmarkCommand, ctx: &Context) {
         let Some(accounts) = &mut self.accounts else {
             return;
@@ -571,6 +577,7 @@ impl Limits {
             .map_or("inherited", proxy::Settings::source)
     }
 
+    #[cfg(windows)]
     pub fn benchmark_proxy(&mut self, candidate: proxy::Saved, ctx: &Context) {
         let Some(settings) = &mut self.proxy else {
             return;
@@ -600,6 +607,7 @@ impl Limits {
             .as_deref()
     }
 
+    #[cfg(windows)]
     pub(super) fn quota_reading(&self, now: DateTime<Utc>) -> Option<QuotaReading<'_>> {
         if self.source != Source::Codex || self.switching.is_some() {
             return None;
@@ -760,6 +768,7 @@ impl Limits {
     }
 
     /// Tells a benchmark what the page shows of this provider.
+    #[cfg(windows)]
     pub fn report(&mut self, accounts: &[super::limits_view::Account], ctx: &Context) {
         let mut history_samples = None;
         let status = match &self.state {
@@ -815,7 +824,7 @@ impl rpc::Error {
                 "Could not read the Claude Code status line. Check the setup, then refresh."
             }
             (_, Self::Missing) => {
-                "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh."
+                "Codex was not found. Install Codex CLI or add codex to PATH, then refresh."
             }
             (_, Self::Start) => "Could not start Codex. Check the installation, then refresh.",
             (_, Self::SignedOut) => "Sign in to Codex, then refresh.",

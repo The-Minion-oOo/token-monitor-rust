@@ -255,6 +255,7 @@ fn a_secret_that_does_not_open_now_keeps_its_history() {
     assert_eq!(fs::read(beside).unwrap(), closed);
 }
 
+#[cfg(windows)]
 #[test]
 fn settings_dont_wait_while_a_reading_is_saved() {
     use tokio::net::windows::named_pipe::ServerOptions;

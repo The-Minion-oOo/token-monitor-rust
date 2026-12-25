@@ -12,7 +12,7 @@ impl Computer {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().display().to_string();
-        let variables = [("USERPROFILE", folder)].into();
+        let variables = [(HOME_VARIABLE, folder)].into();
         Self { home, variables }
     }
 
@@ -41,7 +41,13 @@ impl Computer {
     }
 }
 
-const WORKBUDDY: &str = "AppData/Local/CodeBuddyExtension/Data/Public/auth/";
+/// Below the folder where apps keep their data.
+const WORKBUDDY: &str = "CodeBuddyExtension/Data/Public/auth/";
+const HERMES: &str = if cfg!(windows) {
+    "AppData/Local/hermes"
+} else {
+    ".hermes"
+};
 
 #[test]
 fn an_empty_computer_has_no_sign_in() {
@@ -127,8 +133,9 @@ fn a_minimax_key_goes_to_the_region_its_variables_name() {
     }
 }
 
+#[cfg(windows)]
 #[test]
-fn a_sign_in_behind_a_link_or_on_a_server_is_not_read() {
+fn a_sign_in_behind_a_link_is_not_read() {
     let link = |link: &Path, target: &Path| {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         let made = std::process::Command::new("cmd")
@@ -140,10 +147,7 @@ fn a_sign_in_behind_a_link_or_on_a_server_is_not_read() {
     };
     let real = Computer::new();
     real.write(".factory/.env", "FACTORY_API_KEY=fixture-key");
-    real.write(
-        "CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info.logged-out",
-        "",
-    );
+    real.write(&format!("{WORKBUDDY}workbuddy-desktop.info.logged-out"), "");
     assert!(real.key(Source::Factory).is_ok());
 
     let linked = Computer::new();
@@ -154,15 +158,19 @@ fn a_sign_in_behind_a_link_or_on_a_server_is_not_read() {
     assert_eq!(linked.key(Source::Factory), Err(Error::NoSignIn));
     // The marker behind the link isn't looked at. Read there it would say signed out.
     assert_eq!(linked.key(workbuddy), Err(Error::NoSignIn));
+}
 
+#[test]
+fn a_sign_in_is_not_looked_for_on_a_server_or_below_the_working_folder() {
+    let workbuddy = Source::Web(web::Provider::WorkBuddyCn);
     for path in [
         r"\\server.invalid\share",
         r"\\?\UNC\server.invalid\share",
         "relative",
     ] {
         let remote = Computer::with(&[
-            ("LOCALAPPDATA", path),
-            ("APPDATA", path),
+            (LOCAL_VARIABLE, path),
+            (ROAMING_VARIABLE, path),
             ("XDG_DATA_HOME", path),
             ("CLINE_DIR", path),
         ]);
@@ -309,7 +317,7 @@ fn hermes_uses_the_sign_in_of_its_profile_and_never_a_refresh_token() {
     let later = Utc::now().timestamp() + 3600;
     let token = |person, issued| hermes_token(person, issued, later);
     let nous = |token: &str| json!({"providers": {"nous": {"access_token": token, "refresh_token": "once"}}});
-    let native = "AppData/Local/hermes/auth.json";
+    let native = &format!("{HERMES}/auth.json");
     let mut computer = Computer::new();
     assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
     let (first, second) = (token("one", 1), token("two", 1));
@@ -320,19 +328,17 @@ fn hermes_uses_the_sign_in_of_its_profile_and_never_a_refresh_token() {
 
     // A profile has its own sign-in, or the one of the folder it belongs to.
     let home = |path: &str| computer.home.path().join(path).display().to_string();
-    let profile = home("AppData/Local/hermes/profiles/work");
+    let profile = home(&format!("{HERMES}/profiles/work"));
     let other = home("elsewhere/profiles/work");
     computer.variables.insert("HERMES_HOME", profile);
     assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
-    computer.write(
-        "AppData/Local/hermes/profiles/work/auth.json",
-        nous(&second),
-    );
+    computer.write(&format!("{HERMES}/profiles/work/auth.json"), nous(&second));
     assert_eq!(computer.key(Source::Hermes), Ok(second.clone()));
     computer.variables.insert("HERMES_HOME", other);
     assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
     computer.write("elsewhere/auth.json", nous(&first));
     assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+    computer.write(".hermes/auth.json", nous(&second));
     computer.variables.insert("HERMES_HOME", "~/.hermes".into());
     assert_eq!(computer.key(Source::Hermes), Ok(second));
 
@@ -357,12 +363,12 @@ fn hermes_takes_a_newer_shared_sign_in_only_for_the_same_account() {
     let later = Utc::now().timestamp() + 3600;
     let token = |person, issued| hermes_token(person, issued, later);
     let computer = Computer::new();
-    let shared = "AppData/Local/hermes/shared/nous_auth.json";
+    let shared = &format!("{HERMES}/shared/nous_auth.json");
     let own = token("one", 5);
     let entry = |token: &str, priority| json!({"access_token": token, "auth_type": "oauth", "priority": priority});
     let pool = json!([{"access_token": "key", "auth_type": "api_key"}, entry(&token("two", 9), 2), entry(&own, 1)]);
     computer.write(
-        "AppData/Local/hermes/auth.json",
+        &format!("{HERMES}/auth.json"),
         json!({"credential_pool": {"nous": pool}}),
     );
     assert_eq!(computer.key(Source::Hermes), Ok(own.clone()));
@@ -379,7 +385,7 @@ fn hermes_takes_a_newer_shared_sign_in_only_for_the_same_account() {
         computer.write(shared, copy);
         assert_eq!(computer.key(Source::Hermes).as_ref(), Ok(expected));
     }
-    computer.write("AppData/Local/hermes/auth.json", json!({}));
+    computer.write(&format!("{HERMES}/auth.json"), json!({}));
     computer.write(shared, json!({"access_token": renewed}));
     assert_eq!(computer.key(Source::Hermes), Ok(renewed));
 }
@@ -434,8 +440,14 @@ fn a_workbuddy_session_stays_with_its_site_until_it_ends() {
     };
     let token = || json!("fixture-token");
     let both = |saved: Value| {
-        computer.write(&format!("{WORKBUDDY}workbuddy-desktop.info"), &saved);
-        computer.write(&format!("{WORKBUDDY}workbuddy-desktop-ai.info"), &saved);
+        computer.write(
+            &format!("{LOCAL_FOLDER}/{WORKBUDDY}workbuddy-desktop.info"),
+            &saved,
+        );
+        computer.write(
+            &format!("{LOCAL_FOLDER}/{WORKBUDDY}workbuddy-desktop-ai.info"),
+            &saved,
+        );
         [cn, ai].map(|source| computer.read(source))
     };
     let personal = || Ok(("fixture-token".into(), String::new()));
@@ -454,6 +466,9 @@ fn a_workbuddy_session_stays_with_its_site_until_it_ends() {
     let sealed = session(json!({"$wbEncrypted": "fixture"}), "", "", 60);
     assert_eq!(both(sealed), [Err(Error::NoSignIn), Err(Error::NoSignIn)]);
     assert_eq!(both(session(token(), "", "", 60)), [personal(), personal()]);
-    computer.write(&format!("{WORKBUDDY}workbuddy-desktop.info.logged-out"), "");
+    computer.write(
+        &format!("{LOCAL_FOLDER}/{WORKBUDDY}workbuddy-desktop.info.logged-out"),
+        "",
+    );
     assert_eq!(computer.read(cn), Err(Error::Unauthorized));
 }

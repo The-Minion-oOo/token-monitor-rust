@@ -11,7 +11,7 @@ use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
-use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
+use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window, reading};
 use super::limit_settings;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
@@ -677,18 +677,6 @@ const DETAILS: [&str; 16] = [
     "Key expires {time}",
     "Monthly tool allowance",
 ];
-
-/// A percentage with the word that says which way it counts, or an amount.
-pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
-    let value = window.value(language, show_used);
-    match window.used {
-        Some(used) => {
-            let word = limit_settings::shown(used, show_used).1;
-            format!("{value} {}", language.phrase(word))
-        }
-        None => value,
-    }
-}
 
 fn reset_text(language: Language, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let left = reset - now;

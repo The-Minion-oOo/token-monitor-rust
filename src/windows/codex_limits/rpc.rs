@@ -1,5 +1,6 @@
 use super::history::Account;
-use crate::windows::{child_job::ChildJob, limit_readings::plausible, proxy};
+use crate::platform::{child_job, in_background};
+use crate::windows::{limit_readings::plausible, proxy};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,7 +8,6 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU64;
-use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: u64 = 256 * 1024;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) struct Window {
@@ -300,6 +299,14 @@ fn parse(value: &Value) -> Result<(Vec<Window>, Option<Window>), Error> {
     Ok((windows, quota_session))
 }
 
+#[cfg(unix)]
+fn executable() -> Option<PathBuf> {
+    let bundled = PathBuf::from("/Applications/Codex.app/Contents/Resources/codex");
+    crate::windows::tool_limits::cli::executable("codex")
+        .or_else(|| bundled.is_file().then_some(bundled))
+}
+
+#[cfg(windows)]
 fn executable() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let (package, target) = if cfg!(target_arch = "aarch64") {
@@ -335,7 +342,9 @@ pub(super) fn read(
     if cancelled.load(Ordering::Relaxed) {
         return Err(Error::Unavailable);
     }
-    let mut command = Command::new(exe);
+    let mut command = Command::new(&exe);
+    #[cfg(unix)]
+    crate::windows::tool_limits::cli::add_folder(&mut command, &exe);
     command
         .args([
             "-s",
@@ -351,15 +360,16 @@ pub(super) fn read(
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
         .env_remove("CODEX_ACCESS_TOKEN")
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     if let Some(route) = route {
         route.apply(&mut command);
     }
-    let mut child = command.spawn().map_err(|_| Error::Start)?;
-    let job = ChildJob::attach(child.as_raw_handle());
+    let mut child = in_background(&mut command)
+        .spawn()
+        .map_err(|_| Error::Start)?;
+    let job = child_job(&child);
     let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
