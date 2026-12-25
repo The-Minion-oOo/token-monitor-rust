@@ -106,6 +106,18 @@ fn a_hub_gets_and_gives_the_list_only_after_a_yes() {
     billing.put(None, record(plan("later", 1)), false).unwrap();
     assert!(billing.document.hub.is_empty());
     talk(&mut Billing::open(root.path()), "old", "v1", &[theirs()]);
+
+    // It also does after the list of another Hub has replaced it.
+    fs::write(root.path().join("billing.json"), document.to_string()).unwrap();
+    let mut billing = Billing::open(root.path());
+    billing.sync(link("new", "v1"), &ctx, |_| panic!("nobody agreed"));
+    billing.decide(true).unwrap();
+    talk(&mut billing, "new", "v1", &[theirs()]);
+    billing.discard().unwrap();
+    for billing in [&billing, &Billing::open(root.path())] {
+        assert_eq!(billing.document.hub, "new");
+        assert_eq!(billing.may_share("old"), Some(true));
+    }
 }
 
 #[test]

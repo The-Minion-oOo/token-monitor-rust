@@ -229,11 +229,7 @@ impl Billing {
         let mut next = saved;
         next.subscriptions = records;
         next.updated_at = stamp(&next.updated_at);
-        let hub = std::mem::take(&mut next.hub);
-        if !hub.is_empty() {
-            // It was asked about already.
-            next.shares.entry(hub).or_insert(true);
-        }
+        next.hub.clear();
         write(&self.directory, &next)?;
         self.document = next;
         self.armed.0 = None;
