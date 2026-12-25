@@ -108,7 +108,6 @@ impl View {
             event = Some(Event::Try);
         }
         let footer = area.with_min_y(area.bottom() - FOOTER);
-        event = self.footer(ui, footer).or(event);
 
         let now = ui.input(|input| input.time);
         let opened = *self.opened.get_or_insert(now);
@@ -142,6 +141,12 @@ impl View {
             .inner;
         if changed {
             event = Some(Event::Try);
+        }
+        // The keyboard goes through the choices before it reaches the buttons that leave them.
+        let step = self.step;
+        event = self.footer(ui, footer).or(event);
+        if self.step != step {
+            ui.ctx().request_repaint();
         }
         if self.failed {
             let top = footer.top() - 42.0;

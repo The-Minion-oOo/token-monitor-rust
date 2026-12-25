@@ -325,6 +325,50 @@ fn the_steps_follow_the_buttons_and_the_keyboard_and_end_still() {
     );
 }
 
+#[test]
+fn tab_goes_through_the_choices_of_a_step_before_its_buttons() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let _locale = desktop_locale::Settings::open(root.path(), &ctx, true);
+    let _appearance = Appearance::open(root.path(), &ctx);
+    let mut view = View::new(false, CHOICES, None);
+    let mut time = 0.0;
+    let mut focused = |events| {
+        time += 0.3;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, view::SIZE)),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            view.window(ui);
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let mut nodes = tree.nodes.iter();
+        let node = nodes.find(|(id, _)| *id == tree.focus);
+        node.and_then(|(_, node)| node.label().map(str::to_owned))
+    };
+    for _ in 0..2 {
+        focused(vec![key(Key::ArrowRight)]);
+    }
+    let mut order = Vec::new();
+    for _ in 0..8 {
+        focused(vec![key(Key::Tab)]);
+        order.extend(focused(Vec::new()));
+    }
+    let choices = [
+        "Interface language",
+        "Main Window",
+        "Edge Dock",
+        "System Tray",
+    ];
+    assert_eq!(order[..4], choices, "{order:?}");
+    assert_eq!(order[4..], ["Continue", "Skip", "Back"]);
+}
+
 fn options(root: &Path) -> Options {
     Options {
         config: Config::fixture(root),
