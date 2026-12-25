@@ -1,5 +1,6 @@
 use super::*;
-use crate::windows::recap::data::year;
+use crate::desktop_locale::Language;
+use crate::windows::recap::data::{on_two_devices, year};
 use chrono::NaiveDate;
 use eframe::egui::{Context, Event, PointerButton, RawInput, Shape, pos2};
 use serde_json::json;
@@ -211,6 +212,23 @@ fn the_figures_stay_until_they_would_read_differently() {
     window.frame = year(120);
     window.draw(0.05, Vec::new());
     assert_eq!(window.film().snap.tokens, tokens * 1.2);
+    assert_eq!(window.page.chapter(), Chapter::Year);
+}
+
+#[test]
+fn this_device_is_named_in_the_language_of_the_window() {
+    let mut window = Window::new(on_two_devices(Language::English));
+    window.draw(0.0, Vec::new());
+    window.key(Key::ArrowRight);
+    let named = |window: &Window, name: &str| {
+        let devices = &window.film().snap.devices;
+        devices.iter().any(|(device, _)| device == name)
+    };
+    assert!(named(&window, "This device"));
+    window.frame = on_two_devices(Language::Spanish);
+    window.draw(0.1, Vec::new());
+    let name = Language::Spanish.text(crate::desktop_locale::Text::DashboardThisDevice);
+    assert!(named(&window, name) && !named(&window, "This device"));
     assert_eq!(window.page.chapter(), Chapter::Year);
 }
 

@@ -21,6 +21,8 @@ pub(super) struct Key {
     /// The device or the devices.
     pub scope: Vec<String>,
     pub today: NaiveDate,
+    /// This computer has a translated name among the devices.
+    pub language: Language,
     report: Arc<Report>,
     histories: Option<Arc<DeviceHistories>>,
     billing: Option<(u64, currency::BillingRates)>,
@@ -31,6 +33,7 @@ impl PartialEq for Key {
         let histories = |key: &Self| key.histories.as_ref().map(Arc::as_ptr);
         self.scope == other.scope
             && self.today == other.today
+            && self.language == other.language
             && Arc::ptr_eq(&self.report, &other.report)
             && histories(self) == histories(other)
             && self.billing == other.billing
@@ -112,6 +115,7 @@ impl Desk {
                 .map(str::to_owned)
                 .collect(),
             today,
+            language,
             report: Arc::clone(report),
             histories,
             billing: billing.map(|(billing, rates)| (billing.revision(), rates)),
@@ -215,6 +219,19 @@ pub(super) fn year(scale: u64) -> Frame {
     Frame::of(&history, sessions.collect(), today)
 }
 
+/// The same year on this computer and on a laptop.
+#[cfg(test)]
+pub(super) fn on_two_devices(language: Language) -> Frame {
+    let mut frame = year(1);
+    let data = Arc::get_mut(&mut frame.data).unwrap();
+    let history = &data.key.report.history;
+    let name = language.text(Text::DashboardThisDevice);
+    let devices = [(name, history), ("Laptop", history)];
+    data.others = Some(History::together(devices.into_iter()));
+    data.key.language = language;
+    frame
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,10 +301,14 @@ mod tests {
         });
         let today = day("2026-12-20");
         let mut desk = Desk::default();
-        let mut gather = |state: &DeviceState| {
+        let mut gather_in = |state: &DeviceState, language| {
             let scope = Some((state, Arc::clone(&histories)));
-            desk.gather(&report, scope, today, Language::English, None, &invite)
+            desk.gather(&report, scope, today, language, None, &invite)
         };
+        let named = gather_in(&state, Language::Spanish);
+        assert_eq!(named.key.language, Language::Spanish);
+        assert!(!Arc::ptr_eq(&named, &gather_in(&state, Language::English)));
+        let mut gather = |state: &DeviceState| gather_in(state, Language::English);
         let tokens =
             |data: &Data| -> f64 { data.history().days.iter().map(|day| day.tokens).sum() };
         let all = gather(&state);
