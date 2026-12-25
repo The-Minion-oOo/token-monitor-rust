@@ -240,6 +240,8 @@ impl Settings {
                 show: !self.saved.value.hide_codex_work,
             },
             scan_wsl: self.saved.value.scan_wsl,
+            codex_work_walk: Default::default(),
+            whole_reports: Default::default(),
             wsl_sources: Default::default(),
             ..self.base.clone()
         }

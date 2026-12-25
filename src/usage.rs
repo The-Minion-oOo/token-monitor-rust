@@ -863,6 +863,8 @@ pub struct Config {
     /// Tools whose usage is neither collected nor counted.
     pub untracked: BTreeSet<Tool>,
     pub codex_work: codex_work::Choice,
+    pub(crate) codex_work_walk: Arc<codex_work::Walk>,
+    pub(crate) whole_reports: Arc<WholeReports>,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -1012,6 +1014,8 @@ impl Config {
             home,
             untracked: [Tool::CatPaw].into(),
             codex_work: Default::default(),
+            codex_work_walk: Default::default(),
+            whole_reports: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1514,7 +1518,7 @@ fn read_with_sources<T: Output + Send + 'static>(
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
-    codex_work::leave_out_logged(config, &wsl::RunningDistributions::default())?;
+    codex_work::leave_out_logged(config, &wsl::RunningDistributions::default());
     let clients = scanner_clients(config, cursor);
     command.arg("--client").arg(&clients);
     let wsl = if config.scan_wsl {
