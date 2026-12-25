@@ -3827,9 +3827,10 @@ mod tests {
 
     #[test]
     fn sessions_named_by_their_project_show_their_ids() {
+        let now = Utc::now().timestamp_millis();
         let sessions = (0..60_i64).map(|place| {
             let mut session = sample(Tool::Codex, &format!("id-{place}"), 0, &[("gpt-5.5", 50)]);
-            session.last_active_ms = Some(Utc::now().timestamp_millis() - place);
+            session.last_active_ms = Some(now - place);
             session.projects = ["harbor-web".into()].into();
             if place % 3 == 0 {
                 session.metadata.title = Some(format!("Task {place}"));
