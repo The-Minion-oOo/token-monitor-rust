@@ -194,7 +194,7 @@ impl Default for Saved {
 }
 
 fn load(path: &Path) -> io::Result<Saved> {
-    let saved: Saved = match profile_json::read_limited(path, CONFIG_LIMIT) {
+    let mut saved: Saved = match profile_json::read_limited(path, CONFIG_LIMIT) {
         Ok(saved) => saved,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Saved::default(),
         Err(error) => return Err(error),
@@ -206,6 +206,8 @@ fn load(path: &Path) -> io::Result<Saved> {
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    // Only an answer turns these on. Earlier versions didn't save that there was one.
+    saved.model_asked |= saved.model_updates || saved.model_usage;
     Ok(saved)
 }
 
