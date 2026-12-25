@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Error, cli,
-    readings::{Amount, Snapshot, meter},
+    readings::{Amount, Snapshot, meter, shown},
 };
 
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -140,6 +140,7 @@ fn team_snapshot(
             };
             let used = limit - remaining;
             let mut row = meter("Team credits", Amount::Used(used / limit * 100.0), reset);
+            let [used, limit, remaining] = [used, limit, remaining].map(shown);
             row.detail = Some(format!(
                 "{used} of {limit} credits used · {remaining} remaining"
             ));
@@ -243,6 +244,19 @@ mod tests {
         assert_eq!(
             row.detail.as_deref(),
             Some("100 of 150 credits used · 50 remaining")
+        );
+
+        let mut fractions = fixtures["mixed_cycles"][0].clone();
+        let seats = fractions["Data"]["Items"].as_array_mut().unwrap();
+        for (seat, size) in seats.iter_mut().zip([0.1, 0.2]) {
+            seat["EquityList"][0]["CycleTotalValue"] = json!(size);
+            seat["EquityList"][0]["CycleSurplusValue"] = json!(size);
+        }
+        let report =
+            team_snapshot(observed, |_| Ok(serde_json::to_vec(&fractions).unwrap())).unwrap();
+        assert_eq!(
+            report.rows[0].detail.as_deref(),
+            Some("0 of 0.3 credits used · 0.3 remaining")
         );
 
         let report = team_snapshot(observed, |_| {

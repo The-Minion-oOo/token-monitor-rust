@@ -586,7 +586,6 @@ mod tests {
                 .filter_map(Period::recent_detail_range)
                 .map(|range| (range, report(range)))
                 .collect(),
-            dashboard_week: None,
             graph_matched: true,
         };
         let lifetime = report(SessionRange::AllDates);

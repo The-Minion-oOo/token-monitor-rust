@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::reports::Reports;
-use super::sources::{self, Source, is_database};
+use super::sources::{self, Source, is_database, is_log};
 use super::{NoAnswer, STAGING, safe_dir, safe_folders};
 use crate::transcripts::{ClaudeSession, claude_sessions, ordinary};
 use crate::usage::{Config, Tool};
@@ -158,24 +158,29 @@ struct Found {
     path: PathBuf,
     target: PathBuf,
     file: FileStamp,
+    /// Its folder can't be listed now, so the last good copy stays.
+    unlisted: bool,
 }
 
 /// One tool's files, by the name Windows compares.
-struct Search {
+struct Search<'a> {
+    current: Option<&'a Snapshot>,
     files: BTreeMap<String, Found>,
     entries: usize,
     /// Linux allows names that Windows can't hold side by side.
     unnamed: bool,
 }
 
-impl Search {
-    fn run<'a>(
+impl<'a> Search<'a> {
+    fn run(
         home: &Path,
-        sources: impl Iterator<Item = &'static Source> + 'a,
+        sources: impl Iterator<Item = &'static Source>,
+        current: Option<&'a Snapshot>,
         entries: usize,
         guard: &Guard,
     ) -> Result<Self, Halted> {
         let mut search = Self {
+            current,
             files: BTreeMap::new(),
             entries,
             unnamed: false,
@@ -192,12 +197,20 @@ impl Search {
         source: &'static Source,
         guard: &Guard,
     ) -> Result<(), Halted> {
-        let mut folders = safe_folders(home, &source.root, &mut self.entries, &|| guard.tick())?;
+        let mut unread = Vec::new();
+        let tick = || guard.tick();
+        let mut folders = safe_folders(home, &source.root, &mut self.entries, &mut unread, &tick)?;
         while let Some(folder) = folders.pop() {
             guard.tick()?;
-            let Ok(listed) = fs::read_dir(home.join(&folder)) else {
-                guard.check()?;
-                continue;
+            let listed = match fs::read_dir(home.join(&folder)) {
+                Ok(listed) => listed,
+                Err(error) => {
+                    guard.check()?;
+                    if error.kind() != io::ErrorKind::NotFound {
+                        unread.push(folder);
+                    }
+                    continue;
+                }
             };
             for entry in listed {
                 guard.tick()?;
@@ -205,12 +218,16 @@ impl Search {
                     return Ok(());
                 }
                 self.entries -= 1;
-                let Some((entry, meta)) = entry.ok().and_then(|entry| {
-                    let meta = entry.metadata().ok()?;
-                    ordinary(&meta).then_some((entry, meta))
+                let Ok((entry, meta)) = entry.and_then(|entry| {
+                    let meta = entry.metadata()?;
+                    Ok((entry, meta))
                 }) else {
+                    unread.push(folder.clone());
                     continue;
                 };
+                if !ordinary(&meta) {
+                    continue;
+                }
                 let name = entry.file_name();
                 let below = folder.join(&name);
                 let wanted = if meta.is_dir() {
@@ -243,13 +260,34 @@ impl Search {
                                 path: entry.path(),
                                 target,
                                 file: (meta.len(), modified),
+                                unlisted: false,
                             });
                         }
                     }
                 }
             }
         }
+        self.keep(home, source, &unread);
         Ok(())
+    }
+
+    /// Files copied before from a folder that can't be listed now aren't deleted files.
+    fn keep(&mut self, home: &Path, source: &'static Source, unread: &[PathBuf]) {
+        let copied = self.current.filter(|_| !unread.is_empty());
+        for (key, file) in copied.into_iter().flat_map(|copy| &copy.slot.files) {
+            let origin = source.origin(&file.target);
+            if let Some(below) =
+                origin.filter(|below| unread.iter().any(|folder| below.starts_with(folder)))
+            {
+                self.files.entry(key.clone()).or_insert_with(|| Found {
+                    root: &source.root,
+                    path: home.join(below),
+                    target: file.target.clone(),
+                    file: file.stamp.file,
+                    unlisted: true,
+                });
+            }
+        }
     }
 
     /// The size of all files, or `None` past the limit.
@@ -298,12 +336,13 @@ impl Plan {
         &mut self,
         home: &Path,
         sources: &'static [Source],
+        current: Option<&Snapshot>,
         entries: usize,
         guard: &Guard,
     ) -> Result<Added, Halted> {
         guard.tick()?;
         let tool = sources[0].tool;
-        let mut found = Search::run(home, sources.iter(), entries, guard)?;
+        let mut found = Search::run(home, sources.iter(), current, entries, guard)?;
         let mut size = found.size(self.bytes, guard)?;
         if size.is_none() && tool == Tool::OpenCode {
             // Its database is listed first, and holds what the older message files did.
@@ -334,7 +373,9 @@ impl Plan {
         self.tools.push(tool);
         for (key, found) in found.files {
             guard.tick()?;
-            let stamp = if is_database(&found.path) {
+            let stamp = if found.unlisted {
+                None
+            } else if is_database(&found.path) {
                 match database_stamp(&found.path) {
                     Ok(stamp) => Some(stamp),
                     Err(Problem::NotDatabase) => continue,
@@ -492,19 +533,21 @@ impl Home {
             unread: BTreeSet::new(),
             bytes: limits.bytes,
         };
+        let current = self.current.clone();
+        let current = current.as_deref();
         let all = sources::all();
         let (others, claude) = all.split_at(all.partition_point(|row| row.tool != Tool::Claude));
         for group in others.chunk_by(|a, b| a.tool == b.tool) {
-            plan.add(&self.path, group, limits.entries, guard)?;
+            plan.add(&self.path, group, current, limits.entries, guard)?;
         }
         // The scanner drops Claude Code's copy of a session that OpenCode ran, but only
         // when it reads both in one scan.
         let claimed = self.claimed(cache, &mut plan, guard)?;
         let desktop = claude.iter().filter(|source| !source.claude_code);
-        let desktop = Search::run(&self.path, desktop, limits.entries, guard)?;
+        let desktop = Search::run(&self.path, desktop, current, limits.entries, guard)?;
         let desktop = !desktop.files.is_empty();
         if claimed || desktop {
-            let added = plan.add(&self.path, claude, limits.entries, guard)?;
+            let added = plan.add(&self.path, claude, current, limits.entries, guard)?;
             if added == Added::TooLarge && claimed {
                 // Claude Code's logs are then read in place, and already include them.
                 plan.drop_opencode();
@@ -878,8 +921,7 @@ fn copy_wanted(
     guard: &Guard,
 ) -> Result<Stamp, Problem> {
     if !is_database(&wanted.path) {
-        copy(&wanted.path, target, stamp.file, guard)?;
-        return Ok(stamp.clone());
+        return copy_file(&wanted.path, target, stamp.file, guard);
     }
     let mut result = Err(Problem::Unread);
     for _ in 0..COPY_ATTEMPTS {
@@ -897,6 +939,31 @@ fn copy_wanted(
         guard.check()?;
     }
     result
+}
+
+/// Copies a file until it is the same before and after. A log may grow in between.
+fn copy_file(
+    source: &Path,
+    target: &Path,
+    mut before: FileStamp,
+    guard: &Guard,
+) -> Result<Stamp, Problem> {
+    for _ in 0..COPY_ATTEMPTS {
+        guard.tick()?;
+        copy(source, target, before, guard)?;
+        let meta = fs::symlink_metadata(source)?;
+        let after = (meta.len(), meta.modified()?);
+        if before == after || (is_log(source) && after.0 >= before.0) {
+            return Ok(Stamp {
+                file: before,
+                header: Vec::new(),
+                wal: None,
+            });
+        }
+        fs::remove_file(target)?;
+        before = after;
+    }
+    Err(Problem::Unread)
 }
 
 /// Copies the database before its WAL, which then holds every page a checkpoint could

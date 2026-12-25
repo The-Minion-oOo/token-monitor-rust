@@ -564,7 +564,7 @@ impl Drop for Checks {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::windows::limit_credentials::Credentials;
     use crate::windows::limit_readings::{Window, tests::quota};
@@ -978,6 +978,17 @@ mod tests {
         }
     }
 
+    /// Waits until every check that was due has ended.
+    pub(in crate::windows) fn rest(checks: &mut Checks) {
+        // This refresh is for no tool. It is over once the queue has nothing left to do.
+        checks.refresh(Some("nothing"));
+        let start = Instant::now();
+        while checks.outcome().is_none() {
+            assert!(start.elapsed() < seconds(10), "A check still runs");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Asks a server on this computer and reads the percentage it returns.
     fn ask(port: u16) -> Result<Quota, Failure> {
         let mut answer = String::new();
@@ -993,12 +1004,11 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         server.set_nonblocking(true).unwrap();
         let port = server.local_addr().unwrap().port();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&wakes);
+        let (wake, wakes) = mpsc::channel();
         let mut checks = Checks::new(
             move |_| ask(port),
             move || {
-                counted.fetch_add(1, Ordering::Relaxed);
+                let _ = wake.send(());
             },
         );
         let answer = |text: &str| {
@@ -1019,33 +1029,39 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
         };
-        let quiet = || {
-            thread::sleep(Duration::from_millis(100));
+        // A check that nobody answers never ends, and one that has ended was answered.
+        let quiet = |checks: &mut Checks| {
+            rest(checks);
             server.accept().is_err()
+        };
+        let woken = |count| {
+            for _ in 0..count {
+                wakes.recv_timeout(seconds(10)).unwrap();
+            }
+            wakes.try_recv().is_err()
         };
         checks.configure(Vec::new(), Saved::default());
         checks.refresh(None);
-        assert!(checks.messages.is_none() && quiet());
+        assert!(checks.messages.is_none() && quiet(&mut checks));
 
         checks.configure(vec![MUSE], Saved::default());
         answer("35");
         settle(&checks, Status::Ready);
-        // One for the waiting row and one for the reading. Then it sleeps.
-        assert!(quiet());
-        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        // One for the waiting row, one for the reading and one for the refresh here.
+        assert!(quiet(&mut checks) && woken(3));
         checks.configure(vec![MUSE], Saved::default());
-        assert!(quiet());
+        assert!(quiet(&mut checks) && woken(1));
 
         checks.refresh(None);
         answer("slow down");
         settle(&checks, Status::RateLimited);
         assert!(checks.states()[0].quota.is_some());
         checks.refresh(None);
-        assert!(quiet());
+        assert!(quiet(&mut checks));
 
         checks.configure(Vec::new(), Saved::default());
         checks.refresh(None);
-        assert!(quiet() && checks.states().is_empty());
+        assert!(quiet(&mut checks) && checks.states().is_empty());
     }
 
     #[test]

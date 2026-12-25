@@ -389,7 +389,7 @@ impl View {
         let units = detail_tokens::Mode::read(ui);
         let average_label = match metric {
             Metric::Tokens => units.compact_count(average.round() as u128, language),
-            Metric::Cost => display.compact_dashboard_cost(language, average, units),
+            Metric::Cost => display.compact_dashboard_cost(average, units.compact(language)),
         };
         ui.horizontal(|ui| {
             if frame.active > 0 {

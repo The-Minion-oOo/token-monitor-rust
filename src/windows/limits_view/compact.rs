@@ -161,7 +161,7 @@ impl Row {
             reset.truncate(reset.len() - 3);
         }
         Self {
-            spoken: format!("{name} {}", reading(ui, window, show_used)),
+            spoken: format!("{name} {}", reading(language(ui), window, show_used)),
             name,
             reset,
             reading: window.value(show_used),
@@ -326,7 +326,7 @@ impl<'a> Panel<'a> {
                 ui.scope_id().with("resets"),
                 Sense::hover(),
             );
-            hint.on_hover_text(resets_text(ui, resets));
+            hint.on_hover_text(resets_text(language(ui), resets));
         }
         for (index, (row, rect)) in rows.iter().zip(lines).enumerate() {
             let focus = ui.interact(

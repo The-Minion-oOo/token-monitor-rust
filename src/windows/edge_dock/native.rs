@@ -22,7 +22,6 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
 };
@@ -32,8 +31,11 @@ use windows_sys::w;
 const CLASS: windows_sys::core::PCWSTR = w!("TokenMonitorRustEdgeDock");
 const TITLE: windows_sys::core::PCWSTR = w!("Token Monitor Edge Dock");
 const HOVER_TIMER: usize = 1;
+const RETRY_TIMER: usize = 2;
 const PEEK_POLL_MS: u32 = 90;
 const OPEN_POLL_MS: u32 = 40;
+/// The wait before a dock that could not be drawn is tried again.
+const RETRY_MS: u32 = 2_000;
 
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
@@ -143,8 +145,8 @@ impl State {
             self.sync_visibility(window, recheck_display);
             return;
         };
-        let dpi = unsafe { GetDpiForWindow(window) };
-        self.dpi = if dpi > 0 { dpi } else { 96 };
+        // The window can still be on another display, so its own DPI doesn't count.
+        self.dpi = display.dpi;
         let card = self.hover.view.card();
         let rows = card.and_then(|card| self.cell(card)).map(|cell| &cell.rows);
         let most = rows.map_or(0, |rows| {
@@ -175,7 +177,7 @@ impl State {
             geometry = geometry.beside(row, lines);
         }
         if Some(geometry) == self.geometry {
-            self.draw(window, geometry);
+            self.drawn(window, geometry);
             self.sync_visibility(window, recheck_display);
             return;
         }
@@ -194,7 +196,7 @@ impl State {
         };
         self.geometry = Some(geometry);
         // The picture moves and sizes the window with its new content in one step.
-        let placed = self.draw(window, geometry)
+        let placed = self.drawn(window, geometry)
             && unsafe {
                 let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
                 SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, keep) != 0
@@ -218,6 +220,15 @@ impl State {
             });
         }
         self.sync_visibility(window, recheck_display);
+    }
+
+    /// Draws the dock, or sets a time to try again.
+    fn drawn(&self, window: HWND, geometry: Geometry) -> bool {
+        let drawn = self.draw(window, geometry);
+        if !drawn {
+            unsafe { SetTimer(window, RETRY_TIMER, RETRY_MS, None) };
+        }
+        drawn
     }
 
     /// Shows the dock at its place. Everything outside its outline stays transparent.
@@ -502,6 +513,10 @@ unsafe extern "system" fn window_proc(
                     state.update_hover(window);
                 }
                 WM_MOUSEWHEEL => state.scroll(window, (wparam >> 16) as i16),
+                WM_TIMER if wparam == RETRY_TIMER => {
+                    KillTimer(window, RETRY_TIMER);
+                    state.reflow(window, true);
+                }
                 WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
                 WM_LBUTTONDOWN => state.pressed = Some((state.hover.view, state.pointer())),
                 WM_LBUTTONUP => state.click(window),
@@ -821,6 +836,57 @@ mod tests {
         assert_eq!(color(Some(25.1)), None);
         assert_eq!(color(Some(25.0)), Some(palette.warning));
         assert_eq!(color(Some(10.0)), Some(palette.error));
+    }
+
+    #[test]
+    fn the_dock_takes_the_scale_of_the_display_it_moves_to() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let dock = Window::new(false, |_| {}).unwrap();
+        keep_off_screen(dock.popup.window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        for (display, dpi) in [("DISPLAY2", 192), ("DISPLAY1", 96)] {
+            state.layout.display = Some(display.into());
+            state.reflow(dock.popup.window, false);
+            assert_eq!(state.dpi, dpi);
+        }
+    }
+
+    #[test]
+    fn a_dock_that_could_not_be_drawn_is_tried_again() {
+        let dock = Window::new(false, |_| {}).unwrap();
+        let window = dock.popup.window;
+        // Windows draws no picture for a window without a screen, so this one is far from it.
+        let mut displays = crate::windows::surface::tests::two_displays();
+        displays[0].work.x = -30_000;
+        // Without this style, Windows refuses the picture.
+        let layered = |on: bool| unsafe {
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize);
+            let style = style | if on { WS_EX_LAYERED as isize } else { 0 };
+            SetWindowLongPtrW(window, GWL_EXSTYLE, style);
+        };
+        layered(false);
+        {
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = displays;
+            state.data = Some(Readouts {
+                cells: Vec::new(),
+                palette: Palette::for_dark(true),
+                text_size: Default::default(),
+            });
+            state.reflow(window, false);
+            assert!(state.geometry.is_none());
+        }
+        layered(true);
+        let retry = || unsafe { SendMessageW(window, WM_TIMER, RETRY_TIMER, 0) };
+        assert_ne!(
+            unsafe { KillTimer(window, RETRY_TIMER) },
+            0,
+            "a retry waits"
+        );
+        retry();
+        assert!(dock.popup.state.borrow().geometry.is_some());
+        assert_eq!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
     }
 
     /// Draws the rail with the card of `active` open, and the history of its first row.

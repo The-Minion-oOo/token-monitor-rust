@@ -131,18 +131,18 @@ fn a_value_copied_to_another_slot_check_or_host_does_not_open() {
         protected: seal(&scope(1, "zai", "example.test"), &key("fixture")).unwrap(),
         name: None,
     };
-    assert!(moved.unseal().is_some() && moved.open().is_none());
+    assert!(moved.unseal().is_ok() && moved.open().is_none());
 }
 
 #[test]
-fn values_from_another_user_or_damage_are_kept_aside() {
+fn damaged_values_are_kept_aside() {
     let root = tempfile::tempdir().unwrap();
     let mut credentials = Credentials::open(root.path());
     for text in ["fixture-one", "fixture-two", "fixture-three"] {
         credentials.save(None, "deepseek", &key(text)).unwrap();
     }
     edit(root.path(), |saved| {
-        // One flipped bit, and bytes this Windows user never encrypted.
+        // One flipped bit, and bytes that Windows never encrypted.
         let sealed = &mut saved["accounts"][0]["protected"];
         let mut bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
         bytes[60] ^= 1;
@@ -178,6 +178,65 @@ fn values_from_another_user_or_damage_are_kept_aside() {
         let kept = root.path().join("limit-credentials.unreadable-1.json");
         assert_eq!(fs::read(kept).unwrap(), bytes);
     }
+}
+
+/// Windows finds no key for it, as for another user or while its keys can't be read.
+fn close(sealed: &mut Value) {
+    let mut bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
+    bytes[24] ^= 1;
+    *sealed = json!(STANDARD.encode(bytes));
+}
+
+#[test]
+fn a_value_that_does_not_open_now_stays_where_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let id = credentials.save(None, "zai", &key("fixture-one")).unwrap();
+    credentials.rename(id, "Bakery").unwrap();
+    edit(root.path(), |saved| {
+        close(&mut saved["accounts"][0]["protected"])
+    });
+    let mut credentials = Credentials::open(root.path());
+    let closed = credentials.saved.value.accounts[0].clone();
+    assert!(
+        closed
+            .unseal()
+            .is_err_and(|error| error.kind() != io::ErrorKind::InvalidData)
+    );
+    assert!(closed.open().is_none());
+    let other = credentials.save(None, "zai", &key("fixture-two")).unwrap();
+    credentials
+        .save(Some(other), "zai", &key("fixture-three"))
+        .unwrap();
+    assert_eq!((credentials.message(), files(root.path()).len()), (None, 1));
+    assert!(credentials.saved.value.accounts[0] == closed);
+    assert_eq!(credentials.name(id), Some("Bakery"));
+
+    // It opens again as the same account, and in the place of another one it never does.
+    edit(root.path(), |saved| {
+        close(&mut saved["accounts"][0]["protected"])
+    });
+    let credentials = Credentials::open(root.path());
+    let open = [Some(key("fixture-one")), Some(key("fixture-three"))];
+    assert!(opened(&credentials, "zai") == open);
+    let sealed = credentials.saved.value.accounts[0].protected.clone();
+    edit(root.path(), |saved| {
+        saved["accounts"][1]["protected"] = json!(sealed)
+    });
+    let open = [Some(key("fixture-one")), None];
+    assert!(opened(&Credentials::open(root.path()), "zai") == open);
+
+    // Removing one that doesn't open takes it away for good.
+    edit(root.path(), |saved| {
+        close(&mut saved["accounts"][0]["protected"])
+    });
+    let mut credentials = Credentials::open(root.path());
+    credentials.remove(id).unwrap();
+    assert!(
+        !fs::read_to_string(&credentials.saved.path)
+            .unwrap()
+            .contains(&closed.protected)
+    );
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use super::parse_date;
 use crate::hub::{DeviceAccounting, DeviceSummary};
-use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
+use crate::session_history::SessionRange;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,17 +17,18 @@ pub(crate) enum DerivedRange {
 }
 
 impl DerivedRange {
+    /// The same range in the local views, so every device covers the same days.
+    pub(crate) fn local(self) -> SessionRange {
+        match self {
+            Self::Yesterday => SessionRange::Yesterday,
+            Self::Week => SessionRange::ThisWeek,
+            Self::Last7 => SessionRange::Last7Days,
+            Self::Last30 => SessionRange::Last30Days,
+        }
+    }
+
     pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
-        let previous = |days| today.checked_sub_days(Days::new(days));
-        Some(match self {
-            Self::Yesterday => (previous(1)?, previous(1)?),
-            Self::Week => (
-                previous(u64::from(today.weekday().num_days_from_monday()))?,
-                today,
-            ),
-            Self::Last7 => (previous(6)?, today),
-            Self::Last30 => (previous(29)?, today),
-        })
+        self.local().bounds(today)
     }
 }
 

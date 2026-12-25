@@ -771,7 +771,6 @@ mod tests {
         let observed = "2027-01-01T15:00:00Z".parse().unwrap();
         let stale = RecentModelReports {
             #[cfg(windows)]
-            dashboard_week: None,
             graph_matched: true,
             ranges: Vec::new(),
             overview: Default::default(),
@@ -788,7 +787,6 @@ mod tests {
 
         let mut recent = RecentModelReports {
             #[cfg(windows)]
-            dashboard_week: None,
             graph_matched: true,
             ranges: Vec::new(),
             overview: Default::default(),

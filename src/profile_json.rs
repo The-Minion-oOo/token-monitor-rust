@@ -132,6 +132,17 @@ pub(crate) fn save<T: Serialize>(
     unreadable: &mut bool,
     load: impl FnOnce(&Path) -> io::Result<T>,
 ) -> io::Result<Saved<T>> {
+    save_with(path, unreadable, load, || write(path, value))
+}
+
+/// Like `save`, for settings that write the file their own way.
+#[cfg(windows)]
+pub(crate) fn save_with<T>(
+    path: &Path,
+    unreadable: &mut bool,
+    load: impl FnOnce(&Path) -> io::Result<T>,
+    write: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Saved<T>> {
     let mut saved = Saved::Written;
     if *unreadable && path.try_exists()? {
         let loaded = recover(path, load)?;
@@ -141,7 +152,7 @@ pub(crate) fn save<T: Serialize>(
             None => saved = Saved::Replaced,
         }
     }
-    write(path, value)?;
+    write()?;
     *unreadable = false;
     Ok(saved)
 }

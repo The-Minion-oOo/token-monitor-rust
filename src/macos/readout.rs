@@ -1,4 +1,4 @@
-use crate::desktop_ui::compact_tokens;
+use crate::desktop_ui::Compact;
 use crate::scanner_report::ModelReport;
 use objc2::MainThreadMarker;
 use serde::{Deserialize, Serialize};
@@ -95,7 +95,12 @@ impl Layout {
         let usage = reports
             .filter(|_| self.content != Content::Icon)
             .map(|reports| Usage::from(&reports[self.period.index()]));
-        let tokens = || usage.map_or_else(|| "—".into(), |row| compact_tokens(row.tokens));
+        let tokens = || {
+            usage.map_or_else(
+                || "—".into(),
+                |row| Compact::default().tray_count(row.tokens),
+            )
+        };
         let cost = || usage.map_or_else(|| "—".into(), Usage::cost_label);
         match self.content {
             Content::Icon => None,

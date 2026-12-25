@@ -1,6 +1,6 @@
 use super::*;
 use crate::windows::currency::written;
-use crate::windows::tool_limits::readings::{Amount, Reading, parse};
+use crate::windows::tool_limits::readings::{self, Amount, Reading, parse};
 
 fn fixtures() -> Value {
     serde_json::from_str(include_str!(
@@ -33,7 +33,7 @@ fn trae_browser_uses_a_fresh_exchange_and_the_dashboard_summary() {
         (
             "current",
             "sessionid=fixture-one",
-            "2455.51 of 15800.00 credits used · 13344.49 remaining",
+            "2455.51 of 15800 credits used · 13344.49 remaining",
         ),
         (
             "overage",
@@ -43,7 +43,7 @@ fn trae_browser_uses_a_fresh_exchange_and_the_dashboard_summary() {
         (
             "zero",
             "sessionid=fixture-zero",
-            "7.50 of 0.00 credits used · 0.00 remaining",
+            "7.5 of 0 credits used · 0 remaining",
         ),
     ] {
         let mut calls = 0;
@@ -144,14 +144,6 @@ fn trae_browser_honors_rejected_sessions_and_cancellation_between_calls() {
             &json!({"is_credits_billing":false,"usage_summary":{"total_amount":10,"consumed_amount":2}})
         ),
         Err(Error::Unavailable)
-    );
-    let tiny = parsers::trae_browser(
-        &json!({"is_credits_billing":true,"usage_summary":{"total_amount":0.002,"consumed_amount":0.001}})
-    ).unwrap();
-    assert_eq!(tiny[0].amount, Amount::Used(50.0));
-    assert_eq!(
-        tiny[0].detail.as_deref(),
-        Some("0.001 of 0.002 credits used · 0.001 remaining")
     );
 }
 
@@ -492,6 +484,103 @@ fn grok_build_rejects_an_api_key_and_an_unusable_account_scope() {
         parsers::grok_credits(&unknown_amounts, "fixture-user")
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn a_header_with_a_session_is_written_once_into_a_wiped_copy() {
+    let long = "s".repeat(90);
+    let signed = format!("{long}.{long}==");
+    let token = format!("{long}.{long}.{long}");
+    for (source, raw, header) in [
+        (
+            Provider::Zed,
+            format!("a=b; zed.session={long}; c15t={long}"),
+            2,
+        ),
+        (
+            Provider::Cursor,
+            format!("WorkosCursorSessionToken={long}"),
+            1,
+        ),
+        (Provider::Grok, format!("Authorization: Bearer {long}"), 0),
+        (
+            Provider::MimoConsole,
+            format!("userId={long}; {MIMO_SESSION}={long}"),
+            2,
+        ),
+        (
+            Provider::OpenCodeConsole,
+            format!("__Host-console_session={long}"),
+            1,
+        ),
+        (
+            Provider::Hark,
+            format!("__Secure-hark.session_token={signed}"),
+            3,
+        ),
+        (Provider::Manus, format!("session_id={token}"), 0),
+        (Provider::Notion, format!("token_v2={long}"), 1),
+        (Provider::Qoder, format!("one={long}; two={long}"), 2),
+        (Provider::Ollama, format!("other={long}; session={long}"), 1),
+        (
+            Provider::StepFun,
+            format!("Oasis-Webid={long}; Oasis-Token={long}"),
+            2,
+        ),
+        (Provider::Trae, token.clone(), 0),
+        (Provider::WorkBuddyCn, long.clone(), 0),
+    ] {
+        let session = session(source, &raw).unwrap();
+        // The type wipes it, and the exact size shows that it never moved while it grew.
+        let written: &Zeroizing<String> = &session.header;
+        assert_eq!(written.capacity(), written.len(), "{source:?}");
+        assert_eq!(written.matches('=').count(), header, "{source:?}");
+        assert!(written.contains(&long));
+    }
+}
+
+#[test]
+fn grok_build_reads_fractions_text_and_the_older_names() {
+    let [start, end] = ["2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z"];
+    for (body, label, used) in [
+        (
+            json!({"config":{"monthlyLimit":{"val":2000},"used":{"val":500.5}}}),
+            "Monthly",
+            25.025,
+        ),
+        (
+            json!({"config":{"monthlyLimit":"2000","used":-1}}),
+            "Monthly",
+            0.0,
+        ),
+        (
+            json!({"config":{"monthlyLimit":200,"usage":{"includedUsed":50.0},
+                "billingCycle":{"billingPeriodStart":start,"billingPeriodEnd":end}}}),
+            "Weekly",
+            25.0,
+        ),
+        (
+            json!({"credit_usage_percent":"42.5","current_period":{"start":start,"end":end}}),
+            "Weekly",
+            42.5,
+        ),
+        (
+            json!({"config":{"creditUsagePercent":"?","monthlyLimit":10,"totalUsed":5}}),
+            "Monthly",
+            50.0,
+        ),
+    ] {
+        let rows = parsers::grok_credits(&body, "fixture-user").unwrap();
+        assert_eq!(rows[0].label, label, "{body}");
+        expected_meters(&rows, &[used]);
+    }
+    let prepaid = json!({"config":{"prepaidBalance":{"val":1250.5}}});
+    let rows = parsers::grok_credits(&prepaid, "fixture-user").unwrap();
+    assert_eq!(rows, [readings::usd("Prepaid credits", 12.505)]);
+    assert_eq!(
+        parsers::grok_credits(&json!({}), "fixture-user"),
+        Err(Error::Unavailable)
     );
 }
 
@@ -931,12 +1020,14 @@ fn dashboard_checks_do_not_forward_missing_or_unrelated_sessions() {
             .unwrap()
             .is_empty()
     );
-    let no_used = parsers::command_code(
-        &json!({"credits":{"monthlyCredits":3,"windowLimits":{"weekly":{"cap":100}}}}),
-    )
-    .unwrap();
-    assert_eq!(no_used.len(), 1);
-    assert!(matches!(no_used[0].amount, Amount::Balance { .. }));
+    let windows = json!({"fiveHour":{"used":-1,"cap":"3"},"weekly":{"cap":100}});
+    let no_used =
+        parsers::command_code(&json!({"credits":{"monthlyCredits":3,"windowLimits":windows}}))
+            .unwrap();
+    assert_eq!(no_used.len(), 3);
+    assert_eq!(no_used[0].amount, Amount::Used(0.0));
+    assert_eq!(no_used[1].amount, Amount::Used(0.0));
+    assert!(matches!(no_used[2].amount, Amount::Balance { .. }));
     assert_eq!(
         parsers::mistral_vibe(&json!([{"error":{"json":{"data":{"httpStatus":401}}}}])),
         Err(Error::Unauthorized)
@@ -948,6 +1039,33 @@ fn workbuddy_fixture() -> Value {
         "../../../../benchmarks/workbuddy_quota_fixture.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn sums_of_fractions_are_written_with_two_decimals() {
+    let sum = 0.1 + 0.2;
+    let detail = |rows: Result<Vec<Reading>, Error>| rows.unwrap()[0].detail.clone().unwrap();
+    let weekly = json!({"weekly":{"used":sum,"cap":600}});
+    let body = json!({"credits":{"monthlyCredits":3,"windowLimits":weekly}});
+    assert_eq!(detail(parsers::command_code(&body)), "0.3 of 600 USD used");
+    let body = json!({"totalQuota":{"quotaSummary":{"usedValue":sum,"limitValue":1}}});
+    assert_eq!(
+        detail(parsers::qoder_credits(&body, false)),
+        "0.3 of 1 credits used · 0.7 remaining"
+    );
+    let usage = json!({"total_amount":1,"consumed_amount":sum});
+    let body = json!({"is_credits_billing":true,"usage_summary":usage});
+    assert_eq!(
+        detail(parsers::trae_browser(&body)),
+        "0.3 of 1 credits used · 0.7 remaining"
+    );
+    let packages = [0.1, 0.2]
+        .map(|size| json!({"CycleCapacitySizePrecise":size,"CycleCapacityRemainPrecise":0}));
+    let body = json!({"data":{"Accounts":packages}});
+    assert_eq!(
+        detail(parsers::workbuddy(&body, 100, false)),
+        "0.3 of 0.3 credits used · 0 remaining"
+    );
 }
 
 #[test]
@@ -1762,7 +1880,7 @@ fn notion_drops_invalid_personal_resets_and_rejects_conflicting_legacy_windows()
 }
 
 #[test]
-fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
+fn bailian_personal_reads_every_window_it_can() {
     use super::super::{BailianSite, Source};
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/bailian_personal_site_fixtures.json"
@@ -1780,19 +1898,29 @@ fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
             assert_eq!(result.rows[1].resets_at, None);
         }
     }
-    for value in [
-        json!({"per1MonthPercentage":1.01}),
-        json!({"per1MonthPercentage":"0.5"}),
-        json!({"per1MonthPercentage":0.5,"per1WeekResetTime":-1}),
+    for (value, used) in [
+        (json!({"per1MonthPercentage":1.01}), Some(100.0)),
+        (json!({"per1MonthPercentage":-0.1}), Some(0.0)),
+        (
+            json!({"per1MonthPercentage":"0.5","per1WeekPercentage":"?"}),
+            Some(50.0),
+        ),
+        (
+            json!({"per1MonthPercentage":0.5,"per1MonthResetTime":-1}),
+            Some(50.0),
+        ),
+        (json!({"per1MonthPercentage":"?"}), None),
     ] {
-        assert_eq!(
-            parse(
-                Source::AlibabaToken(BailianSite::China),
-                &serde_json::to_vec(&value).unwrap(),
-                observed
-            ),
-            Err(Error::Invalid)
-        );
+        let value = serde_json::to_vec(&value).unwrap();
+        let result = parse(Source::AlibabaToken(BailianSite::China), &value, observed);
+        match used {
+            Some(used) => {
+                let rows = result.unwrap().rows;
+                expected_meters(&rows, &[used]);
+                assert_eq!(rows[0].resets_at, None);
+            }
+            None => assert_eq!(result, Err(Error::Unavailable)),
+        }
     }
     let reset_only = json!({"hasQuotaData":false,"per1MonthResetTime":1799020800000_i64});
     assert_eq!(
@@ -1803,17 +1931,16 @@ fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
         ),
         Err(Error::Unavailable)
     );
-    let overage = json!({"perBillMonth":{"percentage":1.2}});
-    assert_eq!(
-        parse(
-            Source::AlibabaCoding,
-            &serde_json::to_vec(&overage).unwrap(),
-            observed
-        )
+    let overage =
+        json!({"perBillMonth":{"percentage":1.2,"usedQuota":0.1 + 0.2,"totalQuota":0.25}});
+    let overage = serde_json::to_vec(&overage).unwrap();
+    let rows = parse(Source::AlibabaCoding, &overage, observed)
         .unwrap()
-        .rows[0]
-            .amount,
-        Amount::Used(100.0)
+        .rows;
+    assert_eq!(rows[0].amount, Amount::Used(100.0));
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some("0.3 of 0.25 quota units used")
     );
 }
 

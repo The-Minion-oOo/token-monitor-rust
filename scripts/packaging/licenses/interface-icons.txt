@@ -1,19 +1,22 @@
 The interface icons in src/desktop_look/icons.rs are drawn from these projects' SVG paths.
 
 Lucide: https://github.com/lucide-icons/lucide
-Every icon except the window icon, the limits gauge, the plain circle, the two window mode
-arrows, the arrows that switch the rate unit and those from Token Monitor. The appearance icon is palette, from the copy in
-Token Monitor. The subscriptions icon is credit-card with a second line that Token Monitor
-added.
+Every icon except the window icon, the bolt of the live rate, the limits gauge, the plain
+circle, the two window mode arrows, the arrows that switch the rate unit and those from Token
+Monitor. The appearance icon is palette, from the copy in Token Monitor. The subscriptions icon
+is credit-card with a second line that Token Monitor added.
 
 Tabler Icons: https://github.com/tabler/tabler-icons
 app-window, for the window icon.
 
+Basil Icons by Craftwork: https://www.figma.com/community/file/931906394678748246
+lightning-alt-outline, for the bolt of the live rate. I redrew its outline as one line, from the
+copy in Token Monitor.
+
 Token Monitor: https://github.com/Javis603/token-monitor
 The limits gauge, redrawn as lines from its settings icon, the sync method and connection
-icons, the refresh arrow and spinner, the bolt of the live rate, the folder beside a project's
-name (project-row), and the bell of the Quota alerts plugin. Its license is in the Token Monitor
-notice.
+icons, the refresh arrow and spinner, the folder beside a project's name (project-row), and the
+bell of the Quota alerts plugin. Its license is in the Token Monitor notice.
 
 The plain circle, the two window mode arrows and the arrows that switch the rate unit were
 drawn for this app.
@@ -59,6 +62,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Basil Icons license:
+
+Copyright Craftwork.
+
+Licensed under the Creative Commons Attribution 4.0 International license:
+https://creativecommons.org/licenses/by/4.0/
 
 Tabler Icons license:
 

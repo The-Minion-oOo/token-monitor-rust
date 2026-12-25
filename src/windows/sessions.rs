@@ -12,7 +12,7 @@ use crate::desktop_look::{
     Look, icons,
     marks::{self, Mark},
 };
-use crate::desktop_ui::compact_tokens;
+use crate::desktop_ui::Compact;
 use crate::session_activity::{Context, Setup, State};
 use crate::session_history::{
     GroupKind, IndexedSession, SessionGroup, SessionIndex, SessionRange, SessionTotals, local_time,
@@ -1939,11 +1939,9 @@ pub(super) fn paint_status(
 
 fn status_tooltip(ui: &mut Ui, live: RowLive<'_>) {
     if let Some(size) = live.context.or(live.size) {
-        ui.small(format!(
-            "{} / {}",
-            compact_tokens(size.tokens),
-            compact_tokens(size.window)
-        ));
+        let [tokens, window] =
+            [size.tokens, size.window].map(|size| Compact::default().count(size));
+        ui.small(format!("{tokens} / {window}"));
     }
     if let Some(minutes) = live.cache_minutes {
         ui.small(fill(ui, "Cache ~{minutes}m left", &[("minutes", &minutes)]));
@@ -3166,11 +3164,12 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(root.path()).display();
-        let today = Local::now().date_naive();
+        let now = Local::now();
+        let today = now.date_naive();
         let session = Session {
             tool: Tool::Claude,
             id: "generated".into(),
-            last_active_ms: Some(Local::now().timestamp_millis()),
+            last_active_ms: Some(now.timestamp_millis()),
             tokens: Tokens {
                 input: 130,
                 output: 60,
@@ -3277,7 +3276,7 @@ mod tests {
             assert_eq!(visible_metrics, shows_metrics);
             compact.textures_delta.clear();
 
-            detail_tokens::configure(&context, true, detail_tokens::Units::Western);
+            detail_tokens::configure(&context, true, crate::desktop_ui::Units::Western);
             let frame = |events| {
                 let mut result = None;
                 let mut output = context.run_ui(
@@ -3544,7 +3543,7 @@ mod tests {
         assert_eq!(focused.focus, codex_id);
         view.matches = vec![inserted, claude, codex, unknown];
         view.max_tokens = 400;
-        detail_tokens::configure(&ctx, true, detail_tokens::Units::Western);
+        detail_tokens::configure(&ctx, true, crate::desktop_ui::Units::Western);
         let refreshed = frame(&mut view, 212.5, vec![]);
         let (id, rect) = row_button(&refreshed, "Codex", "340 tokens");
         assert_eq!(id, codex_id);
@@ -3596,10 +3595,16 @@ mod tests {
         output.textures_delta.clear();
     }
 
+    /// The sessions and the pages of a test agree on it, also when a day starts meanwhile.
+    fn today() -> NaiveDate {
+        static TODAY: std::sync::OnceLock<NaiveDate> = std::sync::OnceLock::new();
+        *TODAY.get_or_init(|| Local::now().date_naive())
+    }
+
     /// A session at noon today, or as many days before.
     fn sample(tool: Tool, id: &str, days: u64, models: &[(&str, u64)]) -> Session {
         use chrono::TimeZone;
-        let day = Local::now().date_naive() - chrono::Days::new(days);
+        let day = today() - chrono::Days::new(days);
         let noon = day.and_hms_opt(12, 0, 0).unwrap();
         let noon = Local.from_local_datetime(&noon).single().unwrap();
         let count = |input| Tokens {
@@ -3661,10 +3666,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let today = Local::now().date_naive();
             let mut output = self.ctx.run_ui(input, |ui| {
                 self.view
-                    .results_ui(ui, today, &self.models, self.currency, &self.recent);
+                    .results_ui(ui, today(), &self.models, self.currency, &self.recent);
             });
             output.textures_delta.clear();
             output
@@ -3859,7 +3863,7 @@ mod tests {
                 "{label} in {texts:?}"
             );
         }
-        let day = Local::now().date_naive() - chrono::Days::new(3);
+        let day = today() - chrono::Days::new(3);
         let date = day.format("%m/%d 12:00").to_string();
         assert!(
             texts.iter().any(|text| text.starts_with(&date)),
@@ -4307,7 +4311,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        detail_tokens::configure(&ctx, true, detail_tokens::Units::Western);
+        detail_tokens::configure(&ctx, true, crate::desktop_ui::Units::Western);
         let root = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(root.path()).display();
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();

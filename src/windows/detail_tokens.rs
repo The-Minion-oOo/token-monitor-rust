@@ -1,27 +1,6 @@
 use crate::desktop_locale::{self, Language};
-use crate::desktop_ui::{format_tokens, usage_row};
+use crate::desktop_ui::{Compact, Units, format_tokens, usage_row};
 use eframe::egui::{self, Context, Id, RichText, Ui};
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum Units {
-    #[default]
-    Western,
-    Localized,
-}
-
-impl Units {
-    pub(super) fn localized_suffixes(language: Language) -> Option<[&'static str; 2]> {
-        match language {
-            Language::SimplifiedChinese => Some(["万", "亿"]),
-            Language::TraditionalChinese => Some(["萬", "億"]),
-            Language::Japanese => Some(["万", "億"]),
-            Language::Korean => Some(["만", "억"]),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Mode {
@@ -45,6 +24,13 @@ pub(super) fn configure(ctx: &Context, enabled: bool, units: Units) {
             state.toggle_requested = false;
         }
     });
+}
+
+/// How short counts are written with the current settings.
+pub(super) fn compact(ctx: &Context) -> Compact {
+    let mode = ctx.data(|data| data.get_temp::<Mode>(state_id()));
+    mode.unwrap_or_default()
+        .compact(desktop_locale::language_of(ctx))
 }
 
 pub(super) fn finish_frame(ctx: &Context) {
@@ -80,11 +66,14 @@ impl Mode {
     }
 
     pub(super) fn compact_count(self, tokens: u128, language: Language) -> String {
-        compact(tokens, self.units, language)
+        self.compact(language).count(tokens)
     }
 
-    pub(super) fn compact_amount(self, amount: f64, language: Language) -> Option<String> {
-        compact_amount(amount, self.units, language)
+    pub(super) fn compact(self, language: Language) -> Compact {
+        Compact {
+            units: self.units,
+            language,
+        }
     }
 
     /// A rate with one decimal, which it also keeps in a short form such as 5.0K.
@@ -97,13 +86,7 @@ impl Mode {
             let text = format!("{rate:.1}");
             language.decimal(text.trim_end_matches(".0").to_owned())
         } else {
-            let text = compact(rate.round() as u128, self.units, language);
-            match text.strip_suffix(['K', 'M', 'B']) {
-                Some(whole) if !whole.contains('.') => {
-                    format!("{whole}.0{}", &text[whole.len()..])
-                }
-                _ => text,
-            }
+            self.compact(language).tray_count(rate.round() as u128)
         }
     }
 
@@ -123,7 +106,7 @@ impl Mode {
     ) -> String {
         let tokens = tokens.into();
         if self.enabled && !self.exact {
-            compact(tokens, self.units, language)
+            self.compact_count(tokens, language)
         } else {
             exact(tokens)
         }
@@ -215,95 +198,9 @@ pub(super) fn range_total(ui: &mut Ui, tokens: impl Into<u128>, caption: &str, s
     mode.label(ui, text, || format!("{} {caption}", format_tokens(tokens)));
 }
 
-fn compact(tokens: u128, units: Units, language: Language) -> String {
-    compact_amount(tokens as f64, units, language).unwrap_or_else(|| tokens.to_string())
-}
-
-pub(super) fn compact_amount(amount: f64, units: Units, language: Language) -> Option<String> {
-    if !amount.is_finite() {
-        return None;
-    }
-    let western = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
-    let localized = Units::localized_suffixes(language)
-        .map(|[small, large]| [(10_000, small), (100_000_000, large)]);
-    let localized = localized.as_ref().filter(|_| units == Units::Localized);
-    let table = localized.map_or(western.as_slice(), |table| table.as_slice());
-    let mut index = table
-        .iter()
-        .rposition(|&(divisor, _)| amount >= divisor as f64)?;
-    let promotion = if localized.is_some() { 10_000 } else { 1_000 };
-    loop {
-        let (divisor, suffix) = table[index];
-        let scaled = amount / divisor as f64;
-        let digits = if localized.is_some() && scaled < 10.0 {
-            2
-        } else {
-            1
-        };
-        let power = 10_u128.pow(digits);
-        let rounded = fixed(scaled, power);
-        if rounded < promotion * power || index + 1 == table.len() {
-            let whole = rounded / power;
-            let fraction = rounded % power;
-            if fraction == 0 {
-                return Some(format!("{whole}{suffix}"));
-            }
-            let fraction = format!("{fraction:0width$}", width = digits as usize);
-            return Some(format!(
-                "{whole}.{}{suffix}",
-                fraction.trim_end_matches('0')
-            ));
-        }
-        index += 1;
-    }
-}
-
-// Round the binary value, rather than the result of another floating point
-// multiplication. Exact halfway values round up, as in Number.toFixed.
-fn fixed(scaled: f64, power: u128) -> u128 {
-    let bits = scaled.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 - 52;
-    let significand = u128::from((bits & ((1 << 52) - 1)) | (1 << 52)) * power;
-    if exponent >= 0 {
-        significand << exponent
-    } else {
-        let divisor = 1_u128 << -exponent;
-        (significand + divisor / 2) / divisor
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn compact_counts_match_western_and_east_asian_boundaries() {
-        let western = |tokens| compact(tokens, Units::Western, Language::English);
-        for (tokens, expected) in [
-            (0, "0"),
-            (999, "999"),
-            (1_000, "1K"),
-            (1_150, "1.1K"),
-            (1_250, "1.3K"),
-            (999_949, "999.9K"),
-            (999_950, "1M"),
-            (999_950_000, "1B"),
-            (1_000_000_000_000, "1000B"),
-        ] {
-            assert_eq!(western(tokens), expected, "{tokens}");
-        }
-        for (language, thousands, millions) in [
-            (Language::SimplifiedChinese, "1.23万", "1亿"),
-            (Language::TraditionalChinese, "1.23萬", "1億"),
-            (Language::Japanese, "1.23万", "1億"),
-            (Language::Korean, "1.23만", "1억"),
-            (Language::Spanish, "12.3K", "100M"),
-        ] {
-            assert_eq!(compact(12_340, Units::Localized, language), thousands);
-            assert_eq!(compact(99_999_999, Units::Localized, language), millions);
-        }
-        assert!(western(u128::MAX).ends_with('B'));
-    }
 
     #[test]
     fn rates_keep_one_decimal_when_they_are_short() {

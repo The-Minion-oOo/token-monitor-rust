@@ -3,6 +3,7 @@
 use super::{
     Period, RangeUsage, UsageView, export::Freshness, format_tokens, limit_readings::Quota,
 };
+use crate::desktop_ui::Compact;
 use crate::live_rate;
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
@@ -14,12 +15,27 @@ pub(super) struct Facts<'a> {
     pub(super) retained_days: &'a [NaiveDate],
     pub(super) quotas: &'a [Quota],
     pub(super) rate: Option<live_rate::Reading>,
+    /// How short counts are written.
+    pub(super) compact: Compact,
 }
 
 impl<'a> Facts<'a> {
     pub(super) fn range(&self, period: Period) -> RangeUsage<'a> {
         self.usage
             .detail_for_period(period, self.fresh, self.retained_days)
+    }
+
+    /// The rate and its unit. A dash stands for an idle meter.
+    pub(super) fn rate_text(&self, per_minute: bool) -> (String, &'static str) {
+        let value = self.rate.map(|reading| {
+            if per_minute {
+                let rate = reading.tokens_per_minute.round();
+                self.compact.tray_count(rate as u128)
+            } else {
+                format_rate(reading.tokens_per_second)
+            }
+        });
+        (value.unwrap_or_else(|| "—".into()), rate_unit(per_minute))
     }
 }
 
@@ -33,20 +49,9 @@ fn format_rate(value: f64) -> String {
     }
 }
 
-/// The rate and its unit. `None` is an idle meter.
-pub(super) fn rate(
-    reading: Option<live_rate::Reading>,
-    per_minute: bool,
-) -> (String, &'static str) {
-    let unit = if per_minute { "TPM" } else { "tok/s" };
-    let value = reading.map(|reading| {
-        if per_minute {
-            super::compact_tokens(reading.tokens_per_minute.round() as u128)
-        } else {
-            format_rate(reading.tokens_per_second)
-        }
-    });
-    (value.unwrap_or_else(|| "—".into()), unit)
+/// What a rate is counted in.
+pub(super) fn rate_unit(per_minute: bool) -> &'static str {
+    if per_minute { "TPM" } else { "tok/s" }
 }
 
 /// The name of a range in the layouts.
@@ -190,6 +195,7 @@ pub(super) mod tests {
             retained_days: &[],
             quotas: &quotas,
             rate,
+            compact: Compact::default(),
         })
     }
 }

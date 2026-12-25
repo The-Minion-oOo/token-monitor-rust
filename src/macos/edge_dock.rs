@@ -1,4 +1,4 @@
-use crate::desktop_ui::compact_tokens;
+use crate::desktop_ui::Compact;
 use crate::edge_geometry::{Display, DockSettings, Edge, Hover, Mode, dock_frame, select_display};
 use crate::scanner_report::{ModelReport, Tool};
 use crate::screen_geometry::Rect;
@@ -105,10 +105,10 @@ impl Panel {
                 || ["—".into(), "—".into(), "Codex —".into(), "Claude —".into()],
                 |reading| {
                     [
-                        compact_tokens(reading.usage.tokens),
+                        Compact::default().tray_count(reading.usage.tokens),
                         reading.usage.cost_label(),
-                        format!("Codex {}", compact_tokens(reading.codex)),
-                        format!("Claude {}", compact_tokens(reading.claude)),
+                        format!("Codex {}", Compact::default().tray_count(reading.codex)),
+                        format!("Claude {}", Compact::default().tray_count(reading.claude)),
                     ]
                 },
             );

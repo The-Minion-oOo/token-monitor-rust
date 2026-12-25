@@ -574,7 +574,8 @@ mod tests {
 
     #[test]
     fn single_day_week_and_month_still_need_the_same_history_as_home() {
-        let today = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        // The first day of both a week and a month.
+        let today = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
         let snapshot = Snapshot {
             day: today,
             total: 5,

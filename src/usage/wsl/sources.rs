@@ -1,6 +1,6 @@
 //! WSL files the scanner only reads from inside a home folder, so they need a local copy.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::usage::Tool;
@@ -19,6 +19,24 @@ pub(super) struct Source {
     pub matches: fn(&Path) -> bool,
 }
 
+impl Source {
+    /// Where the file copied to `target` came from, if it can be one of this source's.
+    pub fn origin(&self, target: &Path) -> Option<PathBuf> {
+        let below = match self.target {
+            Some(folder) => Path::new(&self.root).join(target.strip_prefix(folder).ok()?),
+            None => target.to_owned(),
+        };
+        let mut parts = below.iter();
+        let inside = self
+            .root
+            .split('/')
+            .all(|part| parts.next().is_some_and(|own| part == "*" || own == part));
+        let rest = parts.count();
+        let fits = inside && (rest == 1 || self.dedicated && rest > 1) && (self.matches)(&below);
+        fits.then_some(below)
+    }
+}
+
 const APP_FOLDERS: [&str; 3] = [".config", "Library/Application Support", "AppData/Roaming"];
 
 fn name(path: &Path) -> &str {
@@ -35,6 +53,11 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 
 pub(super) fn is_database(path: &Path) -> bool {
     has_extension(path, &["db", "sqlite", "sqlite3"])
+}
+
+/// Whether new records are only added at the end.
+pub(super) fn is_log(path: &Path) -> bool {
+    name(path).contains(".jsonl") || has_extension(path, &["ndjson", "log"]) || hermes_log(path)
 }
 
 fn json(path: &Path) -> bool {

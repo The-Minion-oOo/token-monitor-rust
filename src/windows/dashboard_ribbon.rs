@@ -2,7 +2,6 @@ use super::appearance::Palette;
 use super::detail_tokens;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{self, bold, bold_font, icons};
-use crate::desktop_ui::compact_tokens;
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, RichText, Ui};
 use serde::Deserialize;
@@ -177,7 +176,10 @@ impl Ribbon {
             for (index, (slice, width)) in self.slices.iter().zip(widths).enumerate() {
                 let color = slice.color(self.standalone, palette);
                 let (label, value) = match slice.kind {
-                    RibbonKind::Tool(tool) => (tool.name(), compact_tokens(slice.tokens)),
+                    RibbonKind::Tool(tool) => (
+                        tool.name(),
+                        detail_tokens::compact(ui.ctx()).count(slice.tokens),
+                    ),
                     RibbonKind::Part(part) => {
                         (language.text(part.label()), language.count(slice.tokens))
                     }
@@ -239,10 +241,11 @@ impl Ribbon {
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                 ui.painter()
                     .rect_filled(dot, 2.0, part.color(dark, self.standalone, palette));
-                let (labels, value) = if self.standalone {
-                    (language, units.compact_count(amount, language))
+                let value = units.compact_count(amount, language);
+                let labels = if self.standalone {
+                    language
                 } else {
-                    (Language::English, compact_tokens(amount))
+                    Language::English
                 };
                 item(ui, labels.text(part.label()), value).on_hover_text(language.count(amount));
                 ui.add_space(gap - 5.0);

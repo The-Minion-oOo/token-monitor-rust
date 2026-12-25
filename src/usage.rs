@@ -57,7 +57,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
 pub(crate) use source_paths::{
-    codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, reasonix_state,
+    codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, personal,
+    reasonix_state,
 };
 
 /// The worker's waits. Its tests run them 100 times faster.
@@ -404,8 +405,6 @@ pub struct RecentModelReports {
     pub month: ModelReport,
     pub(crate) overview: BTreeMap<NaiveDate, OverviewDay>,
     pub(crate) ranges: Vec<(SessionRange, ModelReport)>,
-    #[cfg(windows)]
-    pub(crate) dashboard_week: Option<ModelReport>,
     /// False when usage changed between the model report and its pricing graph.
     pub(crate) graph_matched: bool,
 }
@@ -741,13 +740,6 @@ const EXTRA_MODEL_WINDOWS: [(&str, SessionRange); 4] = [
     ("last30", SessionRange::Last30Days),
 ];
 
-const DASHBOARD_WEEK_WINDOW: &str = "dashboardWeek";
-
-fn dashboard_week_bounds(today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
-    let days = u64::from(today.weekday().num_days_from_monday());
-    Some((today.checked_sub_days(chrono::Days::new(days))?, today))
-}
-
 struct RecentModelWindows {
     today: ScannerModelReport,
     month: ScannerModelReport,
@@ -820,11 +812,6 @@ fn parse_recent_models(
             matched_window(window, range.bounds(day)).map(|report| (range, report))
         })
         .collect();
-    #[cfg(windows)]
-    let dashboard_week = windows
-        .extra
-        .remove(DASHBOARD_WEEK_WINDOW)
-        .and_then(|window| matched_window(window, dashboard_week_bounds(day)));
     let (today, today_matched) = read_model_report_with_coverage(
         windows.today,
         dates.clone().filter(|d| d.date == day),
@@ -841,8 +828,6 @@ fn parse_recent_models(
         month,
         graph_matched: today_matched && month_matched,
         ranges,
-        #[cfg(windows)]
-        dashboard_week,
     })
 }
 
@@ -919,7 +904,7 @@ impl Config {
     }
 
     pub(crate) fn opencode_databases(&self) -> Vec<PathBuf> {
-        source_paths::opencode_databases(&self.scanner_home)
+        source_paths::opencode_databases(&self.scanner_home, &Default::default())
     }
 
     /// Extra folders and `wsl_paths` for the scanner, which would start a stopped distribution.
@@ -1316,10 +1301,6 @@ fn scan_recent_models(
             .chain(EXTRA_MODEL_WINDOWS.iter().filter(|_| extra));
         let arguments = ranges
             .map(|&(name, range)| (name, range.bounds(calendar.day)))
-            .chain(
-                (extra && cfg!(windows))
-                    .then(|| (DASHBOARD_WEEK_WINDOW, dashboard_week_bounds(calendar.day))),
-            )
             .filter_map(|(name, bounds)| {
                 let (first, last) = bounds?;
                 (first <= last).then(|| format!("{name}:{first}:{last}"))
@@ -2503,6 +2484,7 @@ impl Collector {
                             background_interrupted()
                                 || show_home.load(Ordering::Relaxed) != home_rows
                         };
+                        let running = wsl::RunningDistributions::default();
                         let projects = |sessions, deadline| {
                             let cancelled = || cancelled() || Instant::now() >= deadline;
                             Projects::of_sessions(
@@ -2511,12 +2493,13 @@ impl Collector {
                                 &agents,
                                 &mut titles,
                                 &mut project_roots,
-                                &wsl::RunningDistributions::default(),
+                                &running,
                                 &cancelled,
                             )
                         };
                         let limit = usize::from(home_rows);
-                        let preview = home.update(&config, Utc::now(), limit, projects, cancelled);
+                        let preview =
+                            home.update(&config, Utc::now(), limit, &running, projects, cancelled);
                         // A finished preview is shown even if newer usage is waiting by now.
                         if let Some(rows) = preview
                             && Calendar::read().as_ref().ok() == Some(&*calendar)
@@ -2530,9 +2513,13 @@ impl Collector {
                         let epoch = share_titles.load(Ordering::Relaxed);
                         next_shared_titles = None;
                         if epoch != 0 {
-                            let names = crate::transcripts::shared_codex_titles(&config, || {
-                                interrupted() || share_titles.load(Ordering::Relaxed) != epoch
-                            });
+                            let cancelled =
+                                || interrupted() || share_titles.load(Ordering::Relaxed) != epoch;
+                            let names = crate::transcripts::shared_codex_titles(
+                                &config,
+                                &Default::default(),
+                                cancelled,
+                            );
                             if share_titles.load(Ordering::Relaxed) == epoch {
                                 let delay = if names.is_some() {
                                     interval
@@ -3533,7 +3520,7 @@ mod tests {
                 "today:2027-01-06:2027-01-06",
                 "month:2027-01-01:2027-01-06",
                 "yesterday:2027-01-05:2027-01-05",
-                "week:2027-01-03:2027-01-06",
+                "week:2027-01-04:2027-01-06",
                 "last7:2026-12-31:2027-01-06",
                 "last30:2026-12-08:2027-01-06",
                 "all::",
@@ -4104,7 +4091,7 @@ mod tests {
 
     #[test]
     fn optional_model_windows_use_their_own_dates_and_preserve_the_base_reports() {
-        let day: NaiveDate = "2027-01-03".parse().unwrap(); // Sunday
+        let day: NaiveDate = "2027-01-04".parse().unwrap(); // Monday
         let (today, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
         let (yesterday, mut prior) = sample_cost(0.75, json!({"kind":"providerReported"}));
         graph["contributions"][0]["date"] = json!(day);
@@ -4179,48 +4166,6 @@ mod tests {
         let reports =
             parse_recent_models(windows, Some(&serde_json::to_vec(&graph).unwrap()), day).unwrap();
         assert!(reports.range(SessionRange::Yesterday).is_none());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn dashboard_week_pricing_uses_monday_without_changing_the_sunday_report() {
-        let monday = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
-        let sunday = monday.pred_opt().unwrap();
-        let (monday_report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
-        let monday_row = &mut graph["contributions"][0];
-        monday_row["date"] = json!(monday);
-        let mut sunday_row = monday_row.clone();
-        sunday_row["date"] = json!(sunday);
-        graph["contributions"]
-            .as_array_mut()
-            .unwrap()
-            .insert(0, sunday_row);
-        let mut home_week = monday_report.clone();
-        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
-            let tokens = &mut home_week["entries"][0][field];
-            *tokens = json!(tokens.as_u64().unwrap() * 2);
-        }
-        home_week["entries"][0]["cost"] = json!(0.5);
-        let batch = json!({"schemaVersion":1,"windows":{
-            "today":monday_report, "month":home_week, "week":home_week, "dashboardWeek":monday_report
-        }});
-        let reports = parse_recent_models(
-            decode_recent_model_windows(&serde_json::to_vec(&batch).unwrap()).unwrap(),
-            Some(&serde_json::to_vec(&graph).unwrap()),
-            monday,
-        )
-        .unwrap();
-        let dashboard = reports.dashboard_week.as_ref().unwrap();
-        let home = reports.range(SessionRange::ThisWeek).unwrap();
-        assert_eq!(dashboard_week_bounds(monday), Some((monday, monday)));
-        assert_eq!(
-            SessionRange::ThisWeek.bounds(monday),
-            Some((sunday, monday))
-        );
-        assert!(dashboard.matches_totals(monday, core_counts(11, 0)));
-        assert!(home.matches_totals(monday, core_counts(22, 0)));
-        assert_eq!(dashboard.pricing_totals(), (0.25, 0));
-        assert_eq!(home.pricing_totals(), (0.5, 0));
     }
 
     #[test]
@@ -4683,8 +4628,8 @@ mod tests {
             ProjectRange::Yesterday.bounds(day),
             Some((yesterday, yesterday))
         );
-        let sunday = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
-        assert_eq!(ProjectRange::Week.bounds(day), Some((sunday, day)));
+        let monday = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        assert_eq!(ProjectRange::Week.bounds(day), Some((monday, day)));
     }
 
     #[test]

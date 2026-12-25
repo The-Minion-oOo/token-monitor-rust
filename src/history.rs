@@ -1280,7 +1280,7 @@ mod tests {
         );
         assert_eq!(
             index.search(
-                "codex warehouse",
+                "codex warehouse archived",
                 None,
                 crate::session_history::SessionRange::AllDates,
                 day,

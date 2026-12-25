@@ -1,12 +1,12 @@
 use super::{fading_line, jump_mark, section_open, text_column, tool_mark};
 use crate::desktop_locale::phrase;
 use crate::desktop_look::{bold, icons};
-use crate::desktop_ui::compact_tokens;
 use crate::session_activity::State;
 use crate::transcripts::is_conversation_uuid;
 use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use crate::windows::{
     appearance::Palette,
+    detail_tokens,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
     surface::{client_animations_enabled, in_front},
@@ -348,13 +348,16 @@ fn session_row(
         ui,
         top,
         count_left..right,
-        &compact_tokens(row.tokens),
+        &detail_tokens::compact(ui.ctx()).count(row.tokens),
         &font,
         color,
         egui::Align::Max,
     );
     if active {
         let model = model_line(row, aliases);
+        // Its mark already says that it just did something.
+        let age = Some(age).filter(|age| age != UNDER_A_MINUTE);
+        let age = age.unwrap_or_default();
         let details = match (model.is_empty(), age.is_empty()) {
             (false, false) => format!("{model} · {age}"),
             (false, true) => model,
@@ -411,17 +414,18 @@ fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: boo
     ui.painter().add(egui::Shape::line(points, line));
 }
 
+const UNDER_A_MINUTE: &str = "<1m";
+
 fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     let Some(stamp) = value else {
         return String::new();
     };
     let delta = now.timestamp_millis().saturating_sub(stamp);
-    if delta < 60_000 {
-        return String::new();
-    }
     let minutes = delta.saturating_add(30_000) / 60_000;
     let hours = (minutes + 30) / 60;
-    if minutes < 60 {
+    if minutes < 1 {
+        UNDER_A_MINUTE.into()
+    } else if minutes < 60 {
         format!("{minutes}m")
     } else if hours < 24 {
         format!("{hours}h")
@@ -435,19 +439,14 @@ fn next_age(stamp: i64, now_ms: i64) -> Option<Duration> {
     let delta = now_ms.saturating_sub(stamp);
     let minutes = delta.saturating_add(30_000) / 60_000;
     let hours = (minutes + 30) / 60;
-    let next = if delta < 60_000 {
-        60_000
+    let next = if minutes < 60 {
+        minutes.max(0) + 1
+    } else if hours < 24 {
+        hours * 60 + 30
     } else {
-        let minutes = if minutes < 60 {
-            minutes + 1
-        } else if hours < 24 {
-            hours * 60 + 30
-        } else {
-            ((hours + 12) / 24 * 24 + 12) * 60 - 30
-        };
-        minutes.saturating_mul(60_000) - 30_000
+        ((hours + 12) / 24 * 24 + 12) * 60 - 30
     };
-    let wait = next.saturating_sub(delta);
+    let wait = (next.saturating_mul(60_000) - 30_000).saturating_sub(delta);
     u64::try_from(wait).ok().map(Duration::from_millis)
 }
 
@@ -503,7 +502,9 @@ mod tests {
         let now_ms = now.timestamp_millis();
         const MINUTE: i64 = 60_000;
         let hours = [59, 60, 89, 90, 200, 1409, 1410, 2129, 2130, 9000].map(|age| age * MINUTE);
-        let minutes = [0, 1, 59_999, 60_000, 89_999, 90_000, 149_999, 150_000];
+        let minutes = [
+            0, 1, 29_999, 30_000, 60_000, 89_999, 90_000, 149_999, 150_000,
+        ];
         for age in minutes.into_iter().chain(hours) {
             let stamp = now_ms - age;
             let wait = next_age(stamp, now_ms).unwrap().as_millis() as i64;
@@ -511,6 +512,9 @@ mod tests {
             assert_eq!(label(0), label(wait - 1));
             assert_ne!(label(0), label(wait));
         }
+        let label = |age| ago(Some(now_ms - age), now);
+        let shown = [-5_000, 29_999, 30_000, 89_999, 90_000].map(label);
+        assert_eq!(shown, ["<1m", "<1m", "1m", "1m", "2m"]);
     }
     use crate::session_activity::{Context, Live, Setup};
     use crate::usage::{Session, Tokens};
@@ -590,6 +594,8 @@ mod tests {
         assert!(texts.contains(&"model-b +1 · high"), "{texts:?}");
         assert!(texts.contains(&"75%"), "{texts:?}");
         assert!(texts.contains(&"Cache 5m"), "{texts:?}");
+        // Only a row at rest says that it is under a minute old.
+        assert_eq!(texts.iter().filter(|text| text.contains("<1m")).count(), 1);
         // The finished row keeps its single line.
         assert!(!texts.contains(&"10%"), "{texts:?}");
     }

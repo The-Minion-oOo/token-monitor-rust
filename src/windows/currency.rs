@@ -3,6 +3,7 @@ mod feed;
 use super::profile_json;
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::rows::{menu_with, note, text_edit};
+use crate::desktop_ui::Compact;
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -216,40 +217,42 @@ impl Display {
     }
 
     /// The cost in about six characters for the Edge Dock rail.
-    pub(super) fn short_cost(self, usd: f64) -> String {
+    pub(super) fn short_cost(self, usd: f64, compact: Compact) -> String {
         let amount = usd * self.rate;
         let digits = match amount {
             a if a >= 100.0 => 0,
             a if a >= 10.0 => 1,
             _ => 2,
         };
-        let text = if amount >= 10_000.0 {
-            super::compact_tokens(amount as u128)
-        } else {
-            fixed(amount, self.currency.digits.min(digits))
-        };
+        let text = Some(amount)
+            .filter(|amount| *amount >= 10_000.0)
+            .and_then(|amount| compact.amount(amount))
+            .unwrap_or_else(|| fixed(amount, self.currency.digits.min(digits)));
         format!("{}{text}", self.currency.symbol)
     }
 
     /// The cost in a composed readout.
-    pub(super) fn layout_cost(self, usd: f64, full: bool, digits: Option<u8>) -> String {
+    pub(super) fn layout_cost(
+        self,
+        usd: f64,
+        full: bool,
+        digits: Option<u8>,
+        compact: Compact,
+    ) -> String {
         let amount = usd * self.rate;
+        if !full && let Some(text) = compact.amount(amount) {
+            return format!("{}{text}", self.currency.symbol);
+        }
         match digits {
-            _ if !full && amount >= 1_000.0 => self.short_cost(usd),
             Some(digits) => format!("{}{}", self.currency.symbol, fixed(amount, digits.into())),
             None if full => self.dashboard_cost(Language::English, usd),
-            None => self.short_cost(usd),
+            None => self.short_cost(usd, compact),
         }
     }
 
-    pub(super) fn compact_dashboard_cost(
-        self,
-        language: Language,
-        usd: f64,
-        units: super::detail_tokens::Mode,
-    ) -> String {
-        units.compact_amount(usd * self.rate, language).map_or_else(
-            || self.dashboard_cost(language, usd),
+    pub(super) fn compact_dashboard_cost(self, usd: f64, compact: Compact) -> String {
+        compact.amount(usd * self.rate).map_or_else(
+            || self.dashboard_cost(compact.language, usd),
             |cost| format!("{}{cost}", self.currency.symbol),
         )
     }

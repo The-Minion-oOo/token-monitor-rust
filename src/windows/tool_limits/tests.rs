@@ -902,14 +902,15 @@ fn a_saved_key_follows_the_servers_answers() {
         );
         assert!(!format!("{state:?}").contains("fixture-key"));
     };
-    let quiet = || {
-        std::thread::sleep(Duration::from_millis(150));
+    // A request that nobody answers would keep its check running.
+    let quiet = |checks: &mut Checks| {
+        crate::windows::limit_checks::tests::rest(checks);
         server.accept().is_err()
     };
 
     checks.configure(Vec::new(), Default::default());
     checks.refresh(None);
-    assert!(quiet(), "Nothing is sent for a tool that is off");
+    assert!(quiet(&mut checks), "Nothing is sent for a tool that is off");
     checks.configure(wanted.clone(), Default::default());
     answer("200 OK", &fixture()["deepseek"].to_string());
     settle(&checks, Status::Ready, true);
@@ -917,21 +918,21 @@ fn a_saved_key_follows_the_servers_answers() {
     checks.refresh(None);
     answer("307 Moved\r\nLocation: /plain/elsewhere", "");
     settle(&checks, Status::Unavailable, true);
-    assert!(quiet(), "The key doesn't follow a redirect");
+    assert!(quiet(&mut checks), "The key doesn't follow a redirect");
 
     checks.refresh(None);
     answer("401 Unauthorized", "");
     settle(&checks, Status::Rejected, false);
-    assert!(quiet());
+    assert!(quiet(&mut checks));
 
     checks.refresh(None);
     answer("429 Too Many Requests\r\nRetry-After: 60", "");
     settle(&checks, Status::RateLimited, false);
     checks.refresh(None);
-    assert!(quiet(), "A refresh waits too");
+    assert!(quiet(&mut checks), "A refresh waits too");
     // Turning the tool off and on doesn't get around the wait.
     checks.configure(Vec::new(), Default::default());
     checks.configure(wanted, Default::default());
-    assert!(quiet());
+    assert!(quiet(&mut checks));
     settle(&checks, Status::RateLimited, false);
 }

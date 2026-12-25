@@ -150,12 +150,20 @@ struct LatestSnapshot {
     checked_at: Option<DateTime<Utc>>,
     local: Option<(NaiveDate, Observation)>,
     frame: Option<Arc<Frame>>,
+    /// The window replaces this at once. `change` never brings an earlier one back.
     secret: Arc<[u8]>,
+    /// Removals that the window asked for, which `change` keeps too, and those that are done.
+    removals: (u64, u64),
     shared_settings: shared_settings::Store,
     titles: titles::Store,
 }
 
 impl LatestSnapshot {
+    /// Whether the uploads still hold what the user has already removed. Their readers wait.
+    fn removing(&self) -> bool {
+        self.removals.0 != self.removals.1
+    }
+
     fn current(&self) -> Option<&Arc<Frame>> {
         self.frame
             .as_ref()
@@ -303,11 +311,25 @@ fn change(
 ) {
     let mut uploads = uploads.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut next = latest.borrow().clone();
-    let notify = apply(&mut next, &mut uploads);
+    // What other devices sent belongs to the secret they sent it with.
+    let cleared = uploads.follow(&next.secret);
+    if cleared {
+        next.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+    }
+    let notify = apply(&mut next, &mut uploads) || cleared;
     latest.send_if_modified(|current| {
+        next.secret = Arc::clone(&current.secret);
+        next.removals.0 = current.removals.0;
         std::mem::swap(current, &mut next);
         notify
     });
+}
+
+/// The latest state, once nothing that the user removed is left in it.
+async fn settled(
+    changes: &mut watch::Receiver<LatestSnapshot>,
+) -> Option<watch::Ref<'_, LatestSnapshot>> {
+    changes.wait_for(|latest| !latest.removing()).await.ok()
 }
 
 async fn update_staleness(state: ServerState) {
@@ -351,14 +373,20 @@ impl ServerState {
         headers: HeaderMap,
         read: impl FnOnce(&uploads::Uploads) -> Response + Send + 'static,
     ) -> Response {
+        drop(settled(&mut self.latest.subscribe()).await);
         tokio::task::spawn_blocking(move || {
             let uploads = self
                 .uploads
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            if !authorized(&headers, &self.latest.borrow().secret) {
+            let latest = self.latest.borrow();
+            if !authorized(&headers, &latest.secret) {
                 return unauthorized();
             }
+            if latest.removing() {
+                return unavailable();
+            }
+            drop(latest);
             read(&uploads)
         })
         .await
@@ -455,7 +483,6 @@ impl LocalUsage {
                 month: recent.month.clone(),
                 overview: Default::default(),
                 ranges: Vec::new(),
-                dashboard_week: None,
                 graph_matched: recent.graph_matched,
             }),
         }
@@ -479,6 +506,7 @@ pub struct Hub {
     pub address: SocketAddr,
     changes: mpsc::UnboundedSender<Change>,
     latest: watch::Sender<LatestSnapshot>,
+    #[cfg(test)]
     uploads: Arc<Mutex<uploads::Uploads>>,
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
@@ -501,6 +529,7 @@ impl Hub {
         };
         let address = server.address()?;
         let latest = server.state.latest.clone();
+        #[cfg(test)]
         let uploads = Arc::clone(&server.state.uploads);
         let (shutdown, stopping) = oneshot::channel();
         let (changes, queue) = mpsc::unbounded_channel();
@@ -518,6 +547,7 @@ impl Hub {
             address,
             changes,
             latest,
+            #[cfg(test)]
             uploads,
             shutdown: Some(shutdown),
             worker: Some(worker),
@@ -593,23 +623,40 @@ impl Hub {
         applied.recv().unwrap();
     }
 
+    /// The earlier secret stops working at once. What came with it goes with the next change.
     pub fn replace_secret(&self, secret: &str) {
-        change(&self.latest, &self.uploads, |latest, uploads| {
-            latest.secret = secret.as_bytes().into();
-            latest.generation = latest.generation.wrapping_add(1);
-            uploads.clear();
-            latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
-            true
+        let secret = secret.as_bytes().into();
+        self.latest.send_modify(|latest| latest.secret = secret);
+        self.queue(|state| state.change(|_, _| false));
+    }
+
+    /// The uploads aren't served until this is done, so what it removes isn't either.
+    fn remove(
+        &self,
+        apply: impl FnOnce(&mut LatestSnapshot, &mut uploads::Uploads) + Send + 'static,
+    ) {
+        self.latest.send_modify(|latest| latest.removals.0 += 1);
+        self.queue(|state| {
+            state.change(|latest, uploads| {
+                latest.removals.1 += 1;
+                apply(latest, uploads);
+                true
+            });
         });
     }
 
     /// Turning this off also removes the titles this Hub already holds.
     pub(crate) fn accept_session_titles(&self, enabled: bool) {
-        change(&self.latest, &self.uploads, |latest, uploads| {
-            latest.titles.accept(enabled);
-            if enabled {
-                return true;
-            }
+        if enabled {
+            return self.queue(|state| {
+                state.change(|latest, _| {
+                    latest.titles.accept(true);
+                    false
+                });
+            });
+        }
+        self.remove(|latest, uploads| {
+            latest.titles.accept(false);
             let devices: Vec<_> = uploads
                 .devices()
                 .iter()
@@ -619,7 +666,6 @@ impl Hub {
                 uploads.invalidate_titles(&device);
             }
             latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
-            true
         });
     }
 
@@ -628,6 +674,11 @@ impl Hub {
         frame.map_or_else(Vec::new, |frame| {
             DeviceSummary::read(&frame.published.stats["devices"], Utc::now())
         })
+    }
+
+    /// Whether the device list still shows what was just removed.
+    pub(crate) fn removing(&self) -> bool {
+        self.latest.borrow().removing()
     }
 
     pub(crate) fn dashboard_inventory(&self) -> Option<Arc<Published>> {
@@ -642,11 +693,11 @@ impl Hub {
 
     pub(crate) fn remove_device(&self, id: &str) {
         if id != LOCAL_DEVICE_ID {
-            change(&self.latest, &self.uploads, |latest, uploads| {
-                if latest.titles.retire(id).is_err() {
-                    return false;
+            let id = id.to_owned();
+            self.remove(move |latest, uploads| {
+                if latest.titles.retire(&id).is_ok() && uploads.remove(&id) {
+                    latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
                 }
-                uploads.remove(id) && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
             });
         }
     }
@@ -774,7 +825,7 @@ async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri
 }
 
 async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let generation = {
+    let (generation, secret) = {
         let latest = state.latest.borrow();
         if !authorized(&headers, &latest.secret) {
             return unauthorized();
@@ -782,7 +833,7 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
         if latest.current().is_none() {
             return unavailable();
         }
-        latest.generation
+        (latest.generation, Arc::clone(&latest.secret))
     };
     let Ok(permit) = state.subscribers.try_acquire_owned() else {
         return reply(
@@ -795,7 +846,11 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
     // Only the newest published snapshot is retained for a slow receiver. A
     // calendar reset and pairing-secret rotation both end existing streams.
     let events = WatchStream::new(state.latest.subscribe())
-        .take_while(move |latest| latest.generation == generation && latest.current().is_some())
+        .take_while(move |latest| {
+            latest.generation == generation
+                && Arc::ptr_eq(&latest.secret, &secret)
+                && latest.current().is_some()
+        })
         .filter_map(move |latest| {
             let _permit = &permit;
             let frame = latest.frame?;
@@ -887,7 +942,9 @@ mod standalone_tests {
         ));
         let latest = watch::Sender::new(latest);
         next_age_check(latest.clone(), Arc::default()).await;
-        assert_eq!(latest.borrow().frame.as_ref().unwrap().day, today);
+        // A day can start while this runs.
+        let day = latest.borrow().frame.as_ref().unwrap().day;
+        assert!((today..=Local::now().date_naive()).contains(&day));
     }
 
     #[test]
@@ -1235,6 +1292,116 @@ mod tests {
         hub.settle();
         let stats = response(&hub, "GET", "/api/stats", &auth);
         assert!(stats.contains("\"totalTokens\":40"), "{stats}");
+    }
+
+    fn send(hub: &Hub, method: &str, path: &str, auth: &str, body: &Value) -> String {
+        let body = body.to_string();
+        let headers = format!(
+            "{auth}Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        let mut socket = request(hub, method, path, &headers);
+        socket.write_all(body.as_bytes()).unwrap();
+        let mut text = String::new();
+        socket.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn a_replaced_secret_stops_at_once_while_the_hub_is_busy() {
+        let old = format!("Authorization: Bearer {SECRET}\r\n");
+        let new = "Authorization: Bearer new-test-secret\r\n";
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let peer = |id: &str| json!({"deviceId":id,"today":{"totalTokens":17}});
+        assert!(send(&hub, "POST", "/api/ingest", &old, &peer("before")).contains(" 200 "));
+        let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &old));
+        read_event(&mut stream, "snapshot");
+
+        // A change that started with the earlier secret must not bring it back.
+        let (started, running) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        hub.queue(move |state| {
+            state.change(|_, _| {
+                started.send(()).unwrap();
+                finished.recv().is_ok()
+            });
+        });
+        running.recv().unwrap();
+        hub.replace_secret("new-test-secret");
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).unwrap();
+        assert!(!rest.contains("event:"));
+        assert!(response(&hub, "GET", "/api/stats", &old).starts_with("HTTP/1.1 401"));
+        assert!(response(&hub, "GET", "/api/stats", new).starts_with("HTTP/1.1 200"));
+        finish.send(()).unwrap();
+        // This upload can come before the queued change, which must keep it.
+        assert!(send(&hub, "POST", "/api/ingest", new, &peer("after")).contains(" 200 "));
+        hub.settle();
+        assert!(response(&hub, "GET", "/api/stats", &old).starts_with("HTTP/1.1 401"));
+        let devices = response(&hub, "GET", "/api/devices", new);
+        assert!(devices.contains("after") && !devices.contains("before"));
+    }
+
+    #[test]
+    fn removed_titles_and_devices_are_not_served_while_the_hub_is_busy() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let profile = tempfile::tempdir().unwrap();
+        let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let settings = settings
+            .in_profile(profile.path())
+            .with_session_titles(true);
+        let hub = Hub::start(settings).unwrap();
+        let accepted = |method: &str, path: &str, body: &Value| {
+            let answer = send(&hub, method, path, &auth, body);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        };
+        let now = Utc::now();
+        let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let last = now.date_naive();
+        let first = last - chrono::Days::new(6);
+        let revision = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        accepted(
+            "PUT",
+            "/api/sync/titles/peer",
+            &json!({"enabled":true,"owner":"00000000-0000-4000-8000-000000000001","claim":true}),
+        );
+        accepted(
+            "POST",
+            "/api/ingest",
+            &json!({"deviceId":"peer","updatedAt":stamp,"periodWindows":{"today":{"key":last}},
+                "today":{"totalTokens":7}}),
+        );
+        accepted(
+            "PUT",
+            "/api/fixed-ranges?deviceId=peer",
+            &json!({"observedAt":stamp,"revision":revision,"page":0,"totalPages":1,
+                "sessionTitleSyncGeneration":1,
+                "ranges":{"last7":{"start":first,"end":last,"totals":{"totalTokens":7},
+                    "sessions":1,"projects":0,"firstPage":0,"pageCount":1}},
+                "rows":[["last7","sessions","codex:one",{"client":"codex","sessionId":"one",
+                    "totalTokens":7,"title":"Generated title"}]]}),
+        );
+        let pages = format!("/api/fixed-ranges?deviceId=peer&revision={revision}&page=0");
+        let served = response(&hub, "GET", &pages, &auth);
+        assert!(served.contains("Generated title"), "{served}");
+
+        let stop_titles: fn(&Hub) = |hub| hub.accept_session_titles(false);
+        for (removed, remove) in [
+            ("Generated title", stop_titles),
+            ("totalTokens", |hub| hub.remove_device("peer")),
+        ] {
+            let uploads = hub.uploads.lock().unwrap();
+            remove(&hub);
+            let mut waiting = request(&hub, "GET", &pages, &auth);
+            thread::sleep(Duration::from_millis(50));
+            assert!(hub.removing());
+            drop(uploads);
+            let mut answer = String::new();
+            waiting.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains(removed));
+            hub.settle();
+            assert!(!hub.removing());
+        }
     }
 
     #[test]

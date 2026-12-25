@@ -1,12 +1,13 @@
 use super::{
     ChartDay,
     appearance::Palette,
+    detail_tokens::compact,
     home::{ActiveDaysRange, jump_mark},
 };
 use crate::calendar::home_activity_start;
-use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, Look, bold, icons};
-use crate::desktop_ui::compact_tokens;
+use crate::desktop_ui::Compact;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui};
@@ -136,7 +137,7 @@ impl HomeActivity {
         ui.horizontal(|ui| {
             section_label(ui, "TREND", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let peak = format!("Peak {}", compact_tokens(self.peak));
+                let peak = format!("Peak {}", compact(ui.ctx()).count(self.peak));
                 ui.label(RichText::new(peak).small().color(palette.secondary));
             });
         });
@@ -288,7 +289,7 @@ fn draw_grid(
                 {
                     ui.interact(cell, ui.scope_id().with(day.date), egui::Sense::hover())
                         .on_hover_ui_at_pointer(|ui| {
-                            ui.label(tooltip(day.date, total, language, false));
+                            ui.label(tooltip(day.date, total, compact(ui.ctx()), false));
                         });
                     paint.rect_stroke(
                         cell,
@@ -343,11 +344,12 @@ pub(super) fn chart_key_delta<T>(
     })
 }
 
-fn tooltip(date: NaiveDate, total: u128, language: Language, exact: bool) -> String {
+fn tooltip(date: NaiveDate, total: u128, compact: Compact, exact: bool) -> String {
+    let language = compact.language;
     let tokens = if exact {
         language.count(total)
     } else {
-        compact_tokens(total)
+        compact.count(total)
     };
     format!("{date} · {tokens} {}", language.text(Text::Tokens))
 }
@@ -401,6 +403,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     });
     let focused = response.has_focus();
     let active = focused.then_some(selected).or(hovered);
+    let compact = compact(ui.ctx());
     response.widget_info(|| {
         let (day, total) = days[active.unwrap_or(last)];
         egui::WidgetInfo::labeled(
@@ -409,7 +412,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
             format!(
                 "{} · {}",
                 language.text(Text::Trends),
-                tooltip(day, total, language, true)
+                tooltip(day, total, compact, true)
             ),
         )
     });
@@ -455,13 +458,13 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
             paint.text(
                 outer.left_bottom(),
                 egui::Align2::LEFT_BOTTOM,
-                tooltip(date, total, language, exact),
+                tooltip(date, total, compact, exact),
                 desktop_look::font(ui, 10.0),
                 palette.text,
             );
         } else {
             response.on_hover_ui_at_pointer(|ui| {
-                ui.label(tooltip(date, total, language, exact));
+                ui.label(tooltip(date, total, compact, exact));
             });
         }
     }
@@ -534,6 +537,8 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32, color: Co
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_locale::Language;
+    use crate::desktop_ui::Units;
 
     #[test]
     fn heatmap_cost_uses_only_prices_matching_the_displayed_day() {
@@ -642,9 +647,17 @@ mod tests {
     fn trend_point_tokens_use_the_saved_label_format() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
         let total = 1_234_567;
-        assert!(tooltip(day, total, Language::English, false).contains(&compact_tokens(total)));
-        assert!(tooltip(day, total, Language::English, true).contains("1,234,567"));
-        assert!(tooltip(day, total, Language::Spanish, true).contains("1.234.567"));
+        let shown = |language, exact| {
+            let compact = Compact {
+                units: Units::Localized,
+                language,
+            };
+            tooltip(day, total, compact, exact)
+        };
+        assert!(shown(Language::English, false).contains("1.2M"));
+        assert!(shown(Language::Japanese, false).contains("123.5万"));
+        assert!(shown(Language::English, true).contains("1,234,567"));
+        assert!(shown(Language::Spanish, true).contains("1.234.567"));
     }
 
     #[test]

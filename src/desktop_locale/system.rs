@@ -33,6 +33,27 @@ pub(super) fn preferred_languages() -> Vec<String> {
         .collect()
 }
 
+/// The first day of the week in a Windows locale.
+#[cfg(windows)]
+pub(super) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
+    use windows_sys::Win32::Globalization::{
+        GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE, LOCALE_RETURN_NUMBER,
+    };
+
+    let name: Vec<_> = tag.encode_utf16().chain([0]).collect();
+    let mut day = 0_u32;
+    // With LOCALE_RETURN_NUMBER Windows writes a u32, whose size counts in UTF-16 units.
+    let units = unsafe {
+        GetLocaleInfoEx(
+            name.as_ptr(),
+            LOCALE_IFIRSTDAYOFWEEK | LOCALE_NOUSEROVERRIDE | LOCALE_RETURN_NUMBER,
+            (&raw mut day).cast(),
+            2,
+        )
+    };
+    (units == 2).then(|| u8::try_from(day).ok()?.try_into().ok())?
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn preferred_languages() -> Vec<String> {
     objc2_foundation::NSLocale::preferredLanguages()

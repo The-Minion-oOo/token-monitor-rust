@@ -3,9 +3,8 @@ mod native;
 use super::{
     Action, BenchmarkEvent, Period,
     appearance::Palette,
-    compact_tokens,
     composition::{self, Drawn, Part, Reader, Typing},
-    currency, dispatch, emit_benchmark,
+    currency, detail_tokens, dispatch, emit_benchmark,
     limit_readings::Quota,
     limit_settings, profile_json,
     surface::{Rect, px},
@@ -15,6 +14,7 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, surface};
+use crate::desktop_ui::Compact;
 use chrono::Utc;
 use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,7 @@ struct Readout {
     palette: Palette,
     period: Option<Period>,
     tokens: Option<u128>,
+    compact: Compact,
     cost: Option<CostReadout>,
     parts: Vec<Part>,
 }
@@ -272,7 +273,10 @@ impl Readout {
     }
 
     fn text(&self, content: Content) -> String {
-        let tokens = || self.tokens.map_or_else(|| "—".into(), compact_tokens);
+        let tokens = || {
+            let count = |tokens| self.compact.tray_count(tokens);
+            self.tokens.map_or_else(|| "—".into(), count)
+        };
         match content {
             Content::Icon | Content::Tokens | Content::Drawn => tokens(),
             Content::Cost => self.cost_text().unwrap_or_else(|| "—".into()),
@@ -296,6 +300,9 @@ pub(super) struct Bubble {
     window: Option<native::Window>,
     /// What the preview in Settings shows.
     parts: Vec<Part>,
+    last_style: Option<(Palette, currency::Display, bool, bool)>,
+    expiry: Option<Instant>,
+    dirty: bool,
     sender: Sender<Action>,
     benchmark: bool,
 }
@@ -316,6 +323,9 @@ impl Bubble {
             typing: Typing::default(),
             window: None,
             parts: Vec::new(),
+            last_style: None,
+            expiry: None,
+            dirty: true,
             sender,
             benchmark,
         }
@@ -332,8 +342,13 @@ impl Bubble {
         drawn.map_or([false; 3], |drawn| drawn.wants(&self.saved.items()))
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
     fn save(&mut self, layout: Layout) -> bool {
         self.typing.take();
+        self.dirty = true;
         let result = profile_json::save_items(
             &self.path,
             &layout,
@@ -434,6 +449,7 @@ impl Bubble {
         if next != self.saved || (self.unreadable && chosen) {
             if !self.unreadable && next.items != self.saved.items && self.typing.wait(ui.ctx()) {
                 self.saved = next;
+                self.dirty = true;
             } else {
                 self.save(next);
             }
@@ -464,18 +480,41 @@ impl Bubble {
         self.available = available;
         if !self.saved.enabled {
             self.window = None;
+            self.dirty = true;
             return;
         }
+        let palette = Palette::active(ctx);
+        let show_used = limit_settings::show_used(ctx);
+        let style = (palette, currency, show_used, available);
+        let now = Instant::now();
+        let wake = |expiry: Option<Instant>| {
+            if let Some(expiry) = expiry.filter(|_| available) {
+                ctx.request_repaint_after(expiry.saturating_duration_since(now));
+            }
+        };
+        if !self.dirty
+            && self.last_style == Some(style)
+            && self.expiry.is_none_or(|expiry| now < expiry)
+        {
+            wake(self.expiry);
+            if let Some(window) = &mut self.window {
+                window.settle();
+            }
+            return;
+        }
+        self.dirty = false;
+        self.last_style = Some(style);
         // The preview in Settings shows a drawing even without the bubble.
         let drawing = self.saved.drawn.map(|drawn| {
             let reader = Reader {
                 facts: &facts(),
                 currency,
-                show_used: limit_settings::show_used(ctx),
+                show_used,
                 now: Utc::now(),
             };
             reader.resolve(drawn, &self.saved.items(), true)
         });
+        self.expiry = drawing.as_ref().and_then(|drawing| drawing.next);
         if let Some(drawing) = &drawing {
             self.parts.clone_from(&drawing.parts);
         }
@@ -484,7 +523,7 @@ impl Bubble {
             return;
         }
         if self.window.is_none() && !self.unavailable {
-            let wake = ctx.clone();
+            let root = ctx.clone();
             let sender = self.sender.clone();
             self.window = native::Window::new(self.benchmark, move |event| {
                 let action = match event {
@@ -492,20 +531,19 @@ impl Bubble {
                     Event::Move(position) => Action::MoveBubble(position),
                     Event::Preview(bounds) => Action::PreviewBubble(bounds),
                 };
-                dispatch(&sender, &wake, action);
+                dispatch(&sender, &root, action);
             });
             self.unavailable = self.window.is_none();
         }
         if let Some(window) = &mut self.window {
             let content = self.saved.content();
             if let Some(drawing) = drawing {
-                if let Some(next) = drawing.next {
-                    ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
-                }
+                wake(self.expiry);
                 let data = Readout {
-                    palette: Palette::active(ctx),
+                    palette,
                     period: None,
                     tokens: None,
+                    compact: Compact::default(),
                     cost: None,
                     parts: drawing.parts,
                 };
@@ -537,9 +575,10 @@ impl Bubble {
             window.update(
                 &self.saved,
                 Readout {
-                    palette: Palette::active(ctx),
+                    palette,
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
+                    compact: detail_tokens::compact(ctx),
                     cost,
                     parts: Vec::new(),
                 },
@@ -594,6 +633,7 @@ mod tests {
             palette: Palette::for_dark(false),
             period: Some(Period::Month),
             tokens: Some(660),
+            compact: Compact::default(),
             cost: None,
             parts: Vec::new(),
         };
@@ -733,19 +773,27 @@ mod tests {
         update(&mut bubble);
         assert_eq!(bubble.wants(), [false; 3]);
         assert!(!bubble.parts.is_empty());
+        // The next frame draws nothing again until something has changed.
+        bubble.parts.clear();
+        update(&mut bubble);
+        assert!(bubble.parts.is_empty());
+        bubble.invalidate();
+        update(&mut bubble);
+        assert!(!bubble.parts.is_empty());
 
         // Typed text is written after a pause or on the way out.
         let written = || profile_json::read::<Layout>(&path).unwrap().items;
         for leaving in [false, true] {
             let ctx = composition::tests::typing();
             assert!(bubble.typing.wait(&ctx));
+            bubble.typing.end_in(std::time::Duration::from_secs(600));
             bubble.saved.items.as_mut().unwrap().pop();
             update(&mut bubble);
             assert_ne!(written(), bubble.saved.items);
             if leaving {
                 bubble.flush();
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(550));
+                bubble.typing.end_in(std::time::Duration::ZERO);
                 update(&mut bubble);
             }
             assert_eq!(written(), bubble.saved.items);

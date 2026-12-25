@@ -4,10 +4,10 @@ use crate::desktop_look::{
     bold, icons,
     marks::{self, Mark},
 };
-use crate::desktop_ui::compact_tokens;
 use crate::usage::{ModelReport, Tokens, Tool};
 use crate::windows::{
     appearance::Palette,
+    detail_tokens,
     model_settings::{Aliases, label as model_label},
     theme::model_vendor,
 };
@@ -149,7 +149,7 @@ pub(in crate::windows) fn show(
                 ui,
                 rect,
                 count_left..share_left - 7.0,
-                &compact_tokens(row.tokens),
+                &detail_tokens::compact(ui.ctx()).count(row.tokens),
                 &font,
                 palette.text,
                 egui::Align::Max,

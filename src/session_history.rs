@@ -1,8 +1,10 @@
+use crate::calendar::week_start;
+use crate::desktop_locale::{Language, Text};
 use crate::history::RetainedSessions;
 use crate::session_activity::Setup;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Days, Local, NaiveDate, TimeZone};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -36,16 +38,16 @@ impl SessionRange {
             Self::Yesterday => today
                 .pred_opt()
                 .map_or((NaiveDate::MAX, NaiveDate::MIN), |day| (day, day)),
-            Self::ThisWeek => (
-                ago(u64::from(today.weekday().num_days_from_sunday())),
-                today,
-            ),
+            Self::ThisWeek => (week_start(today), today),
             Self::Last7Days => (ago(6), today),
             Self::ThisMonth => (month_start(today), today),
             Self::Last30Days => (ago(29), today),
         })
     }
 }
+
+/// A session's time as its row and its details show it.
+const SEARCH_TIME: &str = "%Y-%m-%d %m/%d %H:%M";
 
 pub struct IndexedSession {
     pub session: Session,
@@ -76,8 +78,16 @@ impl IndexedSession {
         if provider != session.tool.name() {
             let _ = writeln!(metadata, "{provider}");
         }
-        if let Some(day) = day {
-            let _ = writeln!(metadata, "{day}");
+        if let Some(time) = local_time(&session) {
+            let _ = writeln!(metadata, "{}", time.format(SEARCH_TIME));
+        }
+        if let Some(effort) = &source.setup.effort {
+            let _ = writeln!(metadata, "{effort}");
+        }
+        if session.metadata.parent.is_some() {
+            for language in Language::CHOICES {
+                let _ = writeln!(metadata, "{}", language.text(Text::DashboardSubagent));
+            }
         }
         for label in session.projects.iter().chain(session.models.keys()) {
             let _ = writeln!(metadata, "{label}");
@@ -272,7 +282,10 @@ fn combined<'a>(sessions: impl Iterator<Item = &'a Session> + Clone) -> Session 
         projects: Default::default(),
         local_cost: Default::default(),
         native_total: None,
-        recorded_calls: None,
+        // A sum without a session's calls would look like all of them.
+        recorded_calls: sessions.clone().try_fold(0_u64, |sum, session| {
+            sum.checked_add(session.recorded_calls?)
+        }),
         metadata: Default::default(),
     };
     for session in sessions {
@@ -283,9 +296,6 @@ fn combined<'a>(sessions: impl Iterator<Item = &'a Session> + Clone) -> Session 
             let _ = total.models.entry(model.clone()).or_default().add(*tokens);
         }
         total.local_cost.add(&session.local_cost);
-        if let Some(calls) = session.recorded_calls {
-            *total.recorded_calls.get_or_insert(0) += calls;
-        }
         total.metadata.timed.add(session.metadata.timed);
     }
     total
@@ -521,8 +531,12 @@ impl SessionIndex {
                 .remove(&key)
                 .and_then(|source| source.title)
                 .unwrap_or_else(|| format!("Retained {} session", key.0.name()));
-            let haystack =
-                format!("{title}\n{}\n{}\nretained usage", key.0.name(), key.1).to_lowercase();
+            let haystack = format!(
+                "{title}\n{}\n{}\nretained usage\narchived",
+                key.0.name(),
+                key.1
+            )
+            .to_lowercase();
             self.rows.push(IndexedSession {
                 session: Session {
                     tool: key.0,
@@ -560,9 +574,9 @@ impl SessionIndex {
     ) -> Vec<usize> {
         let query = query.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
-        let may_match_date = terms.iter().any(|term| {
+        let may_match_time = terms.iter().any(|term| {
             term.bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+                .all(|byte| byte.is_ascii_digit() || b"-/:".contains(&byte))
         });
         let aliases: BTreeMap<_, _> = aliases
             .iter()
@@ -577,16 +591,18 @@ impl SessionIndex {
                     return None;
                 }
                 let (date, _) = row.coverage(range, today)?;
-                let retained_date = date
-                    .filter(|_| row.is_retained() && may_match_date)
-                    .map(|date| date.to_string());
+                // The row shows its last use in the range, which can be an earlier one.
+                let time = may_match_time
+                    .then(|| match local_time(row.usage(range).0) {
+                        Some(time) => Some(time.format(SEARCH_TIME).to_string()),
+                        None => date.map(|date| date.to_string()),
+                    })
+                    .flatten();
                 terms
                     .iter()
                     .all(|term| {
                         row.haystack.contains(term)
-                            || retained_date
-                                .as_ref()
-                                .is_some_and(|date| date.contains(term))
+                            || time.as_ref().is_some_and(|time| time.contains(term))
                             || row.session.models.keys().any(|model| {
                                 aliases
                                     .get(model.as_str())
@@ -683,6 +699,10 @@ mod tests {
                 (Tool::Codex, "shared-id".into()),
                 SessionSource {
                     title: Some("Renew the café labels".into()),
+                    setup: Setup {
+                        effort: Some("high".into()),
+                        ..Setup::default()
+                    },
                     ..Default::default()
                 },
             )]
@@ -718,6 +738,9 @@ mod tests {
         assert!(period.tools[Tool::Codex.index()].is_some());
         assert!(period.tools[Tool::Claude.index()].is_some());
         assert_eq!(find("", None, SessionRange::AllDates), [0, 1, 2, 3]);
+        assert_eq!(find("01/02 12:00", None, SessionRange::AllDates), [0]);
+        assert_eq!(find("12/31", None, SessionRange::AllDates), [2]);
+        assert_eq!(find("high", None, SessionRange::AllDates), [0]);
         assert_eq!(index.rows[3].activity, "No activity date");
     }
 
@@ -837,10 +860,20 @@ mod tests {
         assert_eq!((family.tokens, family.usage.total()), (70, 70));
         assert_eq!(family.usage.models.len(), 3);
         assert_eq!(family.usage.recorded_calls, Some(3));
+        let mut uncounted = make(Tool::Codex, "uncounted", None, at(today, 8), 10);
+        uncounted.recorded_calls = None;
+        let counted = make(Tool::Codex, "counted", None, at(today, 8), 10);
+        let both = combined([&counted, &uncounted].into_iter());
+        assert_eq!((both.recorded_calls, both.total()), (None, 20));
         assert_eq!(family.usage.last_active_ms, Some(at(today, 10)));
         let reviews = &period.groups[&7];
         assert_eq!(reviews.kind, GroupKind::Reviews);
         assert_eq!(reviews.members, [7, 6]);
+        // Searches find the subagents and every row that holds one, in any language.
+        for query in ["subagent", "subagente", "子代理"] {
+            let found = index.search(query, None, SessionRange::Today, today, &BTreeMap::new());
+            assert_eq!(found, [0, 1, 2, 3, 4, 5, 7, 8], "{query}");
+        }
         // A search that finds only a member shows the row that holds it.
         assert_eq!(period.list_rows(vec![2, 3, 6]), [0, 3, 7]);
 

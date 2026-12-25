@@ -1,5 +1,7 @@
 use super::*;
+use crate::desktop_locale::Language;
 use crate::desktop_look::rows::drawn;
+use crate::desktop_ui::{Compact, Units};
 use crate::live_rate::Reading;
 use crate::windows::BTreeSet;
 use crate::windows::{
@@ -10,6 +12,7 @@ use crate::windows::{
     surface_facts::tests::{with_facts, with_partial_facts},
 };
 use egui::Color32;
+use std::rc::Rc;
 
 /// Reads the generated facts, with other quotas when given.
 pub(in crate::windows) fn resolved(
@@ -105,6 +108,35 @@ fn a_partial_cost_is_not_shown_as_complete() {
     };
     with_facts(None, |facts| assert_eq!(cost(facts), "$12.3"));
     with_partial_facts(|facts| assert_eq!(cost(facts), "--"));
+}
+
+#[test]
+fn counts_and_costs_follow_the_chosen_units() {
+    let root = tempfile::tempdir().unwrap();
+    let mut tokens = Item::new(Style::Tokens);
+    tokens.rows[0].period = TokenPeriod::AllTime;
+    let currency = currency::Settings::open(root.path()).display();
+    for (units, count, cost, short) in [
+        (Units::Western, "1.2M", "$1.2K", "$34.6K"),
+        (Units::Localized, "124万", "$1235", "$3.46万"),
+    ] {
+        let compact = Compact {
+            units,
+            language: Language::Japanese,
+        };
+        with_facts(None, |facts| {
+            let reader = Reader {
+                facts: &Facts { compact, ..*facts },
+                currency,
+                show_used: false,
+                now: Utc::now(),
+            };
+            let parts = reader.resolve(Drawn::Custom, &[tokens.clone()], true).parts;
+            assert_eq!(texts(&parts), [count]);
+        });
+        assert_eq!(currency.layout_cost(1_234.5, false, None, compact), cost);
+        assert_eq!(currency.short_cost(34_567.0, compact), short);
+    }
 }
 
 #[test]
@@ -531,9 +563,13 @@ fn typed_text_is_written_after_a_pause() {
     let idle = egui::Context::default();
     assert!(!pending.wait(&idle) && !pending.due(&idle) && !pending.take());
     let ctx = typing();
+    let before = Instant::now();
     assert!(pending.wait(&ctx));
+    let pause = Duration::from_millis(500);
+    assert!((before + pause..=Instant::now() + pause).contains(&pending.0.unwrap()));
+    pending.end_in(Duration::from_secs(600));
     assert!(!pending.due(&ctx));
-    std::thread::sleep(Duration::from_millis(550));
+    pending.end_in(Duration::ZERO);
     assert!(pending.due(&ctx));
     assert!(!pending.due(&ctx));
 }
@@ -639,6 +675,31 @@ fn a_logo_is_measured_once() {
     assert!((1.0..1.5).contains(&side), "{side}");
     // Without its lines it couldn't be measured again.
     assert_eq!(draw::side((name, ""), look), side);
+}
+
+#[test]
+fn a_logo_is_drawn_once_for_each_size_and_color() {
+    let look = look(true);
+    let (name, svg) = marks::Mark::Tray("cursor").logo(24.0).unwrap();
+    let drawn = draw::shape((name, svg), 24, look);
+    // Without its lines it couldn't be drawn again.
+    assert!(Rc::ptr_eq(&drawn, &draw::shape((name, ""), 24, look)));
+    let ink = Color32::RED;
+    let red = draw::shape((name, svg), 24, Look { ink, ..look });
+    assert_ne!(red.pixels, drawn.pixels);
+    assert_eq!(draw::shape((name, svg), 30, look).width, 30);
+}
+
+#[test]
+fn an_arc_starts_at_the_top_and_goes_clockwise() {
+    let arc = |share| {
+        let mut picture = draw::Picture::new(40, 40);
+        picture.arc([20.0; 2], 15.0, share, 4.0, (Color32::WHITE, 1.0));
+        [[30, 9], [30, 30], [9, 30], [9, 9]].map(|[x, y]| picture.pixels[y * 40 + x][3] > 200)
+    };
+    assert_eq!(arc(0.25), [true, false, false, false]);
+    assert_eq!(arc(0.75), [true, true, true, false]);
+    assert_eq!(arc(1.0), [true; 4]);
 }
 
 #[test]

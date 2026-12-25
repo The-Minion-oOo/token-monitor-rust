@@ -132,9 +132,25 @@ fn a_reading_is_saved_without_names_until_its_account_is_removed() {
     assert!(file.accounts.keys().all(|key| !key.starts_with(&gone)));
     assert!(kept(&other, 1, 71.0).is_empty());
 
-    // Readings that are too old go without a new one.
+    // Readings that are too old go without a new one, but not because of one wrong clock.
+    let before = read();
     archive.prune(now + TimeDelta::days(181)).unwrap();
-    assert!(!path.exists());
+    assert_eq!(read(), before);
+    let (_, mut file) = archive.read().unwrap().unwrap();
+    for sample in file.accounts.values_mut().flatten() {
+        sample.checked -= TimeDelta::days(181);
+    }
+    let last = file.accounts.keys().next().unwrap().clone();
+    let sample = |hours| Sample {
+        checked: now - TimeDelta::hours(hours),
+        windows: Vec::new(),
+    };
+    file.accounts
+        .insert(last.clone(), vec![sample(30), sample(1)]);
+    archive.write(file).unwrap();
+    archive.prune(now).unwrap();
+    let (_, file) = archive.read().unwrap().unwrap();
+    assert_eq!(file.accounts.into_keys().collect::<Vec<_>>(), [last]);
 }
 
 #[test]
@@ -194,38 +210,34 @@ fn a_file_that_cant_be_used_is_left_alone_and_kept_beside_a_new_one() {
 
 #[test]
 fn settings_dont_wait_while_a_reading_is_saved() {
+    use tokio::net::windows::named_pipe::ServerOptions;
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("history.json");
-    let now = Utc::now();
-    let sample = |minute| {
-        let checked = now - TimeDelta::minutes(minute);
-        crate::windows::codex_limits::history::tests::sample(checked, 0, 5.0, None)
-    };
-    // Reading and writing this much takes a while.
-    let samples: Vec<_> = (0..512).rev().map(sample).collect();
-    let accounts = (0..60).map(|id| (format!("{LOCAL}/{id}"), samples.clone()));
-    let file = File {
-        secret: seal(SCOPE, &[7; 32]).unwrap(),
-        accounts: accounts.collect(),
-    };
-    profile_json::write(&path, &file).unwrap();
     let mut credentials = Credentials::open(root.path());
     let job = job(Origin::Saved(save(&mut credentials, None, "fixture")));
-    let archive = archive(path);
+    // Reading this file takes until the server goes.
+    let name = root.path().file_name().unwrap().display();
+    let path = PathBuf::from(format!(r"\\.\pipe\token-monitor{name}"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let archive = archive(path.clone());
     thread::scope(|scope| {
-        let saving = scope.spawn(|| keep(&archive, &job, None, now, 30.0));
-        while archive.file.try_lock().is_ok() && !saving.is_finished() {
-            thread::yield_now();
-        }
-        let moment = std::time::Duration::from_millis(5);
-        thread::sleep(moment);
-        drop(archive.saved.lock().unwrap());
-        thread::sleep(moment);
-        assert!(
+        let _runtime = runtime.enter();
+        let server = ServerOptions::new().create(&path).unwrap();
+        let saving = scope.spawn(|| keep(&archive, &job, None, Utc::now(), 30.0));
+        let opened = async {
+            let wait = std::time::Duration::from_secs(10);
+            tokio::time::timeout(wait, server.connect()).await
+        };
+        runtime.block_on(opened).unwrap().unwrap();
+        let [reads, waits] = [
             archive.file.try_lock().is_err(),
-            "The reading is still saved"
-        );
-        assert_eq!(saving.join().unwrap(), [30.0]);
+            archive.saved.try_lock().is_err(),
+        ];
+        server.disconnect().unwrap();
+        assert!(saving.join().unwrap().is_empty());
+        assert!(reads && !waits, "Settings would wait");
     });
 }
 

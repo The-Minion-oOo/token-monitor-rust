@@ -95,7 +95,7 @@ use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
-use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels};
+use crate::desktop_ui::{Compact, format_tokens, icon_pixels};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
@@ -123,6 +123,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
@@ -247,8 +248,7 @@ fn path_env(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn options() -> io::Result<Options> {
-    let mut args = env::args_os().skip(1);
+fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Options> {
     let mut scanner = None;
     let mut profile = None;
     let mut benchmark = false;
@@ -360,6 +360,16 @@ fn options() -> io::Result<Options> {
         .map(|path| PathBuf::from(path.trim()))
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.clone());
+    // A benchmark prints names and takes commands, so it never opens a person's own data.
+    let state = profile.is_none().then_some(app_data.as_path());
+    let folders = [codex_home.as_path(), &claude_home];
+    if benchmark && crate::usage::personal([&home, &scanner_home], folders, state) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--benchmark needs a generated profile. Point USERPROFILE, HOME, CODEX_HOME, \
+             CLAUDE_CONFIG_DIR and LOCALAPPDATA to its folders.",
+        ));
+    }
     let cursor_cache = std::path::absolute(
         scanner_config
             .clone()
@@ -439,7 +449,8 @@ fn options() -> io::Result<Options> {
 }
 
 pub fn run() -> eframe::Result {
-    let mut options = options().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let mut options = options(env::args_os().skip(1))
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     if options.claude_statusline {
         return codex_limits::claude::record(
             &options.config.claude_home,
@@ -2198,7 +2209,7 @@ struct TrayApp {
     /// The local Claude Code reading while a dashboard or a desktop surface uses it.
     claude_quota: Option<codex_limits::claude::DashboardQuota>,
     /// The limits and live rate the desktop surfaces last drew.
-    surface_readings: (Vec<Quota>, Option<live_rate::Reading>),
+    surface_readings: (Vec<Quota>, Option<live_rate::Reading>, Compact),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
     limit_providers: limit_providers::Providers,
@@ -2211,6 +2222,9 @@ struct TrayApp {
     limit_list: limits_view::list::List,
     /// The accounts of the enabled providers, as the Limits page and Home show them.
     limit_accounts: Vec<limits_view::Account>,
+    /// A background check has another state.
+    limits_read: Arc<AtomicBool>,
+    readings_at: Option<Instant>,
     /// The account names a benchmark last reported.
     reported_accounts: Vec<String>,
     provider_status: crate::desktop_status::Status,
@@ -2224,6 +2238,8 @@ struct TrayApp {
     hub: Option<Hub>,
     android_sync: Option<android_sync::AndroidSync>,
     hub_receiver: hub_receiver::Receiver,
+    /// Whether usage is shared with other devices, which decides when This Week starts.
+    synced: bool,
     home_settings: home::Settings,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
@@ -2379,7 +2395,10 @@ impl TrayApp {
             history.keep(job, &mut quota);
             Ok(quota)
         };
+        let limits_read = Arc::new(AtomicBool::default());
+        let announced = Arc::clone(&limits_read);
         let limit_checks = limit_checks::Checks::new(check, move || {
+            announced.store(true, Ordering::Relaxed);
             limit_wake.request_repaint_of(egui::ViewportId::ROOT);
         });
         let codex_limits = codex_limits::Limits::new(
@@ -2405,6 +2424,9 @@ impl TrayApp {
             let (settings, hub) = android_sync::AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
+        let hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
+        let synced = sync_settings::synced(android_sync.as_ref(), hub.as_ref(), &hub_receiver);
+        crate::calendar::set_week_start(desktop_locale::week_start(synced));
         let live_rate_enabled = home_settings.show_live_rate();
         let collector = Collector::start(
             collection_settings.collector_config(),
@@ -2441,6 +2463,8 @@ impl TrayApp {
             limit_reports: Default::default(),
             limit_list: Default::default(),
             limit_accounts: Vec::new(),
+            limits_read,
+            readings_at: None,
             reported_accounts: Vec::new(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
@@ -2452,7 +2476,8 @@ impl TrayApp {
             collector,
             hub,
             android_sync,
-            hub_receiver: hub_receiver::Receiver::open(&state_root, &ctx),
+            hub_receiver,
+            synced,
             home_settings,
             appearance,
             model_settings,
@@ -2599,7 +2624,7 @@ impl TrayApp {
         }
     }
 
-    fn discord_today(&self) -> Option<crate::discord_presence::Today> {
+    fn discord_today(&self, ctx: &Context) -> Option<crate::discord_presence::Today> {
         let snapshot = self.snapshot.as_ref().filter(|snapshot| {
             !self.snapshot_saved && !self.hub_stale && snapshot.day == Local::now().date_naive()
         })?;
@@ -2622,6 +2647,7 @@ impl TrayApp {
                 .iter()
                 .map(|(&tool, tokens)| (tool, u128::from(tokens.total()))),
             estimate,
+            detail_tokens::compact(ctx),
         )
     }
 
@@ -3636,8 +3662,7 @@ impl TrayApp {
     }
 
     fn refresh_model_costs(&mut self) {
-        self.tray.invalidate();
-        self.edge_dock.invalidate();
+        self.invalidate_surfaces();
         self.collector.reprice();
         self.live_models = None;
         self.recent_reconciled = false;
@@ -3661,8 +3686,7 @@ impl TrayApp {
     }
 
     fn reset_collection(&mut self) {
-        self.tray.invalidate();
-        self.edge_dock.invalidate();
+        self.invalidate_surfaces();
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
         self.hub_stale = false;
@@ -3711,10 +3735,33 @@ impl TrayApp {
         }
     }
 
-    fn sync_quota_sources(&mut self) {
-        self.sync_quota_demand();
+    fn invalidate_surfaces(&mut self) {
         self.tray.invalidate();
         self.edge_dock.invalidate();
+        self.bubble.invalidate();
+    }
+
+    /// Whether to read again what the surfaces show. The frames of an animation use what is
+    /// there. The time is for a change that nothing here announces.
+    fn readings_due(&mut self, changed: bool) -> bool {
+        let settings = matches!(self.page, Page::Settings | Page::Limits);
+        let ended = |quota: &Quota| quota.until <= Utc::now();
+        let due = changed
+            || settings
+            || self.limits_read.swap(false, Ordering::Relaxed)
+            || self.surface_readings.0.iter().any(ended)
+            || self
+                .readings_at
+                .is_none_or(|at| at.elapsed() >= READINGS_AGE);
+        if due {
+            self.readings_at = Some(Instant::now());
+        }
+        due
+    }
+
+    fn sync_quota_sources(&mut self) {
+        self.sync_quota_demand();
+        self.invalidate_surfaces();
     }
 
     fn sync_limit_settings(&mut self, ctx: &Context) {
@@ -3786,6 +3833,8 @@ impl TrayApp {
     }
 }
 
+const READINGS_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl eframe::App for TrayApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.chrome.clear()
@@ -3793,6 +3842,7 @@ impl eframe::App for TrayApp {
 
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.appearance.poll(ctx);
+        self.follow_week_start(ctx);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         self.chrome.connected = self.snapshot.is_some()
@@ -4592,14 +4642,18 @@ impl eframe::App for TrayApp {
             );
         }
         self.sync_detail_visibility(ctx);
-        self.claude_quota = self.dashboard_window.sync_claude_limits(
+        let claude_quota = self.dashboard_window.sync_claude_limits(
             ctx,
             self.limit_settings.saved().claude,
             self.surface_wants()[1] || self.home_settings.show_limits(),
         );
         let open = self.page == Page::Limits && !self.quitting && self.view_visible(ctx);
         let benchmark = self.benchmark;
-        let received = codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
+        let (received, checked) =
+            codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
+        let changed = updated || checked || self.claude_quota != claude_quota;
+        self.claude_quota = claude_quota;
+        let due = self.readings_due(changed);
         if open {
             let now = Utc::now();
             let quota = self.codex_limits.quota_reading(now);
@@ -4608,10 +4662,6 @@ impl eframe::App for TrayApp {
                 self.report_plugins_after_draw = true;
             } else if quota.is_none() {
                 self.plugins.close_quota_alert();
-            }
-            if self.benchmark {
-                self.codex_limits.report(&self.hub_receiver, ctx);
-                self.claude_limits.report(&self.hub_receiver, ctx);
             }
         }
         if self.report_hidden {
@@ -4632,19 +4682,24 @@ impl eframe::App for TrayApp {
             self.report_history(Local::now().date_naive());
         }
         if updated {
-            self.tray.invalidate();
-            self.edge_dock.invalidate();
+            self.invalidate_surfaces();
         }
         let currency = self.currency.display();
-        let discord_today = (self.discord.enabled() && !self.quitting)
-            .then(|| self.discord_today())
-            .flatten();
-        if self.discord.update(ctx, discord_today) && self.benchmark {
-            emit_benchmark(BenchmarkEvent::Discord {
-                status: self.discord.evidence(),
-            });
+        if due {
+            let discord_today = (self.discord.enabled() && !self.quitting)
+                .then(|| self.discord_today(ctx))
+                .flatten();
+            if self.discord.update(ctx, discord_today) && self.benchmark {
+                emit_benchmark(BenchmarkEvent::Discord {
+                    status: self.discord.evidence(),
+                });
+            }
         }
-        let limits = self.read_limits();
+        let limits = due.then(|| self.read_limits());
+        if open && self.benchmark {
+            self.codex_limits.report(&self.limit_accounts, ctx);
+            self.claude_limits.report(&self.limit_accounts, ctx);
+        }
         let snapshot = self
             .snapshot
             .as_ref()
@@ -4673,15 +4728,23 @@ impl eframe::App for TrayApp {
                 ),
         );
         let fresh = self.usage_freshness();
-        let readings = (limits, self.live_rate.reading(Instant::now()));
+        let rate = self.live_rate.reading(Instant::now());
+        let compact = detail_tokens::compact(ctx);
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
-        if self.surface_readings != readings {
-            self.surface_readings = readings;
-            self.edge_dock.invalidate();
+        let shown = &mut self.surface_readings;
+        let limits = limits.filter(|limits| *limits != shown.0);
+        if limits.is_some() || (rate, compact) != (shown.1, shown.2) {
+            *shown = (
+                limits.unwrap_or(std::mem::take(&mut shown.0)),
+                rate,
+                compact,
+            );
             self.tray.invalidate();
+            self.edge_dock.invalidate();
+            self.bubble.invalidate();
         }
-        let (quotas, rate) = &self.surface_readings;
+        let (quotas, rate, compact) = &self.surface_readings;
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
@@ -4702,6 +4765,7 @@ impl eframe::App for TrayApp {
             retained_days: &self.retained_history_days,
             quotas,
             rate: *rate,
+            compact: *compact,
         };
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
@@ -4979,6 +5043,21 @@ mod tests {
     use crate::usage::core_counts;
 
     #[test]
+    fn a_benchmark_refuses_a_persons_own_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().to_str().unwrap();
+        let start = |args: &[&str]| options(args.iter().map(Into::into));
+        // This reads the environment of the test, which can have a generated profile itself.
+        let home = path_env("USERPROFILE").unwrap();
+        let personal = crate::usage::personal([&home; 2], [root.path(); 2], None);
+        assert!(start(&[]).is_ok() && start(&["--profile", profile]).is_ok());
+        for args in [&["--benchmark"][..], &["--benchmark", "--profile", profile]] {
+            assert!(!personal || start(args).is_err_and(|e| e.to_string().contains("generated")));
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn limits_as_the_first_view_ask_nothing_until_a_person_opens_them() {
         for tray_start in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -5021,11 +5100,57 @@ mod tests {
     }
 
     #[test]
+    fn the_frames_of_an_animation_use_the_last_readings() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let options = Options {
+            config: Config::fixture(root.path()),
+            benchmark: true,
+            claude_statusline: false,
+            claude_history_profile: None,
+            tray_start: false,
+            hub: None,
+            isolated_profile: true,
+            new_profile: true,
+            scanner_override: None,
+        };
+        let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+        // Nothing arrives by itself.
+        app.collector.updates = mpsc::channel().1;
+        app.set_page(Page::Usage, &ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut read = |app: &mut TrayApp| {
+            let before = app.readings_at;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                eframe::App::logic(app, ui.ctx(), &mut frame);
+            });
+            output.textures_delta.clear();
+            app.readings_at != before
+        };
+        read(&mut app);
+        read(&mut app);
+        // A slow PC gets the time to draw the next frame.
+        let later = Instant::now() + std::time::Duration::from_secs(600);
+        app.readings_at = Some(later);
+        assert!(!read(&mut app) && !read(&mut app));
+        // A check that ended is read in the next frame, and only then.
+        app.limits_read.store(true, Ordering::Relaxed);
+        assert!(read(&mut app));
+        app.readings_at = Some(later);
+        assert!(!read(&mut app));
+        app.readings_at = Instant::now().checked_sub(READINGS_AGE);
+        assert!(read(&mut app));
+    }
+
+    #[test]
     fn no_settled_view_keeps_drawing() {
+        use std::time::Duration;
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join("usage");
         std::fs::create_dir(&state).unwrap();
-        let limits = r#"{"codex":false,"claude":false}"#;
+        // What follows the clock here changes at most once in some minutes: a reset in three
+        // days and a session from five hours ago.
+        let limits = r#"{"codex":false,"claude":true}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
         let paid = serde_json::json!({"version": 2, "updatedAt": "", "subscriptions": [
             subscriptions::tests::shared("a", "codex", serde_json::json!([
@@ -5046,6 +5171,28 @@ mod tests {
             scanner_override: None,
         };
         assert_eq!(options.config.state_root(), state);
+        let now = Utc::now();
+        let reset = now + chrono::TimeDelta::minutes(3 * 24 * 60 + 25);
+        let quota = serde_json::json!({
+            "checked": now,
+            "seven_day": {"used_percentage": 40.0, "resets_at": reset.timestamp()},
+        });
+        let claude = &options.config.claude_home;
+        std::fs::create_dir_all(claude).unwrap();
+        let file = claude.join("token-monitor-rust-limits.json");
+        std::fs::write(file, quota.to_string()).unwrap();
+        let session = || -> crate::usage::Session {
+            serde_json::from_value(serde_json::json!({
+                "tool": Tool::Codex,
+                "id": "idle",
+                "last_active_ms": (now - chrono::TimeDelta::hours(5)).timestamp_millis(),
+                "tokens": {
+                    "input": 9_000, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0
+                },
+                "models": {},
+            }))
+            .unwrap()
+        };
         let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
         // Only these readings arrive, whatever the scanner finds.
         let (publish, updates) = mpsc::channel();
@@ -5068,31 +5215,61 @@ mod tests {
                 retained_days: Vec::new(),
             })
             .unwrap();
-        let scan = |total: u64| Update::Data {
-            snapshot: Snapshot {
+        let scan = |total: u64| {
+            let tokens = crate::usage::Tokens {
+                input: total,
+                ..Default::default()
+            };
+            let used = crate::usage::ModelUsage {
+                tokens,
+                cost_usd: 1.5,
+                unpriced_tokens: 0,
+            };
+            let models = || ModelReport {
+                day: today,
+                tools: [(Tool::Codex, used)].into(),
+                models: [(Tool::Codex, [("gpt-5.4".into(), used)].into())].into(),
+                timing: None,
+            };
+            let snapshot = Snapshot {
                 day: today,
                 total,
-                tools: BTreeMap::from([(
-                    Tool::Codex,
-                    crate::usage::Tokens {
-                        input: total,
-                        ..Default::default()
-                    },
-                )]),
-                sessions: Vec::new(),
-            },
-            refresh: 0,
-            models: None,
-            archived: None,
-            rate: None,
+                tools: BTreeMap::from([(Tool::Codex, tokens)]),
+                sessions: vec![session()],
+            };
+            let recent = RecentModelReports {
+                today: models(),
+                month: models(),
+                overview: Default::default(),
+                ranges: vec![(SessionRange::ThisWeek, models())],
+                graph_matched: true,
+            };
+            let updates = [
+                Update::Data {
+                    snapshot,
+                    refresh: 0,
+                    models: Some((0, Box::new(models()))),
+                    archived: None,
+                    rate: None,
+                },
+                Update::RecentModels(0, Ok(recent)),
+            ];
+            for update in updates {
+                publish.send(update).unwrap();
+            }
         };
-        publish.send(scan(9_000)).unwrap();
+        scan(9_000);
+        let sessions = crate::usage::SessionPreviews {
+            recorded: vec![HomeSession::new(&session())],
+            ..Default::default()
+        };
+        publish.send(Update::HomeSessions(today, sessions)).unwrap();
 
         let mut time = 0.0;
         let mut frame = eframe::Frame::_new_kittest();
-        // Whether the frame asks for the next one at once.
-        let mut draws_on = |app: &mut TrayApp, focused| {
-            time += 1.0 / 60.0;
+        // When the frame asks for the next one.
+        let mut draw = |app: &mut TrayApp, focused, waited: f64| {
+            time += waited.max(1.0 / 60.0);
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5109,13 +5286,20 @@ mod tests {
             });
             output.textures_delta.clear();
             let root = &output.viewport_output[&egui::ViewportId::ROOT];
-            root.repaint_delay.is_zero()
+            root.repaint_delay
         };
         // Animations end within two seconds, and a reply in the background may draw a frame.
+        // A frame that asks for another one soon gets it then, as in the app.
         let mut settles = |app: &mut TrayApp, focused| {
-            let mut quiet = 0;
+            let (mut quiet, mut waited) = (0, Duration::ZERO);
             (0..240).any(|_| {
-                quiet = if draws_on(app, focused) { 0 } else { quiet + 1 };
+                let wait = draw(app, focused, waited.as_secs_f64());
+                (quiet, waited) = if wait < Duration::from_secs(30) {
+                    std::thread::sleep(wait);
+                    (0, wait)
+                } else {
+                    (quiet + 1, Duration::ZERO)
+                };
                 quiet == 60
             })
         };
@@ -5127,7 +5311,7 @@ mod tests {
                 assert_eq!(app.page, page);
             }
             for (source, focused) in [(1, true), (2, false)] {
-                publish.send(scan(9_000 + 100 * source)).unwrap();
+                scan(9_000 + 100 * source);
                 assert!(settles(&mut app, focused), "{page:?} after new usage");
             }
         }
@@ -5144,10 +5328,19 @@ mod tests {
             assert!(settles(&mut app, true), "{pane:?}");
             assert!(app.dashboard_window.has_frame(), "{pane:?}");
             for (source, focused) in [(3, true), (4, false)] {
-                publish.send(scan(9_000 + 100 * source)).unwrap();
+                scan(9_000 + 100 * source);
                 assert!(settles(&mut app, focused), "{pane:?} after new usage");
             }
         }
+        assert_eq!(app.home_sessions.len(), 1);
+        assert!(app.surface_readings.0.iter().any(|quota| quota.until > now));
+
+        app.dashboard_window.close(&ctx, true);
+        app.set_visible(&ctx, false);
+        // The benchmark waits for a window that this test doesn't have.
+        app.report_hidden = false;
+        scan(9_500);
+        assert!(settles(&mut app, false), "the hidden window");
     }
 
     #[test]
@@ -5706,6 +5899,7 @@ mod tests {
 
     #[test]
     fn this_week_rolls_over_on_sunday_without_resetting_last_seven_days() {
+        crate::calendar::set_week_start(chrono::Weekday::Sun);
         let saturday: NaiveDate = "2023-12-30".parse().unwrap();
         let sunday = saturday.succ_opt().unwrap();
         let monday = sunday.succ_opt().unwrap();
@@ -5738,6 +5932,7 @@ mod tests {
         assert_eq!(last7.len(), 7);
         assert_eq!(last7[5].tokens, Some(crate::usage::core_counts(140, 0)));
         assert_eq!(last7[6].tokens, Some(crate::usage::core_counts(0, 210)));
+        crate::calendar::set_week_start(chrono::Weekday::Mon);
     }
 
     #[test]
@@ -5790,7 +5985,6 @@ mod tests {
             ..empty()
         };
         let recent = RecentModelReports {
-            dashboard_week: None,
             graph_matched: true,
             today: empty(),
             month: empty(),

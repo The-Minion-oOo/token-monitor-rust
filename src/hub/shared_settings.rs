@@ -1,4 +1,4 @@
-use super::{ServerState, authorized, reply, unauthorized};
+use super::{ServerState, authorized, reply, settled, unauthorized, unavailable};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request, State};
 use axum::response::Response;
@@ -477,7 +477,10 @@ fn unavailable_kind() -> Response {
 }
 
 pub(super) async fn capabilities(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let latest = state.latest.borrow();
+    let mut changes = state.latest.subscribe();
+    let Some(latest) = settled(&mut changes).await else {
+        return unavailable();
+    };
     if !authorized(&headers, &latest.secret) {
         return unauthorized();
     }

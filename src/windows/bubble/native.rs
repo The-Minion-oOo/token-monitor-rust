@@ -13,7 +13,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DeleteObject, HDC, SetBkMode, SetWindowRgn, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_LBUTTON, VK_RBUTTON,
@@ -113,8 +113,8 @@ impl Window {
         }
         if needs_placement {
             state.restore(window, layout);
-        } else if state.needs_resize() && state.press.is_none() {
-            state.reflow(window);
+        } else {
+            state.settle(window);
         }
         if changed
             && state.benchmark
@@ -129,6 +129,11 @@ impl Window {
                 label: state.label.clone(),
             });
         }
+    }
+
+    /// Takes the size that has to wait while the pointer holds the bubble.
+    pub(super) fn settle(&mut self) {
+        self.popup.state.borrow_mut().settle(self.popup.window);
     }
 
     pub(super) fn restore(&mut self, layout: &Layout) {
@@ -155,7 +160,8 @@ impl State {
             unsafe { ShowWindow(window, SW_HIDE) };
             return;
         };
-        self.dpi = dpi(window);
+        // The window can still be on another display, so its own DPI doesn't count.
+        self.dpi = display.dpi;
         let content = self.layout.content();
         let width = match (content, &self.data) {
             (Content::Drawn, Some(data)) => {
@@ -181,6 +187,12 @@ impl State {
             .unwrap();
         self.place(window, target, bounds);
         self.record_placement();
+    }
+
+    fn settle(&mut self, window: HWND) {
+        if self.needs_resize() && self.press.is_none() {
+            self.reflow(window);
+        }
     }
 
     fn width_at_dpi(&self) -> Option<i32> {
@@ -343,7 +355,7 @@ impl State {
             .or(self.target);
         if let Some(target) = target {
             let work = self.displays[target].work;
-            self.dpi = dpi(window);
+            self.dpi = self.displays[target].dpi;
             let (width, height) =
                 dimensions(work, self.dpi, self.layout.content(), self.width_at_dpi());
             let bounds = Rect {
@@ -406,13 +418,6 @@ impl State {
                 dpi: self.dpi,
             });
         }
-    }
-}
-
-fn dpi(window: HWND) -> u32 {
-    match unsafe { GetDpiForWindow(window) } {
-        0 => 96,
-        value => value,
     }
 }
 
@@ -591,6 +596,35 @@ mod tests {
     }
 
     #[test]
+    fn the_bubble_takes_the_scale_of_the_display_it_moves_to() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let mut bubble = Window::new(false, |_| {}).unwrap();
+        keep_off_screen(bubble.popup.window);
+        bubble.popup.state.borrow_mut().displays = two_displays();
+        for (index, dpi) in [(1, 192), (0, 96)] {
+            let work = two_displays()[index].work;
+            let at = Rect {
+                x: work.x + 40,
+                y: 40,
+                width: 48,
+                height: 48,
+            };
+            let name = format!("DISPLAY{}", index + 1);
+            let layout = Layout {
+                position: Some(Position::from_bounds(name, work, at)),
+                ..Layout::default()
+            };
+            bubble.restore(&layout);
+            let state = bubble.popup.state.borrow();
+            let width = dimensions(work, dpi, layout.content(), None).0;
+            assert_eq!(
+                (state.dpi, state.bounds.map(|at| at.width)),
+                (dpi, Some(width))
+            );
+        }
+    }
+
+    #[test]
     fn drawings_fit_the_bubble_at_every_scale() {
         use crate::windows::{
             appearance::Palette,
@@ -613,6 +647,7 @@ mod tests {
                     palette: Palette::for_dark(index % 2 == 0),
                     period: None,
                     tokens: None,
+                    compact: Default::default(),
                     cost: None,
                     parts: resolved(*drawn, &every[..12], false, true, None).parts,
                 };

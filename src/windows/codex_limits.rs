@@ -12,7 +12,7 @@ use super::{BenchmarkEvent, emit_benchmark, limit_settings, proxy};
 use crate::desktop_look::rows;
 use crate::desktop_plugins::QuotaReading;
 use accounts::{Action, Choice, Profiles};
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, Ui};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -106,15 +106,17 @@ pub(super) fn refresh_due(
     [codex, claude]: [&mut Limits; 2],
     ctx: &Context,
     benchmark: bool,
-) -> bool {
+) -> (bool, bool) {
     let received = codex.poll(benchmark);
-    claude.poll(benchmark);
+    let mut changed = claude.poll(benchmark) || received;
     for limits in [codex, claude] {
         if open || limits.in_background() {
+            let before = limits.outcome;
             limits.refresh_when_due(ctx);
+            changed |= limits.outcome != before;
         }
     }
-    received
+    (received, changed)
 }
 
 impl Limits {
@@ -748,10 +750,8 @@ impl Limits {
         }
     }
 
-    /// Tells a benchmark what the page shows of this reading.
-    pub fn report(&mut self, hub: &super::hub_receiver::Receiver, ctx: &Context) {
-        let now = Utc::now();
-        let mut rows = Vec::new();
+    /// Tells a benchmark what the page shows of this provider.
+    pub fn report(&mut self, accounts: &[super::limits_view::Account], ctx: &Context) {
         let mut history_samples = None;
         let status = match &self.state {
             State::Idle if !self.enabled() => "disabled",
@@ -762,28 +762,7 @@ impl Limits {
                 let snapshot = &reading.snapshot;
                 let history = reading.history.as_ref();
                 history_samples = history.and_then(|read| read.as_ref().ok()).map(Vec::len);
-                let stale = !fresh(snapshot.checked, now, self.max_age());
-                if !stale {
-                    let show_used = self.settings.show_used;
-                    let windows = snapshot.windows.iter();
-                    rows.extend(windows.flat_map(|window| window_text(window, now, show_used)));
-                    if let Some(credits) = snapshot.credits {
-                        rows.push("Codex reported credits".to_owned());
-                        rows.push(match credits {
-                            rpc::Credits::Balance(balance) => format!("{balance} credits"),
-                            rpc::Credits::Unlimited => "Unlimited".into(),
-                        });
-                    }
-                    rows.extend(snapshot.reset_credits.map(|resets| match resets.get() {
-                        1 => "1 reset".to_owned(),
-                        resets => format!("{resets} resets"),
-                    }));
-                }
-                let key = self.verified_presentation_key(now);
-                let label = key.and_then(|key| hub.account_label(key));
-                let label = label.map(|label| limit_settings::account_label(ctx, label));
-                rows.extend(label.map(Into::into));
-                if stale {
+                if !fresh(snapshot.checked, Utc::now(), self.max_age()) {
                     "stale"
                 } else if snapshot.windows.is_empty() && snapshot.credits.is_none() {
                     "empty"
@@ -792,6 +771,11 @@ impl Limits {
                 }
             }
         };
+        let provider = self.provider();
+        let own = accounts
+            .iter()
+            .filter(|account| account.provider == provider);
+        let rows: Vec<_> = own.flat_map(|account| account.rows(ctx)).collect();
         let report = (status, rows, history_samples);
         if self.reported.as_ref() != Some(&report) {
             let rows = report.1.clone();
@@ -852,41 +836,6 @@ impl Drop for Limits {
 
 fn fresh(checked: DateTime<Utc>, now: DateTime<Utc>, max_age: TimeDelta) -> bool {
     checked <= now && now < checked + max_age
-}
-
-fn local_time(at: DateTime<Utc>) -> String {
-    at.with_timezone(&Local)
-        .format("%b %-d, %-I:%M %p (%:z)")
-        .to_string()
-}
-
-fn window_text(window: &rpc::Window, now: DateTime<Utc>, show_used: bool) -> [String; 3] {
-    let duration = crate::tray_quota::duration_label(window.minutes);
-    let label = match &window.bucket {
-        Some(name) => format!("{name} · {duration} window"),
-        None => match window.minutes {
-            300 => "Session".into(),
-            10080 => "Weekly".into(),
-            43200 => "Monthly".into(),
-            _ => format!("{duration} window"),
-        },
-    };
-    let (amount, reset) = if window.reset.is_some_and(|reset| reset <= now) {
-        (
-            "Awaiting a new reading".to_string(),
-            "Reset time passed · Refresh to check again".to_string(),
-        )
-    } else {
-        let (percent, word) = limit_settings::shown(window.used, show_used);
-        (
-            format!("{percent:.1}% {word}").replace(".0%", "%"),
-            window.reset.map_or_else(
-                || "Reset time unavailable".into(),
-                |reset| format!("Resets {}", local_time(reset)),
-            ),
-        )
-    };
-    [label, amount, reset]
 }
 
 #[cfg(test)]
@@ -1041,7 +990,8 @@ mod tests {
         let (old, new) = (account("old", 181), account("new", 1));
         let kept = start(&format!("{{{old},{new}}}")).unwrap();
         assert!(kept.contains("new") && !kept.contains("old"));
-        assert_eq!(start(&format!("{{{old}}}")), None);
+        // Without a later reading the clock could just be wrong.
+        assert!(start(&format!("{{{old}}}")).unwrap().contains("old"));
         for text in ["{\"old", r#"{"version":2,"accounts":{}}"#] {
             assert_eq!(start(text).as_deref(), Some(text));
         }
@@ -1067,7 +1017,7 @@ mod tests {
 
     #[test]
     fn an_existing_profile_starts_no_check() {
-        use super::super::limit_checks::Checks;
+        use super::super::limit_checks::{Checks, tests::rest};
         use super::super::limit_credentials::Credentials;
         use super::super::limit_providers::Providers;
         use std::sync::atomic::AtomicUsize;
@@ -1102,7 +1052,7 @@ mod tests {
                 }
                 checks.refresh(None);
                 codex.check_again();
-                thread::sleep(std::time::Duration::from_millis(50));
+                rest(&mut checks);
             }
             let polled = [codex, claude].map(|limits| limits.attempted.is_some());
             (count.load(Ordering::Relaxed) > 0, polled)
@@ -1223,27 +1173,8 @@ mod tests {
     }
 
     #[test]
-    fn hides_remaining_at_reset_and_expires_reading_at_five_minutes() {
+    fn a_reading_expires_at_five_minutes() {
         let now = DateTime::from_timestamp(1800000000, 0).unwrap();
-        let reset = now + TimeDelta::seconds(9);
-        let mut window = rpc::Window {
-            bucket: None,
-            minutes: 300,
-            used: 0.0,
-            reset: Some(reset),
-        };
-        assert_eq!(window_text(&window, now, false)[1], "100% left");
-        assert_eq!(window_text(&window, now, true)[1], "0% used");
-        assert_eq!(
-            window_text(&window, reset, false)[1],
-            "Awaiting a new reading"
-        );
-        window.reset = None;
-        window.used = 100.0;
-        assert_eq!(
-            window_text(&window, now, false)[1..],
-            ["0% left", "Reset time unavailable"]
-        );
         assert!(fresh(now, now + MAX_AGE - TimeDelta::seconds(1), MAX_AGE));
         assert!(!fresh(now, now + MAX_AGE, MAX_AGE));
         assert!(!fresh(now, now - TimeDelta::seconds(1), MAX_AGE));

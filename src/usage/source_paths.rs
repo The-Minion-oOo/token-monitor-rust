@@ -42,11 +42,24 @@ fn opencode_override() -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-pub(super) fn opencode_databases(home: &Path) -> Vec<PathBuf> {
-    if let Some(path) = opencode_override().filter(|path| path.is_file()) {
-        return vec![path];
+pub(super) fn opencode_databases(home: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
+    if let Some(path) = opencode_override() {
+        if !running.reaches(&path) {
+            return Vec::new();
+        }
+        if path.is_file() {
+            return vec![path];
+        }
     }
-    let Ok(entries) = xdg_data(home).join("opencode").read_dir() else {
+    opencode_databases_in(&xdg_data(home).join("opencode"), running)
+}
+
+fn opencode_databases_in(folder: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
+    let Some(entries) = running
+        .reaches(folder)
+        .then(|| folder.read_dir().ok())
+        .flatten()
+    else {
         return Vec::new();
     };
     let mut paths: Vec<_> = entries
@@ -478,18 +491,29 @@ fn prime_session_and_artifacts(sessions: PathBuf) -> [PathBuf; 2] {
     [sessions, artifacts]
 }
 
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let same = |a: &Path, b: &Path| a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
+    same(a, b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if same(&a, &b))
+}
+
+/// Whether one of these is a folder of the signed-in Windows user, whatever the environment
+/// says: the home folders, those of Codex and Claude Code, and the local app data.
+pub(crate) fn personal(homes: [&Path; 2], tools: [&Path; 2], app_data: Option<&Path>) -> bool {
+    let Some(own) = known_folder(&FOLDERID_Profile) else {
+        return true;
+    };
+    let own_tools = [".codex", ".claude"].map(|name| own.join(name));
+    let own_data = known_folder(&FOLDERID_LocalAppData).unwrap_or(own.join("AppData/Local"));
+    homes.iter().any(|home| same_folder(home, &own))
+        || (tools.iter().zip(&own_tools)).any(|(tool, own)| same_folder(tool, own))
+        || app_data.is_some_and(|data| same_folder(data, &own_data))
+}
+
 fn scanner_app_data(home: &Path) -> PathBuf {
     // An isolated scanner home has its own AppData. The native profile can
     // have a roaming folder redirected to a different drive.
-    let same_profile = known_folder(&FOLDERID_Profile).is_some_and(|profile| {
-        home.as_os_str().eq_ignore_ascii_case(profile.as_os_str())
-            || home.canonicalize().is_ok_and(|home| {
-                profile
-                    .canonicalize()
-                    .is_ok_and(|profile| home.as_os_str().eq_ignore_ascii_case(profile.as_os_str()))
-            })
-    });
-    same_profile
+    known_folder(&FOLDERID_Profile)
+        .is_some_and(|profile| same_folder(home, &profile))
         .then(roaming_app_data)
         .flatten()
         .unwrap_or_else(|| home.join("AppData/Roaming"))
@@ -829,6 +853,37 @@ mod tests {
         fs::create_dir_all(config.scanner_home.join(".pi/agent/sessions")).unwrap();
         let found = installed_tools(&config);
         assert!(found.contains(&Tool::Cursor) && found.contains(&Tool::Pi));
+    }
+
+    #[test]
+    fn opencode_is_not_looked_for_in_a_stopped_distribution() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("opencode");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("opencode.db"), "").unwrap();
+        let found = |running| opencode_databases_in(&folder, &running).len();
+        assert_eq!(found(RunningDistributions::default()), 1);
+        assert_eq!(found(RunningDistributions::without(home.path())), 0);
+    }
+
+    #[test]
+    fn only_the_folders_of_the_windows_user_are_personal() {
+        let folder = tempfile::tempdir().unwrap();
+        let made = folder.path();
+        let own = known_folder(&FOLDERID_Profile).unwrap();
+        let (codex, claude) = (own.join(".codex"), own.join(".claude"));
+        let data = own.join("AppData/Local");
+        assert!(!personal([made; 2], [made; 2], Some(made)));
+        assert!(!personal([made; 2], [made; 2], None));
+        assert!(personal([&own, made], [made; 2], Some(made)));
+        assert!(personal([made, &own], [made; 2], None));
+        assert!(personal([made; 2], [&codex, made], None));
+        assert!(personal([made; 2], [made, &claude], None));
+        let other_case = own.to_string_lossy().to_uppercase();
+        assert!(personal([Path::new(&other_case); 2], [made; 2], None));
+        if known_folder(&FOLDERID_LocalAppData).is_none_or(|known| known == data) {
+            assert!(personal([made; 2], [made; 2], Some(&data)));
+        }
     }
 
     #[test]

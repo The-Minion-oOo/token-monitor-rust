@@ -382,6 +382,9 @@ impl Receiver {
                 if let Some(id) = confirmed {
                     hub.remove_device(&id);
                 }
+                if hub.removing() {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
             }
             Devices::Connected => {
                 self.remote_removal = pending;

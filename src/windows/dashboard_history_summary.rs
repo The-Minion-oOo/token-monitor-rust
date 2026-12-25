@@ -54,7 +54,7 @@ impl Summary {
             (
                 Text::DashboardHistoryCost,
                 self.usd
-                    .map(|usd| display.compact_dashboard_cost(language, usd, tokens)),
+                    .map(|usd| display.compact_dashboard_cost(usd, tokens.compact(language))),
             ),
             (
                 Text::DashboardHistoryDays,

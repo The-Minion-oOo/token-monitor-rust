@@ -10,6 +10,7 @@ use crate::windows::{
 use eframe::egui::Color32;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 
@@ -145,17 +146,25 @@ impl Picture {
         width: f32,
         ink: (Color32, f32),
     ) {
-        let steps = (share * 72.0).ceil().max(1.0) as i32;
-        let points: Vec<_> = (0..=steps)
-            .map(|step| {
-                let angle = share * step as f32 / steps as f32 * std::f32::consts::TAU;
-                [
-                    center[0] + radius * angle.sin(),
-                    center[1] - radius * angle.cos(),
-                ]
-            })
-            .collect();
-        self.line(&points, width, ink.0, ink.1);
+        use std::f32::consts::TAU;
+        let end = share.min(1.0) * TAU;
+        let ends = [0.0, end].map(|at: f32| [radius * at.sin(), -radius * at.cos()]);
+        let reach = width / 2.0 + 0.5;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let at = [x as f32 + 0.5 - center[0], y as f32 + 0.5 - center[1]];
+                let mut distance = (at[0].hypot(at[1]) - radius).abs();
+                if distance >= reach {
+                    continue;
+                }
+                if at[0].atan2(-at[1]).rem_euclid(TAU) > end {
+                    let gaps = ends.map(|[x, y]| (at[0] - x).hypot(at[1] - y));
+                    distance = gaps[0].min(gaps[1]);
+                }
+                let cover = (reach - distance).clamp(0.0, 1.0);
+                self.blend(x, y, rgb(ink.0), ink.1 * cover);
+            }
+        }
     }
 
     /// A shape with round ends, filled up to `end`.
@@ -411,15 +420,32 @@ pub(super) fn side(logo: marks::Logo, look: Look) -> f32 {
 }
 
 /// The logo of a tool or a provider in the color of text, or its first letter.
-pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palette) -> Picture {
+pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palette) -> Rc<Picture> {
     let look = Look::on_card(palette);
     match mark.logo(size as f32) {
         Ok(logo) => shape(logo, size, look),
-        Err(first) => letter(first, size, look.ink, look),
+        Err(first) => letter(first, size, look.ink, look).into(),
     }
 }
 
-fn shape(logo: marks::Logo, size: i32, look: Look) -> Picture {
+/// A logo, drawn once for each size and color.
+pub(super) fn shape(logo: marks::Logo, size: i32, look: Look) -> Rc<Picture> {
+    const KEPT: usize = 64;
+    type Key = (&'static str, i32, Color32, bool);
+    thread_local! {
+        static SHAPES: RefCell<HashMap<Key, Rc<Picture>>> = RefCell::default();
+    }
+    let key = (logo.0, size, look.ink, look.artwork);
+    SHAPES.with_borrow_mut(|known| {
+        if known.len() >= KEPT && !known.contains_key(&key) {
+            known.clear();
+        }
+        let drawn = || rasterize(logo, size, look).into();
+        known.entry(key).or_insert_with(drawn).clone()
+    })
+}
+
+fn rasterize(logo: marks::Logo, size: i32, look: Look) -> Picture {
     let mut picture = Picture::new(size, size);
     let bytes = marks::pixels(logo, picture.width as u16, look.ink, look.artwork);
     for (pixel, &[r, g, b, a]) in picture.pixels.iter_mut().zip(bytes.as_chunks().0) {

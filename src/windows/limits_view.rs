@@ -13,7 +13,7 @@ use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
 use super::limit_settings;
-use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -127,6 +127,24 @@ impl Account {
         (!plan.contains('@')).then_some(plan)
     }
 
+    /// What the page draws of it, for a benchmark. Its name is there also when no other
+    /// account needs one.
+    pub(super) fn rows(&self, ctx: &egui::Context) -> Vec<String> {
+        let (language, now) = (language_of(ctx), Utc::now());
+        let mut rows = Vec::new();
+        for window in self.windows() {
+            let value = value_now(language, &window, limit_settings::show_used(ctx), now);
+            rows.extend([window.title(language, false), value]);
+            rows.extend(window.reset.map(|reset| reset_text(language, reset, now)));
+        }
+        let resets = self.details().and_then(|account| account.reset_credits);
+        let resets = resets.filter(|&resets| resets > 0);
+        rows.extend(resets.map(|resets| resets_text(language, resets)));
+        let name = self.name.as_ref();
+        rows.extend(name.map(|name| limit_settings::account_label(ctx, name).into_owned()));
+        rows
+    }
+
     /// The windows and the balance beside them.
     fn windows(&self) -> Vec<Window> {
         let mut windows = self
@@ -224,17 +242,6 @@ fn next_countdown(remaining: TimeDelta) -> Duration {
         60_000
     };
     Duration::from_millis(millis % step + 100)
-}
-
-/// How long ago something happened, such as `5m ago`.
-pub(super) fn ago(ui: &Ui, since: TimeDelta) -> String {
-    let minutes = since.num_seconds().max(0) + 15;
-    match minutes / 60 {
-        0 => phrase(ui, "just now").into(),
-        minutes @ 1..60 => fill(ui, "{minutes}m ago", &[("minutes", &minutes)]),
-        minutes @ 60..1440 => fill(ui, "{hours}h ago", &[("hours", &(minutes / 60))]),
-        minutes => fill(ui, "{days}d ago", &[("days", &(minutes / 1440))]),
-    }
 }
 
 /// Draws the countdowns again within a minute, while something shows them.
@@ -395,7 +402,7 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
         if let Some(resets) = resets.filter(|&resets| resets > 0) {
             ui.add_space(8.0);
             let rect = line(ui, 12.0);
-            let text = resets_text(ui, resets);
+            let text = resets_text(language(ui), resets);
             let (left, right) = (
                 (text.as_str(), &font(ui, 9.0), look.muted),
                 ("", &meta, look.muted),
@@ -410,13 +417,13 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     })
 }
 
-pub(super) fn resets_text(ui: &Ui, resets: u64) -> String {
+pub(super) fn resets_text(language: Language, resets: u64) -> String {
     let text = if resets == 1 {
         "{count} reset"
     } else {
         "{count} resets"
     };
-    fill(ui, text, &[("count", &resets)])
+    language.fill(text, &[("count", &resets)])
 }
 
 /// The plan of an account, or why it has no reading.
@@ -431,7 +438,7 @@ fn note_of(ui: &Ui, account: &Account) -> String {
 /// When the reading was taken. Returns the place for the refresh button after it.
 fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect {
     let now = Utc::now();
-    let time = ago(ui, now - quota.checked);
+    let time = language(ui).age(quota.checked, now);
     let stale = account.status != Status::Ready || now >= quota.expires();
     let mut text = if stale {
         format!("{} · {time}", phrase(ui, "Stale"))
@@ -521,12 +528,7 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
     let scale = (egui::TextStyle::Small.resolve(ui.style()).size / 9.75).max(1.0);
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), 14.0 * scale));
     let title = window.title(language(ui), false);
-    // What a window had left before its reset says nothing about it now.
-    let value = if ended {
-        "—".into()
-    } else {
-        reading(ui, window, show_used)
-    };
+    let value = value_now(language(ui), window, show_used, now);
     let small = font(ui, 10.0);
     ends(
         ui,
@@ -552,7 +554,7 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
         let foot = Rect::from_min_max(egui::pos2(rect.left(), foot), rect.right_bottom());
         let text = window
             .reset
-            .map_or_else(String::new, |reset| reset_text(ui, reset, now));
+            .map_or_else(String::new, |reset| reset_text(language(ui), reset, now));
         let font = font(ui, 9.0);
         ends(
             ui,
@@ -563,26 +565,34 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
     }
 }
 
+/// What a window had left before its reset says nothing about it now.
+fn value_now(language: Language, window: &Window, show_used: bool, now: DateTime<Utc>) -> String {
+    if window.reset.is_some_and(|reset| reset <= now) {
+        return "—".into();
+    }
+    reading(language, window, show_used)
+}
+
 /// A percentage with the word that says which way it counts, or an amount.
-pub(super) fn reading(ui: &Ui, window: &Window, show_used: bool) -> String {
+pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
     let value = window.value(show_used);
     match window.used {
-        Some(used) => format!(
-            "{value} {}",
-            phrase(ui, limit_settings::shown(used, show_used).1)
-        ),
+        Some(used) => {
+            let word = limit_settings::shown(used, show_used).1;
+            format!("{value} {}", language.phrase(word))
+        }
         None => value,
     }
 }
 
-fn reset_text(ui: &Ui, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
+fn reset_text(language: Language, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let left = reset - now;
     if left < TimeDelta::minutes(-1) {
         String::new()
     } else if left <= TimeDelta::zero() {
-        phrase(ui, "Reset now").into()
+        language.phrase("Reset now").into()
     } else {
-        fill(ui, "Reset {value}", &[("value", &countdown(left))])
+        language.fill("Reset {value}", &[("value", &countdown(left))])
     }
 }
 

@@ -71,15 +71,112 @@ pub(crate) fn format_tokens(tokens: impl Display) -> String {
     group_digits(&tokens.to_string(), ',')
 }
 
-pub(crate) fn compact_tokens(tokens: impl Into<u128>) -> String {
-    let tokens = tokens.into();
-    for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
-        if tokens as f64 >= size {
-            let amount = format!("{:.1}", tokens as f64 / size);
-            return format!("{}{unit}", amount.trim_end_matches(".0"));
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Units {
+    #[default]
+    Western,
+    Localized,
+}
+
+impl Units {
+    pub(crate) fn localized_suffixes(language: Language) -> Option<[&'static str; 2]> {
+        match language {
+            Language::SimplifiedChinese => Some(["万", "亿"]),
+            Language::TraditionalChinese => Some(["萬", "億"]),
+            Language::Japanese => Some(["万", "億"]),
+            Language::Korean => Some(["만", "억"]),
+            _ => None,
         }
     }
-    tokens.to_string()
+}
+
+/// How a short count is written, such as 1.2M.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Compact {
+    pub(crate) units: Units,
+    pub(crate) language: Language,
+}
+
+impl Compact {
+    pub(crate) fn count(self, tokens: impl Into<u128>) -> String {
+        let tokens = tokens.into();
+        self.short(tokens as f64, false)
+            .unwrap_or_else(|| tokens.to_string())
+    }
+
+    /// A count for the tray, the floating bubble and the Edge Dock. It keeps its decimals, so
+    /// the text moves less.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub(crate) fn tray_count(self, tokens: impl Into<u128>) -> String {
+        let tokens = tokens.into();
+        self.short(tokens as f64, true)
+            .unwrap_or_else(|| tokens.to_string())
+    }
+
+    /// `None` for an amount that is too small for a unit.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn amount(self, amount: f64) -> Option<String> {
+        self.short(amount, false)
+    }
+
+    fn short(self, amount: f64, tray: bool) -> Option<String> {
+        if !amount.is_finite() {
+            return None;
+        }
+        let western = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
+        let localized = Units::localized_suffixes(self.language)
+            .map(|[small, large]| [(10_000, small), (100_000_000, large)]);
+        let localized = localized
+            .as_ref()
+            .filter(|_| self.units == Units::Localized);
+        let table = localized.map_or(western.as_slice(), |table| table.as_slice());
+        let mut index = table
+            .iter()
+            .rposition(|&(divisor, _)| amount >= divisor as f64)?;
+        let tray = tray && localized.is_none();
+        let promotion = if localized.is_some() { 10_000 } else { 1_000 };
+        loop {
+            let (divisor, suffix) = table[index];
+            let scaled = amount / divisor as f64;
+            let digits = if localized.is_some() && scaled < 10.0 || tray && suffix == "B" {
+                2
+            } else {
+                1
+            };
+            let power = 10_u128.pow(digits);
+            let rounded = fixed(scaled, power);
+            if rounded < promotion * power || index + 1 == table.len() {
+                let whole = rounded / power;
+                let fraction = rounded % power;
+                if fraction == 0 && !tray {
+                    return Some(format!("{whole}{suffix}"));
+                }
+                let fraction = format!("{fraction:0width$}", width = digits as usize);
+                let shown = if tray {
+                    &fraction
+                } else {
+                    fraction.trim_end_matches('0')
+                };
+                return Some(format!("{whole}.{shown}{suffix}"));
+            }
+            index += 1;
+        }
+    }
+}
+
+// Round the binary value, rather than the result of another floating point
+// multiplication. Exact halfway values round up, as in Number.toFixed.
+fn fixed(scaled: f64, power: u128) -> u128 {
+    let bits = scaled.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 - 52;
+    let significand = u128::from((bits & ((1 << 52) - 1)) | (1 << 52)) * power;
+    if exponent >= 0 {
+        significand << exponent
+    } else {
+        let divisor = 1_u128 << -exponent;
+        (significand + divisor / 2) / divisor
+    }
 }
 
 pub(crate) fn icon_pixels() -> Vec<u8> {
@@ -111,15 +208,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compact_tokens_leave_out_an_empty_decimal() {
-        for (tokens, text) in [
-            (999_u128, "999"),
-            (1_000, "1K"),
-            (34_040, "34K"),
-            (1_250_000, "1.2M"),
-            (20_000_000_000, "20B"),
+    fn compact_counts_match_western_and_east_asian_boundaries() {
+        let western = Compact::default();
+        for (tokens, short, tray) in [
+            (0_u128, "0", "0"),
+            (999, "999", "999"),
+            (1_000, "1K", "1.0K"),
+            (1_150, "1.1K", "1.1K"),
+            (1_250, "1.3K", "1.3K"),
+            (34_040, "34K", "34.0K"),
+            (999_949, "999.9K", "999.9K"),
+            (999_950, "1M", "1.0M"),
+            (1_250_000, "1.3M", "1.3M"),
+            (999_950_000, "1B", "1.00B"),
+            (1_254_000_000, "1.3B", "1.25B"),
+            (1_000_000_000_000, "1000B", "1000.00B"),
         ] {
-            assert_eq!(compact_tokens(tokens), text);
+            assert_eq!(western.count(tokens), short, "{tokens}");
+            assert_eq!(western.tray_count(tokens), tray, "{tokens}");
         }
+        for (language, thousands, millions) in [
+            (Language::SimplifiedChinese, "1.23万", "1亿"),
+            (Language::TraditionalChinese, "1.23萬", "1億"),
+            (Language::Japanese, "1.23万", "1億"),
+            (Language::Korean, "1.23만", "1억"),
+            (Language::Spanish, "12.3K", "100M"),
+        ] {
+            let localized = Compact {
+                units: Units::Localized,
+                language,
+            };
+            assert_eq!(localized.count(12_340_u32), thousands);
+            assert_eq!(localized.count(99_999_999_u32), millions);
+        }
+        let japanese = Compact {
+            units: Units::Localized,
+            language: Language::Japanese,
+        };
+        assert_eq!(japanese.tray_count(20_000_u32), "2万");
+        assert!(western.count(u128::MAX).ends_with('B'));
     }
 }

@@ -173,11 +173,11 @@ def check(exe, scanner, javis, root):
 
             mock_reply(credits_payload)
             credit = get('codex-limits', 'codexlimits', lambda row: row['status'] == 'current')
-            assert credit['rows'] == ['Codex reported credits', f"{check_ref['credits']['remaining']} credits"]
+            assert credit['rows'] == ['Credits', str(check_ref['credits']['remaining'])]
             observations['reported credits'] = credit
             mock_reply({'rateLimits': {'credits': {'unlimited': True}}})
             free = get('codex-limits', 'codexlimits', lambda row: row['status'] == 'current')
-            assert free['rows'] == ['Codex reported credits', 'Unlimited']
+            assert free['rows'] == ['Credits', '∞']
             observations['unlimited credits'] = free
             mock_reply({'rateLimits': {'credits': {'balance': '-1'}}})
             invalid = get('codex-limits', 'codexlimits', lambda row: row['status'] == 'empty')

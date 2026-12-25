@@ -118,14 +118,14 @@ fn preset_requests_keep_credentials_on_the_configured_connection() {
             Mode::NewApiAccount,
             "/proxy/api/user/self",
             "newapi_account",
-            "2.5",
+            "2.50",
             Some("7"),
         ),
         (
             Mode::NewApiKey,
             "/proxy/api/usage/token/",
             "newapi_token",
-            "1.5",
+            "1.50",
             None,
         ),
         (
@@ -190,10 +190,14 @@ fn custom_balance_preserves_mapping_and_checks_authorization_failures() {
         actual.rows[0].amount,
         Amount::Balance {
             currency: "EUR".into(),
-            total: "2.5".into()
+            total: "2.50".into()
         }
     );
     assert_eq!(actual.rows[0].detail.as_deref(), Some("0.5 of 3 EUR used"));
+    let sums = request
+        .parse(&json!({"data":{"left":10,"limit":40.00000000000001}}), None)
+        .unwrap();
+    assert_eq!(sums[0].detail.as_deref(), Some("0.3 of 0.4 EUR used"));
     assert_eq!(
         request.parse(&json!({"success":false,"data":{"left":100}}), None),
         Err(Error::Unavailable)
