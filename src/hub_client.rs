@@ -388,6 +388,12 @@ impl Connection {
             )
     }
 
+    /// Whether the Hub has taken the last offer.
+    pub(crate) fn upload_arrived(&self) -> bool {
+        let offer = self.usage_offers.borrow();
+        offer.as_ref().is_some_and(|offer| offer.has_arrived())
+    }
+
     pub(crate) fn upload_status(&self) -> UploadStatus {
         self.upload_status.borrow().clone()
     }

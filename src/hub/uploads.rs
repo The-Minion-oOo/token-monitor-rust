@@ -244,13 +244,13 @@ impl Uploads {
         let id = prepared.device.id();
         let claim = prepared.device.project_claim();
         self.project_pages.retain_claim(id, claim);
-        if prepared.fixed_ranges {
-            self.fixed_ranges
-                .retain_observation(id, prepared.device.fixed_observation().as_ref());
-        } else {
+        if prepared.without_pages {
             // The producer has ended the sharing, or another one sends for the same computer. Then
             // the first one hears that its pages are missing and sends them again.
             self.fixed_ranges.forget(id);
+        } else {
+            self.fixed_ranges
+                .retain_observation(id, prepared.device.fixed_observation().as_ref());
         }
         acknowledge_projects(&mut ack, &self.project_pages, id, claim);
         if let Some(revision) = revision {
@@ -361,8 +361,8 @@ struct Prepared {
     snapshot: Vec<u8>,
     against: Option<Uuid>,
     negotiate: bool,
-    /// Whether pages of sessions belong to this summary.
-    fixed_ranges: bool,
+    /// Whether the producer says that it has no pages of sessions.
+    without_pages: bool,
     projects_redacted: bool,
     title_generation: Option<u64>,
     has_title_candidates: bool,
@@ -417,8 +417,10 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
         .get("x-token-monitor-response")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("minimal"));
-    let fixed_ranges_enabled = request.headers().get("x-token-monitor-fixed-ranges")
-        == Some(&HeaderValue::from_static("1"));
+    // Javis's app sends no header before it knows its sessions, and the pages stay then.
+    let fixed_ranges = request.headers().get("x-token-monitor-fixed-ranges");
+    let fixed_ranges_enabled = fixed_ranges == Some(&HeaderValue::from_static("1"));
+    let without_pages = fixed_ranges == Some(&HeaderValue::from_static("0"));
     let (credential, prepare_titles) = {
         let latest = state.latest.borrow();
         if !authorized(request.headers(), &latest.secret) {
@@ -456,7 +458,7 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
             })
         } else {
             let mut prepared = prepare(kind, &body, &state.uploads, prepare_titles)?;
-            prepared.fixed_ranges = fixed_ranges_enabled;
+            prepared.without_pages = without_pages;
             commit_reply(&state, &credential, options, |uploads, titles| {
                 uploads.commit(prepared, titles).map(|ack| (ack, true))
             })
@@ -592,7 +594,7 @@ fn prepare(
         snapshot,
         against,
         negotiate,
-        fixed_ranges: false,
+        without_pages: false,
         projects_redacted,
         title_generation,
         has_title_candidates,

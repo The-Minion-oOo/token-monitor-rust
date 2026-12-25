@@ -2335,7 +2335,8 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     /// The sessions, details and projects that the last summary could have.
-    hub_choices: (SessionSharing, bool),
+    /// What the connected and the own Hub get.
+    hub_choices: [(SessionSharing, bool); 2],
     hub_stale: bool,
     /// For the Hub in this app and for the connected one. An agent can send to one of them.
     usage_senders: [crate::this_computer::Sender; 2],
@@ -3761,8 +3762,11 @@ impl TrayApp {
             .watch_hub_session_days(sharing.max(own.sharing()));
         let details = self.hub_receiver.shares_details();
         let sharing_sessions = sharing != SessionSharing::Off;
-        let (shared, detailed) = std::mem::replace(&mut self.hub_choices, (sharing, details));
-        if sharing < shared || (detailed && !details) {
+        let choices = [(sharing, details), (own.sharing(), own.details)];
+        let earlier = std::mem::replace(&mut self.hub_choices, choices);
+        if (choices.iter().zip(&earlier))
+            .any(|(now, before)| now.0 < before.0 || (before.1 && !now.1))
+        {
             // The same for the Hub that still gets usage.
             let at = &mut self.hub_observed_at;
             *at = at.map(|at| at + chrono::TimeDelta::milliseconds(1));

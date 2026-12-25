@@ -161,6 +161,20 @@ pub(crate) fn set_device(folder: &Path, id: &str) -> io::Result<()> {
     profile_json::write(&path, &saved)
 }
 
+/// Saves the ID from Settings together with the random one that earlier versions use.
+#[cfg(windows)]
+pub(crate) fn set_chosen(folder: &Path, chosen: &str, random: &str) -> io::Result<()> {
+    if self::chosen(folder, random).as_deref() == Some(chosen) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder)?;
+    let saved = Device {
+        id: Uuid::parse_str(random).ok(),
+        chosen: Some(chosen.to_owned()),
+    };
+    profile_json::write(&folder.join(FILE), &saved)
+}
+
 /// The app's side for one Hub. The app opens either way, and only leaves its usage out while an
 /// agent sends it.
 #[cfg(windows)]

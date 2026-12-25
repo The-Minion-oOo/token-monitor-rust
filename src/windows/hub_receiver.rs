@@ -600,7 +600,7 @@ impl Receiver {
     fn upload_arrived(&self) -> bool {
         let choices = self.outbound.map(|(_, _, choices)| choices);
         choices.is_some_and(|choices| self.uploaded.is_some_and(|last| last.choices == choices))
-            && (self.connection.as_ref()).is_some_and(|connection| !connection.upload_waits())
+            && (self.connection.as_ref()).is_some_and(Connection::upload_arrived)
     }
 
     fn upload_due(&self) -> Option<Instant> {
