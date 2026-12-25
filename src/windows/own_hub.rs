@@ -102,6 +102,12 @@ impl OwnHub {
         }
     }
 
+    /// How long until the Hub has to remove the device once more. Someone has to call `follow` then.
+    pub(super) fn wait(&self) -> Option<Duration> {
+        let due = self.remove_again?;
+        Some(due.saturating_duration_since(Instant::now()))
+    }
+
     /// Stops without taking anything back, because another program sends the same usage.
     pub(super) fn leave(&mut self) {
         *self = Self::default();
@@ -202,5 +208,14 @@ mod tests {
         follow(Choices::default());
         let stats = until(&|stats| !sent(stats) && stats["devices"][0]["deviceId"] != "laptop");
         assert!(!names(&stats));
+        // Nothing draws the hidden window, so the app has to know when to look again.
+        let wait = own.wait().unwrap();
+        assert!(!wait.is_zero() && wait <= LATE_UPLOAD);
+        own.remove_again = Some(Instant::now());
+        assert_eq!(own.wait(), Some(Duration::ZERO));
+        let secret: &[u8] = b"protected";
+        let off = Choices::default();
+        own.follow(Some((&hub, secret)), "laptop", off, None, || None, |_| None);
+        assert_eq!(own.wait(), None);
     }
 }

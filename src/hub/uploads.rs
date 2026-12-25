@@ -244,8 +244,14 @@ impl Uploads {
         let id = prepared.device.id();
         let claim = prepared.device.project_claim();
         self.project_pages.retain_claim(id, claim);
-        self.fixed_ranges
-            .retain_observation(id, prepared.device.fixed_observation().as_ref());
+        if prepared.fixed_ranges {
+            self.fixed_ranges
+                .retain_observation(id, prepared.device.fixed_observation().as_ref());
+        } else {
+            // The producer has ended the sharing, or another one sends for the same computer. Then
+            // the first one hears that its pages are missing and sends them again.
+            self.fixed_ranges.forget(id);
+        }
         acknowledge_projects(&mut ack, &self.project_pages, id, claim);
         if let Some(revision) = revision {
             ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
@@ -355,6 +361,8 @@ struct Prepared {
     snapshot: Vec<u8>,
     against: Option<Uuid>,
     negotiate: bool,
+    /// Whether pages of sessions belong to this summary.
+    fixed_ranges: bool,
     projects_redacted: bool,
     title_generation: Option<u64>,
     has_title_candidates: bool,
@@ -447,7 +455,8 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
                 uploads.recover_compact(recovered)
             })
         } else {
-            let prepared = prepare(kind, &body, &state.uploads, prepare_titles)?;
+            let mut prepared = prepare(kind, &body, &state.uploads, prepare_titles)?;
+            prepared.fixed_ranges = fixed_ranges_enabled;
             commit_reply(&state, &credential, options, |uploads, titles| {
                 uploads.commit(prepared, titles).map(|ack| (ack, true))
             })
@@ -583,6 +592,7 @@ fn prepare(
         snapshot,
         against,
         negotiate,
+        fixed_ranges: false,
         projects_redacted,
         title_generation,
         has_title_candidates,
