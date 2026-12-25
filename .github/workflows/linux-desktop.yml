@@ -64,7 +64,7 @@ jobs:
           desktop-file-validate squashfs-root/token-monitor-rust.desktop
           file squashfs-root/.DirIcon | grep -q 'PNG image data'
           (cd "$bin" && sha256sum --check "../share/doc/token-monitor-rust/TOKSCALE.sha256")
-          pinned=b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147
+          pinned=7ac738f38b6c53b9526d99cd44bde37e45e589d017cbb58d62b17205e933f6c0
           echo "$pinned  $bin/tokscale" | sha256sum --check
           "$bin/tokscale" --version
           cp -p "$bin/tokscale" "$RUNNER_TEMP/tokscale-linux-x64"
