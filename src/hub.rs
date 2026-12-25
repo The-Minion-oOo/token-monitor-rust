@@ -1627,6 +1627,76 @@ mod tests {
     }
 
     #[test]
+    fn the_history_of_this_computer_counts_once_whoever_sends_it() {
+        use crate::usage::core_counts;
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let day = Local::now().date_naive();
+        let before = day.pred_opt().unwrap();
+        let tokens = Tokens {
+            input: 17,
+            ..Tokens::default()
+        };
+        let usage = Snapshot {
+            day,
+            total: 17,
+            tools: BTreeMap::from([(Tool::Codex, tokens)]),
+            sessions: Vec::new(),
+        };
+        let known = History {
+            through: day,
+            days: [crate::history::DailyTotal::new(before, core_counts(5, 0))].into(),
+        };
+        let row = |date, tokens| json!({"date": date, "tokens": tokens, "perClient": {"codex": {"tokens": tokens}}});
+        let end = hub_wire::period_windows(day);
+        let agent = json!({
+            "deviceId": "this-computer", "today": {"totalTokens": 17, "clients": {"codex": 17}},
+            "periodWindows": end, "historyAvailable": true,
+            "history": {"daily": [row(before, 5), row(day, 17)], "monthly": []},
+        });
+        let app = hub_wire::sender_device(
+            "this-computer",
+            &usage,
+            Some(&known),
+            None,
+            None,
+            Utc::now(),
+            Duration::ZERO,
+        );
+        let days = |hub: &Hub| {
+            let history = json_reply(&response(hub, "GET", "/api/history", &auth)).1;
+            assert_eq!(history["coverage"]["missingDevices"], 0);
+            assert_eq!(history["coverage"]["through"], json!(day));
+            let rows = history["daily"].as_array().unwrap();
+            let tokens = rows.iter().map(|row| row["tokens"].as_u64().unwrap());
+            tokens.collect::<Vec<_>>()
+        };
+        // On another Hub, the app and the agent replace each other.
+        let settings = || HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let other = Hub::start(settings()).unwrap();
+        for body in [&agent, &app, &agent] {
+            assert!(send(&other, "POST", "/api/ingest", &auth, body).contains(" 200 "));
+            assert_eq!(days(&other), [5, 17]);
+        }
+        // On the app's own Hub, one of them is left out.
+        let own = Hub::start(settings()).unwrap();
+        let publish = || {
+            let usage = LocalUsage::new("this-computer", &usage, Some(&known), None, None);
+            own.publish(usage, Utc::now(), false);
+            own.settle();
+        };
+        publish();
+        assert_eq!(days(&own), [5, 17]);
+        assert!(send(&own, "POST", "/api/ingest", &auth, &agent).contains(" 200 "));
+        assert_eq!(days(&own), [5, 17]);
+        own.leave_out_local();
+        own.settle();
+        assert_eq!(days(&own), [5, 17]);
+        own.remove_device("this-computer");
+        publish();
+        assert_eq!(days(&own), [5, 17]);
+    }
+
+    #[test]
     fn the_limits_of_every_device_reach_the_readers() {
         let auth = format!("Authorization: Bearer {SECRET}\r\n");
         let v4 = format!("{auth}X-Token-Monitor-Stream: 4\r\n");
