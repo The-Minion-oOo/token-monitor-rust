@@ -112,6 +112,8 @@ pub(super) struct Timing {
     next: Next,
     failures: u32,
     burn: BurnRate,
+    /// A provider can ask for more time between checks than the settings do.
+    least: Duration,
 }
 
 impl Timing {
@@ -192,11 +194,12 @@ impl Timing {
     }
 
     pub(super) fn interval(&self, settings: Saved) -> Duration {
-        if settings.adaptive {
+        let chosen = if settings.adaptive {
             self.burn.interval()
         } else {
             settings.interval()
-        }
+        };
+        chosen.max(self.least)
     }
 }
 
@@ -243,8 +246,11 @@ struct Lanes {
 impl Lanes {
     fn configure(&mut self, wanted: &[Wanted], settings: Saved) {
         self.settings = settings;
-        for quota in self.lanes.iter_mut().filter_map(|lane| lane.quota.as_mut()) {
-            quota.keep_for(max_age(settings));
+        for lane in &mut self.lanes {
+            let age = lane.max_age(settings);
+            if let Some(quota) = &mut lane.quota {
+                quota.keep_for(age);
+            }
         }
         for lane in &mut self.lanes {
             let keep = wanted.contains(&lane.check);
@@ -340,7 +346,7 @@ impl Lanes {
                 });
                 Job {
                     wanted: lane.check.clone(),
-                    max_age: max_age(settings),
+                    max_age: lane.max_age(settings),
                     cancelled,
                     refused: lane.refused,
                 }
@@ -381,7 +387,7 @@ impl Lanes {
         match result {
             Ok(mut quota) => {
                 // The interval can have changed since the check began.
-                quota.keep_for(max_age(self.settings));
+                quota.keep_for(lane.max_age(self.settings));
                 if let Some(last) = &lane.quota {
                     quota.keep_chart(last, Utc::now());
                 }
@@ -449,16 +455,35 @@ impl Lane {
     }
 
     fn new(check: Wanted) -> Self {
+        let timing = Timing {
+            least: least(check.check),
+            ..Timing::default()
+        };
         Self {
             check,
             wanted: true,
-            timing: Timing::default(),
+            timing,
             status: Status::Pending,
             quota: None,
             refused: None,
             no_plan: false,
             running: None,
         }
+    }
+}
+
+impl Lane {
+    fn max_age(&self, settings: Saved) -> TimeDelta {
+        let least = TimeDelta::from_std(2 * self.timing.least).expect("a short interval");
+        max_age(settings).max(least)
+    }
+}
+
+/// The desktop app asks the DeepSeek platform once an hour at most.
+fn least(check: &str) -> Duration {
+    match check {
+        "deepseek-web" => Duration::from_secs(60 * 60),
+        _ => Duration::ZERO,
     }
 }
 
@@ -708,6 +733,28 @@ pub(super) mod tests {
         timing.refresh();
         assert_eq!(timing.due(saved, now), Some(now));
         assert!((0.0..=1.0).contains(&random()));
+    }
+
+    #[test]
+    fn deepseek_is_asked_for_the_costs_once_an_hour_or_by_a_refresh() {
+        let now = Instant::now();
+        let web = cli("deepseek-web");
+        let mut lanes = Lanes::default();
+        lanes.configure(&[web.clone(), MUSE], settings(r#"{"refresh_minutes":15}"#));
+        let jobs = lanes.start(now);
+        assert_eq!(jobs[0].max_age, TimeDelta::hours(2));
+        assert_eq!(jobs[1].max_age, TimeDelta::minutes(30));
+        for check in [&web, &MUSE] {
+            lanes.finish(check, Ok(reading(10.0)), now, 0.5);
+        }
+        assert_eq!(ids(&lanes.start(now + seconds(900))), ["muse"]);
+        lanes.finish(&MUSE, Ok(reading(10.0)), now + seconds(900), 0.5);
+        assert_eq!(lanes.states()[0].status, Status::Ready);
+        lanes.refresh(Some("deepseek-web"));
+        assert_eq!(ids(&lanes.start(now + seconds(901))), ["deepseek-web"]);
+        lanes.finish(&web, Ok(reading(10.0)), now + seconds(901), 0.5);
+        assert_eq!(ids(&lanes.start(now + seconds(4500))), ["muse"]);
+        assert_eq!(ids(&lanes.start(now + seconds(4501))), ["deepseek-web"]);
     }
 
     #[test]

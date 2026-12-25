@@ -13,7 +13,15 @@ pub fn unprotect(bytes: &[u8], scope: Option<&[u8]>) -> io::Result<Vec<u8>> {
     transform(bytes, scope, false)
 }
 
-/// Windows never asks the user, so there is no refusal to forget.
+/// Windows has the key and never asks the user, so there is nothing to wait for or to forget.
+pub fn unlock(_create: bool) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn is_open() -> bool {
+    true
+}
+
 pub fn ask_again() {}
 
 /// Whether nobody can open this again. After any other error it may open later.

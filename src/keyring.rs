@@ -4,7 +4,7 @@
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::digest::{SHA256, digest};
 use std::io;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -16,22 +16,38 @@ const PURPOSE: &str = "credential-key";
 
 type Key = Zeroizing<Vec<u8>>;
 
-static KEYS: Mutex<Keys> = Mutex::new(Keys {
-    read: Vec::new(),
-    refused: false,
+static KEYRING: LazyLock<Keyring> = LazyLock::new(|| {
+    let keyring = Keyring::default();
+    // Most tests are about something else, so theirs is open from the start.
+    #[cfg(test)]
+    let _ = keyring.unlock(false, system::ASKS, system::read, system::add);
+    keyring
 });
 
+/// Like `unprotect`, this never asks the keyring. Without its key it says why the last
+/// `unlock` failed.
 pub fn protect(bytes: &[u8], scope: Option<&[u8]>) -> io::Result<Vec<u8>> {
-    encrypt(&keys(true)?[0], bytes, scope)
+    encrypt(&KEYRING.keys()?[0], bytes, scope)
 }
 
 pub fn unprotect(bytes: &[u8], scope: Option<&[u8]>) -> io::Result<Vec<u8>> {
-    decrypt(&keys(false)?, bytes, scope)
+    decrypt(&KEYRING.keys()?, bytes, scope)
+}
+
+/// Asks the keyring for its key, or makes one with `create`. This can wait for the user, so the
+/// thread of the windows must not call it.
+pub fn unlock(create: bool) -> io::Result<()> {
+    KEYRING.unlock(create, system::ASKS, system::read, system::add)
+}
+
+/// Whether the keyring gave its key.
+pub fn is_open() -> bool {
+    !lock(&KEYRING.state).keys.is_empty()
 }
 
 /// Lets the keyring ask the user again after a refusal.
 pub fn ask_again() {
-    KEYS.lock().unwrap_or_else(PoisonError::into_inner).refused = false;
+    lock(&KEYRING.state).refused = false;
 }
 
 /// Whether nobody can open this again. After any other error it may open later.
@@ -43,58 +59,77 @@ pub fn random(bytes: &mut [u8]) -> io::Result<()> {
     aws_lc_rs::rand::fill(bytes).map_err(|_| io::Error::other("no random bytes"))
 }
 
-fn keys(create: bool) -> io::Result<Vec<Key>> {
-    let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
-    keys.get(create, system::ASKS, system::read, system::add)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Default)]
-struct Keys {
+struct Keyring {
+    /// Held while the keyring is asked, so it asks the user once for everyone who waits.
+    asking: Mutex<()>,
+    /// Never held while the keyring is asked. The windows look at it.
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
     /// What the keyring had, the oldest first. It can ask the user each time it is read.
-    read: Vec<Key>,
+    keys: Vec<Key>,
+    /// Why there are none, after the keyring was asked.
+    failed: Option<io::ErrorKind>,
     /// The user said no. Only `ask_again` lets the keyring ask once more.
     refused: bool,
 }
 
-impl Keys {
-    /// The keys of the keyring. `asks` says whether reading them can open a prompt. `read` gives
-    /// each key with its age, and `add` never replaces one.
-    fn get(
-        &mut self,
+impl Keyring {
+    /// The keys there are now.
+    fn keys(&self) -> io::Result<Vec<Key>> {
+        let state = lock(&self.state);
+        if state.keys.is_empty() {
+            return Err(state.failed.unwrap_or(io::ErrorKind::NotFound).into());
+        }
+        Ok(state.keys.clone())
+    }
+
+    /// Reads the keys of the keyring once. `asks` says whether that can open a prompt. `read`
+    /// gives each key with its age, and `add` never replaces one.
+    fn unlock(
+        &self,
         create: bool,
         asks: bool,
         read: impl Fn() -> io::Result<Vec<(u64, Key)>>,
         add: impl Fn(&[u8]) -> io::Result<()>,
-    ) -> io::Result<Vec<Key>> {
-        if self.refused {
+    ) -> io::Result<()> {
+        let _asking = lock(&self.asking);
+        if self.keys().is_ok() {
+            return Ok(());
+        }
+        if lock(&self.state).refused {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if self.read.is_empty() {
-            let found = (|| {
-                let mut found = read()?;
-                if found.is_empty() && create {
-                    let mut key = Zeroizing::new(vec![0; 32]);
-                    random(&mut key)?;
-                    add(&key)?;
-                    // Another copy of the app can have added one at the same moment. Both take
-                    // the same one from here on.
-                    found = read()?;
-                    if found.is_empty() {
-                        return Err(io::ErrorKind::Unsupported.into());
-                    }
+        let found = (|| {
+            let mut found = read()?;
+            if found.is_empty() && create {
+                let mut key = Zeroizing::new(vec![0; 32]);
+                random(&mut key)?;
+                add(&key)?;
+                // Another copy of the app can have added one at the same moment. Both take
+                // the same one from here on.
+                found = read()?;
+                if found.is_empty() {
+                    return Err(io::ErrorKind::Unsupported.into());
                 }
-                // The key itself decides between two of the same second.
-                found.sort_by(|a, b| (a.0, &a.1[..]).cmp(&(b.0, &b.1[..])));
-                Ok(found)
-            })();
-            let denied = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
-            self.refused = asks && found.as_ref().is_err_and(denied);
-            self.read = found?.into_iter().map(|(_, key)| key).collect();
-        }
-        if self.read.is_empty() {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        Ok(self.read.clone())
+            }
+            // The key itself decides between two of the same second.
+            found.sort_by(|a, b| (a.0, &a.1[..]).cmp(&(b.0, &b.1[..])));
+            Ok(found)
+        })();
+        let mut state = lock(&self.state);
+        state.failed = found.as_ref().err().map(io::Error::kind);
+        state.refused = asks && state.failed == Some(io::ErrorKind::PermissionDenied);
+        state.keys = found?.into_iter().map(|(_, key)| key).collect();
+        drop(state);
+        self.keys().map(|_| ())
     }
 }
 
@@ -267,6 +302,8 @@ mod system {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::sync::mpsc;
+    use std::thread;
 
     #[test]
     fn a_secret_opens_only_with_its_key_and_scope() {
@@ -311,13 +348,18 @@ mod tests {
                 stored.borrow_mut().push((age, other));
                 Ok(())
             };
-            let first = Keys::default().get(true, true, read, add).unwrap();
+            let open = |add: &dyn Fn(&[u8]) -> io::Result<()>| {
+                let keyring = Keyring::default();
+                keyring.unlock(true, true, read, add).unwrap();
+                keyring.keys().unwrap()
+            };
+            let first = open(&add);
             assert_eq!(first.len(), 2);
             assert_eq!(first[0][..] == [other; 32], (other, age) != (255, 10));
             // A later start, and the keyring giving them in another order, change nothing.
             stored.borrow_mut().reverse();
             let none = |_: &[u8]| panic!("There is a key already");
-            assert_eq!(Keys::default().get(true, true, read, none).unwrap(), first);
+            assert_eq!(open(&none), first);
         }
     }
 
@@ -330,17 +372,17 @@ mod tests {
             Err(answer.get().into())
         };
         let add = |_: &[u8]| panic!("A key that can't be read isn't replaced");
-        let mut keys = Keys::default();
+        let keyring = Keyring::default();
         for create in [false, true, false] {
-            let error = keys.get(create, true, read, add).unwrap_err();
+            let error = keyring.unlock(create, true, read, add).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         }
         assert_eq!(asked.get(), 1);
-        keys.refused = false;
-        assert!(keys.get(false, true, read, add).is_err());
+        lock(&keyring.state).refused = false;
+        assert!(keyring.unlock(false, true, read, add).is_err());
         assert_eq!(asked.get(), 2);
         // A keyring that never asks is read again, and so is one that wasn't there.
-        keys.refused = false;
+        lock(&keyring.state).refused = false;
         for (kind, asks) in [
             (io::ErrorKind::PermissionDenied, false),
             (io::ErrorKind::Unsupported, true),
@@ -348,9 +390,39 @@ mod tests {
             answer.set(kind);
             asked.set(0);
             for _ in 0..2 {
-                assert!(keys.get(false, asks, read, add).is_err());
+                assert!(keyring.unlock(false, asks, read, add).is_err());
+                assert_eq!(keyring.keys().unwrap_err().kind(), kind);
             }
             assert_eq!(asked.get(), 2);
         }
+    }
+
+    #[test]
+    fn nothing_waits_for_an_open_prompt_but_who_asks() {
+        let keyring = Keyring::default();
+        let (opened, prompts) = mpsc::channel();
+        let (allow, allowed) = mpsc::channel();
+        let allowed = Mutex::new(allowed);
+        let read = || {
+            opened.send(()).unwrap();
+            lock(&allowed).recv().unwrap();
+            Ok(vec![(0, Key::new(vec![7; 32]))])
+        };
+        thread::scope(|scope| {
+            let ask = || keyring.unlock(false, true, read, |_| Ok(()));
+            let asks = [scope.spawn(ask), scope.spawn(ask)];
+            prompts.recv().unwrap();
+            // The prompt is open. The windows get an answer at once.
+            assert_eq!(keyring.keys().unwrap_err().kind(), io::ErrorKind::NotFound);
+            lock(&keyring.state).refused = false;
+            assert!(asks.iter().all(|ask| !ask.is_finished()));
+            allow.send(()).unwrap();
+            for ask in asks {
+                ask.join().unwrap().unwrap();
+            }
+        });
+        // One prompt was enough for both.
+        assert!(prompts.try_recv().is_err());
+        assert!(keyring.keys().is_ok());
     }
 }
