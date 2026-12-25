@@ -111,6 +111,8 @@ pub(crate) struct Status {
     previous: Option<Instant>,
     report: Option<Report>,
     unavailable: bool,
+    /// Whether each service has its logo.
+    pub(crate) icons: bool,
 }
 
 impl Status {
@@ -136,6 +138,7 @@ impl Status {
             previous: None,
             report: None,
             unavailable: false,
+            icons: true,
         }
     }
 
@@ -382,7 +385,7 @@ impl Status {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for index in sources {
-                    provider_row(ui, &PROVIDERS[index], self.row(ui, index));
+                    provider_row(ui, &PROVIDERS[index], self.row(ui, index), self.icons);
                 }
             });
     }
@@ -522,7 +525,7 @@ fn provider_logo(provider: &Provider) -> Mark<'static> {
 }
 
 /// The whole row opens the provider's own status page.
-fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
+fn provider_row(ui: &mut Ui, provider: &Provider, row: Row, icons: bool) {
     let look = Look::of(ui);
     let body = TextStyle::Body.resolve(ui.style()).size;
     let size = |points: f32| body * points / 11.0;
@@ -571,9 +574,12 @@ fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
         };
         paint.rect_stroke(shape, 6, Stroke::new(1.0, edge), StrokeKind::Inside);
         paint.galley(shape.min + vec2(7.0, 2.0), pill, color);
-        let center = pos2(rect.left() + 7.0, middle);
-        marks::paint(ui, provider_logo(provider), center, 14.0, look.text);
-        let left = rect.left() + 20.0;
+        let mut left = rect.left();
+        if icons {
+            let center = pos2(left + 7.0, middle);
+            marks::paint(ui, provider_logo(provider), center, 14.0, look.text);
+            left += 20.0;
+        }
         let name = bold(ui, provider.label).size(size(12.0)).color(look.text);
         let name = galley(name, shape.left() - 8.0 - left);
         paint.galley(pos2(left, middle - name.size().y / 2.0), name, look.text);

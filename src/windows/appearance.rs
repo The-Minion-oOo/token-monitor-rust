@@ -2,7 +2,7 @@ use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
 use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
-use super::{color_picker, detail_tokens, tool_list};
+use super::{color_picker, detail_tokens, display_options, tool_list};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::rows::{self, card, note, row};
 use crate::desktop_look::{Look, icons};
@@ -667,7 +667,13 @@ impl Settings {
     }
 
     /// `usage` adds the usage display settings that another part of the app saves.
-    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, usage: impl FnOnce(&mut Ui)) {
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        owner: HWND,
+        display: &mut display_options::Settings,
+        usage: impl FnOnce(&mut Ui),
+    ) {
         let previous = self.draft;
         let language = desktop_locale::language(ui);
         self.theme_ui(ui, language);
@@ -697,7 +703,9 @@ impl Settings {
             self.usage_ui(ui, language);
             usage(ui);
         });
+        display.motion_ui(ui);
         self.vendor_ui(ui, language);
+        display.advanced_ui(ui);
         if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
             note(ui, message);
         }
@@ -1014,7 +1022,7 @@ fn reset_label(language: Language, setting: &str, changed: bool) -> Option<Strin
     })
 }
 
-fn choice<T: Copy + Default + PartialEq, const N: usize>(
+pub(super) fn choice<T: Copy + Default + PartialEq, const N: usize>(
     ui: &mut Ui,
     title: &str,
     value: &mut T,
@@ -1204,6 +1212,10 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn display() -> display_options::Settings {
+        display_options::Settings::open(Path::new("no-such-folder"), &Context::default(), false)
+    }
 
     #[test]
     fn glass_depth_restores_the_workspace_style_without_changing_tint() {
@@ -1409,7 +1421,7 @@ mod tests {
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            settings.ui(ui, std::ptr::null_mut(), |_| {});
+            settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
         });
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 123);
@@ -1795,7 +1807,7 @@ mod tests {
                             |ui| {
                                 let mono = egui::FontId::monospace(14.0);
                                 assert!(ui.fonts_mut(|fonts| fonts.has_glyph(&mono, '↺')));
-                                settings.ui(ui, std::ptr::null_mut(), |_| {});
+                                settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
                                 width = ui.min_rect().right();
                             },
                         );
@@ -2126,7 +2138,7 @@ mod tests {
         let mut frame = |system, events| {
             draw(&ctx, Some(system), events, |ui| {
                 settings.poll(ui.ctx());
-                settings.ui(ui, std::ptr::null_mut(), |_| {});
+                settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
             })
         };
         frame(Theme::Dark, Vec::new());
@@ -2163,7 +2175,9 @@ mod tests {
             draw(&ctx, None, Vec::new(), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(height)
-                    .show(ui, |ui| settings.ui(ui, std::ptr::null_mut(), |_| {}));
+                    .show(ui, |ui| {
+                        settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {})
+                    });
             })
         };
         for _ in 0..90 {

@@ -10,8 +10,8 @@ use crate::windows::motion;
 use eframe::egui::epaint::TextShape;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Id, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, FontId, Galley, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -442,7 +442,10 @@ impl Page {
                     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, words.text()));
                     let next = at + vec2(0.0, words.size().y);
                     // They come into focus as they appear.
-                    draw_soft(ui, at, words, film.theme.text, 5.0 * (1.0 - ui.opacity()));
+                    motion::draw_soft(5.0 * (1.0 - ui.opacity()), |offset, strength| {
+                        let shape = TextShape::new(at + offset, words.clone(), film.theme.text);
+                        ui.painter().add(shape.with_opacity_factor(strength));
+                    });
                     at = next;
                 }
             }
@@ -463,23 +466,6 @@ impl Page {
             Part::Axes => draw_axes(ui, film, room, axes, rect),
             Part::Card => super::card::controls(self, ui, film, room, rect),
         }
-    }
-}
-
-/// Draws words out of focus by `blur` points, as many faint copies around their place.
-fn draw_soft(ui: &Ui, at: Pos2, words: Arc<Galley>, color: Color32, blur: f32) {
-    const COPIES: u8 = 13;
-    if blur < 0.4 {
-        ui.painter().galley(at, words, color);
-        return;
-    }
-    for copy in 0..COPIES {
-        let part = (f32::from(copy) + 0.5) / f32::from(COPIES);
-        let away = blur * (-2.0 * (1.0 - part).ln()).sqrt();
-        // Each copy is a golden angle further around.
-        let offset = Vec2::angled(f32::from(copy) * 2.4) * away;
-        let shape = TextShape::new(at + offset, words.clone(), color);
-        ui.painter().add(shape.with_opacity_factor(0.1));
     }
 }
 

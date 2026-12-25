@@ -4,17 +4,14 @@ pub(super) mod session_rows;
 pub(super) mod tool_rows;
 pub(super) mod usage_lines;
 
+use super::display_options::home_mark;
 use super::limits_view::compact;
 use super::{
     Period, activity_stage::Metric, atomic_file, ordered_rows, overflow_text, profile_json,
 };
 use crate::desktop_locale::{self, phrase};
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
-use crate::desktop_look::{
-    Look, bold, icons,
-    marks::{self, Mark},
-    paint,
-};
+use crate::desktop_look::{Look, bold, icons, marks::Mark, paint};
 use crate::live_rate::RateUnit;
 use crate::usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS};
 use eframe::egui::{self, RichText, Ui};
@@ -79,13 +76,9 @@ pub(super) fn text_column(
     cell.add(egui::Label::new(RichText::new(text).font(font.clone()).color(color)).truncate());
 }
 
-pub(super) fn tool_mark(
-    ui: &Ui,
-    center: egui::Pos2,
-    tool: crate::usage::Tool,
-    color: egui::Color32,
-) {
-    marks::paint(ui, Mark::Tool(tool), center, 10.0, color);
+pub(super) fn tool_mark(ui: &Ui, center: egui::Pos2, tool: crate::usage::Tool, ink: egui::Color32) {
+    let color = super::Palette::workspace(ui).tool_color(tool);
+    home_mark(ui, Mark::Tool(tool), center, ink, color);
 }
 
 /// What Home shows when every section is hidden. Returns true to open its settings.

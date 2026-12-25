@@ -2,6 +2,7 @@
 
 use super::{jump_mark, text_column};
 use crate::desktop_look::{Look, bold, icons};
+use crate::windows::number_roll::{self, Reading};
 use crate::windows::{appearance::Palette, detail_tokens, overflow_text, project_rows};
 use eframe::egui::{self, RichText, Ui};
 
@@ -135,6 +136,22 @@ impl Line<'_> {
             |tokens| detail_tokens::compact(ui.ctx()).count(tokens),
         );
         let count = end + 7.0 - font.size * 5.7;
+        let reading = Reading {
+            id: ui.scope_id().with(("line", self.name)),
+            value: self.tokens.unwrap_or(0),
+            text: &tokens,
+        };
+        let layout = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), color)
+        };
+        let place = |text: &egui::Galley| {
+            egui::pos2(end, rect.center().y) - egui::vec2(text.size().x, text.size().y / 2.0)
+        };
+        let rolls = number_roll::rolls(ui) && self.tokens.is_some();
+        if number_roll::show(ui, &reading, (), color, rolls, layout, place) {
+            return rect;
+        }
         text_column(
             ui,
             rect,

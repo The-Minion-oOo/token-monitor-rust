@@ -1,11 +1,10 @@
 //! The rows of the Tools and Models views. A row opens to show where its tokens came from.
 
+use super::display_options::list_mark;
+use super::number_roll::{self, Reading};
 use super::{cost_size, currency, detail_tokens::Mode, motion, overflow_text, surface};
 use crate::desktop_locale::{self, Language, Text, phrase};
-use crate::desktop_look::{
-    Look,
-    marks::{self, Mark},
-};
+use crate::desktop_look::{Look, marks::Mark};
 use crate::desktop_ui::format_tokens;
 use crate::scanner_report::Tokens;
 use eframe::egui::{
@@ -144,7 +143,8 @@ pub(super) fn show(
         let cost = price(currency, language, row.cost);
         let middle = rect.top() + head / 2.0;
         let (logo, color) = (row.style)();
-        marks::paint(ui, logo, pos2(rect.left() + 5.0, middle), 10.0, look.text);
+        let mark = pos2(rect.left() + 5.0, middle);
+        list_mark(ui, logo, mark, 10.0, [look.text, color]);
 
         let metrics = Rect::from_min_size(rect.min, vec2(rect.width(), head));
         let metrics = UiBuilder::new()
@@ -220,10 +220,27 @@ fn values(
 ) -> f32 {
     let look = Look::of(&ui);
     ui.spacing_mut().item_spacing.y = 2.0;
-    let text = RichText::new(value)
-        .font(value_font.clone())
-        .color(look.text);
-    Mode::read(&ui).label(&mut ui, text, || format_tokens(row.tokens));
+    let corner = ui.max_rect().right_top();
+    let font = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), value_font.clone(), look.text)
+    };
+    let size = font(&value).size();
+    let reading = Reading {
+        id: ui.scope_id().with("roll"),
+        value: row.tokens,
+        text: &value,
+    };
+    let place = |text: &egui::Galley| corner - vec2(text.size().x, 0.0);
+    let rolls = number_roll::rolls(&ui);
+    if number_roll::show(&ui, &reading, (), look.text, rolls, font, place) {
+        ui.allocate_exact_size(size, Sense::hover());
+    } else {
+        let text = RichText::new(&value)
+            .font(value_font.clone())
+            .color(look.text);
+        Mode::read(&ui).label(&mut ui, text, || format_tokens(row.tokens));
+    }
     let label = egui::Label::new(
         RichText::new(cost)
             .font(cost_font.clone())

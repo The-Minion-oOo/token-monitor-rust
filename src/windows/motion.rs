@@ -139,6 +139,22 @@ pub(super) fn figure(ui: &Ui, id: &str, amount: f64, animated: bool) -> f64 {
     tween(ui, Id::unique(id), amount, 0.8, ease_out_quart, animated)
 }
 
+/// Draws something out of focus by `blur` points, as many faint copies around its place.
+/// `draw` gets the offset and the strength of each one.
+pub(super) fn draw_soft(blur: f32, mut draw: impl FnMut(Vec2, f32)) {
+    const COPIES: u8 = 13;
+    if blur < 0.4 {
+        draw(Vec2::ZERO, 1.0);
+        return;
+    }
+    for copy in 0..COPIES {
+        let part = (f32::from(copy) + 0.5) / f32::from(COPIES);
+        let away = blur * (-2.0 * (1.0 - part).ln()).sqrt();
+        // Each copy is a golden angle further around.
+        draw(Vec2::angled(f32::from(copy) * 2.4) * away, 0.1);
+    }
+}
+
 /// Every window counts its time from its own start.
 fn view_opened(ctx: &Context) -> Id {
     Id::unique("view-opened").with(ctx.viewport_id())

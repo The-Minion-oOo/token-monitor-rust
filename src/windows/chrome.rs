@@ -2,6 +2,7 @@ use super::appearance::Palette;
 use super::dashboard_backdrop::{self, Background, Native as NativeBackdrop, Presentation};
 pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
+use super::display_options::Options;
 use super::motion;
 use super::tray::Presence;
 use crate::desktop_locale::{self, Text, fill, phrase, text};
@@ -11,7 +12,7 @@ use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -35,6 +36,8 @@ use winit::platform::windows::WindowExtWindows;
 const CONTROLS_WIDTH: f32 = 4.0 * CONTROL.x + 3.0 * CONTROL_GAP;
 pub(super) const CAPTION_HEIGHT: f32 = 42.0;
 const CAPTION_MARK_WIDTH: f32 = 18.0;
+/// The live dot with the space before it.
+const DOT_WIDTH: f32 = 5.0 + 4.0;
 const CONTROL: egui::Vec2 = egui::vec2(34.0, 28.0);
 /// Used beside the date tabs when the window is too narrow for the full size.
 const SMALL_CONTROL: egui::Vec2 = egui::vec2(24.0, 24.0);
@@ -401,9 +404,15 @@ impl Chrome {
             ui.next_widget_position(),
             egui::pos2(ui.max_rect().right(), ui.next_widget_position().y + 30.0),
         ));
+        let mark_width = room - inline_width(size) + CAPTION_MARK_WIDTH;
+        let title = title(ui, Palette::workspace(ui).text);
+        let title = title.map(|title| title.size().x + DOT_WIDTH);
+        let mark_width = title
+            .filter(|title| *title <= mark_width)
+            .unwrap_or(CAPTION_MARK_WIDTH);
         let left = ui
             .horizontal(|ui| {
-                let mark = self.mark(ui, CAPTION_MARK_WIDTH);
+                let mark = self.mark(ui, mark_width);
                 let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
                 let left = ui.with_layout(right_to_left, |ui| {
                     ui.allocate_ui_with_layout(
@@ -421,37 +430,40 @@ impl Chrome {
         self.caption_controls(ui.ctx(), window_right - left);
     }
 
-    /// The title mark, with a dot that takes the accent color while the totals are live.
-    fn mark(&self, ui: &mut Ui, width: f32) -> Rect {
+    /// The title or its mark, with a dot that takes the accent color while the totals are
+    /// live. Returns the place of the mark.
+    fn mark(&self, ui: &mut Ui, width: f32) -> Option<Rect> {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL.y), Sense::hover());
         let palette = Palette::workspace(ui);
-        let text = bold(ui, "Σ").size(ui.text_style_height(&egui::TextStyle::Heading) * 0.96);
-        let text = egui::WidgetText::from(text.color(palette.text)).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Heading,
-        );
+        let title = title(ui, palette.text).filter(|title| title.size().x + DOT_WIDTH <= width);
+        let whole = title.is_some();
+        let text = title.unwrap_or_else(|| title_text(ui, "Σ", palette.text));
         let size = text.size();
         // The date tabs beside it are a little taller than the row.
         let middle = rect.top() + 15.0;
         let place = egui::pos2(rect.left(), middle - text.mesh_bounds.center().y);
         ui.painter().galley(place, text, palette.text);
-        let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, middle + 3.0);
-        let color = if self.connected {
-            palette.accent
-        } else {
-            palette.secondary
-        };
-        ui.painter().circle_filled(dot, 2.0, color);
-        Rect::from_min_size(place, egui::vec2(size.x + 5.0 + 4.0, size.y))
+        let mut width = size.x;
+        if Options::of(ui.ctx()).live_dot {
+            let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, middle + 3.0);
+            let color = if self.connected {
+                palette.accent
+            } else {
+                palette.secondary
+            };
+            ui.painter().circle_filled(dot, 2.0, color);
+            width += DOT_WIDTH;
+        }
+        (!whole).then(|| Rect::from_min_size(place, egui::vec2(width, size.y)))
     }
 
     /// The rate appears between the mark and `right` while the pointer is over the mark.
-    fn average_rate(&mut self, ui: &Ui, mark: Rect, right: f32) {
+    fn average_rate(&mut self, ui: &Ui, mark: Option<Rect>, right: f32) {
         self.rate_clicked = false;
         self.mark_right = 0.0;
-        let Some(rate) = &self.rate else { return };
+        let (Some(rate), Some(mark)) = (&self.rate, mark) else {
+            return;
+        };
         let target = mark.expand2(egui::vec2(7.0, 0.0));
         self.mark_right = target.right() - ui.ctx().viewport_rect().left();
         let response = ui
@@ -580,7 +592,28 @@ enum Control {
 /// The footer's icon buttons.
 pub(super) const FOOTER_CONTROL: egui::Vec2 = egui::vec2(34.0, 30.0);
 
+/// The app's name, unless its mark is wanted instead.
+fn title(ui: &Ui, color: Color32) -> Option<Arc<egui::Galley>> {
+    let wanted = !Options::of(ui.ctx()).title_icon_only;
+    wanted.then(|| title_text(ui, "Token Monitor", color))
+}
+
+fn title_text(ui: &Ui, text: &str, color: Color32) -> Arc<egui::Galley> {
+    let text = bold(ui, text).size(ui.text_style_height(&egui::TextStyle::Heading) * 0.96);
+    egui::WidgetText::from(text.color(color)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Heading,
+    )
+}
+
 pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
+    settings_button_with(ui, open, true)
+}
+
+/// An invisible button still shows under the pointer and with the focus.
+pub(super) fn settings_button_with(ui: &mut Ui, open: bool, visible: bool) -> egui::Response {
     let key = if open {
         Text::CloseSettings
     } else {
@@ -588,7 +621,7 @@ pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
     };
     let name = desktop_locale::text(ui, key);
     let icon = Control::Icon(icons::SETTINGS);
-    control(ui, icon, name, open, true, FOOTER_CONTROL)
+    control(ui, icon, name, open, visible, FOOTER_CONTROL)
 }
 
 fn control(
@@ -861,6 +894,35 @@ mod tests {
         }
         assert_eq!(frame(vec![]), (true, true, false));
         assert_eq!(frame(vec![press(egui::Key::Enter)]), (true, true, true));
+    }
+
+    #[test]
+    fn the_title_is_written_out_only_when_wanted_and_there_is_room() {
+        let ctx = Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let titled = |json: &str, width| {
+            std::fs::write(root.path().join("display.json"), json).unwrap();
+            super::super::display_options::Settings::open(root.path(), &ctx, false);
+            let mut chrome = Chrome::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                chrome.rate = Some("≈ 42 tok/s".into());
+                let mark = chrome.mark(ui, width);
+                chrome.average_rate(ui, mark, width);
+            });
+            output.textures_delta.clear();
+            let shows = |wanted: &str| {
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == wanted)
+                })
+            };
+            assert_ne!(shows("Σ"), shows("Token Monitor"));
+            // The rate shows beside the mark only.
+            assert_eq!(chrome.mark_right > 0.0, shows("Σ"));
+            shows("Token Monitor")
+        };
+        assert!(!titled("{}", 300.0));
+        assert!(titled(r#"{"titleIconOnly":false}"#, 300.0));
+        assert!(!titled(r#"{"titleIconOnly":false}"#, 60.0));
     }
 
     #[test]

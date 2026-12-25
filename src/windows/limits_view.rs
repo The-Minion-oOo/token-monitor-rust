@@ -8,6 +8,7 @@ pub(super) mod list;
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
+use super::display_options::list_mark;
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
@@ -18,7 +19,7 @@ use super::reset_forecast;
 use super::subscriptions::Binding;
 use super::tool_limits;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
-use crate::desktop_look::marks::{self, Mark};
+use crate::desktop_look::marks::Mark;
 use crate::desktop_look::{Look, icons, paint};
 use crate::hub::shared_settings::has_address;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -518,7 +519,8 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     let head = line(ui, 16.0);
     let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(12.0, 12.0), head);
     let logo = |ui: &Ui, id, rect: Rect, color| {
-        marks::paint(ui, Mark::Limit(id), rect.center(), 12.0, color);
+        let vendor = first.provider.color(Palette::workspace(ui));
+        list_mark(ui, Mark::Limit(id), rect.center(), 12.0, [color, vendor]);
     };
     // Third-party accounts of different services have their own logos below.
     let service = first.provider.logo();

@@ -45,6 +45,7 @@ mod detail_tokens;
 mod device_icons;
 mod device_work;
 mod devices;
+mod display_options;
 mod edge_dock;
 mod export;
 pub(crate) mod file_picker;
@@ -68,6 +69,7 @@ mod model_intelligence;
 mod model_settings;
 mod models_view;
 mod motion;
+mod number_roll;
 mod ordered_rows;
 mod outgoing;
 mod overflow_text;
@@ -2287,6 +2289,8 @@ struct TrayApp {
     recap_desk: recap::Desk,
     device_desk: device_work::Desk,
     appearance: appearance::Settings,
+    display: display_options::Settings,
+    last_view: display_options::Last,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
     collection_settings: collection_settings::Settings,
@@ -2396,6 +2400,7 @@ impl TrayApp {
         let advanced_settings =
             advanced_settings::Settings::new(options.config.scanner.clone(), state_root.clone());
         let appearance = appearance::Settings::open(&state_root, &ctx);
+        let display = display_options::Settings::open(&state_root, &ctx, options.new_profile);
         device_icons::open(&state_root, &ctx);
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root, options.new_profile)?;
@@ -2560,6 +2565,8 @@ impl TrayApp {
             device_desk: device_work::Desk::default(),
             session_settings,
             appearance,
+            display,
+            last_view: display_options::Last::open(&state_root),
             model_settings,
             currency,
             collection_settings,
@@ -2648,7 +2655,12 @@ impl TrayApp {
         if !options.benchmark {
             thread::spawn(tool_limits::clean_up);
         }
-        app.show_page(app.workspace_views.first(), &ctx);
+        let (page, period) = app
+            .last_view
+            .view(&ctx)
+            .unwrap_or((app.workspace_views.first(), app.period));
+        app.period = app.home_settings.visible_range(period);
+        app.show_page(app.workspace_views.return_view(page), &ctx);
         if app.setup.is_due() {
             app.open_setup(&ctx);
         }
@@ -4364,6 +4376,9 @@ impl eframe::App for TrayApp {
 
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.appearance.poll(ctx);
+        if !self.benchmark {
+            self.last_view.follow(ctx, self.page, self.period);
+        }
         self.follow_week_start(ctx);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
@@ -5447,6 +5462,8 @@ impl eframe::App for TrayApp {
                         return;
                     }
                     Page::ProviderStatus => {
+                        self.provider_status.icons =
+                            display_options::Options::of(ui.ctx()).tool_icons;
                         self.provider_status.page(ui);
                         return;
                     }
