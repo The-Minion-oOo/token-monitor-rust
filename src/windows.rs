@@ -57,6 +57,7 @@ mod limit_readings;
 mod limit_settings;
 mod limits_view;
 mod model_chart;
+mod model_intelligence;
 mod model_settings;
 mod models_view;
 mod motion;
@@ -92,6 +93,7 @@ mod tools_usage;
 mod top_ups;
 mod tray;
 mod trends;
+mod usage_query;
 mod usage_rows;
 mod workspace_views;
 mod wsl_panel;
@@ -99,7 +101,7 @@ mod wsl_panel;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
-use crate::desktop_plugins::{self, PageAction as PluginPageAction};
+use crate::desktop_plugins::{self, DashboardPage, PageAction as PluginPageAction, Plugin};
 use crate::desktop_ui::{Compact, format_tokens, icon_pixels};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
@@ -3087,6 +3089,8 @@ impl TrayApp {
         );
         self.dashboard_window
             .sync_home_activity_metric(ctx, self.home_settings.heatmap_metric());
+        self.dashboard_window
+            .sync_pages(ctx, self.plugins.dashboard_pages());
     }
 
     fn open_dashboard_window(&mut self, ctx: &Context) {
@@ -3284,6 +3288,22 @@ impl TrayApp {
     }
 
     fn publish_dashboard_window(&mut self, ctx: &Context) {
+        let page = self.dashboard_window.plugin_page();
+        let models = page == Some(DashboardPage::ModelIntelligence);
+        let reading = self.plugins.watch_models(models, ctx);
+        if models {
+            if let Some(reading) = reading {
+                let request = self.dashboard_window.models_request();
+                let usage = request.map(|(period, scope)| usage_query::Reply {
+                    period,
+                    scope,
+                    answer: self.model_totals(Plugin::ModelIntelligence, period),
+                });
+                let frame = model_intelligence::Frame { reading, usage };
+                self.dashboard_window.publish_model_intelligence(ctx, frame);
+            }
+            return;
+        }
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {
@@ -4956,7 +4976,19 @@ impl eframe::App for TrayApp {
         let overview_period = ((overview || self.page == Page::Trends)
             && self.detail_view.is_some())
         .then_some(self.period);
-        let window_period = self.dashboard_window.local_accounting_period();
+        let plugin_period = self
+            .dashboard_window
+            .models_request()
+            .filter(|_| self.plugins.reads_models(Plugin::ModelIntelligence))
+            .filter(|_| {
+                let scope = self.dashboard_window.device_scope();
+                scope.is_none_or(|scope| scope.local_usage())
+            })
+            .map(|(period, _)| period);
+        let window_period = self
+            .dashboard_window
+            .local_accounting_period()
+            .or(plugin_period);
         let overview_ranges = [overview_period, window_period].into_iter().flatten();
         // What usage was worth is priced for the month and the year.
         let billing = self.dashboard_window.showing_subscriptions();

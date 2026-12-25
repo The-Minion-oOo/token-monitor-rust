@@ -1713,8 +1713,8 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 
 | Item | Rust | Javis v0.108.0 |
 | --- | --- | --- |
-| Install from file | Accepts the reviewed Quota alerts package | Accepts any valid package after you trust it |
-| Package code | Never runs. Rust has its own Quota alerts | Runs in the app |
+| Install from file | Accepts the reviewed Quota alerts and Model Intelligence packages | Accepts any valid package after you trust it |
+| Package code | Never runs. Rust has its own Quota alerts and Model Intelligence | Runs in the app |
 | Quota alerts delivery | In Codex Limits, off until you turn it on | Desktop notifications, with a background switch |
 | Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
 

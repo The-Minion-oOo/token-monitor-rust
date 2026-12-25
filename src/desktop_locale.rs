@@ -110,7 +110,7 @@ impl Language {
     }
 
     /// Where the catalog keeps this language.
-    const fn column(self) -> usize {
+    pub(crate) const fn column(self) -> usize {
         match self {
             Self::System | Self::English => 0,
             Self::TraditionalChinese => 1,

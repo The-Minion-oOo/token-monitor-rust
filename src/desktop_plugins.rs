@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod model_intelligence;
 mod picker;
 #[cfg(windows)]
 mod quota_alerts;
@@ -8,7 +10,9 @@ mod windows_settings;
 pub(crate) use quota_alerts::Reading as QuotaReading;
 
 use crate::desktop_locale::phrase;
-use crate::plugin_package::{self, QUOTA_ALERTS_DIGEST, Report, Surface, ViewMode};
+use crate::plugin_package::{
+    self, MODEL_INTELLIGENCE, QUOTA_ALERTS, Report, Reviewed, Surface, ViewMode,
+};
 use crate::profile_json;
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -19,6 +23,66 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 const CONFIG_LIMIT: u64 = 16 * 1024;
+
+/// A plugin with its own version in the app. The code of a package never runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Plugin {
+    ModelIntelligence,
+    QuotaAlerts,
+}
+
+impl Plugin {
+    const ALL: [Self; 2] = [Self::ModelIntelligence, Self::QuotaAlerts];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::ModelIntelligence => "model-intelligence",
+            Self::QuotaAlerts => "quota-alerts",
+        }
+    }
+
+    fn reviewed(self) -> &'static [Reviewed] {
+        match self {
+            Self::ModelIntelligence => &MODEL_INTELLIGENCE,
+            Self::QuotaAlerts => &QUOTA_ALERTS,
+        }
+    }
+
+    fn placement(self) -> Surface {
+        match self {
+            Self::ModelIntelligence => Surface::DashboardPage,
+            Self::QuotaAlerts => Surface::Settings,
+        }
+    }
+
+    /// Where a digest is in the reviewed packages of this plugin.
+    fn revision(self, digest: &str) -> Option<usize> {
+        let mut reviewed = self.reviewed().iter();
+        reviewed.position(|reviewed| reviewed.digest == digest)
+    }
+
+    /// Only the Windows app has the Dashboard window.
+    fn available(self) -> bool {
+        cfg!(windows) || self == Self::QuotaAlerts
+    }
+}
+
+/// A page that a plugin adds to the Dashboard window.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DashboardPage {
+    ModelIntelligence,
+}
+
+#[cfg(windows)]
+impl DashboardPage {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::ModelIntelligence => "Model Intelligence",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +127,40 @@ struct Saved {
     windows_quota_delivery: bool,
     #[serde(default = "on")]
     plugins_enabled: bool,
+    #[serde(default)]
+    model_intelligence: Option<Installation>,
+    /// The revision that last changed Quota alerts, when a later one changed something else.
+    #[serde(default)]
+    quota_revision: Option<u64>,
+    /// Whether Model Intelligence may ask its address for newer scores.
+    #[serde(default)]
+    model_updates: bool,
+    /// Whether Model Intelligence may read what each model used.
+    #[serde(default)]
+    model_usage: bool,
+}
+
+impl Saved {
+    fn installation(&self, plugin: Plugin) -> Option<&Installation> {
+        match plugin {
+            Plugin::ModelIntelligence => self.model_intelligence.as_ref(),
+            Plugin::QuotaAlerts => self.quota_alerts.as_ref(),
+        }
+    }
+
+    fn installation_mut(&mut self, plugin: Plugin) -> &mut Option<Installation> {
+        match plugin {
+            Plugin::ModelIntelligence => &mut self.model_intelligence,
+            Plugin::QuotaAlerts => &mut self.quota_alerts,
+        }
+    }
+
+    /// The part that starts the Quota alerts again when it changes.
+    fn quota(&self) -> (&Option<Installation>, Preferences, bool, bool) {
+        let delivery = self.windows_quota_delivery;
+        let installed = &self.quota_alerts;
+        (installed, self.preferences, delivery, self.plugins_enabled)
+    }
 }
 
 impl Default for Saved {
@@ -74,6 +172,10 @@ impl Default for Saved {
             preferences: Preferences::default(),
             windows_quota_delivery: false,
             plugins_enabled: true,
+            model_intelligence: None,
+            quota_revision: None,
+            model_updates: false,
+            model_usage: false,
         }
     }
 }
@@ -87,8 +189,12 @@ fn load(path: &Path) -> io::Result<Saved> {
     if saved.version != 1
         || !(1..=99).contains(&saved.preferences.threshold)
         || saved.windows_quota_delivery && saved.quota_alerts.is_none()
-        || saved.quota_alerts.as_ref().is_some_and(|installed| {
-            installed.digest != QUOTA_ALERTS_DIGEST || installed.placement != Surface::Settings
+        || (saved.model_updates || saved.model_usage) && saved.model_intelligence.is_none()
+        || Plugin::ALL.iter().any(|plugin| {
+            saved.installation(*plugin).is_some_and(|installed| {
+                plugin.revision(&installed.digest).is_none()
+                    || installed.placement != plugin.placement()
+            })
         })
     {
         return Err(io::ErrorKind::InvalidData.into());
@@ -190,6 +296,8 @@ pub(crate) struct Plugins {
     #[cfg(windows)]
     quota: quota_alerts::Monitor,
     #[cfg(windows)]
+    models: model_intelligence::Monitor,
+    #[cfg(windows)]
     view: windows_settings::View,
 }
 
@@ -227,17 +335,24 @@ impl Plugins {
                 "quota-alerts.json"
             })),
             #[cfg(windows)]
+            models: model_intelligence::Monitor::new(profile),
+            #[cfg(windows)]
             view: windows_settings::View::default(),
         }
     }
 
+    /// Whether Quota alerts is installed.
     pub(crate) fn installed(&self) -> bool {
-        self.valid_settings && self.saved.quota_alerts.is_some()
+        self.has(Plugin::QuotaAlerts)
+    }
+
+    fn has(&self, plugin: Plugin) -> bool {
+        self.valid_settings && self.saved.installation(plugin).is_some()
     }
 
     fn adopt(&mut self, saved: Saved) {
         #[cfg(windows)]
-        if saved != self.saved {
+        if saved.quota() != self.saved.quota() {
             self.quota.stop();
         }
         if saved.preferences.threshold != self.saved.preferences.threshold {
@@ -270,6 +385,11 @@ impl Plugins {
                 return false;
             };
             next.revision = revision;
+            next.quota_revision = Some(if next.quota() == self.saved.quota() {
+                self.saved.quota_revision.unwrap_or(self.saved.revision)
+            } else {
+                revision
+            });
             if profile_json::write(&self.settings_path, &next).is_err() {
                 self.settings_error = Some("Could not save plugin settings.");
                 return false;
@@ -302,6 +422,8 @@ impl Plugins {
     fn clear_preview(&mut self) {
         self.preview = None;
         self.review_error = false;
+        #[cfg(windows)]
+        self.close_consent();
         if let Some(pending) = &mut self.pending {
             pending.discarded = true;
             pending.next = None;
@@ -355,29 +477,111 @@ impl Plugins {
         true
     }
 
+    /// The plugin and the reviewed revision of the package being looked at.
+    fn reviewed(&self) -> Option<(Plugin, &'static Reviewed)> {
+        let digest = &self.preview.as_ref()?.content_digest;
+        let mut plugins = Plugin::ALL.into_iter().filter(|plugin| plugin.available());
+        plugins.find_map(|plugin| {
+            let revision = plugin.revision(digest)?;
+            Some((plugin, &plugin.reviewed()[revision]))
+        })
+    }
+
     fn supported(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|report| report.content_digest == QUOTA_ALERTS_DIGEST)
+        self.reviewed().is_some()
+    }
+
+    /// Why the package being looked at can't be installed.
+    fn refusal(&self) -> &'static str {
+        let report = self.preview.as_ref();
+        let id = report.map_or("", |report| report.id.as_str());
+        match Plugin::ALL.into_iter().find(|plugin| plugin.id() == id) {
+            Some(plugin) if !plugin.available() => "This plugin needs the Windows app.",
+            Some(_) => "This version of the plugin isn't supported yet.",
+            None if id == "openai-api-credit" => {
+                "OpenAI API Credits isn't supported yet and can't be installed."
+            }
+            None => "This plugin brings its own code, which Token Monitor Rust doesn't run.",
+        }
+    }
+
+    /// Whether the plugin of the package being looked at is installed.
+    fn reviewed_installed(&self) -> bool {
+        self.reviewed().is_some_and(|(plugin, _)| self.has(plugin))
+    }
+
+    #[cfg(windows)]
+    fn installed_version(&self, plugin: Plugin) -> &'static str {
+        let installed = self.saved.installation(plugin);
+        installed
+            .and_then(|installed| plugin.revision(&installed.digest))
+            .map_or("", |revision| plugin.reviewed()[revision].version)
+    }
+
+    /// A newer reviewed package of the installed plugin.
+    fn update_available(&self) -> bool {
+        self.reviewed().is_some_and(|(plugin, package)| {
+            self.has(plugin)
+                && self.saved.installation(plugin).is_some_and(|installed| {
+                    plugin.revision(package.digest) > plugin.revision(&installed.digest)
+                })
+        })
+    }
+
+    /// Moves to the chosen package. The switch, the placement and the preferences stay.
+    fn update(&mut self) {
+        if let Some((plugin, package)) = self.reviewed().filter(|_| self.update_available())
+            && self.prepare(plugin)
+        {
+            self.edit(|saved| {
+                if let Some(installed) = saved.installation_mut(plugin) {
+                    installed.digest = package.digest.into();
+                }
+            });
+        }
+    }
+
+    /// Saves what the plugin needs from the package being looked at.
+    fn prepare(&mut self, plugin: Plugin) -> bool {
+        #[cfg(windows)]
+        if plugin == Plugin::ModelIntelligence {
+            let report = self.preview.as_ref();
+            let scores = report.and_then(|report| report.model_scores.as_deref());
+            if self.models.install(scores).is_err() {
+                self.settings_error = Some("Could not save the model scores of the plugin.");
+                return false;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = plugin;
+        true
     }
 
     fn add(&mut self, enabled: bool) {
-        if self.supported() && !self.installed() {
+        if let Some((plugin, package)) = self.reviewed().filter(|_| !self.reviewed_installed())
+            && self.prepare(plugin)
+        {
             self.edit(|saved| {
-                saved.quota_alerts = Some(Installation {
-                    digest: QUOTA_ALERTS_DIGEST.into(),
-                    placement: Surface::Settings,
+                *saved.installation_mut(plugin) = Some(Installation {
+                    digest: package.digest.into(),
+                    placement: plugin.placement(),
                     enabled,
                 });
             });
         }
     }
 
-    fn remove(&mut self) {
-        if self.installed()
+    fn remove(&mut self, plugin: Plugin) {
+        if self.has(plugin)
             && self.edit(|saved| {
-                saved.quota_alerts = None;
-                saved.windows_quota_delivery = false;
+                *saved.installation_mut(plugin) = None;
+                match plugin {
+                    Plugin::ModelIntelligence => {
+                        saved.model_updates = false;
+                        saved.model_usage = false;
+                    }
+                    Plugin::QuotaAlerts => saved.windows_quota_delivery = false,
+                }
             })
         {
             self.leave_settings();
@@ -391,27 +595,71 @@ impl Plugins {
     }
 
     #[cfg(windows)]
-    fn enabled(&self) -> bool {
-        self.saved
-            .quota_alerts
-            .as_ref()
-            .is_some_and(|installed| installed.enabled)
+    fn enabled(&self, plugin: Plugin) -> bool {
+        let installed = self.saved.installation(plugin);
+        installed.is_some_and(|installed| installed.enabled)
     }
 
     #[cfg(windows)]
-    fn running(&self) -> bool {
-        self.saved.plugins_enabled && self.enabled()
+    fn running(&self, plugin: Plugin) -> bool {
+        self.saved.plugins_enabled && self.enabled(plugin)
+    }
+
+    /// The pages of the running plugins in the Dashboard window.
+    #[cfg(windows)]
+    pub(crate) fn dashboard_pages(&self) -> Vec<DashboardPage> {
+        let shown = self.valid_settings && self.running(Plugin::ModelIntelligence);
+        Vec::from_iter(shown.then_some(DashboardPage::ModelIntelligence))
+    }
+
+    /// What the page of Model Intelligence shows while it is `visible`. Its thread ends and
+    /// nothing stays in memory after that.
+    #[cfg(windows)]
+    pub(crate) fn watch_models(
+        &mut self,
+        visible: bool,
+        ctx: &Context,
+    ) -> Option<model_intelligence::Reading> {
+        if visible && self.running(Plugin::ModelIntelligence) {
+            let online = self.saved.model_updates && !self.benchmark;
+            self.models.open(online, ctx)
+        } else {
+            self.models.close();
+            None
+        }
     }
 
     #[cfg(windows)]
-    fn enable(&mut self, enabled: bool) {
+    fn enable(&mut self, plugin: Plugin, enabled: bool) {
         if self.saved.plugins_enabled {
             self.edit(|saved| {
-                if let Some(installed) = &mut saved.quota_alerts {
+                if let Some(installed) = saved.installation_mut(plugin) {
                     installed.enabled = enabled;
                 }
             });
         }
+    }
+
+    /// Whether a plugin may read the tokens of each model now.
+    #[cfg(windows)]
+    pub(crate) fn reads_models(&self, plugin: Plugin) -> bool {
+        let allowed = match plugin {
+            Plugin::ModelIntelligence => self.saved.model_usage,
+            Plugin::QuotaAlerts => false,
+        };
+        allowed && self.running(plugin)
+    }
+
+    /// Starts Model Intelligence with the answers to its questions.
+    #[cfg(windows)]
+    fn enable_models(&mut self, updates: bool, usage: bool) {
+        self.edit(|saved| {
+            if let Some(installed) = &mut saved.model_intelligence {
+                installed.enabled = true;
+                saved.model_updates = updates;
+                saved.model_usage = usage;
+            }
+        });
     }
 
     #[cfg(windows)]
@@ -420,10 +668,18 @@ impl Plugins {
     }
 
     #[cfg(windows)]
-    fn uninstall(&mut self, keep_data: bool) {
-        self.remove();
+    fn uninstall(&mut self, plugin: Plugin, keep_data: bool) {
+        self.remove(plugin);
+        if plugin == Plugin::ModelIntelligence
+            && !self.has(plugin)
+            && self.settings_error.is_none()
+            && self.models.uninstall(keep_data).is_err()
+        {
+            self.settings_error = Some("Could not delete the model scores of the plugin.");
+        }
         if !keep_data
-            && !self.installed()
+            && plugin == Plugin::QuotaAlerts
+            && !self.has(plugin)
             && self.settings_error.is_none()
             && self.edit(|saved| saved.preferences = Preferences::default())
             && self.quota.forget().is_err()
@@ -452,7 +708,7 @@ impl Plugins {
     ) {
         self.close_quota_alert();
         let Some(reading) = reading else { return };
-        if !self.running()
+        if !self.running(Plugin::QuotaAlerts)
             || !self.saved.windows_quota_delivery
             || !(self.saved.preferences.low_quota || self.saved.preferences.recovery)
         {
@@ -473,8 +729,9 @@ impl Plugins {
             self.settings_error = None;
             return;
         }
+        let revision = current.quota_revision.unwrap_or(current.revision);
         self.quota
-            .accept(current.revision, current.preferences, reading, now);
+            .accept(revision, current.preferences, reading, now);
     }
 
     #[cfg(windows)]
@@ -519,7 +776,7 @@ impl Plugins {
         match command {
             Command::Review => self.review(self.profile.join("plugin-review.tmplugin"), ctx),
             Command::Add => self.add(true),
-            Command::Remove => self.remove(),
+            Command::Remove => self.remove(Plugin::QuotaAlerts),
             Command::Settings => return self.settings_action(),
             Command::Threshold(value) if self.installed() => self.threshold(Some(value)),
             Command::LowQuota(value) => {
@@ -531,7 +788,7 @@ impl Plugins {
             #[cfg(windows)]
             Command::Delivery(value) => self.set_delivery(value),
             #[cfg(windows)]
-            Command::Enable(value) => self.enable(value),
+            Command::Enable(value) => self.enable(Plugin::QuotaAlerts, value),
             #[cfg(windows)]
             Command::EnableAll(value) => self.enable_all(value),
             #[cfg(windows)]
@@ -593,11 +850,13 @@ impl Plugins {
                     ui.separator();
                     self.preview_ui(ui);
                     if self.supported() {
-                        if !self.installed() && ui.button("Add to Settings").clicked() {
+                        if !self.reviewed_installed() && ui.button("Add to Settings").clicked() {
                             self.add(true);
+                        } else if self.update_available() && ui.button("Update").clicked() {
+                            self.update();
                         }
                     } else {
-                        ui.label("This package needs a native adapter.");
+                        ui.label(self.refusal());
                     }
                 }
                 if self.installed() {
@@ -612,7 +871,7 @@ impl Plugins {
                             .on_hover_text("Keep the saved preferences")
                             .clicked()
                         {
-                            self.remove();
+                            self.remove(Plugin::QuotaAlerts);
                         }
                     });
                 }
@@ -730,7 +989,8 @@ impl Plugins {
         #[cfg(windows)]
         {
             let mut status = status;
-            status["enabled"] = json!(self.enabled());
+            status["enabled"] = json!(self.enabled(Plugin::QuotaAlerts));
+            status["dashboardPages"] = json!(self.dashboard_pages());
             status["pluginsEnabled"] = json!(self.saved.plugins_enabled);
             status["deliveryEnabled"] = json!(self.saved.windows_quota_delivery);
             status["quotaAlerts"] = self.quota.evidence();
@@ -749,6 +1009,8 @@ fn surface_label(surface: Surface) -> &'static str {
         Surface::EdgeDock => "Edge Dock",
         Surface::Tray => "Tray",
         Surface::Settings => "Settings",
+        Surface::Dashboard => "Dashboard card",
+        Surface::DashboardPage => "Dashboard page",
     }
 }
 
@@ -764,7 +1026,7 @@ mod tests {
     pub(super) fn install(plugins: &mut Plugins) {
         assert!(plugins.edit(|saved| {
             saved.quota_alerts = Some(Installation {
-                digest: QUOTA_ALERTS_DIGEST.into(),
+                digest: QUOTA_ALERTS[0].digest.into(),
                 placement: Surface::Settings,
                 enabled: true,
             });
@@ -778,7 +1040,7 @@ mod tests {
         install(&mut current);
         current.threshold(Some(22));
         let mut stale = Plugins::open(profile.path(), false);
-        current.remove();
+        current.remove(Plugin::QuotaAlerts);
 
         stale.change_preferences(|preferences| preferences.recovery = true);
         assert!(!stale.installed());
@@ -819,7 +1081,7 @@ mod tests {
         install(&mut plugins);
         std::fs::write(&plugins.settings_path, b"{broken").unwrap();
 
-        plugins.remove();
+        plugins.remove(Plugin::QuotaAlerts);
         assert!(!plugins.installed());
         assert!(plugins.settings_error.is_some());
         assert_eq!(std::fs::read(&plugins.settings_path).unwrap(), b"{broken");
@@ -846,10 +1108,10 @@ mod tests {
 
         let mut plugins = Plugins::open(profile.path(), false);
         assert!(!plugins.saved.windows_quota_delivery);
-        assert!(plugins.saved.preferences.low_quota && plugins.running());
+        assert!(plugins.saved.preferences.low_quota && plugins.running(Plugin::QuotaAlerts));
         plugins.set_delivery(true);
         assert!(plugins.saved.windows_quota_delivery);
-        plugins.remove();
+        plugins.remove(Plugin::QuotaAlerts);
         install(&mut plugins);
         assert!(!plugins.saved.windows_quota_delivery);
         assert!(plugins.saved.preferences.low_quota);

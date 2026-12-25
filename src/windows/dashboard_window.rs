@@ -12,12 +12,13 @@ use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history};
+use super::{billing_calendar, billing_history, model_intelligence};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{install_sans, sans_style};
+use crate::desktop_plugins::DashboardPage;
 use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -154,6 +155,7 @@ pub(super) enum Pane {
     Overview,
     Trends,
     Subscriptions,
+    Plugin(DashboardPage),
 }
 
 enum Frame {
@@ -162,6 +164,7 @@ enum Frame {
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(Box<billing::Frame>),
+    ModelIntelligence(model_intelligence::Frame),
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -210,6 +213,8 @@ struct WindowContent {
     reported_scope: Option<DeviceEvidence>,
     background: Option<dashboard_backdrop::Presentation>,
     pane: Pane,
+    /// The pages of the running plugins.
+    pages: Vec<DashboardPage>,
     period: Period,
     range_buttons: Vec<Period>,
     reported_ranges: Option<(Pane, Vec<Period>, Period, bool)>,
@@ -218,6 +223,7 @@ struct WindowContent {
     trends: dashboard_trends::View,
     overview: Overview,
     billing_view: billing::DashboardView,
+    model_intelligence: model_intelligence::View,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
     /// The shared style and the Dashboard's own style made from it.
@@ -247,6 +253,7 @@ impl WindowContent {
             reported_scope: None,
             background: None,
             pane: Pane::Overview,
+            pages: Vec::new(),
             period,
             range_buttons,
             reported_ranges: None,
@@ -255,6 +262,7 @@ impl WindowContent {
             trends: dashboard_trends::View::default(),
             overview: Overview::default(),
             billing_view: billing::DashboardView::default(),
+            model_intelligence: model_intelligence::View::default(),
             frame: None,
             observation: None,
             style: None,
@@ -579,7 +587,9 @@ impl Window {
                         overview,
                         trends,
                         billing_view,
+                        model_intelligence: models,
                         period: previous_period,
+                        devices,
                         ..
                     } = &mut *content;
                     match pane {
@@ -630,6 +640,14 @@ impl Window {
                             } else {
                                 ui.small("Reading subscriptions…");
                             }
+                        }
+                        Pane::Plugin(DashboardPage::ModelIntelligence) => {
+                            let frame = match frame {
+                                Some(Frame::ModelIntelligence(frame)) => Some(&*frame),
+                                _ => None,
+                            };
+                            let asked = (period, devices.generation());
+                            model_intelligence::draw(ui, frame, models, asked);
                         }
                     }
                 });
@@ -1005,12 +1023,39 @@ impl Window {
                 .expect("Billing")
                 .close_dialogs(ctx, id());
         }
-        self.pane = pane;
         let mut content = self.content.lock().expect("Dashboard content");
+        // The plugin of a page can end before the window hears that its tab was chosen.
+        let pane = match pane {
+            Pane::Plugin(page) if !content.pages.contains(&page) => Pane::Overview,
+            pane => pane,
+        };
+        self.pane = pane;
         if content.pane != pane {
             content.pane = pane;
             content.frame = None;
         }
+    }
+
+    /// Shows the pages of the running plugins. A page that ends leaves nothing behind.
+    pub(super) fn sync_pages(&mut self, ctx: &Context, pages: Vec<DashboardPage>) {
+        if !self.shown() {
+            return;
+        }
+        let ended = matches!(self.pane, Pane::Plugin(page) if !pages.contains(&page));
+        {
+            let mut content = self.content.lock().expect("Dashboard content");
+            if content.pages == pages {
+                return;
+            }
+            if !pages.contains(&DashboardPage::ModelIntelligence) {
+                content.model_intelligence = model_intelligence::View::default();
+            }
+            content.pages = pages;
+        }
+        if ended {
+            self.set_pane(ctx, Pane::Overview);
+        }
+        ctx.request_repaint_of(id());
     }
 
     pub(super) fn set_trends(&mut self, query: dashboard_trends::Query) {
@@ -1305,6 +1350,39 @@ impl Window {
 
     pub(super) fn showing_subscriptions(&self) -> bool {
         self.reading() && self.pane == Pane::Subscriptions
+    }
+
+    /// The page of a plugin while someone can see it.
+    pub(super) fn plugin_page(&self) -> Option<DashboardPage> {
+        match self.pane {
+            Pane::Plugin(page) if self.reading() => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The period and the generation of the devices that the page of Model Intelligence shows
+    /// the user's models for.
+    pub(super) fn models_request(&self) -> Option<(Period, u64)> {
+        self.plugin_page()
+            .filter(|page| *page == DashboardPage::ModelIntelligence)?;
+        let content = self.content.lock().expect("Dashboard content");
+        let generation = content.devices.generation();
+        let mine = content.model_intelligence.mine();
+        mine.then_some((self.period, generation))
+    }
+
+    pub(super) fn publish_model_intelligence(
+        &self,
+        ctx: &Context,
+        frame: model_intelligence::Frame,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Plugin(DashboardPage::ModelIntelligence)
+            && !matches!(&content.frame, Some(Frame::ModelIntelligence(current)) if *current == frame)
+        {
+            content.frame = Some(Frame::ModelIntelligence(frame));
+            ctx.request_repaint_of(id());
+        }
     }
 
     pub(super) fn calendar_control(
@@ -1728,6 +1806,33 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_of_a_plugin_that_ends_gives_way_to_the_overview() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut window = Window::load(
+            directory.path(),
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
+        let page = DashboardPage::ModelIntelligence;
+        window.sync_pages(&ctx, vec![page]);
+        assert!(window.content.lock().unwrap().pages.is_empty());
+        window.open(&ctx);
+        window.set_pane(&ctx, Pane::Plugin(page));
+        assert_eq!(window.pane, Pane::Overview);
+
+        window.sync_pages(&ctx, vec![page]);
+        window.set_pane(&ctx, Pane::Plugin(page));
+        assert_eq!(window.pane, Pane::Plugin(page));
+        window.sync_pages(&ctx, Vec::new());
+        assert_eq!(window.pane, Pane::Overview);
+        let content = window.content.lock().unwrap();
+        assert!(content.pane == Pane::Overview && content.pages.is_empty());
+        assert!(content.frame.is_none());
+    }
 
     #[test]
     fn display_mode_survives_reopen_and_a_failed_save_keeps_the_native_builder() {

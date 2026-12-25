@@ -689,6 +689,18 @@ impl ModelReport {
 
 pub type DailyModels = BTreeMap<Tool, BTreeMap<String, u64>>;
 
+/// What one model used in a period. Parts that nobody reported stay unknown.
+#[cfg(windows)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ModelTotal {
+    pub name: String,
+    pub tokens: u64,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub unclassified: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct ModelTrends {
     pub first: NaiveDate,

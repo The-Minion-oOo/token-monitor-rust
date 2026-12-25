@@ -16,8 +16,29 @@ const PACKAGE_LIMIT: u64 = 64 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const MANIFEST_INPUT_LIMIT: usize = 4 * MANIFEST_LIMIT;
 const FILE_LIMIT: usize = 4096;
-pub const QUOTA_ALERTS_DIGEST: &str =
-    "0f53ffeea052b42905a90bef482782c2afe3d23ae858ff1c90ab5016ecac8fe5";
+/// The reviewed Quota alerts packages, oldest first. Their backend files are identical.
+pub const QUOTA_ALERTS: [Reviewed; 2] = [
+    Reviewed {
+        version: "0.1.0",
+        digest: "0f53ffeea052b42905a90bef482782c2afe3d23ae858ff1c90ab5016ecac8fe5",
+    },
+    Reviewed {
+        version: "0.1.1",
+        digest: "2d091f5d37c79dccafa1b16c22dba7125a8ccba2dbf3a42c1874a7d781add836",
+    },
+];
+
+/// The reviewed Model Intelligence packages, oldest first.
+pub const MODEL_INTELLIGENCE: [Reviewed; 1] = [Reviewed {
+    version: "0.1.0",
+    digest: "91889217db1b892324907215a8d35c171d5ca58c8832f9bd0fb133800352aa08",
+}];
+
+/// A package revision whose behavior the app draws natively.
+pub struct Reviewed {
+    pub version: &'static str,
+    pub digest: &'static str,
+}
 
 struct PackageSlices<'a> {
     manifest: &'a [u8],
@@ -227,6 +248,8 @@ pub(crate) enum Surface {
     EdgeDock,
     Tray,
     Settings,
+    Dashboard,
+    DashboardPage,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -284,6 +307,10 @@ pub struct Report {
     background_default: bool,
     pub(crate) host_settings: bool,
     quota_alert_settings: Option<InternalSettings>,
+    /// The text with the model scores of Model Intelligence.
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub(crate) model_scores: Option<String>,
     pub(crate) limits_modules: usize,
     skins: usize,
     required_javis_version: Option<String>,
@@ -480,6 +507,15 @@ fn quota_alert_settings(
     .then_some(values)
 }
 
+/// The scores are data in a script, which is read and never run.
+#[cfg(windows)]
+fn model_scores(id: &str, files: &BTreeMap<String, String>) -> Option<String> {
+    let encoded = files
+        .get("snapshot.mjs")
+        .filter(|_| id == "model-intelligence")?;
+    String::from_utf8(STANDARD.decode(encoded).ok()?).ok()
+}
+
 fn content_digest(manifest: &str, files: &BTreeMap<String, String>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"[\"tmplugin-content-v2\",");
@@ -564,6 +600,8 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         .ok_or_else(|| invalid("The plugin needs a usable name."))?;
     check_files(&manifest, &files)?;
     let quota_alert_settings = quota_alert_settings(&manifest, &files);
+    #[cfg(windows)]
+    let model_scores = model_scores(&manifest.id, &files);
     let views = view_reports(manifest.views, &name, manifest.ui.is_some())?;
     Ok(Report {
         id: manifest.id,
@@ -579,6 +617,8 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         files: files.len(),
         views,
         quota_alert_settings,
+        #[cfg(windows)]
+        model_scores,
         limits_modules: manifest.limits.len(),
         skins: manifest.skins.len(),
         required_javis_version: manifest.engines.token_monitor,
@@ -639,6 +679,21 @@ mod tests {
         assert_eq!(fields[1].default, 10);
         assert_eq!(fields[1].min, Some(1));
         assert_eq!(fields[1].max, Some(99));
+    }
+
+    #[test]
+    fn reads_views_placed_in_the_dashboard() {
+        let mut package = fixture();
+        package["manifest"]["views"] = json!([
+            {"id": "card", "surfaces": ["dashboard"]},
+            {"id": "tab", "surfaces": ["dashboardPage"], "defaultSurfaces": ["dashboardPage"]},
+        ]);
+        let views = parse(&package).unwrap().views;
+        assert_eq!(views[0].surfaces, [Surface::Dashboard]);
+        assert!(views[0].default_surfaces.is_empty());
+        assert_eq!(views[1].default_surfaces, [Surface::DashboardPage]);
+        package["manifest"]["views"][0]["surfaces"] = json!(["dashboardCard"]);
+        assert!(parse(&package).is_err());
     }
 
     #[test]

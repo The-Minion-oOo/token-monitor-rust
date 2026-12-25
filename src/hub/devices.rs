@@ -4,7 +4,7 @@ use super::limits;
 use super::projects::{self, ProjectInfo, ProjectReport};
 use super::tracked;
 #[cfg(windows)]
-use crate::usage::{ByTool, Tool};
+use crate::usage::{ByTool, ModelTotal, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -452,6 +452,7 @@ pub(crate) struct DeviceSummary {
     pub shares_projects: bool,
     accounting: [Option<DeviceAccounting>; 3],
     tools: [Box<[DeviceTool]>; 3],
+    models: [Option<Box<[ModelTotal]>>; 3],
     ends_at: [Option<DateTime<Utc>>; 2],
 }
 
@@ -484,6 +485,46 @@ impl DeviceTool {
             })
             .collect()
     }
+}
+
+/// The models of a period, or nothing when they are missing or more than the period has.
+#[cfg(windows)]
+fn model_totals(period: &Value) -> Option<Box<[ModelTotal]>> {
+    let total = count(field(period, "totalTokens", "total_tokens"))?;
+    let empty = Map::new();
+    let models = period["models"].as_object().unwrap_or(&empty);
+    let mut rows = Vec::new();
+    let mut sum = 0_u64;
+    for (model, value) in models {
+        let tokens = count(value)?;
+        sum = sum.checked_add(tokens)?;
+        let part = |map: &str| match &period[map][model] {
+            Value::Null => Some(None),
+            value => count(value).map(Some),
+        };
+        let row = ModelTotal {
+            name: clean(model, 120).unwrap_or_default(),
+            tokens,
+            output: part("modelOutputs")?,
+            cache_read: part("modelCacheReads")?,
+            cache_write: part("modelCacheWrites")?,
+            unclassified: part("modelUnclassifiedTokens")?,
+        };
+        let parts = [
+            row.output,
+            row.cache_read,
+            row.cache_write,
+            row.unclassified,
+        ];
+        let known: u128 = parts.into_iter().flatten().map(u128::from).sum();
+        if known > u128::from(tokens) {
+            return None;
+        }
+        if tokens > 0 {
+            rows.push(row);
+        }
+    }
+    (sum <= total && (sum > 0 || total == 0)).then(|| rows.into())
 }
 
 #[cfg(windows)]
@@ -563,6 +604,12 @@ impl DeviceSummary {
     pub(crate) fn tools(&self, period: &str) -> &[DeviceTool] {
         let index = PERIODS.iter().position(|&key| key == period);
         index.map_or(&[], |index| &self.tools[index])
+    }
+
+    /// The models behind `accounting` for the same period, when they are complete.
+    pub(crate) fn models(&self, period: &str) -> Option<&[ModelTotal]> {
+        let index = PERIODS.iter().position(|&key| key == period)?;
+        self.models[index].as_deref()
     }
 
     pub(crate) fn accounting(&self, period: &str, now: DateTime<Utc>) -> Option<&DeviceAccounting> {
@@ -664,6 +711,7 @@ impl DeviceSummary {
                     shares_projects: row["projectsEnabled"] != false,
                     accounting: PERIODS.map(|key| period(key).and_then(DeviceAccounting::read)),
                     tools: PERIODS.map(|key| period(key).map(DeviceTool::read).unwrap_or_default()),
+                    models: PERIODS.map(|key| period(key).and_then(model_totals)),
                     ends_at: std::array::from_fn(|index| {
                         time(&row["periodWindows"][PERIODS[index]]["endsAt"])
                     }),
