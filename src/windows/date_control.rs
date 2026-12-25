@@ -44,13 +44,7 @@ impl<T: Copy + PartialEq> TabBar<T> {
         let even = even.floor_ui();
         let padding = 2.0 * ui.spacing().button_padding.x;
         let widest = |width: f32, (_, label, _): &(T, String, String)| {
-            let text = egui::WidgetText::from(text(label)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Button,
-            );
-            width.max(text.size().x + padding)
+            width.max(galley(ui, label).size().x + padding)
         };
         self.tabs.iter().fold(even, widest)
     }
@@ -101,15 +95,24 @@ impl<T: Copy + PartialEq> TabBar<T> {
             .tabs
             .iter()
             .map(|(value, label, title)| {
-                let tab = egui::Button::selectable(*value == previous, text(label))
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .min_size(egui::vec2(width, HEIGHT));
+                let chosen = *value == previous;
+                let tab = egui::Button::selectable(chosen, "").min_size(egui::vec2(width, HEIGHT));
                 // egui outlines a focused button by itself.
                 let clicked = pointer_last(ui.ctx());
                 let plain = ui.visuals().widgets.inactive;
                 let widgets = &mut ui.visuals_mut().widgets;
                 widgets.active = if clicked { plain } else { active };
                 let tab = ui.add(tab).on_hover_text(title);
+                let enabled = ui.is_enabled();
+                tab.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, enabled, chosen, label)
+                });
+                // The button would center the line, which leaves capitals above the middle.
+                let color = ui.style().interact_selectable(&tab, chosen).text_color();
+                let text = galley(ui, label);
+                let at = tab.rect.center() - text.rect.center().to_vec2();
+                let at = egui::pos2(at.x, tab.rect.center().y - capital_middle(ui));
+                ui.painter().galley(at, text, color);
                 if tab.clicked() {
                     *selected = *value;
                     tab.request_focus();
@@ -139,8 +142,19 @@ impl<T: Copy + PartialEq> TabBar<T> {
     }
 }
 
-fn text(label: &str) -> RichText {
-    RichText::new(label).monospace().small()
+fn galley(ui: &Ui, label: &str) -> std::sync::Arc<egui::Galley> {
+    let text = RichText::new(label).monospace().small();
+    egui::WidgetText::from(text.color(egui::Color32::PLACEHOLDER)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    )
+}
+
+/// How far below the top of its line the middle of a capital is.
+fn capital_middle(ui: &Ui) -> f32 {
+    galley(ui, "D").mesh_bounds.center().y
 }
 
 /// Three tabs, where the middle one opens the other ranges when it's already chosen, or
@@ -502,6 +516,35 @@ mod tests {
                         assert!(visible, "{theme:?}, {width}: {label} is missing or clipped");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_capitals_are_in_the_middle_of_their_tab() {
+        for zoom in [1.0, 1.25, 1.5] {
+            let ctx = Context::default();
+            ctx.enable_accesskit();
+            ctx.set_zoom_factor(zoom);
+            crate::desktop_look::install(&ctx, None, &[]);
+            let mut selected = Period::Today;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                DateControl::new(&[], selected, Period::Month).show(ui, &mut selected);
+            });
+            output.textures_delta.clear();
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for label in ["DAY", "MONTH", "TOTAL"] {
+                let node = nodes.iter().find(|(_, node)| node.label() == Some(label));
+                let bounds = node.unwrap().1.bounds().unwrap();
+                let tab = (bounds.y0 + bounds.y1) as f32 / 2.0;
+                let ink = output.shapes.iter().find_map(|draw| match &draw.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center().y)
+                    }
+                    _ => None,
+                });
+                let off = ink.unwrap() - tab;
+                assert!(off.abs() <= 0.75 / zoom, "{label} is {off} off at {zoom}");
             }
         }
     }
