@@ -1962,6 +1962,7 @@ mod tests {
             check("home", &mut |ui| {
                 home.ui(ui, &mut providers);
                 home.date_tab_settings(ui, &mut Period::Today);
+                home.start_range_ui(ui);
             });
             let mut proxy = proxy::Settings::open(path.join("proxy.json"));
             check("proxy", &mut |ui| {

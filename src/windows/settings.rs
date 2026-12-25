@@ -363,7 +363,11 @@ impl TrayApp {
                 }
                 card(ui, "Stats & currency", |ui| {
                     self.home_settings.date_tab_settings(ui, &mut self.period);
-                    self.display.reopen_ui(ui);
+                    if !self.display.reopen_ui(ui)
+                        && let Some(range) = self.home_settings.start_range_ui(ui)
+                    {
+                        self.period = range;
+                    }
                     self.currency.ui(ui);
                 });
                 if had_limits != self.home_settings.show_limits() {
