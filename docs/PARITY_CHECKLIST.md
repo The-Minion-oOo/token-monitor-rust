@@ -52,7 +52,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Live rate chart** with readings at the time they were read, sliding on to each new one.
 - [x] **Activity grid.** It keeps the chosen week when the window changes its size.
 - [x] **Costs with grouped digits**, and dates of subscriptions with the name of the month.
-- [ ] **Cursor usage since October 1, 2026.** Cursor reports it in a new place. The app still reads the usage files you export yourself. [Cursor exports](WINDOWS_CURSOR_EXPORTS.md)
+- [ ] **Cursor usage since October 1, 2026.** The Windows app can sync it with the session token that is saved for the limits. Off by default. It still needs a check with a real account. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor)
 - [x] **Setup and dashboard in the terminal.** The headless agent asks what a computer should do, can run the Hub too and shows the usage of every device. [Headless agent](HEADLESS_AGENT.md)
 - [ ] **Agent and Hub from npm.** The downloads are separate programs without npm. [Standalone Hub](STANDALONE_HUB.md)
 - [ ] **Matched captures** of these screens.
@@ -79,7 +79,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 
 - [x] **Hub totals.** Several uploads of one update are added up once.
 - [x] **Tray window at 125% and 150%.** Opening it only moves it, so its size can’t grow. A test opens it several times. I haven’t looked at it on a display with that scaling yet.
-- [ ] **Cursor sign-in in the browser.** Not built. It needs a decision about the sign-in first.
+- **Cursor sign-in in the browser.** Left out on purpose. It uses the client ID of Cursor’s own programs at an internal address. A pasted session token works instead. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor)
 - [ ] **Muse limits from its website.** The app uses the Muse command instead. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [ ] **Matched captures** of these screens.
 
