@@ -3,6 +3,7 @@ use crate::hub_wire::usage_window_ends;
 use crate::icloud_subscriptions;
 use crate::profile_json;
 use chrono::{DateTime, Duration, Utc};
+use objc2_foundation::{NSFileManager, NSString, NSURL};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self as at, AtFlags, Dir, Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ use super::super::usage_totals::Totals;
 const SCHEMA: u8 = 1;
 const FILE_LIMIT: u64 = 8192;
 const MAX_DOCUMENTS: usize = 256;
+/// iCloud Drive uploads every version of a file, and usage changes all the time while an agent works.
+const WRITE_GAP: Duration = Duration::minutes(1);
 const HEARTBEAT: Duration = Duration::minutes(5);
 const STALE: Duration = Duration::minutes(10);
 
@@ -50,6 +53,19 @@ impl Folder {
         self.path.file_name()?.to_str()
     }
 
+    /// Asks iCloud Drive for a file that is only online. It arrives later, for another look.
+    fn fetch(&self, name: &str) {
+        let path = self.path.join("Token Monitor Rust/sync-v1").join(name);
+        let Some(path) = path.to_str() else {
+            return;
+        };
+        objc2::rc::autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+            // Without a connection the next look asks again.
+            let _ = NSFileManager::defaultManager().startDownloadingUbiquitousItemAtURL_error(&url);
+        });
+    }
+
     fn open(&self) -> io::Result<File> {
         let root = File::from(at::open(&self.path, DIR_FLAGS, Mode::empty())?);
         let meta = root.metadata()?;
@@ -77,6 +93,7 @@ fn subdirectory(parent: &File, name: &str) -> io::Result<File> {
 
 /// The documents of the shared subscriptions. They stop being written with the consent.
 pub(super) struct Shelf<Active> {
+    root: Folder,
     folder: File,
     active: Active,
 }
@@ -85,7 +102,21 @@ impl<Permit, Active: Fn() -> Option<Permit>> icloud_subscriptions::Folder for Sh
     fn names(&self) -> io::Result<Vec<String>> {
         let mut names = Vec::new();
         for entry in Dir::read_from(&self.folder)? {
-            names.extend(entry?.file_name().to_str().ok().map(str::to_owned));
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let missing = online_name(name).or_else(|| {
+                let online = name.ends_with(".json") && online_only(&self.folder, name);
+                online.then_some(name)
+            });
+            names.push(match missing {
+                Some(name) => {
+                    self.root.fetch(&format!("subscriptions/{name}"));
+                    format!(".{name}.icloud")
+                }
+                None => name.to_owned(),
+            });
         }
         Ok(names)
     }
@@ -220,9 +251,11 @@ impl Store {
         &self,
         active: Active,
     ) -> io::Result<Shelf<Active>> {
-        let folder = self.cache.folder.as_ref().expect("sync folder").open()?;
+        let root = self.cache.folder.clone().expect("sync folder");
+        let folder = root.open()?;
         Ok(Shelf {
             folder: subdirectory(&folder, "subscriptions")?,
+            root,
             active,
         })
     }
@@ -236,7 +269,8 @@ impl Store {
         if active().is_none() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let folder = self.cache.folder.as_ref().expect("sync folder").open()?;
+        let root = self.cache.folder.clone().expect("sync folder");
+        let folder = root.open()?;
         let mut files = 0;
         let mut delayed = false;
         let mut seen = BTreeSet::new();
@@ -249,18 +283,17 @@ impl Store {
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
-            // iCloud Drive renames a file that it keeps only online.
-            if let Some(writer) = name
-                .strip_prefix('.')
-                .and_then(|name| writer_from_name(name.strip_suffix(".icloud")?))
-            {
-                present.insert(writer);
-                continue;
-            }
+            let online = online_name(name);
+            let name = online.unwrap_or(name);
             let Some(writer) = writer_from_name(name) else {
                 continue;
             };
             present.insert(writer);
+            if online.is_some() || online_only(&folder, name) {
+                root.fetch(name);
+                delayed = true;
+                continue;
+            }
             files += 1;
             if files > MAX_DOCUMENTS {
                 return Err(io::Error::other("The sync folder has too many records."));
@@ -335,6 +368,13 @@ impl Store {
         }) {
             return Ok(());
         }
+        // The next look at the folder after that minute writes the newest usage.
+        if on_disk.as_ref().is_some_and(|record| {
+            let age = now.signed_duration_since(record.updated_at);
+            (Duration::zero()..WRITE_GAP).contains(&age)
+        }) {
+            return Ok(());
+        }
         if active().is_none() || !usage.valid(now) {
             return Ok(());
         }
@@ -401,6 +441,19 @@ fn preferred(candidate: &Record, existing: &Record) -> bool {
     }
 }
 
+/// The real name of a file that iCloud Drive renamed because it is only online.
+fn online_name(name: &str) -> Option<&str> {
+    name.strip_prefix('.')?.strip_suffix(".icloud")
+}
+
+/// Whether macOS 14 or later shows a file that is only online. Reading it would wait for the
+/// download.
+fn online_only(folder: &File, name: &str) -> bool {
+    const SF_DATALESS: u32 = 0x4000_0000;
+    at::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|file| file.st_flags & SF_DATALESS != 0)
+}
+
 fn writer_from_name(name: &str) -> Option<Uuid> {
     let basename = name.strip_prefix("device-")?.strip_suffix(".json")?;
     let (id, suffix) = basename.split_at_checked(32)?;
@@ -416,6 +469,9 @@ fn read_record(folder: &File, name: &str) -> io::Result<Record> {
 }
 
 fn read_file(folder: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+    if online_only(folder, name) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(at::openat(folder, name, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
@@ -565,11 +621,40 @@ mod tests {
         assert_eq!(sync(later), (2, 7), "an idle Mac still counts");
         fs::rename(sync_folder.join(&name), &offloaded).unwrap();
         assert_eq!(sync(later), (2, 7), "a file kept online still counts");
+        assert_eq!(online_name(&format!(".{name}.icloud")), Some(&*name));
+        assert_eq!(online_name(&name), None);
         fs::remove_file(offloaded).unwrap();
         assert_eq!(sync(now), (2, 7), "a recent file may be in transfer");
         assert_eq!(sync(later), (1, 2));
         let saved = open("current").cache.records;
         assert!(!saved.contains_key(&retired.device.id));
+    }
+
+    #[test]
+    fn new_usage_reaches_the_folder_at_most_once_a_minute() {
+        let work = tempfile::tempdir().unwrap();
+        let shared = work.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        let folder = Folder::select(&shared).unwrap();
+        let mut store = Store::open(work.path(), folder).unwrap();
+        let name = format!("device-{}.json", store.device.id.simple());
+        let now = Utc::now();
+        let mut written = |seconds, tokens| {
+            let usage = Usage {
+                expires: [None, None],
+                totals: [tokens; 3].map(|n| Totals::new(n, 0.0, 0)),
+            };
+            let now = now + Duration::seconds(seconds);
+            let shown = store.sync(Some(&usage), now, || Some(())).unwrap();
+            assert_eq!(shown.periods[2].tokens, u128::from(tokens));
+            let folder = store.cache.folder.as_ref().unwrap().open().unwrap();
+            read_record(&folder, &name).unwrap().usage.totals[2].clone() == usage.totals[2]
+        };
+        assert!(written(0, 1), "the first usage is written at once");
+        assert!(!written(10, 2));
+        assert!(!written(59, 3));
+        assert!(written(60, 3), "nothing is lost while it waits");
+        assert!(!written(70, 4));
     }
 
     #[test]
