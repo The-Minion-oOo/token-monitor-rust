@@ -718,7 +718,7 @@ impl View {
         );
         let place = bar.with_min_x(split + 10.0);
         let name = phrase(ui, "Currency");
-        let shown = self.now.currency;
+        let shown = phrase(ui, currency::label(self.now.currency));
         picker(
             ui,
             place,
@@ -728,7 +728,8 @@ impl View {
             look,
             |ui| {
                 for code in currency::codes() {
-                    ui.selectable_value(&mut self.now.currency, code, code);
+                    let label = phrase(ui, currency::label(code));
+                    ui.selectable_value(&mut self.now.currency, code, label);
                 }
             },
         );
@@ -979,6 +980,10 @@ fn picker(
     card(ui, place, 13.0, look);
     let inside = tile(ui, place.shrink2(vec2(13.0, 0.0)), icon, look);
     let line = Layout::right_to_left(Align::Center);
+    let title = ui.painter();
+    let title = title.layout_no_wrap(name.to_owned(), font(ui, 12.5), look.text);
+    // Without what the menu has around its text.
+    let room = inside.width() - title.size().x - 54.0;
     ui.scope_builder(UiBuilder::new().max_rect(inside).layout(line), |ui| {
         let menu = ui.scope(|ui| {
             quiet(ui, look, vec2(10.0, 4.0), 26.0);
@@ -986,7 +991,9 @@ fn picker(
             still.weak_bg_fill = look.overlay(0.05);
             still.bg_stroke.color = look.line(0.14);
             still.fg_stroke.color = look.text;
-            let shown = bold(ui, phrase(ui, shown)).size(11.5);
+            // A long choice is cut off, so that the name beside it is not.
+            let shown = phrase(ui, shown);
+            let shown = shortened(ui, shown, bold_font(ui, 11.5), look.text, room);
             let menu = rows::combo(id, shown).width(0.0).height(224.0);
             menu.show_ui(ui, list).response
         });
