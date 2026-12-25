@@ -1216,4 +1216,34 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_screen_reader_expands_and_collapses_the_menu() {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+        let mut window = Window::new();
+        crate::desktop_look::follow_expand_requests(&window.ctx);
+        let request = |window: &mut Window, action| {
+            let arrow = window
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Choose view"));
+            let request = ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: arrow.unwrap().0,
+                data: None,
+            };
+            window.frame(0.1, vec![Event::AccessKitActionRequest(request)]);
+            window.frame(0.1, vec![]);
+            let arrow = window
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Choose view"));
+            (window.switcher.open, arrow.unwrap().1.is_expanded())
+        };
+        assert_eq!(request(&mut window, Action::Expand), (true, Some(true)));
+        assert_eq!(request(&mut window, Action::Collapse), (false, Some(false)));
+        assert_eq!(request(&mut window, Action::Click), (true, Some(true)));
+        assert_eq!(request(&mut window, Action::Click), (false, Some(false)));
+    }
 }
