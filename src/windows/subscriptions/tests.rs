@@ -265,7 +265,7 @@ fn older_plans_and_top_ups_load_unchanged() {
     ending["auto_renew"] = json!(false);
     ending["custom_date"] = json!("2026-04-01");
     let entry = |kind: &str, day: &str, hundredths: u64| {
-        json!({"tool": "gemini", "account": "Mine", "currency": "JPY", "day": day,
+        json!({"tool": "goose", "account": "Mine", "currency": "JPY", "day": day,
                "kind": kind, "hundredths": hundredths})
     };
     write(root.path(), "subscriptions.json", &json!([moved, ending]));
@@ -281,7 +281,7 @@ fn older_plans_and_top_ups_load_unchanged() {
     let (document, complete) = Document::import(root.path());
     assert!(complete);
     assert_eq!(Document::import(root.path()).0, document);
-    let [codex, claude, gemini] = &document.subscriptions[..] else {
+    let [codex, claude, goose] = &document.subscriptions[..] else {
         panic!("three records");
     };
 
@@ -301,17 +301,17 @@ fn older_plans_and_top_ups_load_unchanged() {
     assert_eq!(claude.next_renewal(day("2026-02-24")), None);
 
     // Tools without a service of their own keep their name on a custom one.
-    assert!(gemini.is_custom());
-    assert_eq!(gemini.custom_name, crate::usage::Tool::Gemini.name());
-    assert_eq!(gemini.topped_up(), 400_000);
-    assert_eq!(gemini.topped_up_in_month(day("2026-02-10")), 100_000);
+    assert!(goose.is_custom());
+    assert_eq!(goose.custom_name, crate::usage::Tool::Goose.name());
+    assert_eq!(goose.topped_up(), 400_000);
+    assert_eq!(goose.topped_up_in_month(day("2026-02-10")), 100_000);
     let rates = super::super::currency::Settings::open(root.path()).billing_rates();
-    let reading = gemini.balance(day("2026-01-20"), rates).unwrap();
+    let reading = goose.balance(day("2026-01-20"), rates).unwrap();
     assert_eq!((reading.balance, reading.day), (200_000, day("2026-01-11")));
     // ¥1,000 went in 10 days, so ¥2,000 lasts 20 more.
     assert!((reading.share.unwrap() - 2.0 / 3.0).abs() < 1e-9);
     assert_eq!(reading.runs_out, Some(day("2026-01-31")));
-    let on = |today| gemini.balance(day(today), rates);
+    let on = |today| goose.balance(day(today), rates);
     assert_eq!(on("2026-01-31").unwrap().runs_out, reading.runs_out);
     // The next top-up adds to the balance, so the one noted before it no longer holds.
     assert_eq!(on("2026-02-01"), None);

@@ -173,9 +173,7 @@ fn show_report(ui: &mut Ui, dashboard: bool, today: bool, report: &ModelReport) 
     if total > 0 && unpriced == total {
         ui.label(language.text(Text::CostUnavailable));
     } else {
-        let digits = if cost < 10.0 { 4 } else { 2 };
-        let cost = language.decimal(format!("{cost:.digits$}"));
-        ui.label(format!("${cost}"));
+        ui.label(format!("${}", language.money(cost, 2)));
     }
     if unpriced > 0 {
         ui.label(format!(

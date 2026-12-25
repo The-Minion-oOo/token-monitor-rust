@@ -171,6 +171,25 @@ impl Language {
         group_digits(&digits, separator)
     }
 
+    /// An amount of money with grouped digits. Like Javis, it settles on six decimals and
+    /// rounds those half up.
+    pub(crate) fn money(self, amount: f64, digits: u32) -> String {
+        let micros = format!("{:.6}", amount.abs()).replace('.', "");
+        let Ok(micros) = micros.parse::<u128>() else {
+            return amount.to_string();
+        };
+        let step = 10_u128.pow(6 - digits);
+        let rounded = (micros + step / 2) / step;
+        let unit = 10_u128.pow(digits);
+        let sign = if amount < 0.0 && rounded > 0 { "-" } else { "" };
+        let whole = self.count(rounded / unit);
+        if digits == 0 {
+            return format!("{sign}{whole}");
+        }
+        let fraction = format!(".{:0width$}", rounded % unit, width = digits as usize);
+        format!("{sign}{whole}{}", self.decimal(fraction))
+    }
+
     pub(crate) fn decimal(self, value: String) -> String {
         if matches!(self, Self::Portuguese | Self::Spanish) {
             value.replace('.', ",")

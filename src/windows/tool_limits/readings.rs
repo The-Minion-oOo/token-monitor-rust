@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::{Account, Provider, Quota, Window};
+use crate::windows::limit_readings::{Account, Kind, Provider, Quota, Window, lasting};
 
 mod cloud;
 mod coding;
@@ -74,6 +74,7 @@ impl Snapshot {
                     accounts.len() - 1
                 });
                 let mut window = row.window();
+                window.length = window.length.or(usual_length(id, &row.label));
                 window.owner = owner;
                 window.detail.clone_from(&row.detail);
                 window
@@ -86,13 +87,26 @@ impl Snapshot {
     }
 }
 
+/// The length Javis gives a window whose name doesn't tell it. These providers count a month
+/// as thirty days.
+fn usual_length(provider: &str, label: &str) -> Option<TimeDelta> {
+    let provider = Provider::find(provider)?.entry().id;
+    match (provider, label) {
+        ("alibaba" | "opencode" | "volcengine", "Monthly") | ("stepfun", "Credits") => {
+            lasting(43_200.0)
+        }
+        ("notion", "Rolling") => lasting(360.0),
+        _ => None,
+    }
+}
+
 pub(super) fn parse(
     source: Source,
     bytes: &[u8],
     received: DateTime<Utc>,
 ) -> Result<Snapshot, Error> {
     let body: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-    let (mut observed, mut spending_enabled) = (received, None);
+    let (mut observed, mut spending_enabled, mut plan) = (received, None, None);
     let mut notices = Vec::new();
     let rows = match source {
         Source::OpenCode => opencode(&body)?,
@@ -120,12 +134,17 @@ pub(super) fn parse(
             cloud::alibaba(&body, source == Source::AlibabaCoding)?
         }
         Source::Antigravity => antigravity(&body)?,
+        Source::Grok => {
+            plan = body["plan"].as_str().and_then(plan_name);
+            vec![grok(&body)?]
+        }
         Source::Muse => {
             let (rows, as_of) = muse(&body)?;
             observed = as_of.map_or(received, |at| at.min(received));
             rows
         }
         Source::Copilot
+        | Source::Hermes
         | Source::AlibabaTeam
         | Source::KiroReport
         | Source::TypeSafeReport
@@ -141,7 +160,7 @@ pub(super) fn parse(
         rows,
         observed,
         spending_enabled,
-        plan: None,
+        plan,
         notices,
     })
 }
@@ -186,6 +205,21 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
         plan: None,
         notices: vec!["Imported from the pasted TypeSafe billing report."],
     })
+}
+
+fn grok(body: &Value) -> Result<Reading, Error> {
+    if body["status"] != "ok" {
+        return Err(Error::Unavailable);
+    }
+    let label = match body["period"].as_str() {
+        Some("weekly") => "Weekly",
+        Some("monthly") => "Monthly",
+        _ => return Err(Error::Invalid),
+    };
+    let used = body["usedPercent"].as_f64();
+    let used = used.filter(|used| (0.0..=100.0).contains(used));
+    let used = used.ok_or(Error::Invalid)?;
+    Ok(meter(label, Amount::Used(used), iso(&body["resetsAt"])?))
 }
 
 /// Providers can report a little over 100% once a window is spent.
@@ -541,10 +575,34 @@ fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
     positive_epoch(ms).map(Some)
 }
 
-fn label(value: &Value) -> Option<&str> {
+/// `pro_trial` as `Pro Trial`. A name from a provider is shown, so it has to be short.
+pub(super) fn plan_name(name: &str) -> Option<String> {
+    let words = name.split(['_', '-', ' ']).filter(|word| !word.is_empty());
+    let words = words.map(|word| {
+        let mut letters = word.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect::<String>()
+    });
+    let name = words.collect::<Vec<_>>().join(" ");
+    let shown = !name.is_empty() && name.len() <= 80 && !name.contains('@');
+    let shown = shown && !name.chars().any(char::is_control);
+    shown.then_some(name)
+}
+
+pub(super) fn label(value: &Value) -> Option<&str> {
     value.as_str().filter(|value| {
         !value.trim().is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
     })
+}
+
+const WEEKLY_BLOCK: &str =
+    "You have hit your weekly limit, the 5-hour limit does not currently apply.";
+
+fn bucket_kind(bucket: &Value) -> Kind {
+    let names = ["window", "id"].map(|key| bucket[key].as_str().unwrap_or_default());
+    let kinds = names.map(|name| Kind::from_name(&name.replace('_', "-")));
+    let known = kinds.into_iter().find(|kind| *kind != Kind::Other);
+    known.unwrap_or(Kind::Other)
 }
 
 fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
@@ -561,13 +619,31 @@ fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
         .as_array()
         .ok_or(Error::Invalid)?;
     let mut rows = Vec::new();
+    let disabled = |bucket: &Value| bucket["disabled"].as_bool() == Some(true);
     for group in groups {
         let name = label(&group["name"]).ok_or(Error::Invalid)?;
-        for bucket in group["buckets"].as_array().ok_or(Error::Invalid)? {
-            if bucket["disabled"].as_bool() == Some(true) {
-                continue;
-            }
-            let Some(remaining) = bucket["remaining_fraction"].as_f64() else {
+        let buckets = group["buckets"].as_array().ok_or(Error::Invalid)?;
+        // While the weekly quota is spent, the service turns the five-hour one off and says so.
+        let spent = buckets.iter().any(|bucket| {
+            bucket_kind(bucket) == Kind::Weekly
+                && !disabled(bucket)
+                && bucket["remaining_fraction"].as_f64() == Some(0.0)
+        });
+        for bucket in buckets {
+            let blocked = spent
+                && disabled(bucket)
+                && bucket_kind(bucket) == Kind::Session
+                && bucket["description"]
+                    .as_str()
+                    .is_some_and(|note| note.starts_with(WEEKLY_BLOCK));
+            let remaining = if blocked {
+                Some(0.0)
+            } else {
+                bucket["remaining_fraction"]
+                    .as_f64()
+                    .filter(|_| !disabled(bucket))
+            };
+            let Some(remaining) = remaining else {
                 continue;
             };
             if rows.len() == 64 {

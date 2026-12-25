@@ -10,7 +10,7 @@ Open **Settings → Main**, scroll to **Display currency**, choose a currency, a
 
 Automatic rates refresh daily and can also be refreshed from Settings. Windows keeps the last downloaded rate for offline use. If the first download fails, Settings labels the built-in rate so it’s clear where the estimate came from. [Exchange rate feed](https://github.com/fawazahmed0/exchange-api)
 
-Amounts under $10 have four decimals and larger ones have two. Other currencies change at one unit, and yen and won have none, all as in Javis. A very small estimate rounds to `$0.0000` or `JP¥0`, the same as no cost. Under the totals, and on Models and Tools, hover over it to see the amount. Screen readers get it too.
+Every amount has the decimals of its currency, two or none for yen and won, with grouped thousands as in Javis v0.113.0. A very small estimate rounds to `$0.00` or `JP¥0`, the same as no cost. Under the totals, and on Models and Tools, hover over it to see the amount. Screen readers get it too.
 
 If the saved currency file can’t be read, rate refreshes leave it alone. **Save currency** tries the file again first. If it opens, Settings loads your saved rates to check before you save. If its contents are damaged, the app keeps it beside the new file as `display-currency.unreadable-1.json`.
 

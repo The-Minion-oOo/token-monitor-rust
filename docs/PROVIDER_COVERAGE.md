@@ -15,7 +15,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Claude Code | `~/.claude/projects/` and `~/.claude/transcripts/` | `claude` | `claude` | Yes | 7.5, 10.2 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CLAUDE_LIMITS.md) |
 | Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/` | `codex` | `codex` | Yes | 7.5, 10.1 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CODEX_LIMITS.md) |
 | OpenCode | `~/.local/share/opencode/` SQLite and `storage/message/`, and the accounts Orca keeps | `opencode` | `opencode` | Yes | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Turns](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
-| Hermes Agent | `~/.hermes/state.db` | `hermes` | — | — | 11.2 | [Usage](WINDOWS_DATABASE_SOURCES.md) |
+| Hermes Agent | `~/.hermes/state.db` | `hermes` | `hermes` | — | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | OpenClaw | `~/.openclaw/agents/` | `openclaw` | — | — | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) |
 | Cursor IDE / Cursor CLI / Grok Bot | Tokscale account exports under `~/.config/tokscale/cursor-cache/` | `cursor` | `cursor` | — | 11.3, 11.11 | [Usage](WINDOWS_CURSOR_EXPORTS.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Antigravity | Antigravity, IDE, Insiders, backup, ACP and CLI conversation directories under `~/.gemini/`, and those of Orca and T3 Code | `antigravity` | `antigravity` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
@@ -78,6 +78,7 @@ Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae C
 | StepFun | Browser Oasis-Token cookie for Coding Plan or Token Plan | — | `stepfun` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Notion AI | Session and explicit workspace ID for AI allowances | — | `notion` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Manus | Desktop session on macOS and Windows or manual web session across platforms | — | `manus` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
+| Gemini app | Manual web session for five-hour and weekly limits | — | `gemini` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Hark | macOS desktop session or manual session cookie across platforms | — | `hark` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | OpenDesign | Current workspace’s session cookie for five-hour and weekly allowances | — | `opendesign` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Third-party APIs | New API, Sub2API or compatible account preset, New API key, or custom balance URL | — | `thirdparty` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |

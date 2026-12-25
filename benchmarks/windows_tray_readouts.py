@@ -62,9 +62,9 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
     config = root / 'usage/tray-layout.json'
     layout = {'period': 'today', 'tokens': True, 'cost': True, 'byTool': True, 'quota': True}
     config.write_text(json.dumps(layout), encoding='utf-8')
-    before = ['Today · Codex · 140 tokens · $0.0012',
-              'Today · Claude Code · 260 tokens · $0.0018']
-    after = [before[0], 'Today · Claude Code · 520 tokens · $0.0035']
+    before = ['Today · Codex · 140 tokens · $0.00',
+              'Today · Claude Code · 260 tokens · $0.00']
+    after = [before[0], 'Today · Claude Code · 520 tokens · $0.00']
     start_quota = 'Codex quota · 5h 65% left · 7d 80% left'
     next_quota = 'Codex quota · 5h 55% left · 7d 80% left'
     older_day = datetime.now().astimezone() - timedelta(days=5)
@@ -116,10 +116,10 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
     assert json.loads(config.read_text(encoding='utf-8')) == layout
     this_month_includes_yesterday = yesterday.month == datetime.now().month
     config.write_text(json.dumps({'period': 'month'}), encoding='utf-8')
-    month = reopen(['This Month · 920 tokens · $0.0065' if this_month_includes_yesterday
-                    else 'This Month · 660 tokens · $0.0048'])
+    month = reopen(['This Month · 920 tokens · $0.01' if this_month_includes_yesterday
+                    else 'This Month · 660 tokens · $0.00'])
     config.write_text(json.dumps({'period': 'allTime', 'tokens': False}), encoding='utf-8')
-    lifetime = reopen(['All Time · $0.0065'])
+    lifetime = reopen(['All Time · $0.01'])
 
     mark = datetime.now().astimezone()
     gemini_home = root / 'home/.gemini'

@@ -37,7 +37,7 @@ pub(super) struct Record {
 }
 
 const NAME_SCOPE: &str = "token-monitor-rust/limit-name";
-const NAME_LIMIT: usize = 48;
+const NAME_LIMIT: usize = 64;
 
 fn scope(id: u64, check: &str, host: &str) -> String {
     format!("token-monitor-rust/limit/{check}/{id}/{host}")
@@ -175,7 +175,7 @@ impl Credentials {
     pub(super) fn rename(&mut self, id: u64, name: &str) -> Result<(), &'static str> {
         let name = name.trim();
         if name.chars().count() > NAME_LIMIT || name.chars().any(char::is_control) {
-            return Err("Use a name of up to 48 characters.");
+            return Err("Use a name of up to 64 characters.");
         }
         if name == self.name(id).unwrap_or_default() {
             return Ok(());

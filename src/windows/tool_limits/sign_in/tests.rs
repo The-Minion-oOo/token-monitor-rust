@@ -188,6 +188,203 @@ fn opencode_uses_only_its_own_go_key() {
 }
 
 #[test]
+fn opencode_2_keeps_its_go_key_in_its_database() {
+    let mut computer = Computer::new();
+    let data = ".local/share/opencode";
+    let older = json!({"opencode-go": {"type": "api", "key": "fixture-older"}});
+    computer.write(&format!("{data}/auth.json"), older);
+    let table = "CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER)";
+    let database = |name: &str, statements: &[String]| {
+        let path = computer.home.path().join(data).join(name);
+        let _ = fs::remove_file(&path);
+        let statements: Vec<_> = statements.iter().map(String::as_str).collect();
+        crate::transcripts::write_fixture(&path, &statements);
+    };
+    let row = |id: u8, service: &str, value: Value, active: &str| {
+        format!("INSERT INTO credential VALUES ('{id}', '{service}', '{value}', {active}, {id})")
+    };
+    let key = |key: &str| json!({"type": "key", "key": key});
+    let read = |computer: &Computer| computer.key(Source::OpenCode);
+
+    // A 1.x database has no sign-ins, so the file still counts.
+    database("opencode.db", &["CREATE TABLE session (id TEXT)".into()]);
+    assert_eq!(read(&computer).unwrap(), "fixture-older");
+    let rows = [
+        table.into(),
+        row(1, "opencode-go", key("fixture-chosen"), "1"),
+        row(2, "opencode-go", key("fixture-imported"), "NULL"),
+        row(3, "opencode-go", key("fixture-off"), "0"),
+        row(4, "anthropic", key("fixture-other"), "1"),
+    ];
+    database("opencode-local.db", &[table.into(), rows[4].clone()]);
+    database("opencode.db", &rows);
+    assert_eq!(read(&computer).unwrap(), "fixture-chosen");
+    database(
+        "opencode.db",
+        &[table.into(), rows[3].clone(), rows[4].clone()],
+    );
+    assert_eq!(read(&computer), Err(Error::NoSignIn));
+
+    let console = |server: &str, expires: i64| {
+        let about = json!({"orgID": "org_1", "accountID": "a", "server": server});
+        let saved = json!({"type": "oauth", "access": "fixture-access", "refresh": "fixture-refresh", "expires": expires, "metadata": about});
+        database(
+            "opencode.db",
+            &[table.into(), row(5, "opencode", saved, "1")],
+        );
+        let set = |name: &str| computer.variables.get(name).cloned();
+        let read = read_with(Source::OpenCode, &set)?;
+        Ok((read.key.clone(), read.team.organization.clone()))
+    };
+    let later = Utc::now().timestamp_millis() + 60_000;
+    let expected = Ok(("fixture-access".into(), "org_1".into()));
+    assert_eq!(console("https://opencode.ai", later), expected);
+    assert_eq!(console("https://opencode.ai", 0), expected);
+    assert_eq!(console("https://opencode.ai", 1), Err(Error::Unauthorized));
+    assert_eq!(
+        console("https://opencode.ai.example", later),
+        Err(Error::NoSignIn)
+    );
+
+    computer
+        .variables
+        .insert("OPENCODE_DB", "opencode-local.db".into());
+    assert_eq!(read(&computer), Err(Error::NoSignIn));
+    computer.variables.insert("OPENCODE_DB", ":memory:".into());
+    assert_eq!(read(&computer), Err(Error::NoSignIn));
+    computer
+        .variables
+        .insert("OPENCODE_DB", "missing.db".into());
+    assert_eq!(read(&computer).unwrap(), "fixture-older");
+}
+
+#[test]
+fn a_grok_account_stays_the_same_when_its_token_is_renewed() {
+    let mut computer = Computer::new();
+    let token = |issuer: &str, subject: &str, renewed: u8| {
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let header = part(json!({"alg": "RS256"}));
+        let claims = part(json!({"iss": issuer, "sub": subject, "iat": renewed}));
+        format!("{header}.{claims}.fixture")
+    };
+    let entry = |token: &str| json!({"https://auth.x.ai::1": {"key": "older"}, "cursor::session": {"key": token}});
+    let account = |computer: &Computer, token: &str| {
+        computer.write(".grok/auth.json", entry(token));
+        grok_account_with(&|name| computer.variables.get(name).cloned())
+    };
+    let cursor = "https://authentication.cursor.sh";
+    let first = account(&computer, &token(cursor, "one", 1)).unwrap();
+    // The key of Javis's app for the same account.
+    let parts = ["oidc", cursor, "one"];
+    assert_eq!(
+        first,
+        AccountIdentity::from_verified_parts(AccountProvider::Grok, &parts)
+    );
+    assert_eq!(
+        account(&computer, &token(cursor, "one", 2)),
+        Ok(first.clone())
+    );
+    for other in [
+        token(cursor, "two", 1),
+        token("https://example.com", "one", 1),
+        "opaque".into(),
+    ] {
+        assert_ne!(account(&computer, &other).unwrap(), first);
+    }
+    assert_eq!(account(&computer, ""), Err(Error::NoSignIn));
+    let missing = computer.home.path().join("other").display().to_string();
+    computer.variables.insert("GROK_HOME", missing);
+    assert_eq!(account(&computer, "opaque"), Err(Error::NoSignIn));
+}
+
+/// A token of this person, issued and ending at these seconds.
+fn hermes_token(person: &str, issued: i64, ends: i64) -> String {
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let claims = part(json!({"sub": person, "iat": issued, "exp": ends}));
+    format!("{}.{claims}.fixture", part(json!({"alg": "RS256"})))
+}
+
+#[test]
+fn hermes_uses_the_sign_in_of_its_profile_and_never_a_refresh_token() {
+    let later = Utc::now().timestamp() + 3600;
+    let token = |person, issued| hermes_token(person, issued, later);
+    let nous = |token: &str| json!({"providers": {"nous": {"access_token": token, "refresh_token": "once"}}});
+    let native = "AppData/Local/hermes/auth.json";
+    let mut computer = Computer::new();
+    assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
+    let (first, second) = (token("one", 1), token("two", 1));
+    computer.write(".hermes/auth.json", nous(&second));
+    assert_eq!(computer.key(Source::Hermes), Ok(second.clone()));
+    computer.write(native, nous(&first));
+    assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+
+    // A profile has its own sign-in, or the one of the folder it belongs to.
+    let home = |path: &str| computer.home.path().join(path).display().to_string();
+    let profile = home("AppData/Local/hermes/profiles/work");
+    let other = home("elsewhere/profiles/work");
+    computer.variables.insert("HERMES_HOME", profile);
+    assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+    computer.write(
+        "AppData/Local/hermes/profiles/work/auth.json",
+        nous(&second),
+    );
+    assert_eq!(computer.key(Source::Hermes), Ok(second.clone()));
+    computer.variables.insert("HERMES_HOME", other);
+    assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
+    computer.write("elsewhere/auth.json", nous(&first));
+    assert_eq!(computer.key(Source::Hermes), Ok(first.clone()));
+    computer.variables.insert("HERMES_HOME", "~/.hermes".into());
+    assert_eq!(computer.key(Source::Hermes), Ok(second));
+
+    // A guest has no plan, and keeps the folder from using another account.
+    computer.write(
+        ".hermes/auth.json",
+        json!({"providers": {"nous": {"auth_method": "anonymous"}}}),
+    );
+    computer.write(
+        ".hermes/shared/nous_auth.json",
+        json!({"access_token": first}),
+    );
+    assert_eq!(computer.key(Source::Hermes), Err(Error::NoSignIn));
+    let ended = Utc::now().timestamp() + 30;
+    computer.write(".hermes/auth.json", nous(&hermes_token("one", 1, ended)));
+    computer.write(".hermes/shared/nous_auth.json", json!({}));
+    assert_eq!(computer.key(Source::Hermes), Err(Error::Unauthorized));
+}
+
+#[test]
+fn hermes_takes_a_newer_shared_sign_in_only_for_the_same_account() {
+    let later = Utc::now().timestamp() + 3600;
+    let token = |person, issued| hermes_token(person, issued, later);
+    let computer = Computer::new();
+    let shared = "AppData/Local/hermes/shared/nous_auth.json";
+    let own = token("one", 5);
+    let entry = |token: &str, priority| json!({"access_token": token, "auth_type": "oauth", "priority": priority});
+    let pool = json!([{"access_token": "key", "auth_type": "api_key"}, entry(&token("two", 9), 2), entry(&own, 1)]);
+    computer.write(
+        "AppData/Local/hermes/auth.json",
+        json!({"credential_pool": {"nous": pool}}),
+    );
+    assert_eq!(computer.key(Source::Hermes), Ok(own.clone()));
+    let renewed = token("one", 6);
+    for (copy, expected) in [
+        (json!({"access_token": renewed}), &renewed),
+        (json!({"access_token": token("two", 6)}), &own),
+        (json!({"access_token": token("one", 4)}), &own),
+        (
+            json!({"access_token": token("two", 6), "renewal": {"access_token": renewed}}),
+            &renewed,
+        ),
+    ] {
+        computer.write(shared, copy);
+        assert_eq!(computer.key(Source::Hermes).as_ref(), Ok(expected));
+    }
+    computer.write("AppData/Local/hermes/auth.json", json!({}));
+    computer.write(shared, json!({"access_token": renewed}));
+    assert_eq!(computer.key(Source::Hermes), Ok(renewed));
+}
+
+#[test]
 fn cline_and_factory_read_their_own_files() {
     let computer = Computer::new();
     let file = ".cline/data/settings/providers.json";

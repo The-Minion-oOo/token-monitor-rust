@@ -1579,6 +1579,89 @@ fn the_opencode_console_reads_one_workspace() {
 }
 
 #[test]
+fn gemini_reads_the_first_google_account_that_can_see_its_limits() {
+    let denied = |path: Value| {
+        let status = json!({"status": {"code": 7}});
+        json!([{"data": {"viewer": {"if_can_see_usage_limits": null}},
+            "errors": [{"path": path, "extensions": status}]}])
+    };
+    let pools = json!([
+        {"poolType": "GXU_WEEKLY", "percentageUsed": 1.5, "gxu": {}},
+        {"poolType": "GXU_FIVE_HOURLY", "percentageUsed": 0.25,
+            "gxu": {"windowRefreshesAt": "2027-01-01T05:00:00Z"}},
+        {"poolType": "GXU_OTHER", "percentageUsed": 0.5},
+    ]);
+    let info = json!({"getUsageInfo": {"subscriptionTier": "TIER1", "pools": pools}});
+    let usage = json!([{"hasNext": true}, {"data": {"viewer": {"if_can_see_usage_limits": {"rpcs": info}}}}]);
+    let older = json!([{"data": {"viewer": {"rpcs": info}}}]);
+    let hidden = denied(json!(["viewer", "if_can_see_usage_limits"]));
+    let signed_out = json!([{"data": {"viewer": null}}]);
+    let cookie = "Cookie: SID=one; NID=two";
+    let check = |workspace: &str, answers: &[Value]| {
+        let (mut asked, mut answers) = (Vec::new(), answers.iter());
+        let result = Provider::Gemini.check_with(
+            cookie,
+            workspace,
+            &AtomicBool::new(false),
+            |host, route, _, headers| {
+                assert_eq!(host, "gemini.google.com");
+                assert!(headers.contains(&("Cookie", "SID=one; NID=two")));
+                let (account, query) = route.split_once("/_/").unwrap();
+                assert!(query.contains("query_signature=2%2F5lDN"));
+                asked.push(account.to_owned());
+                Ok(format!(")]}}'\n{}", answers.next().unwrap()).into_bytes())
+            },
+        );
+        (result, asked)
+    };
+    let (result, asked) = check("", &[hidden.clone(), usage]);
+    assert_eq!(shown(&result), ["5-hour 25%", "Weekly 100%"]);
+    assert_eq!(asked, ["", "/u/1"]);
+    let snapshot = result.unwrap();
+    assert_eq!(snapshot.plan.as_deref(), Some("Pro"));
+    let reset = snapshot.rows[0].resets_at.unwrap().to_rfc3339();
+    assert_eq!(reset, "2027-01-01T05:00:00+00:00");
+
+    let (result, asked) = check(" /u/2 ", &[older]);
+    assert_eq!((shown(&result).len(), asked), (2, vec!["/u/2".to_owned()]));
+    let nobody = check(
+        "",
+        &[hidden.clone(), hidden.clone(), hidden.clone(), hidden],
+    );
+    assert_eq!((nobody.0, nobody.1.len()), (Err(Error::Unauthorized), 4));
+    assert_eq!(check("", &[signed_out]).0, Err(Error::Unauthorized));
+    // A refusal of something else, or no answer at all, isn't one about the limits.
+    let other = denied(json!(["viewer", "if_can_see_usage_limits", "credits"]));
+    for changed in [
+        other,
+        json!([]),
+        json!({}),
+        json!([{"data": {"viewer": {}}}]),
+    ] {
+        assert_eq!(check("", &[changed]).0, Err(Error::Invalid));
+    }
+    assert_eq!(
+        parsers::gemini(b"<!doctype html>"),
+        Err(Error::Unauthorized)
+    );
+
+    for (cookie, workspace, fits) in [
+        (cookie, "", true),
+        ("__Secure-1PSID=one", "3", true),
+        ("SID=one", "12", false),
+        ("SID=one", "u/x", false),
+        ("NID=two", "", false),
+        ("SID=", "", false),
+    ] {
+        assert_eq!(
+            Provider::Gemini.configured(cookie, workspace),
+            fits,
+            "{cookie} {workspace}"
+        );
+    }
+}
+
+#[test]
 fn a_devin_organization_can_be_named_by_its_address() {
     let usage = || Ok(json!({"daily_percentage": 10, "weekly_percentage": 20}));
     let read = |organization: &str, answers: &[(&str, Result<Value, u32>)]| {

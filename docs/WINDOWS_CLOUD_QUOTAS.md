@@ -35,6 +35,8 @@ I ran the Rust checks and Javis v0.108.0 against the same synthetic responses. T
 | Sub2API account | USD 4.25 remaining | USD 4.25 remaining |
 | Custom balance, divisor 100 | EUR 2.50 remaining | EUR 2.50 remaining |
 
+When only one third-party account is set up and it has a name, Limits, Home and the Dashboard show that name in place of **Third-party APIs**. Home and the Dashboard put the provider before it when provider names are on.
+
 [Fixture inputs](../benchmarks/cloud_quota_fixtures.json) · [Javis replay](../benchmarks/cloud_quota_reference.cjs) · [Rust checks](../src/windows/tool_limits/cloud_tests.rs)
 
 [Third-party fixture inputs](../benchmarks/third_party_quota_fixtures.json) · [Javis third-party replay](../benchmarks/third_party_quota_reference.cjs) · [Rust routing checks](../src/windows/tool_limits/third_party/tests.rs)

@@ -337,7 +337,7 @@ fn usage_without_a_price_or_a_name_is_a_gap_and_not_zero() {
     let lows: Vec<_> = panel.candles().map(|candle| candle.low).collect();
     assert_eq!(lows, [1.75; 2]);
     let output = draw(&ctx, &mut view, Some(Input::Local(&frame)), Vec::new());
-    assert!(find(&output, "≈$1.7500").is_some());
+    assert!(find(&output, "≈$1.75").is_some());
     assert!(find(&output, "—").is_some());
 
     // A model filter can't say that an unnamed day had none of the model.

@@ -4,9 +4,9 @@ Open **Limits** from the Windows page menu to see every provider that is turned 
 
 To add a provider, open **Settings → AI Tool Limits**. Turn it on, open its row and choose **Add account**. Paste the key or credential, give the account a name if you like, and select **Save**. The app sends it to the provider’s own host over HTTPS and declines redirects. A saved credential is never shown again. Its menu can rename the account, replace the credential or remove it, and **Remove account** asks first. Drag a provider, or move it with the arrow keys, to change the order.
 
-For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt.
+For Antigravity, Grok and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt. When the weekly quota of Antigravity is spent, its 5-hour quota is blocked too. That row shows 0% left with its own reset time.
 
-**Bars show** chooses between what is left and what is used. The Limits page says “left” or “used” beside each percentage, and Home and the Dashboard say it in their heading. Hover over a meter on the Limits page to see what was left over time and how much each of the last 14 days used. [Saved history](WINDOWS_QUOTA_HISTORY.md)
+**Bars show** chooses between what is left and what is used. The Limits page says “left” or “used” beside each percentage, and Home and the Dashboard say it in their heading. Hover over a meter on the Limits page to see what was left over time and how much each of the last 14 days used. On Home and the Dashboard, point at an account to see a tick on each meter: that is where an even pace would be now. It needs a reset time and a window whose length is known, such as 5 hours or a week. [Saved history](WINDOWS_QUOTA_HISTORY.md)
 
 Kimi Code and GLM Personal and Team have direct key checks too. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
 
@@ -34,13 +34,14 @@ Qoder credits takes the request URL and Cookie from the same Qoder usage request
 
 ## Background checks
 
-A new profile starts with the tools the app finds on the computer: Codex and Claude Code by their session folders, Antigravity and Muse by their installed program. If none is there, only Codex starts on. While a tool is on, the app checks it at start and then at the interval under **Settings → AI Tool Limits → Refresh**.
+A new profile starts with the tools the app finds on the computer: Codex and Claude Code by their session folders, Antigravity, Grok and Muse by their installed program. If none is there, only Codex starts on. While a tool is on, the app checks it at start and then at the interval under **Settings → AI Tool Limits → Refresh**.
 
 | Tool | What a background check does |
 | --- | --- |
 | Codex | Asks the installed Codex for its account limits, with its own sign-in |
 | Claude Code | Reads the status line file on this computer and sends nothing |
-| Antigravity | Runs the `agy` usage command |
+| Antigravity | Runs the `agy` usage command, and `agy login --status` where the installed version has it, to tell one Google account from another |
+| Grok | Runs the `grok` usage command, unless a credential for Grok Build credits is saved. It reads `auth.json` in Grok’s folder before and after to see that the account didn’t change |
 | Muse Code | Runs the `muse` usage command |
 
 Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Volcengine and Alibaba can also be checked this way but start off.
@@ -49,9 +50,10 @@ The other tools need a saved credential or a sign-in that is already on this com
 
 | Tool | What is read on this computer without a saved credential |
 | --- | --- |
-| OpenCode Go | `TOKEN_MONITOR_OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, or the Go key in OpenCode’s `auth.json` |
+| OpenCode Go | `TOKEN_MONITOR_OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, the Go key or Console sign-in in OpenCode 2.x’s `opencode.db` (or the file `OPENCODE_DB` names), or the Go key in `auth.json` |
 | Cline | `CLINE_API_KEY`, `CLINEPASS_API_KEY`, or the sign-in in Cline’s `providers.json` |
 | Factory Droid | `FACTORY_API_KEY`, also from `~/.factory/.env` |
+| Hermes | The Nous Portal sign-in in the `auth.json` of Hermes Agent’s folder, or the copy its profiles share. **Run hermes auth add nous** appears when there is none, and **Open Hermes** when Hermes has to renew it |
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
 | DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
 
@@ -77,13 +79,15 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 | MiniMax Token Plan | International or China Token Plan key | 5-hour and weekly general coding quota |
 | MiniMax API balance | International or China API key | What is left to spend, with vouchers |
 | Antigravity | Native `agy.exe` 1.5.22 or later | Available CLI quota pools |
+| Grok CLI | Native `grok.exe` 2.0 or later, signed in with its newer account | Weekly or monthly allowance and the plan |
+| Hermes Agent | Its own Nous Portal sign-in. No credential can be pasted | Daily, weekly and monthly limits with top-up credits, or the monthly credits and what is left to spend |
 | Muse Code | Native `muse.exe` 1.4.13 or later | Session and weekly allowance |
 
 [OpenCode Go usage](https://opencode.ai/docs/console/go/#usage) · [Factory organization API](https://docs.factory.com/api-reference/organization) · [DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) · [MiniMax Token Plan](https://platform.minimax.io/subscribe/token-plan) · [Antigravity CLI](https://antigravity.google/docs/cli/reference/) · [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/muse/limits.js)
 
 ## Account work still open
 
-All 21 provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. The Claude Code row has no plan. Javis’s app reads it from Claude Code’s sign-in, and the status line I use doesn’t have it. Codex names its plan in the same reading as its limits. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+All provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. The Claude Code row has no plan. Javis’s app reads it from Claude Code’s sign-in, and the status line I use doesn’t have it. Codex names its plan in the same reading as its limits. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 The reference also has a web Muse account route, the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 

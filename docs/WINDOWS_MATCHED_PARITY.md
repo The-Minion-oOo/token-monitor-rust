@@ -1824,7 +1824,7 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 - Icons are drawn from the same open icon sets as Javis, and a few are his own. The app’s third-party notices list where each one came from, with the Token Monitor license.
 - Each section uses the same cards, switches, segmented choices, menus, and muted notes. **Models and pricing** is now part of **Collection**. The Discord application ID is under **Application ID and details**.
 - **Main Window**, **Edge**, **Bubble**, and **Tray** share one row, and the dot shows which surface is on.
-- Estimated costs use four decimals below $10 and no currency code, as in Javis. An estimate too small for that shows `$0.0000` as in Javis, with the amount in its tooltip. Exports and the prices you enter for plans and top-ups are unchanged. [Display currency](WINDOWS_DISPLAY_CURRENCY.md)
+- Estimated costs use the decimals of their currency, grouped thousands and no currency code, as in Javis v0.113.0. An estimate too small for that shows `$0.00`, with the amount in its tooltip. Exports and the prices you enter for plans and top-ups are unchanged. [Display currency](WINDOWS_DISPLAY_CURRENCY.md)
 - **Refresh** appears beside the Settings button when the pointer or keyboard focus reaches it, and stays there while Settings is open.
 
 These parts are still different:

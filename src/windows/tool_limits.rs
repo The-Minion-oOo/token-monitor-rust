@@ -1,6 +1,7 @@
 mod alibaba_team;
 mod cli;
 mod copilot;
+mod hermes;
 mod kiro;
 mod readings;
 mod sign_in;
@@ -62,6 +63,8 @@ enum Source {
     ZaiChina,
     ZaiTeam,
     Antigravity,
+    Grok,
+    Hermes,
     Muse,
     ThirdParty(third_party::Mode),
     Web(web::Provider),
@@ -114,6 +117,7 @@ pub(super) fn reads_a_cli(id: &str) -> bool {
 pub(super) fn installed(id: &str) -> bool {
     match id {
         "antigravity" => cli::executable("agy").is_some(),
+        "grok" => cli::executable("grok").is_some(),
         "muse" => cli::executable("muse").is_some(),
         _ => false,
     }
@@ -147,6 +151,9 @@ pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str
         // The two reports are pasted each time, and a CLI has its own sign-in.
         _ if matches!(source, Source::KiroReport | Source::TypeSafeReport) => None,
         _ if source.local_command().is_some() => None,
+        Status::NotSetUp if source == Source::Hermes => Some("Run hermes auth add nous"),
+        // Hermes renews its own sign-in.
+        Status::SignedOut if source == Source::Hermes => Some("Open Hermes"),
         Status::Rejected if key => Some("Update API key"),
         Status::Rejected => Some("Update credential"),
         Status::NotSetUp if key => Some("Add API key"),
@@ -253,6 +260,9 @@ const PROVIDERS: &[Provider] = &[
         "Grok Build credits",
         Source::Web(web::Provider::Grok),
     ),
+    Provider::new("grok-cli", "Grok CLI", Source::Grok),
+    Provider::new("hermes", "Hermes Agent", Source::Hermes),
+    Provider::new("gemini", "Gemini app", Source::Web(web::Provider::Gemini)),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
@@ -564,6 +574,7 @@ impl Source {
     fn local_command(self) -> Option<&'static str> {
         match self {
             Self::Antigravity => Some("agy usage --json"),
+            Self::Grok => Some("grok usage --json"),
             Self::Muse => Some("muse usage --json"),
             Self::Ark => Some("arkcli usage plan --format json"),
             Self::AlibabaToken(_) => Some("bl usage token-plan --output json"),
@@ -582,6 +593,7 @@ impl Source {
                 request.ok_or(Error::Invalid)?.check(key, cancel)
             }
             Self::Copilot => copilot::check(key, cancel),
+            Self::Hermes => hermes::check(key, cancel),
             _ => check(self, key, &credential.team, cancel),
         }
     }
@@ -617,7 +629,7 @@ impl Credential {
                 valid_key(&self.key) && self.third_party.request(mode).is_some()
             }
             Source::ZaiTeam => source.accepts_key(&self.key) && self.team.valid(),
-            Source::Copilot => source.accepts_key(&self.key),
+            Source::Copilot | Source::Hermes => source.accepts_key(&self.key),
             _ => source.endpoint().is_some() && source.accepts_key(&self.key),
         }
     }
@@ -625,7 +637,7 @@ impl Credential {
     /// Tells one sign-in from the next without keeping it.
     fn fingerprint(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        for part in [&self.key, &self.workspace] {
+        for part in [&self.key, &self.workspace, &self.team.organization] {
             hash.update((part.len() as u64).to_le_bytes());
             hash.update(part);
         }
@@ -676,15 +688,14 @@ struct Team {
     project: String,
 }
 
+fn valid_id(id: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(plain)
+}
+
 impl Team {
     fn valid(&self) -> bool {
-        [&self.organization, &self.project].into_iter().all(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        })
+        valid_id(&self.organization) && valid_id(&self.project)
     }
 
     fn ui(&mut self, ui: &mut Ui) {
@@ -900,7 +911,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
 /// Where a reading of this check comes from.
 pub(super) fn source_name(id: &str) -> &'static str {
     match Provider::find(id).map(|provider| provider.source) {
-        Some(Source::Copilot) => "OAuth",
+        Some(Source::Copilot | Source::Hermes) => "OAuth",
         Some(Source::KiroReport | Source::TypeSafeReport) | None => "Local",
         Some(source) if source.local_command().is_some() => "CLI",
         Some(Source::Web(_)) => "Web",
@@ -911,7 +922,9 @@ pub(super) fn source_name(id: &str) -> &'static str {
 /// Whether a credential can be saved for this check.
 pub(super) fn takes_credential(id: &str) -> bool {
     report(id).is_none()
-        && Provider::find(id).is_some_and(|provider| provider.source.local_command().is_none())
+        && Provider::find(id).is_some_and(|provider| {
+            provider.source != Source::Hermes && provider.source.local_command().is_none()
+        })
 }
 
 /// Whether this check sends an API key and not a web session.
@@ -925,6 +938,16 @@ pub(super) fn takes_key(id: &str) -> bool {
 fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<Snapshot, Error> {
     if source == Source::AlibabaTeam {
         return alibaba_team::check(cancel);
+    }
+    if source == Source::Grok {
+        let read = || readings::parse(source, &cli::check(source, cancel)?, Utc::now());
+        return check_grok(sign_in::grok_account, read);
+    }
+    if source == Source::Antigravity {
+        let mut snapshot = readings::parse(source, &cli::check(source, cancel)?, Utc::now())?;
+        let account = cli::antigravity_account(cancel);
+        snapshot.rows = readings::identify(snapshot.rows, account);
+        return Ok(snapshot);
     }
     check_api_with(source, key, team, cancel, |host, route, headers| {
         if route == FACTORY_IDENTITY {
@@ -947,6 +970,21 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
             http::RESPONSE_LIMIT,
         )
     })
+}
+
+/// Grok can sign in to another account while its command runs. The report doesn't say whose
+/// it is, so it counts only when the account stayed the same.
+fn check_grok(
+    account: impl Fn() -> Result<AccountIdentity, Error>,
+    read: impl FnOnce() -> Result<Snapshot, Error>,
+) -> Result<Snapshot, Error> {
+    let before = account()?;
+    let mut snapshot = read()?;
+    if account()? != before {
+        return Err(Error::Unavailable);
+    }
+    snapshot.rows = readings::identify(snapshot.rows, Some(before));
+    Ok(snapshot)
 }
 
 #[derive(serde::Deserialize)]
@@ -1130,6 +1168,9 @@ fn check_api_with(
                 ("bigmodel-organization", team.organization.as_str()),
                 ("bigmodel-project", team.project.as_str()),
             ]);
+        }
+        if source == Source::OpenCode && !team.organization.is_empty() {
+            headers.push(("x-opencode-org-id", team.organization.as_str()));
         }
         if route == FACTORY_IDENTITY {
             headers.extend([

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Error, workspace_id};
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, shown, usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -95,19 +95,6 @@ pub(super) fn devin_plan(body: &Value) -> Option<String> {
         return Some("Teams".into());
     }
     plan_name(name)
-}
-
-/// `pro_trial` as `Pro Trial`. A name from a provider is shown, so it has to be short.
-fn plan_name(name: &str) -> Option<String> {
-    let words = name.split(['_', '-', ' ']).filter(|word| !word.is_empty());
-    let words = words.map(|word| {
-        let mut letters = word.chars();
-        let first = letters.next().into_iter().flat_map(char::to_uppercase);
-        first.chain(letters).collect::<String>()
-    });
-    let name = words.collect::<Vec<_>>().join(" ");
-    let shown = !name.is_empty() && name.len() <= 80 && !name.chars().any(char::is_control);
-    shown.then_some(name)
 }
 
 /// `organization` is known by its ID, not by its name.
@@ -197,6 +184,85 @@ pub(super) fn devin(body: &Value, organization: Option<&str>) -> Result<Vec<Read
         rows.push(usd("Extra usage balance", balance));
     }
     Ok(rows)
+}
+
+const GEMINI_LIMITS: [&str; 4] = ["viewer", "if_can_see_usage_limits", "rpcs", "getUsageInfo"];
+
+/// The windows and the plan.
+type Gemini = (Vec<Reading>, Option<String>);
+
+/// Whether Google refused what is at this path, and nothing else below it.
+fn gemini_denied(part: &Value, at: &[&str]) -> bool {
+    let errors = part["errors"].as_array().into_iter().flatten();
+    let mut refused = errors.filter_map(|error| {
+        let path = error["path"].as_array()?;
+        let own = path.len() >= at.len() && path.iter().zip(at).all(|(a, b)| a == b);
+        // Its codes for a request without permission or without a sign-in.
+        let code = error["extensions"]["status"]["code"].as_i64();
+        let whole = path.len() == at.len() || *path == GEMINI_LIMITS;
+        own.then_some(whole && matches!(code, Some(7 | 16)))
+    });
+    refused.next() == Some(true) && refused.all(|refused| refused)
+}
+
+/// The windows and the plan of one Google account in the session. `None` when it can't see
+/// the limits of the Gemini app, so that another one can be asked.
+pub(super) fn gemini(reply: &[u8]) -> Result<Option<Gemini>, Error> {
+    let text = std::str::from_utf8(reply)
+        .map_err(|_| Error::Invalid)?
+        .trim();
+    // An ended session gets the sign-in page.
+    if text.starts_with('<') {
+        return Err(Error::Unauthorized);
+    }
+    let text = text.strip_prefix(")]}'").unwrap_or(text);
+    let parts: Vec<Value> = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
+    let parts = parts
+        .iter()
+        .filter(|part| part["data"].get("viewer").is_some());
+    // An older reply has the usage beside the condition, not in it.
+    let found = parts.clone().find_map(|part| {
+        let mut places = [&GEMINI_LIMITS[..], &["viewer", "rpcs", "getUsageInfo"]].into_iter();
+        places.find_map(|at| {
+            let usage = at
+                .iter()
+                .try_fold(&part["data"], |value, key| value.get(key))?;
+            Some((part, at, usage))
+        })
+    });
+    let Some((part, at, usage)) = found else {
+        let hidden =
+            |part: &Value| part["data"]["viewer"].get(GEMINI_LIMITS[1]) == Some(&Value::Null);
+        if parts
+            .clone()
+            .any(|part| hidden(part) && gemini_denied(part, &GEMINI_LIMITS[..2]))
+        {
+            return Ok(None);
+        }
+        let first = parts.clone().next().ok_or(Error::Invalid)?;
+        let signed_out = first["data"]["viewer"].is_null();
+        return Err(if signed_out {
+            Error::Unauthorized
+        } else {
+            Error::Invalid
+        });
+    };
+    if usage.is_null() && gemini_denied(part, at) {
+        return Ok(None);
+    }
+    let pools = usage["pools"].as_array().ok_or(Error::Invalid)?;
+    let kinds = [("GXU_FIVE_HOURLY", "5-hour"), ("GXU_WEEKLY", "Weekly")];
+    let rows = kinds.into_iter().filter_map(|(kind, label)| {
+        let pool = pools.iter().find(|pool| pool["poolType"] == kind)?;
+        // This is a share of the window, not a percentage.
+        let used = pool["percentageUsed"]
+            .as_f64()
+            .filter(|used| *used >= 0.0)?;
+        let reset = time(&pool["gxu"]["windowRefreshesAt"]);
+        Some(meter(label, Amount::Used((used * 100.0).min(100.0)), reset))
+    });
+    let plan = (usage["subscriptionTier"] == "TIER1").then(|| "Pro".into());
+    Ok(Some((rows.collect(), plan)))
 }
 
 pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, Error> {

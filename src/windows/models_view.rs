@@ -257,9 +257,9 @@ mod tests {
             assert_eq!(models, order, "{painted:?}");
             assert!(painted.contains(&"140"));
             // Part of the Codex tokens have no price.
-            let cost = if priced { "$0.4200 + ?" } else { "—" };
+            let cost = if priced { "$0.42 + ?" } else { "—" };
             assert!(painted.contains(&cost), "{painted:?}");
-            assert_eq!(painted.contains(&"$0.1700"), priced && order.len() == 2);
+            assert_eq!(painted.contains(&"$0.17"), priced && order.len() == 2);
         }
     }
 

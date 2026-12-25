@@ -10,13 +10,13 @@ The Hub saves shared documents with its profile. Authorized readers can request 
 
 ## Codex account labels
 
-Connect to a saved Hub and open the Codex Limits card. Use **Shared account label** to save a name or clear it. The card uses the label for the verified Codex workspace, even when two workspaces use the same sign-in email.
+Connect to a saved Hub and open the Codex Limits card. Use **Shared account label** to save a name or clear it. The name can be an email address of up to 64 characters, which **Mask account emails** hides like any other. The card uses the label for the verified Codex workspace, even when two workspaces use the same sign-in email.
 
 You can save an edit while that Hub reconnects. The app keeps the edit across a restart and sends it when the same saved Hub is available again. Other account names and provider settings stay in place. Changing a saved Hub’s address or secret gives that connection a separate set of pending edits. [Account label replay](../benchmarks/windows_hub_codex_labels.py)
 
 ## Shared labels in Tool quotas
 
-Connect to a saved Hub, open **Settings → AI Tool Limits**, and turn on Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, WorkBuddy Personal, or Command Code. After a verified result, its row offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
+Connect to a saved Hub, open **Settings → AI Tool Limits**, and turn on Antigravity, Grok, Hermes, Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, WorkBuddy Personal, or Command Code. After a verified result, its row offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
 
 Use **Shared settings → Account labels** to order the two Ark plans. An order saved from another desktop applies to the current result without checking the provider again. Pending edits for these providers carry over across restarts and need a build that supports provider labels. [Provider label and order replay](../benchmarks/windows_hub_provider_labels.py)
 

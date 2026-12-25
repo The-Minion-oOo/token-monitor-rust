@@ -4068,7 +4068,7 @@ mod tests {
         let mut page = Page::new(vec![codex, claude], Default::default());
         page.view.tool = Some(Tool::Codex);
         let texts = page.texts();
-        for label in ["Codex subtotal", "<1% of total", "2", "$1.2500"] {
+        for label in ["Codex subtotal", "<1% of total", "2", "$1.25"] {
             assert!(
                 texts.iter().any(|text| text == label),
                 "{label} in {texts:?}"
@@ -4304,12 +4304,12 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(fixture.path()).display();
         for (price, partial, expected) in [
-            ((Some(0.25), 0), false, Some("$0.2500")),
-            ((Some(0.25), 0), true, Some("$0.2500 partial")),
+            ((Some(0.25), 0), false, Some("$0.25")),
+            ((Some(0.25), 0), true, Some("$0.25 partial")),
             (
                 (Some(0.25), 100),
                 false,
-                Some("$0.2500 + 100 unpriced tokens"),
+                Some("$0.25 + 100 unpriced tokens"),
             ),
             ((None, 100), false, Some("— (100 unpriced tokens)")),
             ((None, 0), false, None),

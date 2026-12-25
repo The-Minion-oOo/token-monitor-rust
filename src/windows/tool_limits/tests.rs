@@ -213,6 +213,26 @@ fn cli_fixtures_keep_usage_windows_and_the_provider_timestamp() {
 }
 
 #[test]
+fn a_blocked_five_hour_quota_stays_with_its_reset() {
+    let mut body = fixture()["antigravity"].clone();
+    let buckets = &mut body["command"]["data"]["groups"][0]["buckets"];
+    buckets[0]["disabled"] = json!(true);
+    let note = "You have hit your weekly limit, the 5-hour limit does not currently apply. More.";
+    buckets[0]["description"] = json!(note);
+    // Only a spent weekly quota blocks it.
+    assert_eq!(used(&parse(Source::Antigravity, &body).unwrap()), [50.0]);
+    let buckets = &mut body["command"]["data"]["groups"][0]["buckets"];
+    buckets[1]["remaining_fraction"] = json!(0);
+    let blocked = parse(Source::Antigravity, &body).unwrap();
+    assert_eq!(used(&blocked), [100.0, 100.0]);
+    let reset = blocked.rows[0].resets_at.unwrap().to_rfc3339();
+    assert_eq!(reset, "2027-01-01T04:00:00+00:00");
+    // A quota that is off for another reason has no reading.
+    body["command"]["data"]["groups"][0]["buckets"][0]["description"] = json!("Not in this plan");
+    assert_eq!(used(&parse(Source::Antigravity, &body).unwrap()), [100.0]);
+}
+
+#[test]
 fn a_value_past_its_limit_reads_as_spent_and_keeps_the_other_windows() {
     let reset = "2026-12-15T00:00:00Z";
     let opencode = json!({"usage":{
@@ -301,6 +321,62 @@ fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
             )
             .is_err()
         );
+    }
+}
+
+#[test]
+fn grok_reports_the_allowance_of_the_account_that_stays_signed_in() {
+    let report = |status, period, used| json!({"status": status, "period": period, "usedPercent": used, "resetsAt": "2027-01-04T00:00:00Z", "plan": "SuperGrok"});
+    let read = || parse(Source::Grok, &report("ok", "weekly", 25.5));
+    let person = |id| AccountIdentity::from_verified_parts(AccountProvider::Grok, &[id]);
+    let snapshot = check_grok(|| Ok(person("one")), read).unwrap();
+    assert_eq!(
+        (used(&snapshot), snapshot.plan.as_deref()),
+        (vec![25.5], Some("SuperGrok"))
+    );
+    let quota = snapshot.quota("grok-cli", TimeDelta::minutes(10));
+    assert_eq!(quota.accounts[0].key, Some(person("one")));
+    assert_eq!(quota.windows[0].length, Some(TimeDelta::days(7)));
+
+    let asked = std::cell::Cell::new(false);
+    let switched = || Ok(person(if asked.replace(true) { "two" } else { "one" }));
+    assert_eq!(check_grok(switched, read), Err(Error::Unavailable));
+    let unasked = || panic!("a report without a sign-in");
+    assert_eq!(
+        check_grok(|| Err(Error::NoSignIn), unasked),
+        Err(Error::NoSignIn)
+    );
+    for (report, error) in [
+        (report("signed_out", "weekly", 1.0), Error::Unavailable),
+        (report("ok", "hourly", 1.0), Error::Invalid),
+        (report("ok", "monthly", 101.0), Error::Invalid),
+    ] {
+        assert_eq!(parse(Source::Grok, &report), Err(error));
+    }
+}
+
+#[test]
+fn a_console_sign_in_names_its_organization_to_opencode() {
+    let usage = serde_json::to_vec(&fixture()["opencode"]).unwrap();
+    for organization in ["", "org_1"] {
+        let team = Team {
+            organization: organization.into(),
+            ..Team::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let named = [("x-opencode-org-id", organization)];
+        check_api_with(
+            Source::OpenCode,
+            "fixture",
+            &team,
+            &cancel,
+            |host, _, headers| {
+                assert_eq!(host, "opencode.ai");
+                assert_eq!(headers[2..], named[..usize::from(!organization.is_empty())]);
+                Ok(usage.clone())
+            },
+        )
+        .unwrap();
     }
 }
 
@@ -547,6 +623,32 @@ fn a_pasted_report_leaves_only_its_reading() {
 }
 
 #[test]
+fn a_month_has_thirty_days_only_where_javis_counts_it_so() {
+    let mut read = parse(Source::Muse, &fixture()["muse"]).unwrap();
+    read.rows = vec![
+        readings::meter("Monthly", Amount::Used(10.0), None),
+        readings::meter("5-hour", Amount::Used(10.0), None),
+    ];
+    let mut length = |id| {
+        let quota = read.quota(id, TimeDelta::minutes(10));
+        read.rows.reverse();
+        let monthly = quota
+            .windows
+            .iter()
+            .find(|window| window.label == "Monthly");
+        assert!(
+            quota
+                .windows
+                .iter()
+                .any(|row| row.length == Some(TimeDelta::hours(5)))
+        );
+        monthly.unwrap().length
+    };
+    assert_eq!(length("opencode"), Some(TimeDelta::days(30)));
+    assert_eq!(length("cline"), None);
+}
+
+#[test]
 fn a_reading_keeps_its_accounts_details_balances_and_age() {
     let tools = fixture();
     let factory = parse(Source::Factory, &tools["factory"]).unwrap();
@@ -698,6 +800,9 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
         ("cursor", Status::NotSetUp, Some("Add credential")),
         ("cursor", Status::Unavailable, None),
         ("muse", Status::NotSetUp, None),
+        ("hermes", Status::NotSetUp, Some("Run hermes auth add nous")),
+        ("hermes", Status::SignedOut, Some("Open Hermes")),
+        ("cline", Status::SignedOut, None),
         ("kiro", Status::NotSetUp, None),
     ] {
         assert_eq!(credential_action(id, status), action, "{id}");

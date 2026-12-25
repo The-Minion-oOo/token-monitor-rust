@@ -39,7 +39,7 @@ impl Chart {
         points.retain(|point| point.0 < current.0);
         points.sort_by_key(|point| point.0);
         points.push(current);
-        let cycle = window.reset.zip(window.length());
+        let cycle = window.reset.zip(window.length);
         let cycle = cycle.and_then(|(at, length)| Some((at.checked_sub_signed(length)?, at)));
         let (start, end) = cycle.unwrap_or((now - TimeDelta::days(DAYS as i64), now));
         let span = (end - start).num_seconds().max(1) as f32;

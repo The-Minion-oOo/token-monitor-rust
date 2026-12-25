@@ -11,10 +11,11 @@ use eframe::egui::{self, Color32, Ui};
 pub(super) const CUSTOM: &str = "custom";
 
 /// Id and name of every service with account limits, in the order Settings lists them.
-pub(super) const SERVICES: [(&str, &str); 35] = [
+pub(super) const SERVICES: [(&str, &str); 37] = [
     ("claude", "Claude"),
     ("codex", "Codex"),
     ("opencode", "OpenCode"),
+    ("hermes", "Hermes"),
     ("cursor", "Cursor"),
     ("antigravity", "Antigravity"),
     ("cline", "Cline"),
@@ -35,6 +36,7 @@ pub(super) const SERVICES: [(&str, &str); 35] = [
     ("devin", "Devin"),
     ("minimax", "Minimax"),
     ("mistral", "Mistral"),
+    ("gemini", "Gemini"),
     ("typesafe", "TypeSafe"),
     ("openrouter", "OpenRouter"),
     ("volcengine", "Volcengine"),
@@ -302,7 +304,8 @@ mod tests {
         let shared = crate::hub::shared_settings::PROVIDERS;
         assert_eq!(SERVICES.map(|(id, _)| id)[..], shared[..]);
         assert_eq!(for_tool(Tool::Droid), index("factory"));
-        assert_eq!(for_tool(Tool::Gemini), None);
+        assert_eq!(for_tool(Tool::Gemini), index("gemini"));
+        assert_eq!(for_tool(Tool::Goose), None);
     }
 
     #[test]

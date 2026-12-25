@@ -12,8 +12,9 @@ REFERENCE_COMMIT = "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4"
 ROOT = Path(__file__).resolve().parents[1]
 USAGE_STEPS = {"7.5", *(f"11.{index}" for index in range(2, 11))}
 QUOTA_STEPS = {"10.1", "10.2", "11.11", "11.12", "11.13"}
-# Tools a later release added. They leave this list when the reference moves to that release.
+# Tools and limits a later release added. They leave these lists when the reference moves to it.
 LATER_USAGE = {"Raven": "raven", "Augment Code": "augment"}
+LATER_LIMITS = {"Gemini app": "gemini", "Hermes Agent": "hermes"}
 QUOTA_ALIASES = {
     "alibaba-token": "alibaba",
     "alibaba-token-cn": "alibaba",
@@ -23,6 +24,7 @@ QUOTA_ALIASES = {
     "trae-web": "trae",
     "openrouter-credits": "openrouter",
     "ollama-web": "ollama",
+    "grok-cli": "grok",
     "newapi-account": "thirdparty",
     "newapi-key": "thirdparty",
     "sub2api": "thirdparty",
@@ -170,7 +172,13 @@ def check_coverage(reference):
         limit_ids.extend(limit_names)
 
     check_rust_catalog(usage_ids, limit_ids, limits_open)
-    documented = [row for row in documented if row[0] not in LATER_USAGE]
+    documented = [
+        (tool, usage, limits and tool not in LATER_LIMITS, details)
+        for tool, usage, limits, details in documented
+        if tool not in LATER_USAGE
+    ]
+    documented = [row for row in documented if row[1] or row[2]]
+    limit_ids = [limit for limit in limit_ids if limit not in LATER_LIMITS.values()]
     usage_ids = [usage for usage in usage_ids if usage not in LATER_USAGE.values()]
     if documented != published:
         different = set(documented).symmetric_difference(published)

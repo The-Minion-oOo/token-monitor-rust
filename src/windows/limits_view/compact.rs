@@ -148,11 +148,11 @@ impl Row {
     fn new(ui: &Ui, window: &Window, short: bool, now: DateTime<Utc>) -> Self {
         let show_used = limit_settings::show_used(ui.ctx());
         let left = window.reset.map(|reset| reset - now);
-        let length = i64::from(window.minutes) * 60_000;
+        let length = window.length.filter(|_| window.used.is_some());
         let pace = left
-            .map(|left| left.num_milliseconds())
-            .filter(|left| length > 0 && (0..=length).contains(left))
-            .map(|left| left as f32 / length as f32)
+            .zip(length)
+            .map(|(left, length)| left.as_seconds_f32() / length.as_seconds_f32())
+            .filter(|left| (0.0..=1.0).contains(left))
             .map(|left| if show_used { 1.0 - left } else { left });
         let shown = |used| limit_settings::shown(used, show_used).0;
         let name = window.title(language(ui), true);
@@ -508,6 +508,7 @@ fn ghosts(ui: &mut Ui, count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeDelta;
 
     #[test]
     fn warnings_use_the_unrounded_remaining_percentage() {
@@ -517,5 +518,28 @@ mod tests {
         assert_eq!(warning(Some(0.0), true), Warning::Exhausted);
         assert_eq!(warning(Some(0.0), false), Warning::None);
         assert_eq!(warning(None, true), Warning::None);
+    }
+
+    #[test]
+    fn an_even_pace_is_marked_where_the_length_of_the_window_is_known() {
+        let now = Utc::now();
+        let pace = |label: &str, minutes, hours, used| {
+            let reset = Some(now + TimeDelta::hours(hours));
+            let window = Window::named(label.into(), minutes, used, None, reset);
+            let mut pace = None;
+            let ctx = egui::Context::default();
+            let draw = |ui: &mut Ui| pace = Row::new(ui, &window, false, now).pace;
+            let mut output = ctx.run_ui(Default::default(), draw);
+            output.textures_delta.clear();
+            pace
+        };
+        assert_eq!(pace("5-hour", None, 1, Some(40.0)), Some(0.2));
+        assert_eq!(pace("Weekly", None, 84, Some(40.0)), Some(0.5));
+        assert_eq!(pace("Credits", Some(1200.0), 5, Some(40.0)), Some(0.25));
+        // Nobody says how long these are, or the reset is further away than they are long.
+        assert_eq!(pace("Session", None, 1, Some(40.0)), None);
+        assert_eq!(pace("Monthly", None, 1, Some(40.0)), None);
+        assert_eq!(pace("5-hour", None, 6, Some(40.0)), None);
+        assert_eq!(pace("Weekly", None, 84, None), None);
     }
 }
