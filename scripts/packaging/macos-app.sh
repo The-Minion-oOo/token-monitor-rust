@@ -45,13 +45,13 @@ cargo metadata --locked --no-deps --format-version 1 > "$metadata"
 version=$(python3 -c 'import json, sys; print(next(p["version"] for p in json.load(open(sys.argv[1]))["packages"] if p["name"] == "token-monitor-rust"))' "$metadata")
 target_dir=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_directory"])' "$metadata")
 resource="$bundle/Contents/Resources"
-curl --fail --location --silent --show-error \
+curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-time 150 \
   "https://github.com/Javis603/tokscale/releases/download/token-monitor-8ec6738d/$scanner" \
   --output "$resource/tokscale"
 (cd "$resource" && printf '%s  tokscale\n' "$pin" > TOKSCALE.sha256 && shasum -a 256 --check TOKSCALE.sha256)
 chmod 0755 "$resource/tokscale"
 test "$(lipo -archs "$resource/tokscale")" = "$arch"
-curl --fail --location --silent --show-error \
+curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-time 150 \
   "https://codeload.github.com/Javis603/tokscale/zip/$pin_commit" --output "$work/tokscale-source.zip"
 unzip -q "$work/tokscale-source.zip" -d "$work"
 cp LICENSE "$resource/"
