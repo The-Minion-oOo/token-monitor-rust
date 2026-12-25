@@ -257,7 +257,7 @@ impl Ribbon {
             if !self.standalone {
                 let share = cache_share([input, read, write, output]);
                 if let Some(value) = share {
-                    let text = format!("Cache hit {value}%");
+                    let text = format!("{} {value}%", language.text(Text::RibbonCacheHit));
                     ui.small(RichText::new(text).color(palette.secondary));
                 }
                 return;
