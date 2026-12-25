@@ -26,16 +26,15 @@ const FIXTURE_TEST: &str = "windows::tool_limits::copilot::tests::process_tree_f
 
 #[test]
 fn process_tree_fixture() {
-    use std::os::windows::process::CommandExt;
-
     match env::var(FIXTURE_ROLE).as_deref() {
         Ok("launcher") => {
-            let mut child = std::process::Command::new(env::current_exe().unwrap())
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
                 .args(["--exact", FIXTURE_TEST, "--nocapture"])
-                .env(FIXTURE_ROLE, "descendant")
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .unwrap();
+                .env(FIXTURE_ROLE, "descendant");
+            #[cfg(windows)]
+            crate::platform::in_background(&mut command);
+            let mut child = command.spawn().unwrap();
             println!("fixture descendant {}", child.id());
             child.wait().unwrap();
             return;
@@ -48,9 +47,15 @@ fn process_tree_fixture() {
 
 #[tokio::test]
 async fn copilot_job_owns_immediately_spawned_descendants() {
+    #[cfg(windows)]
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    #[cfg(windows)]
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    #[cfg(windows)]
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    #[cfg(windows)]
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    #[cfg(windows)]
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
     };
@@ -63,7 +68,7 @@ async fn copilot_job_owns_immediately_spawned_descendants() {
         .env(AUTH_ENV, "gho_fixture");
     let mut probe = Probe::start(fixture).await.unwrap();
     let mut output = BufReader::new(probe.child.stdout.take().unwrap()).lines();
-    let pid: u32 = timeout(Duration::from_secs(8), async {
+    let _pid: u32 = timeout(Duration::from_secs(8), async {
         loop {
             let row = output.next_line().await.unwrap().unwrap();
             if let Some(id) = row.strip_prefix("fixture descendant ") {
@@ -73,9 +78,10 @@ async fn copilot_job_owns_immediately_spawned_descendants() {
     })
     .await
     .unwrap();
+    #[cfg(windows)]
     // The child is still alive. A waiting handle also verifies that closing the job ends it.
     let child = unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, _pid);
         assert!(!handle.is_null());
         let child = OwnedHandle::from_raw_handle(handle);
         let mut in_job = 0;
@@ -91,6 +97,10 @@ async fn copilot_job_owns_immediately_spawned_descendants() {
         child
     };
     probe.stop().await.unwrap();
+    // The descendant would keep its end of the pipe open for 20 seconds.
+    let rest = async { while output.next_line().await.unwrap().is_some() {} };
+    timeout(Duration::from_secs(8), rest).await.unwrap();
+    #[cfg(windows)]
     assert_eq!(
         unsafe { WaitForSingleObject(child.as_raw_handle(), 2_000) },
         WAIT_OBJECT_0
@@ -207,6 +217,9 @@ fn only_old_folders_of_this_app_are_cleaned_up() {
     fs::write(elsewhere.join("kept"), "").unwrap();
     let path = |name: &str| root.path().join(name);
     let link = path("token-monitor-copilot-link00");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&elsewhere, &link).is_ok();
+    #[cfg(windows)]
     let linked = std::os::windows::fs::symlink_dir(&elsewhere, &link).is_ok();
     fs::write(path("token-monitor-copilot-file00"), "").unwrap();
     fs::create_dir(path("token-monitor-copilot-notes-2026")).unwrap();

@@ -1,5 +1,4 @@
 use super::super::{
-    appearance::Palette,
     limit_checks::{Checks, Wanted},
     limit_credentials::{Credentials, Record, tests::close},
     limit_readings,
@@ -513,7 +512,7 @@ fn replay_quota_fixture_batch() {
 
 #[test]
 fn every_vendor_color_row_is_used() {
-    use crate::{usage::Tool, windows::theme};
+    use crate::{usage::Tool, vendors};
 
     let models = [
         "baidu/ernie-5",
@@ -528,22 +527,28 @@ fn every_vendor_color_row_is_used() {
         "longcat-2.6",
     ];
     let mut used: Vec<_> = Tool::ALL.into_iter().map(Tool::id).collect();
-    used.extend(models.map(|model| theme::model_vendor(model).unwrap()));
+    used.extend(models.map(|model| vendors::model_vendor(model).unwrap()));
     for provider in PROVIDERS {
         let vendor = limit_readings::Provider::find(provider.id)
             .unwrap()
             .entry()
             .color;
-        assert_eq!(theme::VENDORS[theme::vendor_index(vendor)].0, vendor);
+        assert_eq!(vendors::VENDORS[vendors::vendor_index(vendor)].0, vendor);
         used.push(vendor);
     }
-    let unused: Vec<_> = theme::VENDORS
+    let unused: Vec<_> = vendors::VENDORS
         .iter()
         .map(|(id, ..)| *id)
         .filter(|id| *id != "default" && !used.contains(id))
         .collect();
     assert_eq!(unused, Vec::<&str>::new());
-    let palette = Palette::for_dark(true);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_tool_has_the_color_of_its_vendor() {
+    use crate::usage::Tool;
+    let palette = super::super::appearance::Palette::for_dark(true);
     // Gemini CLI follows Gemini, also when that color is changed.
     assert_eq!(palette.tool_color(Tool::Gemini), palette.vendor("gemini"));
     assert_eq!(

@@ -843,6 +843,7 @@ fn remove_children(folders: &mut Vec<PathBuf>, parent: &Path) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    pub(in crate::windows) use crate::desktop_look::rows::clicked as frame;
 
     #[test]
     fn network_folders_are_cleaned_without_opening_the_share() {
@@ -882,57 +883,6 @@ pub(super) mod tests {
         let mut folders = vec![extra, other.clone()];
         remove_children(&mut folders, Path::new(r"c:\backup\sessions"));
         assert_eq!(folders, [other]);
-    }
-
-    /// Draws one frame, or clicks the topmost control with that name and draws the next one.
-    pub(in crate::windows) fn frame<T>(
-        click: Option<&str>,
-        mut add: impl FnMut(&mut Ui) -> T,
-    ) -> T {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut draw = |events| {
-            let mut result = None;
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(420.0, 1200.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| result = Some(add(ui)),
-            );
-            output.textures_delta.clear();
-            let tree = output.platform_output.accesskit_update.unwrap();
-            (result.unwrap(), tree)
-        };
-        let (result, _) = draw(Vec::new());
-        let Some(name) = click else {
-            return result;
-        };
-        // A drawer is only measured in its first frame.
-        let (_, tree) = draw(Vec::new());
-        let (target, node) = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| {
-                node.label() == Some(name) && node.role() != egui::accesskit::Role::Label
-            })
-            .min_by(|(_, a), (_, b)| {
-                let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
-                top(a).total_cmp(&top(b))
-            })
-            .unwrap_or_else(|| panic!("no control named {name}"));
-        assert!(!node.is_disabled(), "{name} is disabled");
-        let click = egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: *target,
-            data: None,
-        };
-        draw(vec![egui::Event::AccessKitActionRequest(click)]).0
     }
 
     fn drawn(settings: &mut Settings) -> BTreeMap<String, bool> {
