@@ -1923,7 +1923,7 @@ Both setups ask for the role, who can connect, the port, the secret and the name
 
 ![Rust and Javis v0.114.0 side by side: the questions of the terminal setup.](assets/windows-matched/terminal-setup.jpg)
 
-- Javis lets you choose with the arrow keys and marks each step in color. Rust asks for a number or a word, in the seven languages of the app.
+- Both let you choose the role, who can connect and the secret with the arrow keys. In Rust a number works too, and `setup --plain` asks for numbers line by line, as in the picture. Yes, no and the language are typed, in the seven languages of the app. Javis also marks each step in color.
 - A Hub in Rust always has a secret. In Javis it is optional when only this computer can connect.
 - Rust asks for the Tokscale program and the time between updates. Javis brings its own scanner and has a choice for the default tools.
 

@@ -18,6 +18,8 @@ Install the pinned Tokscale build for your platform. Put it on your path or pass
 
 Setup asks for the language first and goes on in it. Then it asks what this computer does, which Hub it uses, the name of the device, the tools to read and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
 
+I choose the role, who can connect and the secret with ↑ and ↓, or with the number of a choice, and then Enter. `setup --plain` asks for the numbers line by line instead. Setup does that by itself in a terminal that is too small or can’t draw the choices, and on Windows while a screen reader runs. On Linux and macOS, use `--plain` with a screen reader.
+
 | Role | What it does |
 | --- | --- |
 | Agent | Sends the usage of this computer to a Hub |
@@ -31,6 +33,7 @@ The Hub listens on this computer only, unless I choose a private or Tailscale ad
 | `token-monitor-agent` | Starts the saved role, or setup the first time, with the dashboard in a terminal and plain lines elsewhere |
 | `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
 | `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
+| `token-monitor-agent setup` | Changes the setup. `--plain` asks for numbers, for example for a screen reader. |
 | `token-monitor-agent status` | Checks the setup, Tokscale and the Hub |
 | `token-monitor-agent once` | Sends the usage one time, for the agent role |
 | `token-monitor-agent preview` | Prints what would be sent |
