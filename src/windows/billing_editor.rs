@@ -11,7 +11,7 @@ use super::subscriptions::{
     date, events,
 };
 use super::top_ups::{Balance, TopUp};
-use super::{currency, dashboard_drawer as drawer, limit_settings};
+use super::{currency, dashboard_drawer as drawer, file_picker, limit_settings, service_icon};
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::rows::{self, note};
@@ -446,8 +446,8 @@ pub(super) struct Editor {
     picked: bool,
     search: String,
     choosing_account: bool,
-    /// The colour the service had when the record was opened.
-    color: String,
+    /// The chosen file was no usable icon.
+    icon_refused: bool,
     pub armed: Armed<String>,
     /// The draft before anything was typed.
     start: Draft,
@@ -488,7 +488,7 @@ impl Editor {
             saved,
             error: None,
             busy: false,
-            color: record.custom_color.clone(),
+            icon_refused: false,
             start: (record.clone(), plans.clone(), entry.clone()),
             leaving: Armed(None),
             record,
@@ -699,14 +699,17 @@ impl Editor {
     }
 
     /// The service, its plan and what it has cost so far.
-    fn head(&self, ui: &mut Ui, data: Data<'_>) {
+    fn head(&mut self, ui: &mut Ui, data: Data<'_>) {
         let language = desktop_locale::language(ui);
         let look = Look::of(ui);
         let mut name = services::shown(language, &self.record).to_owned();
         let color = services::color(&self.record, Palette::workspace(ui));
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 36.0));
         let tile = Rect::from_min_size(rect.min, Vec2::splat(36.0));
-        services::paint_tile(ui, tile, &self.record.provider, &name, color);
+        services::paint_record(ui, tile, &self.record, &name, color);
+        if self.step == Step::Form && self.record.is_custom() {
+            self.icon_button(ui, tile);
+        }
         let facts = match &self.saved {
             None => language.phrase("New record").into(),
             Some(record) => {
@@ -750,6 +753,68 @@ impl Editor {
         let small = font(ui, 11.0);
         drawer::text(ui, pos2(left, below), at, &facts, small, look.muted, width);
         ui.add_space(9.0);
+    }
+
+    /// The tile of a custom service takes another icon.
+    fn icon_button(&mut self, ui: &mut Ui, tile: Rect) {
+        let label = if self.record.custom_icon.is_empty() {
+            "Upload PNG or SVG"
+        } else {
+            "Change icon"
+        };
+        let label = phrase(ui, label);
+        let button = ui.interact(tile, ui.make_persistent_id("icon"), Sense::click());
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let look = Look::of(ui);
+        let badge = Rect::from_center_size(tile.max - Vec2::splat(5.0), Vec2::splat(14.0));
+        ui.painter().circle_filled(badge.center(), 7.0, look.text);
+        let pencil = Rect::from_center_size(badge.center(), Vec2::splat(8.0));
+        paint(ui.painter(), icons::EDIT, pencil, ui.visuals().panel_fill);
+        if button.hovered() || button.has_focus() {
+            let color = if button.has_focus() {
+                look.accent
+            } else {
+                look.line(0.3)
+            };
+            let ring = Stroke::new(1.0, color);
+            ui.painter()
+                .rect_stroke(tile, 10, ring, egui::StrokeKind::Outside);
+        }
+        let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !button.on_hover_text(label).clicked() {
+            return;
+        }
+        if let Some(path) = file_picker::open(label, "PNG, SVG", "*.png;*.svg") {
+            let icon = service_icon::import(&path);
+            self.icon_refused = icon.is_err();
+            if let Ok(icon) = icon {
+                self.record.custom_icon = icon;
+            }
+        }
+    }
+
+    fn icon_rows(&mut self, ui: &mut Ui) {
+        if self.icon_refused {
+            let text = "Choose a valid PNG or SVG up to 1 MB. PNG images can be at most 4,096 × 4,096 pixels.";
+            let color = Palette::workspace(ui).error;
+            ui.label(
+                RichText::new(phrase(ui, text))
+                    .size(scaled(ui, 10.0))
+                    .color(color),
+            );
+        }
+        if self.record.custom_icon.is_empty() {
+            return;
+        }
+        let styles = [(false, "Original"), (true, "Monochrome")];
+        let flat = &mut self.record.custom_icon_monochrome;
+        rows::segments_row(ui, "Icon style", flat, &styles);
+        rows::row(ui, "Icon", None, 28.0, |ui, _| {
+            if rows::icon_button(ui, icons::REMOVE, phrase(ui, "Remove icon")).clicked() {
+                self.record.custom_icon.clear();
+                self.record.custom_icon_monochrome = false;
+            }
+        });
     }
 
     fn summary(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
@@ -998,6 +1063,7 @@ impl Editor {
                 rows::row(ui, "Brand color", None, f32::INFINITY, |ui, _| {
                     cards::swatches(ui, &mut self.record.custom_color, automatic);
                 });
+                self.icon_rows(ui);
             });
         }
         if self.saved.is_none() {
@@ -1363,7 +1429,14 @@ impl Editor {
         match self.record(data) {
             Ok(record) => {
                 self.error = None;
-                let restyled = self.saved.is_some() && record.custom_color != self.color;
+                let restyled = {
+                    let look = |record: &Record| {
+                        let icon = (record.custom_icon.clone(), record.custom_icon_monochrome);
+                        (record.custom_color.clone(), icon)
+                    };
+                    let saved = self.saved.as_ref();
+                    saved.is_some_and(|saved| look(saved) != look(&record))
+                };
                 Some(Outcome::Save {
                     record: Box::new(record),
                     restyled,

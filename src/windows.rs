@@ -87,6 +87,7 @@ mod release_check;
 mod reset_forecast;
 mod search_field;
 mod secret_clipboard;
+mod service_icon;
 mod session_settings;
 mod sessions;
 mod settings;

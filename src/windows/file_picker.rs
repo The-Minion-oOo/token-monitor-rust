@@ -21,6 +21,11 @@ pub(crate) fn choose(
     ask(owner, title, "", [filter_name, pattern], None)
 }
 
+/// Asks for a file, in front of the window whose button was pressed.
+pub(crate) fn open(title: &str, filter_name: &str, pattern: &str) -> Option<PathBuf> {
+    choose(unsafe { GetActiveWindow() }, title, filter_name, pattern)
+}
+
 /// Asks where to save a file, and first shows the folder of downloads. `kind` is the name, the
 /// pattern and the extension of such files.
 pub(crate) fn save(

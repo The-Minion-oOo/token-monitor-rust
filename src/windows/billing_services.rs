@@ -2,6 +2,7 @@
 
 use super::appearance::Palette;
 use super::display_options::Options;
+use super::service_icon;
 use super::subscriptions::{Binding, Record};
 use super::theme;
 use crate::desktop_locale::{self, Language};
@@ -149,31 +150,51 @@ pub(super) fn ink_or(ui: &Ui, color: Color32, ink: f32) -> Color32 {
     }
 }
 
+/// The tile of a recorded service, with its own icon if one was chosen.
+pub(super) fn paint_record(ui: &Ui, rect: egui::Rect, record: &Record, name: &str, color: Color32) {
+    if !record.is_custom() || record.custom_icon.is_empty() {
+        return paint_tile(ui, rect, &record.provider, name, color);
+    }
+    paint_ground(ui, rect, color);
+    let area = egui::Rect::from_center_size(rect.center(), rect.size() * 0.76);
+    let (icon, flat) = (&record.custom_icon, record.custom_icon_monochrome);
+    if !service_icon::paint(ui, area, icon, flat, Look::of(ui).text) {
+        paint_letter(ui, rect, name);
+    }
+}
+
+fn paint_ground(ui: &Ui, rect: egui::Rect, color: Color32) {
+    let (color, radius) = (ink_or(ui, color, 0.62), rect.height() * 0.28);
+    let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, Look::of(ui).sunken.gamma_multiply(0.42));
+    painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
+    painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
+}
+
+fn paint_letter(ui: &Ui, rect: egui::Rect, name: &str) {
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        name.chars().next().unwrap_or('+').to_uppercase(),
+        egui::FontId::new(rect.height() * 0.46, bold_font(ui, 0.0).family),
+        Look::of(ui).text,
+    );
+}
+
 /// A tile with the service's logo, or the first letter of its name if it has none.
 pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color: Color32) {
     let look = Look::of(ui);
-    let size = rect.height();
-    let (color, radius) = (ink_or(ui, color, 0.62), size * 0.28);
-    let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, look.sunken.gamma_multiply(0.42));
-    painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
-    painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
+    paint_ground(ui, rect, color);
     // Gemini is billed for its command line here, not for its app.
     let of = if id == "gemini" { "gemini-cli" } else { id };
-    let (logo, glyph) = (marks::Mark::Provider(of), size * 0.56);
+    let (logo, glyph) = (marks::Mark::Provider(of), rect.height() * 0.56);
     let icons = Options::of(ui.ctx()).tool_icons;
     if icons && index(id).is_some() && logo.logo().is_ok() {
         let ink = look.text.gamma_multiply(0.78);
         marks::paint(ui, logo, rect.center(), glyph, ink);
     } else {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            name.chars().next().unwrap_or('+').to_uppercase(),
-            egui::FontId::new(size * 0.46, bold_font(ui, 0.0).family),
-            look.text,
-        );
+        paint_letter(ui, rect, name);
     }
 }
 

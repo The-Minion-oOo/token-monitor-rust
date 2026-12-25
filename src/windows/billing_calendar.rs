@@ -290,7 +290,7 @@ fn month_grid(
                 let tile = Rect::from_min_size(at, Vec2::splat(TILE));
                 let color = services::color(record, palette);
                 let name = services::name(record);
-                services::paint_tile(ui, tile, &record.provider, name, color);
+                services::paint_record(ui, tile, record, name, color);
             }
         });
     }
@@ -459,7 +459,7 @@ pub(super) fn paint_payment(
     let color = services::color(record, Palette::workspace(ui));
     let tile = Align2::LEFT_CENTER.anchor_size(rect.left_center(), Vec2::splat(20.0));
     let service = services::shown(language, record);
-    services::paint_tile(ui, tile, &record.provider, service, color);
+    services::paint_record(ui, tile, record, service, color);
     let end = rect.right_center();
     let start = cards::reading(
         ui,
