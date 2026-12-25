@@ -4,7 +4,7 @@
 
 **Desktop Preview 5 is the newest download.** Work from PRs after #217 came later and will be in the next preview. [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) · [Desktop parity matrix](DESKTOP_PARITY.md)
 
-I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
+I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0, and the [releases up to v0.113.0](#javis-v01090-to-v01130) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
 An unchecked step still has work or testing left. The issue tracks what remains, and the linked PR shows what has merged and how I tested it. I check off a step when the listed work has passed. A milestone is complete when all its steps are checked. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
 
@@ -12,7 +12,7 @@ Before starting each step, I scan the Rust codebase built so far for duplicated 
 
 Each PR records what changed and how I checked it. For benchmark runs I put the measurements, test setup, and sample counts in the PR description. I keep new raw runs and local logs on the test machine. The Results links lead to published summaries and earlier generated test data.
 
-[Remaining work](#remaining-work) · [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
+[Remaining work](#remaining-work) · [Newer Javis releases](#javis-v01090-to-v01130) · [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
 
 ## Remaining work
 
@@ -23,6 +23,65 @@ The counts above cover the original 90 development steps. The lettered follow-up
 3. Recheck the shared Windows views in [V17](#windows-visual-parity-open) after the individual changes. Run the physical-device and signed-package checks when the required hardware, accounts, or release identities are available.
 
 A matched Windows check uses the same data, date range, theme, window size, and scaling in both builds. I keep the prior PRs and captures tied to the builds they tested. Open dependencies and any intentional differences stay visible in the [desktop parity matrix](DESKTOP_PARITY.md).
+
+## Javis v0.109.0 to v0.113.0
+
+These rows cover what changed in Javis’s app since v0.108.0. They aren’t part of the 90 steps counted above. A checked row is built and has automated tests with generated data. I haven’t compared these screens side by side yet, so that is one open row for each release. Changes that only concern Electron, his site or his packages aren’t listed. For macOS and Linux I name what is there.
+
+### v0.109.0
+
+- [x] **Subscriptions.** One list with a card for each service, custom icons and colors, account names, plan history and top-ups. It is shared through a Hub. [Subscriptions](WINDOWS_SUBSCRIPTIONS.md) · [Top-ups](WINDOWS_TOP_UPS.md)
+- [x] **Subscriptions in the main window.** The total for the month, the year or all payments stays above the page. Below it are the next payments, the services and the last twelve months. The usage value of all payments only shows when the first one was this year, because the app doesn’t keep earlier usage by service.
+- [x] **Edge Dock on every display.** [Edge Dock](WINDOWS_EDGE_DOCK.md)
+- [x] **Sessions from Dashboard rows.** A tool or model opens its sessions. A workspace shows its tools, models and devices, and the session drawer shows every subagent with the full text of long titles.
+- [ ] **Workspaces of every device.** The device list of a workspace only names this computer. The usage that other devices send doesn’t say which device a workspace belongs to.
+- [x] **Cowork and Antigravity conversations.** Sessions shows Cowork titles and project folders, and opens Antigravity conversations that are stored on this computer. [Session details](WINDOWS_SESSION_DETAILS.md)
+- [x] **Limits.** Quotas from devices that are offline, the Go plan from an OpenCode sign-in, Grok’s own usage command, and one name for each plan. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **Turkish lira** as a display currency. [Display currency](WINDOWS_DISPLAY_CURRENCY.md)
+- [x] **iCloud Drive writes.** A Mac writes its file at most once a minute. I haven’t run this on a Mac.
+- [ ] **Matched captures** of these screens.
+
+### v0.110.0
+
+- [x] **First setup.** Four steps on a new profile, which **Replay setup** in Settings can show again. [What differs](DESKTOP_PARITY.md)
+- [x] **Model Intelligence and Dashboard pages from plugins.** The page is built in and only runs with its known package. Code from other plugins doesn’t run. [Plugins](PLUGIN_COMPATIBILITY.md)
+- [ ] **Dashboard cards from plugins** and the shared plugin controls.
+- [x] **Limits of the Gemini app and Hermes Agent**, the new MiMo Console, and email addresses as account names. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **ChatGPT tasks on this computer.** Off by default. [Collection](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
+- [x] **Smart collection.** Activity during a refresh isn’t lost. It waits for the next check.
+- [x] **Live rate chart** with readings at the time they were read, sliding on to each new one.
+- [x] **Activity grid.** It keeps the chosen week when the window changes its size.
+- [x] **Costs with grouped digits**, and dates of subscriptions with the name of the month.
+- [ ] **Cursor usage since October 1, 2026.** Cursor reports it in a new place. The app still reads the usage files you export yourself. [Cursor exports](WINDOWS_CURSOR_EXPORTS.md)
+- [x] **Setup and dashboard in the terminal.** The headless agent asks what a computer should do, can run the Hub too and shows the usage of every device. [Headless agent](HEADLESS_AGENT.md)
+- [ ] **Agent and Hub from npm.** The downloads are separate programs without npm. [Standalone Hub](STANDALONE_HUB.md)
+- [ ] **Matched captures** of these screens.
+
+### v0.111.0
+
+- [x] **Hub pairing over HTTPS.** Opt-in, for a reverse proxy that I set up. [Android Hub](ANDROID_HUB.md)
+- [x] **Dashboard in the tray menu.**
+- [x] **Antigravity’s blocked 5-hour quota** with its reset time. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **Live scans** use at most four threads.
+- [x] **Update notes in the app’s language**, once a release has notes in several languages. Releases of this app don’t have them yet.
+- [ ] **Matched captures** of these screens.
+
+### v0.112.0
+
+- [x] **Tokscale 4.27.1**, with Raven and Augment Code. [New tools](WINDOWS_EXTRA_CLI_SOURCES.md)
+- [x] **Codex cloud tasks started on this computer.** Off by default. [Collection](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
+- [x] **Antigravity history by Google account**, and the name of a single third-party account.
+- [x] **Only the app icon in the tray** of a new profile. [Tray](WINDOWS_TRAY_READOUTS.md)
+- [x] **Text size and zoom in the Dashboard.** The zoom keys work in both windows. [Appearance](WINDOWS_APPEARANCE.md)
+- [ ] **Matched captures** of these screens, also with larger text.
+
+### v0.113.0
+
+- [x] **Hub totals.** Several uploads of one update are added up once.
+- [x] **Tray window at 125% and 150%.** Opening it only moves it, so its size can’t grow. A test opens it several times. I haven’t looked at it on a display with that scaling yet.
+- [ ] **Cursor sign-in in the browser.** Not built. It needs a decision about the sign-in first.
+- [ ] **Muse limits from its website.** The app uses the Muse command instead. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [ ] **Matched captures** of these screens.
 
 ## Built and verified
 

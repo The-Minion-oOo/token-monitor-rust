@@ -1,6 +1,6 @@
 # Tool quotas on Windows
 
-Open **Limits** from the Windows page menu to see every provider that is turned on, with its windows, balances and reset times. The same readings appear on Home, on the Dashboard, in the tray, in the bubble and in the Edge Dock. They are not sent to Android.
+Open **Limits** from the Windows page menu to see every provider that is turned on, with its windows, balances and reset times. The same readings appear on Home, on the Dashboard, in the tray, in the bubble and in the Edge Dock. The Hub sends them to the Android app, without the keys and credentials. I haven’t checked them on a phone yet.
 
 To add a provider, open **Settings → AI Tool Limits**. Turn it on, open its row and choose **Add account**. Paste the key or credential, give the account a name if you like, and select **Save**. The app sends it to the provider’s own host over HTTPS and declines redirects. A saved credential is never shown again. Its menu can rename the account, replace the credential or remove it, and **Remove account** asks first. Drag a provider, or move it with the arrow keys, to change the order.
 

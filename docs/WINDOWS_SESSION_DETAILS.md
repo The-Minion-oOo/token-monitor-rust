@@ -6,6 +6,8 @@ A live Claude Code row can open its local transcript before the first recorded r
 
 Each reply keeps its token total and price on the right. OpenCode, Pi, OMP, and Senpi use the cost recorded with each reply. For other tools, and when Pi, OMP, or Senpi recorded none, each reply shows its share of the session’s estimated cost, by tokens. A Claude Code session’s total also covers the subagents it started. That part, and any reply the app can’t read, is on one line above the replies as **Subagents and other usage**, so the line and the replies add up to the session’s row for the selected range. A split price is marked **partial** when some of the session’s tokens have no price. Reasonix reports one cost for the whole session, so its replies show none. The tools a reply used have their own line, which also takes the price when the window is narrow. The session’s latest model and time are at the top, and pointing at a reply shows its own. [Matched reply captures](WINDOWS_MATCHED_PARITY.md#windows-session-reply-token-and-price-layout) · [Current Windows detail layout](WINDOWS_MATCHED_PARITY.md#windows-session-detail-spacing)
 
+Antigravity sessions open too when their conversation is stored on this computer, also those of its CLI, its IDE, Orca and T3 Code. I tested this with generated conversations. If the app can’t find one, the session still shows its totals.
+
 Open **Session totals** for the selected date range and the all-dates token categories. Partial and missing usage messages stay visible above the replies. [Matched captures](WINDOWS_MATCHED_PARITY.md#windows-session-totals-disclosure)
 
 ![Archived Codex session showing its prompt groups and the expanded first reply.](assets/windows-final-codex-replies.jpg)
