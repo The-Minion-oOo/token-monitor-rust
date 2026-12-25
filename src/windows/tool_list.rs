@@ -64,6 +64,57 @@ fn with_unknown(tools: &[Tool], before: &[SavedTool]) -> Vec<SavedTool> {
 
 const FILE: &str = "tool-list.json";
 
+/// The order the settings start with, as in Javis.
+const ORDER: [Tool; Tool::ALL.len()] = [
+    Tool::Claude,
+    Tool::Codex,
+    Tool::OpenCode,
+    Tool::Hermes,
+    Tool::OpenClaw,
+    Tool::Cursor,
+    Tool::Antigravity,
+    Tool::Gemini,
+    Tool::Cline,
+    Tool::Amp,
+    Tool::Droid,
+    Tool::Kimi,
+    Tool::Qwen,
+    Tool::Grok,
+    Tool::Copilot,
+    Tool::Pi,
+    Tool::Omp,
+    Tool::Senpi,
+    Tool::Goose,
+    Tool::Zed,
+    Tool::Kilo,
+    Tool::CommandCode,
+    Tool::Mimo,
+    Tool::Muse,
+    Tool::Zcode,
+    Tool::Kiro,
+    Tool::CodeBuddy,
+    Tool::WorkBuddy,
+    Tool::Proma,
+    Tool::CatPaw,
+    Tool::Qoder,
+    Tool::QoderCn,
+    Tool::Reasonix,
+    Tool::Dsh,
+    Tool::CherryStudio,
+    Tool::LmStudio,
+    Tool::Unsloth,
+    Tool::Devin,
+    Tool::Fx,
+    Tool::Mcode,
+    Tool::Mistral,
+    Tool::PrimeAgent,
+    Tool::Jcode,
+    Tool::Junie,
+    Tool::OpenCodeReview,
+    Tool::Raven,
+    Tool::Augment,
+];
+
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Saved {
@@ -89,7 +140,7 @@ impl Saved {
     }
 
     fn all(&self) -> Vec<Tool> {
-        let mut tools = Tool::ALL.to_vec();
+        let mut tools = ORDER.to_vec();
         tools.sort_by_key(|&tool| self.place(tool));
         tools
     }
@@ -804,6 +855,12 @@ mod tests {
     }
 
     #[test]
+    fn the_first_order_has_every_tool_once() {
+        let tools: BTreeSet<_> = ORDER.into_iter().collect();
+        assert_eq!(tools.len(), Tool::ALL.len());
+    }
+
+    #[test]
     fn a_move_keeps_pins_only_among_themselves() {
         let mut saved = Saved::default();
         saved.pin(Tool::Amp);
@@ -896,7 +953,7 @@ mod tests {
         ] {
             fs::write(&earlier, bad).unwrap();
             let both = Settings::open(folder.path()).first_two();
-            assert_eq!(both, [Tool::Codex, Tool::Claude]);
+            assert_eq!(both, [Tool::Claude, Tool::Codex]);
         }
     }
 
