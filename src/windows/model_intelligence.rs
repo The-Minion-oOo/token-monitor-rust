@@ -98,6 +98,11 @@ impl View {
         self.mine
     }
 
+    #[cfg(test)]
+    pub(super) fn show_mine(&mut self) {
+        self.mine = true;
+    }
+
     /// A new category keeps the choice of the user's models.
     fn reset_filters(&mut self) {
         self.search.clear();

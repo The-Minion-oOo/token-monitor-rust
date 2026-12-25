@@ -482,6 +482,13 @@ impl Window {
         self.content.lock().unwrap().frame.is_some()
     }
 
+    /// Shows the user's models on the page of Model Intelligence.
+    #[cfg(test)]
+    pub(super) fn show_my_models(&self) {
+        let mut content = self.content.lock().unwrap();
+        content.model_intelligence.show_mine();
+    }
+
     pub(super) fn reading(&self) -> bool {
         self.shown() && !self.minimized
     }

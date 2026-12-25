@@ -5707,10 +5707,15 @@ mod tests {
 
         // The test context draws the Dashboard window inside the main one.
         app.open_dashboard_window(&ctx);
+        desktop_plugins::tests::install_models(&mut app.plugins);
+        app.dashboard_window
+            .sync_pages(&ctx, app.plugins.dashboard_pages());
+        app.dashboard_window.show_my_models();
         for pane in [
             dashboard_window::Pane::Overview,
             dashboard_window::Pane::Trends,
             dashboard_window::Pane::Subscriptions,
+            dashboard_window::Pane::Plugin(DashboardPage::ModelIntelligence),
         ] {
             app.dashboard_window.set_pane(&ctx, pane);
             app.sync_detail_visibility(&ctx);
@@ -5721,6 +5726,7 @@ mod tests {
                 assert!(settles(&mut app, focused), "{pane:?} after new usage");
             }
         }
+        assert!(app.dashboard_window.models_request().is_some());
         assert_eq!(app.home_sessions.len(), 1);
         assert!(app.surface_readings.0.iter().any(|quota| quota.until > now));
         // The costs in the Subscriptions section are kept until the usage or a record changes.
