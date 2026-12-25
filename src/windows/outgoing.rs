@@ -49,7 +49,7 @@ impl Known<'_> {
         if projects {
             let days = self.days.and_then(|days| days.as_ref().ok());
             let known = days.and_then(|days| days.projects.as_ref());
-            crate::hub_wire::add_projects(&mut summary, known);
+            crate::hub_wire::add_projects(&mut summary, known, to.details);
         }
         let sessions = match self.days {
             _ if to.sharing == SessionSharing::Off => Sessions::Disabled,

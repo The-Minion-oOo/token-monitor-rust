@@ -18,7 +18,7 @@ Windows Data Protection protects the secret under the current user account. **Co
 
 **Additional sync → Allow devices to sync session titles** is off by default. Turning it off again removes the titles this Hub holds.
 
-Under it are three choices for this computer’s own sessions, and all of them start off. **Session usage** adds the token count of each session of the last 31 days under an opaque identifier. **Session details** adds the times, models, cost and parent of each. **Project names** adds the names of projects and what each one used, without folder paths. They are the same choices as for a [saved Hub](WINDOWS_SAVED_HUBS.md#share-local-usage). While **Session usage** is on, the Hub lists this computer under its own device ID, as it does when the terminal agent sends the usage, and counts it once. Turning it off removes the sessions and names from the Hub at once.
+Under it are three choices for this computer’s own sessions, and all of them start off. **Session usage** adds the token count of each session of the last 31 days under an opaque identifier. **Session details** adds the times, models, cost and parent of each. **Project names** adds the names of projects and the tokens of each one, without folder paths. The models and cost of a project need **Session details** too. They are the same choices as for a [saved Hub](WINDOWS_SAVED_HUBS.md#share-local-usage). While **Session usage** is on, the Hub lists this computer under its own device ID, as it does when the terminal agent sends the usage, and counts it once. Turning it off removes the sessions and names from the Hub at once.
 
 ### Behind an HTTPS reverse proxy
 

@@ -402,10 +402,13 @@ impl Encoder<'_> {
             {
                 row["projectLabel"] = project.label.as_str().into();
                 project.tokens = session.tokens;
-                project.cost_usd = session.usd;
-                project.unpriced_tokens = session.unpriced;
+                project.unpriced_tokens = session.tokens;
                 project.clients.insert(tool.id().to_owned(), session.tokens);
-                project.models = session.models;
+                if self.details {
+                    project.cost_usd = session.usd;
+                    project.unpriced_tokens = session.unpriced;
+                    project.models = session.models;
+                }
                 projects.add(project);
             }
             rows.push(Row(key, Kind::Sessions, format!("{}:{id}", tool.id()), row));
