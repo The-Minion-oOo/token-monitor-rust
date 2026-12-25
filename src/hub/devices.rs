@@ -154,23 +154,17 @@ impl Device {
         if self.limits_only
             && let Some(previous) = previous
         {
-            if self.name.is_none() {
-                self.name.clone_from(&previous.name);
-            }
-            if self.platform.is_none() {
-                self.platform.clone_from(&previous.platform);
-            }
-            if self.kind.is_none() {
-                self.kind.clone_from(&previous.kind);
-            }
-            if self.app_version.is_none() {
-                self.app_version.clone_from(&previous.app_version);
-            }
-            if self.os_name.is_none() {
-                self.os_name.clone_from(&previous.os_name);
-            }
-            if self.os_version.is_none() {
-                self.os_version.clone_from(&previous.os_version);
+            for (new, known) in [
+                (&mut self.name, &previous.name),
+                (&mut self.platform, &previous.platform),
+                (&mut self.kind, &previous.kind),
+                (&mut self.app_version, &previous.app_version),
+                (&mut self.os_name, &previous.os_name),
+                (&mut self.os_version, &previous.os_version),
+            ] {
+                if new.is_none() {
+                    new.clone_from(known);
+                }
             }
             self.updated = Some(previous.updated.unwrap_or(previous.received));
             self.fixed_stamp.clone_from(&previous.fixed_stamp);
