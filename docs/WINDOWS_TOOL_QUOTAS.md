@@ -22,7 +22,7 @@ With several WorkBuddy accounts, **Show quota total** in its row adds their cred
 
 GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. Usage past an allowance fills the meter and shows the full percentage, such as 130% used, with the request count. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
 
-Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. The app reads the pasted report on this computer and displays the billing reset in UTC. While Kiro is on and its CLI is installed, the app runs that command itself. Bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
+Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. The app reads the pasted report on this computer and displays the billing reset in UTC. With **Use its sign-in on this computer** on and its CLI installed, the app runs that command itself. Bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
 Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Without a saved cookie the app uses the session of the Cursor app while that is plain text. A saved cookie can also sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
@@ -54,6 +54,8 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Kiro, Volcengine and Alibaba can also be checked this way but start off.
 
 The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off.
+
+Kiro, Cursor and MiniMax Code have the switch **Use its sign-in on this computer** in their settings. Turning the tool on turns it on too. In a profile from an earlier version, where the tool was on for a pasted report or a saved credential, it stays off until I turn it on.
 
 | Tool | What is read on this computer without a saved credential |
 | --- | --- |
