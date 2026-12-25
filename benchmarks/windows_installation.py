@@ -15,7 +15,7 @@ from native_desktop import isolated_usage_profile, running
 
 
 FILES = {
-    'token-monitor-rust.exe', 'tokscale.exe', 'README.md', 'THIRD-PARTY-NOTICES.txt',
+    'token-monitor-rust.exe', 'tokscale.exe', 'LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.txt',
     'RUST-LIBRARY-NOTICES.html', 'licenses/Tokscale-LICENSE.txt',
 }
 OPTIONAL = {'TOKSCALE-RUST-LIBRARY-NOTICES.html'}

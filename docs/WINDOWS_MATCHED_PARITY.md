@@ -1365,7 +1365,7 @@ Right Arrow switched through Edge Dock and Floating bubble, End opened Tray, and
 | Initial Main Window tab | ![Rust Main Window with the four surface tabs](assets/windows-matched/window-main-tab-rust.jpg) | [Javis Main Window](assets/windows-matched/window-main-tab-javis.jpg) |
 | Tray tab | [Rust Tray](assets/windows-matched/window-tray-tab-rust.jpg) | [Javis Tray](assets/windows-matched/window-tray-tab-javis.jpg) |
 
-Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-parity-open)
 
 ### Remaining Window controls
 
@@ -1556,7 +1556,7 @@ Follow system uses Light or Dark with its own saved changes. If Windows reports 
 
 The order and visibility of tool rows moved from here to **Settings → Collection**, and a saved choice is copied once. Interface and display fonts, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
 
-Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks and matched captures remain open. The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
+Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks remain open. A matched Dark capture is under [Windows Settings look](#windows-settings-look). The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
 
 ## Windows Collection settings
 
@@ -1814,7 +1814,7 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 | Light | ![Javis General settings in Light mode](assets/windows-matched/look-general-javis.jpg) | ![Rust General settings in Light mode](assets/windows-matched/look-general-rust.jpg) |
 | Dark | ![Javis Appearance settings in Dark mode](assets/windows-matched/look-appearance-javis.jpg) | ![Rust Appearance settings in Dark mode](assets/windows-matched/look-appearance-rust.jpg) |
 
-- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, damaged, or larger than 32 MiB, the app uses the fonts it had before. No font files were added.
+- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, damaged, or larger than 32 MiB, the app uses Hack, which is built in and also has the arrows and shapes that Consolas lacks.
 - Session titles, projects, devices and models can be in any script that an installed font covers. The app opens such a font only when a text first needs it, for example Microsoft YaHei, Yu Gothic, Malgun Gothic or Nirmala UI. Chinese, Japanese and Korean use the font for the app’s language first, then those for the languages set in Windows. Emoji have one color, and one made of several, such as a person at a laptop, shows its parts. In Javis they are joined and in color. In Arabic and Hebrew the letters are right, but a title of several words shows them from left to right.
 
 | Theme | Javis v0.109.0 | Rust |

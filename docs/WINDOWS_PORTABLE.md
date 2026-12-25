@@ -1,8 +1,8 @@
 # Portable Windows preview
 
-Download the Windows x64 ZIP and its matching SHA-256 file from Preview 5. Extract the full ZIP and open `token-monitor-rust.exe`. Use the **Token Monitor Rust** tray icon to show usage. Keep `tokscale.exe` beside the app. [Preview 5 download](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) · [Windows builds from main](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain)
+Download the Windows x64 ZIP and its matching SHA-256 file from the newest preview. Extract the full ZIP and open `token-monitor-rust.exe`. Use the **Token Monitor Rust** tray icon to show usage. Keep `tokscale.exe` beside the app. [Releases](https://github.com/The-Minion-oOo/token-monitor-rust/releases) · [Windows builds from main](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain)
 
-The preview reads Codex and Claude Code logs and stores its cache and usage history under `%LOCALAPPDATA%\TokenMonitorRust`. It can run alongside Javis’s Token Monitor with its own app data. The routine Windows workflow produces an unsigned build.
+The app reads the usage logs of 44 tools, including Codex and Claude Code, and stores its cache and usage history under `%LOCALAPPDATA%\TokenMonitorRust`. [Every tool and what I tested](https://github.com/The-Minion-oOo/token-monitor-rust/blob/main/docs/PROVIDER_COVERAGE.md) It can run alongside Javis’s Token Monitor with its own app data. The routine Windows workflow produces an unsigned build.
 
 Open **Settings → Multi-device Sync** to pair with the Android companion. The app remembers the chosen address and protects the pairing secret in your Windows profile. **Today**, **This Month**, and **All Time** show usage and estimated cost by model. [Android Hub setup](https://github.com/The-Minion-oOo/token-monitor-rust/blob/main/docs/ANDROID_HUB.md) · [Usage and pricing](https://github.com/The-Minion-oOo/token-monitor-rust/blob/main/docs/WINDOWS_HISTORY.md)
 
@@ -23,3 +23,7 @@ Compare the SHA-256 printed by PowerShell with the value in the `.zip.sha256` fi
 ```powershell
 Get-FileHash .\token-monitor-rust-*-windows-x64.zip -Algorithm SHA256
 ```
+
+## License
+
+Token Monitor Rust is licensed under the GNU Affero General Public License, version 3 only. `LICENSE` in the ZIP has the full text, and `THIRD-PARTY-NOTICES.txt` has the licenses of the libraries, fonts, and icons in it. `tokscale.exe` is a separate program with its own license in `licenses`. [Source code](https://github.com/The-Minion-oOo/token-monitor-rust)

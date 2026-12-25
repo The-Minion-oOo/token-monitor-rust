@@ -811,6 +811,8 @@ async fn health(State(state): State<ServerState>) -> Response {
             "runtime": "rust-hub",
             "deployment": if latest.standalone { "standalone" } else { "desktop" },
             "version": 1,
+            "license": env!("CARGO_PKG_LICENSE"),
+            "source": env!("CARGO_PKG_REPOSITORY"),
             "secretRequired": true,
             "deviceCount": device_count,
             "now": Utc::now(),
@@ -1048,6 +1050,7 @@ mod tests {
         let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
         let health = response(&hub, "GET", "/api/health", "");
         assert!(health.starts_with("HTTP/1.1 200") && health.contains("\"role\":\"hub\""));
+        assert!(health.contains(concat!("\"source\":\"", env!("CARGO_PKG_REPOSITORY"), "\"")));
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         let snapshot = Snapshot {
             day: Local::now().date_naive(),

@@ -5,8 +5,8 @@ Verify each download against the SHA-256 file supplied with the same build. A pu
 ## Open a preview
 
 - **Windows.** Extract the full x64 ZIP to a folder you control. Keep Tokscale beside the desktop executable. A per-user location such as `%LOCALAPPDATA%\Programs\Token Monitor Rust` also works. [Windows setup](WINDOWS_PORTABLE.md)
-- **macOS.** Extract the ZIP for Apple silicon or Intel and move **Token Monitor Rust.app** to your Applications folder. Open the app from there. [Mac builds](../README.md#build-the-macos-app)
-- **Linux.** Place the AppImage in a folder you control, such as `~/Applications`, and make it executable. Open it with your file manager or run it directly. The hosted checks can also launch an extracted copy. [Linux builds](../README.md#build-the-linux-app)
+- **macOS.** Extract the ZIP for Apple silicon or Intel and move **Token Monitor Rust.app** to your Applications folder. Open the app from there. [Mac builds](DESKTOP_GUIDE.md#build-the-macos-app)
+- **Linux.** Place the AppImage in a folder you control, such as `~/Applications`, and make it executable. Open it with your file manager or run it directly. The hosted checks can also launch an extracted copy. [Linux builds](DESKTOP_GUIDE.md#build-the-linux-app)
 
 ## Keep a rollback copy
 

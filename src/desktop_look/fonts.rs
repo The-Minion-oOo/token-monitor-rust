@@ -1,4 +1,4 @@
-//! Installed system fonts for the desktop windows. A missing file keeps egui's own fonts.
+//! Installed system fonts for the desktop windows. Hack is used when a file is missing.
 
 use super::fallback::{Fallback, Order};
 use crate::desktop_locale::Language;
@@ -18,6 +18,8 @@ const SANS: &str = "sans";
 pub(super) const TRANSLATIONS: &str = "translations";
 /// Consolas keeps its line gap under the text, which would sit high in every row.
 pub(super) const LOWERED: f32 = 0.1;
+/// Has arrows and shapes that the system fonts lack.
+const HACK: &[u8] = include_bytes!("fonts/Hack-Regular.ttf");
 
 /// A file, the face inside it and a weight for variable fonts.
 #[derive(Clone, Copy)]
@@ -174,24 +176,18 @@ pub(super) fn definitions_in(
     folder: &Path,
     translations: Option<&'static [u8]>,
 ) -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
-    let mut shared = fonts.families[&FontFamily::Proportional].clone();
-    // Hack has arrows and shapes that the proportional fonts lack.
-    for name in &fonts.families[&FontFamily::Monospace] {
-        if !shared.contains(name) {
-            shared.push(name.clone());
+    let mut fonts = FontDefinitions::empty();
+    let mut shared = Vec::new();
+    for (name, bytes) in [("Hack", Some(HACK)), (TRANSLATIONS, translations)] {
+        if let Some(bytes) = bytes {
+            let data = Arc::new(FontData::from_static(bytes));
+            fonts.font_data.insert(name.into(), data);
+            shared.push(name.to_owned());
         }
     }
-    if let Some(bytes) = translations {
-        let data = Arc::new(FontData::from_static(bytes));
-        fonts.font_data.insert(TRANSLATIONS.into(), data);
-        shared.push(TRANSLATIONS.into());
-        let monospace = fonts.families.get_mut(&FontFamily::Monospace);
-        monospace.expect("Font").push(TRANSLATIONS.into());
+    for default in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts.families.insert(default, shared.clone());
     }
-    fonts
-        .families
-        .insert(FontFamily::Proportional, shared.clone());
     for (name, faces) in FACES.into_iter().filter(|(name, _)| *name != SANS) {
         let Some(data) = faces.iter().find_map(|face| load(folder, face)) else {
             continue;
@@ -302,8 +298,7 @@ mod tests {
             std::fs::write(root.path().join("face.ttf"), bytes).unwrap();
             load(root.path(), &Face("face.ttf", index, None)).is_some()
         };
-        let default = FontDefinitions::default();
-        let whole = default.font_data["Hack"].bytes().to_vec();
+        let whole = HACK.to_vec();
         assert!(load(&whole, 0));
         draw(whole.clone());
 
@@ -322,7 +317,7 @@ mod tests {
         std::fs::create_dir(root.path().join("face.ttf")).unwrap();
         assert!(super::load(root.path(), &Face("face.ttf", 0, None)).is_none());
 
-        // The window starts with egui's own fonts beside a header or half a file.
+        // The window starts with Hack beside a header or half a file.
         let interface = FACES[0].1[0].0;
         let interface = root.path().join(interface);
         std::fs::create_dir_all(interface.parent().unwrap()).unwrap();

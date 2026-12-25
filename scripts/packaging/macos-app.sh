@@ -54,6 +54,7 @@ test "$(lipo -archs "$resource/tokscale")" = "$arch"
 curl --fail --location --silent --show-error \
   "https://codeload.github.com/Javis603/tokscale/zip/$pin_commit" --output "$work/tokscale-source.zip"
 unzip -q "$work/tokscale-source.zip" -d "$work"
+cp LICENSE "$resource/"
 python3 scripts/windows_notices.py --target "$target" --output "$resource/THIRD-PARTY-NOTICES.txt" \
   --scanner-source "$work/tokscale-$pin_commit"
 

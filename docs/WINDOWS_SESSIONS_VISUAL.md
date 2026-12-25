@@ -12,7 +12,7 @@ Opening a row shows a single-session view with a back breadcrumb and expandable 
 
 [Expanded replies](assets/windows-session-details.jpg) · [Compact light mode](assets/windows-sessions-light.jpg) · [Keyboard focus](assets/windows-sessions-keyboard.jpg)
 
-In this earlier build, Rust showed recorded replies in one session-start group. The current comparison covers the prompt groups, recorded reply categories, and per-reply cost. [Current prompt groups](WINDOWS_MATCHED_PARITY.md#session-prompt-groups) · [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+In this earlier build, Rust showed recorded replies in one session-start group. The current comparison covers the prompt groups, recorded reply categories, and per-reply cost. [Current prompt groups](WINDOWS_MATCHED_PARITY.md#session-prompt-groups) · [Parity checklist](PARITY_CHECKLIST.md#windows-visual-parity-open)
 
 ## Session search and replies
 

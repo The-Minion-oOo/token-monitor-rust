@@ -18,7 +18,7 @@ The generated Claude Code session has two prompt groups with one reply each, at 
 
 [Second reply](assets/windows-final-second-reply.jpg) · [Archived Codex replies](assets/windows-final-codex-replies.jpg) · [Same Claude Code session in Javis](assets/windows-final-reference-replies.jpg)
 
-The reply cost uses the saved rates for the recorded token categories. The first Claude Code reply in this fixture has 75 input, 35 output, 12 cache-read, and 8 short-cache-write tokens. At $4, $16, $1, and $5 per million, that is $0.000912. Some session estimates can only be shown at session level. Javis displayed $0.0007 for the same first reply. The local Overview also differs from Javis’s interactive flow diagram, and Home uses the local Codex quota reading. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+The reply cost uses the saved rates for the recorded token categories. The first Claude Code reply in this fixture has 75 input, 35 output, 12 cache-read, and 8 short-cache-write tokens. At $4, $16, $1, and $5 per million, that is $0.000912. Some session estimates can only be shown at session level. Javis displayed $0.0007 for the same first reply. The local Overview also differs from Javis’s interactive flow diagram, and Home uses the local Codex quota reading. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-parity-open)
 
 [Grouped reply replay, fixture identifiers, and screenshot hashes](../benchmarks/windows_final_visual_checks.json)
 

@@ -83,6 +83,8 @@ def main():
         "Desktop CJK font subsets derived from Noto Sans CJK 2.004 (Copyright 2014–2021 Adobe).\n"
         "https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78",
         content(ROOT / "src/desktop_locale/fonts/OFL.txt"),
+        "Hack-Regular.ttf, unchanged. https://github.com/source-foundry/Hack",
+        content(ROOT / "src/desktop_look/fonts/Hack-Regular.txt"),
         content(FALLBACK / "token-monitor-MIT.txt"),
         content(FALLBACK / "interface-icons.txt"),
         content(FALLBACK / "logos.txt"),
@@ -99,12 +101,6 @@ def main():
             name, version = item["name"], item["version"]
             base = Path(item["manifest_path"]).parent
             files = texts(base)
-            if name == "epaint_default_fonts":
-                files.extend(sorted((base / "fonts").glob("*.txt")))
-                # Copyright strings from the name tables of the embedded fonts.
-                sections.append("NotoEmoji-Regular.ttf: Copyright 2013 Google Inc. All Rights Reserved.\n"
-                                "Ubuntu-Light.ttf: Copyright 2011 Canonical Ltd. "
-                                "Licensed under the Ubuntu Font Licence 1.0")
             if name == "khronos_api":
                 for registry in sorted((base / "api/xml").glob("*.xml")):
                     header = ElementTree.parse(registry).findtext("comment")

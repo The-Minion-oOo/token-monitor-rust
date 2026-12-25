@@ -1,0 +1,84 @@
+{
+  "scale": "large",
+  "scanner_sha256": "b918e0aba9354280cc01b0a9400bcf02c2e0dc7bc8eb2696bda24e334c6d3c37",
+  "app_exe_sha256": "63d13ecb26f6691f795f376ae5a8ab619371dbb7971ccca1eaf3803037706e39",
+  "windows_build": 26300,
+  "idle_seconds": 60,
+  "sample_target_ms": 50,
+  "runs": [
+    {
+      "kind": "fresh",
+      "startup_ms": 3762,
+      "startup_samples": 55,
+      "startup_peak_private_bytes": 213917696,
+      "startup_peak_scanner_private_bytes": 74358784
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3361,
+      "startup_samples": 53,
+      "startup_peak_private_bytes": 214765568,
+      "startup_peak_scanner_private_bytes": 74698752
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3330,
+      "startup_samples": 52,
+      "startup_peak_private_bytes": 214003712,
+      "startup_peak_scanner_private_bytes": 74334208
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 188,
+      "startup_samples": 3,
+      "startup_peak_private_bytes": 90718208,
+      "startup_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 168,
+      "startup_samples": 3,
+      "startup_peak_private_bytes": 93450240,
+      "startup_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 169,
+      "startup_samples": 3,
+      "startup_peak_private_bytes": 92651520,
+      "startup_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "live",
+      "startup_ms": 3367,
+      "updates": [
+        {
+          "source": "codex",
+          "tokens": 28140,
+          "ms": 2324
+        },
+        {
+          "source": "claude",
+          "tokens": 28350,
+          "ms": 1979
+        }
+      ],
+      "initial_tokens": 28000,
+      "startup_samples": 53,
+      "startup_peak_private_bytes": 214982656,
+      "startup_peak_scanner_private_bytes": 74604544,
+      "update_peak_private_bytes": 182980608,
+      "update_peak_scanner_private_bytes": 19681280,
+      "dashboard": {
+        "private_bytes": 159551488,
+        "cpu_s_per_minute": 4.691,
+        "samples": 947
+      },
+      "hidden": {
+        "private_bytes": 161808384,
+        "cpu_s_per_minute": 0.031,
+        "samples": 951
+      }
+    }
+  ]
+}
