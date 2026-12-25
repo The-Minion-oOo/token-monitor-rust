@@ -24,8 +24,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_LBUTTON,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
@@ -116,7 +116,7 @@ impl Window {
         if changed {
             state.hover = Hover::new(layout.visibility() == Visibility::AutoHide);
             state.pressed = None;
-            state.drag = None;
+            state.release(window);
             state.layout = layout.clone();
             state.items = layout.items();
             state.first = 0;
@@ -359,7 +359,7 @@ impl State {
             let previous_view = self.hover.view;
             self.hover.reset();
             self.pressed = None;
-            self.drag = None;
+            self.release(window);
             if self.hover.view != previous_view {
                 self.reflow(window, false);
             }
@@ -494,11 +494,18 @@ impl State {
         self.drag.as_ref().is_some_and(|drag| drag.at.is_some())
     }
 
+    /// Ends a press on the rail, and gives the pointer back unless another window has it by now.
+    fn release(&mut self, window: HWND) {
+        if self.drag.take().is_some() && unsafe { GetCapture() } == window {
+            unsafe { ReleaseCapture() };
+        }
+    }
+
     fn press(&mut self, window: HWND) {
         let pointer = self.pointer();
         self.pressed = Some((self.hover.view, pointer));
         // Only the open rail moves. The handle opens it first.
-        self.drag = None;
+        self.release(window);
         if matches!(pointer, Pointer::Rail | Pointer::Cell(_))
             && let Some(geometry) = self.geometry
             && let Some(start) = cursor()
@@ -554,9 +561,7 @@ impl State {
         let dragged = self.dragging();
         let spot = self.spot().filter(|_| dragged);
         let moved = spot.map(|spot| self.layout.dropped(&self.displays, &self.home, spot));
-        if self.drag.take().is_some() {
-            unsafe { ReleaseCapture() };
-        }
+        self.release(window);
         if let Some(moved) = moved {
             // The settings follow with the same place, so the rail stays open meanwhile.
             self.layout.apply(&moved);
@@ -570,7 +575,7 @@ impl State {
     fn cancel_drag(&mut self, window: HWND) {
         self.pressed = None;
         let dragged = self.dragging();
-        self.drag = None;
+        self.release(window);
         if dragged {
             self.reflow(window, true);
         }
@@ -1089,6 +1094,42 @@ mod tests {
             state.reflow(window, false);
             assert_eq!(state.geometry.unwrap().window, last);
         }
+    }
+
+    #[test]
+    fn a_drag_that_ends_early_gives_the_pointer_back() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let mut dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let press = |dock: &Window| {
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = two_displays();
+            let start = POINT { x: 0, y: 0 };
+            state.drag = Some(Drag {
+                start,
+                grab: 0,
+                at: None,
+            });
+            unsafe { SetCapture(window) };
+        };
+        let held = || unsafe { GetCapture() } == window;
+        press(&dock);
+        assert!(held());
+        unsafe { SendMessageW(window, WM_CANCELMODE, 0, 0) };
+        assert!(!held());
+        press(&dock);
+        let layout = Layout {
+            all_displays: true,
+            ..Layout::default()
+        };
+        let readouts = Readouts {
+            cells: Vec::new(),
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        };
+        dock.update(&layout, readouts);
+        assert!(dock.popup.state.borrow().drag.is_none() && !held());
     }
 
     #[test]
