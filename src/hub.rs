@@ -833,6 +833,18 @@ impl Hub {
             .map(|frame| Arc::clone(&frame.published))
     }
 
+    /// Calls `wake` once, when the readers get something newer than what they have now.
+    pub(crate) fn on_change(&self, wake: impl FnOnce() + Send + 'static) {
+        let mut changes = self.latest.subscribe();
+        self.queue(move |_| {
+            tokio::spawn(async move {
+                if changes.changed().await.is_ok() {
+                    wake();
+                }
+            });
+        });
+    }
+
     pub(crate) fn remove_device(&self, id: &str) {
         if id != LOCAL_DEVICE_ID {
             let id = id.to_owned();
