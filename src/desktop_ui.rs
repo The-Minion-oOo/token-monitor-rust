@@ -187,30 +187,6 @@ impl Compact {
     }
 }
 
-pub(crate) fn icon_pixels() -> Vec<u8> {
-    let mut rgba = vec![0; 32 * 32 * 4];
-    for y in 3_usize..29 {
-        for x in 3_usize..29 {
-            let corner_x = x.clamp(8, 23);
-            let corner_y = y.clamp(8, 23);
-            if x.abs_diff(corner_x).pow(2) + y.abs_diff(corner_y).pow(2) > 25 {
-                continue;
-            }
-            let bar = ((8..12).contains(&x) && (17..24).contains(&y))
-                || ((14..18).contains(&x) && (13..24).contains(&y))
-                || ((20..24).contains(&x) && (8..24).contains(&y));
-            let pixel = (y * 32 + x) * 4;
-            let color = if bar {
-                [132, 227, 175, 255]
-            } else {
-                [27, 35, 40, 255]
-            };
-            rgba[pixel..pixel + 4].copy_from_slice(&color);
-        }
-    }
-    rgba
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

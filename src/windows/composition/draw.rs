@@ -4,7 +4,6 @@ use super::{Mark, Part, Size, Text, Typeface};
 use crate::desktop_look::marks;
 use crate::windows::{
     appearance::Palette,
-    icon_pixels,
     surface::{Canvas, Face, Font, text},
 };
 use eframe::egui::Color32;
@@ -386,7 +385,15 @@ const BESIDE: f32 = 0.78;
 /// The mark of the app or a provider, whose logo takes up `share` of the square.
 fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
     let provider = match mark {
-        Mark::App => return app_icon(height),
+        Mark::App => {
+            // It looks the same on every taskbar.
+            let look = Look {
+                ink: Color32::WHITE,
+                artwork: true,
+                ..look
+            };
+            return (*shape(marks::app(height as f32), height, look)).clone();
+        }
         Mark::Tool(provider) => provider,
     };
     let id = provider.entry().id;
@@ -465,39 +472,6 @@ fn letter(first: char, height: i32, ink: Color32, look: Look) -> Picture {
         ..look
     };
     letters(&mut picture, &font, &letter, x, 0, look);
-    picture
-}
-
-/// Averages the source pixels below each new one.
-fn app_icon(size: i32) -> Picture {
-    const SOURCE: usize = 32;
-    let source = icon_pixels();
-    let mut picture = Picture::new(size, size);
-    let step = SOURCE as f32 / size as f32;
-    let spans = |index: i32| {
-        let (start, end) = (index as f32 * step, (index + 1) as f32 * step);
-        (start as usize..(end.ceil() as usize).min(SOURCE)).map(move |at| {
-            let cover = end.min(at as f32 + 1.0) - start.max(at as f32);
-            (at, cover.max(0.0))
-        })
-    };
-    for (index, pixel) in picture.pixels.iter_mut().enumerate() {
-        let (mut color, mut alpha) = ([0.0; 3], 0.0);
-        for (y, tall) in spans(index as i32 / size) {
-            for (x, wide) in spans(index as i32 % size) {
-                let at = &source[(y * SOURCE + x) * 4..][..4];
-                let weight = tall * wide * f32::from(at[3]) / 255.0;
-                alpha += weight;
-                for (sum, channel) in color.iter_mut().zip(at) {
-                    *sum += weight * f32::from(*channel);
-                }
-            }
-        }
-        if alpha > 0.0 {
-            let [r, g, b] = color.map(|sum| (sum / alpha).round() as u8);
-            *pixel = [r, g, b, (alpha / (step * step) * 255.0).round() as u8];
-        }
-    }
     picture
 }
 

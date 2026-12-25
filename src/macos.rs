@@ -11,8 +11,9 @@ mod widget;
 
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::marks;
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
-use crate::desktop_ui::{ThemeChoice, icon_pixels};
+use crate::desktop_ui::ThemeChoice;
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
 use crate::edge_geometry::{Edge, Mode as DockMode};
 use crate::notch_geometry::NotchMode;
@@ -207,7 +208,8 @@ fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std:
         .with_tooltip(TITLE)
         .with_menu(Box::new(menu(desktop_locale::language_of(ctx))?))
         .with_menu_on_left_click(false)
-        .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
+        // The menu bar shows it 18 points high, on a Retina display with twice the pixels.
+        .with_icon(Icon::from_rgba(marks::app_icon(36), 36, 36)?)
         .build()?;
     let (menu_sender, menu_ctx) = (sender.clone(), ctx.clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
