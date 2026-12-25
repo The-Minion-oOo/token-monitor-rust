@@ -79,6 +79,10 @@ Closing the terminal ends the dashboard and a Hub that runs in it. Use `run` as 
 
 There is no dashboard when the output goes to a file or a pipe, in CI, or with `TERM=dumb`. Limits aren’t part of it, because the agent doesn’t collect any.
 
+## Prices
+
+The agent downloads no prices. If the desktop app is on this computer, it copies the price lists that **Refresh prices** saved there under **Settings → Collection → Models and pricing**, and the rates you entered yourself, whenever the app has newer ones. A `custom-pricing.json` that you put in `tokscale` in the agent’s folder stays as it is. Without the app or its prices, a cost is only known where the log of the tool or Tokscale itself has it, and the rest is counted as tokens without a price. The agent of Javis downloads the lists every hour.
+
 ## Without setup
 
 Options work without anything saved, and nothing saved changes them. Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment, then use the address and port of your Hub.

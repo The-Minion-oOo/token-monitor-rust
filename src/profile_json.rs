@@ -223,7 +223,8 @@ pub(super) fn write_limited(path: &Path, value: &impl Serialize, limit: u64) -> 
     write_bytes(path, serde_json::to_vec(value)?, limit)
 }
 
-fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result<()> {
+/// Writes a file completely or not at all.
+pub(crate) fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result<()> {
     if bytes.len() as u64 > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
