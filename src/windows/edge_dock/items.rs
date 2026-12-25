@@ -394,6 +394,8 @@ pub(super) struct Style {
     /// The rail was never edited, so its cards keep their first look.
     pub(super) automatic: bool,
     pub(super) history: bool,
+    /// The reset forecast for Codex, while it is on.
+    pub(super) forecast: Option<String>,
 }
 
 pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
@@ -594,6 +596,9 @@ impl Item {
                     };
                     cell.rows.push(language.phrase(empty).to_owned().into());
                 }
+                if provider == Provider::CODEX {
+                    cell.rows.extend(style.forecast.clone().map(Line::from));
+                }
                 let Some(tool) = provider.tool() else {
                     return (cell, expiry);
                 };
@@ -768,7 +773,22 @@ pub(super) mod tests {
             show_used,
             automatic,
             history: true,
+            forecast: None,
         }
+    }
+
+    #[test]
+    fn the_reset_forecast_stands_on_the_codex_card_alone() {
+        with_facts(None, |facts| {
+            let mut style = style(false, false);
+            style.forecast = Some("Reset forecast · 62% chance".into());
+            for (provider, expected) in [(Provider::CODEX, 1), (Provider::CLAUDE, 0)] {
+                let (cell, _) = Item::limits(provider).cell(facts, &style, Utc::now());
+                let rows = cell.rows.iter();
+                let found = rows.filter(|row| row.text.starts_with("Reset forecast"));
+                assert_eq!(found.count(), expected);
+            }
+        });
     }
 
     /// One of each item with its first options.

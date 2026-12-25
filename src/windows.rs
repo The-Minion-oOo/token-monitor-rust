@@ -78,6 +78,7 @@ pub(crate) mod proxy;
 mod rate_chart;
 mod recap;
 mod release_check;
+mod reset_forecast;
 mod search_field;
 mod secret_clipboard;
 mod session_settings;
@@ -2253,6 +2254,7 @@ struct TrayApp {
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
     limit_reports: tool_limits::Reports,
+    reset_forecast: reset_forecast::Client,
     limit_list: limits_view::list::List,
     /// The accounts of the enabled providers, as the Limits page and Home show them.
     limit_accounts: Vec<limits_view::Account>,
@@ -2504,6 +2506,7 @@ impl TrayApp {
         }
         let mut app = Self {
             tray,
+            reset_forecast: Default::default(),
             edge_dock,
             bubble,
             popover: popover::Popover::default(),
@@ -5287,6 +5290,9 @@ impl eframe::App for TrayApp {
         let fresh = self.usage_freshness();
         let rate = self.live_rate.reading(Instant::now());
         let compact = detail_tokens::compact(ctx);
+        if self.edge_dock.wants()[0] {
+            self.reset_forecast.follow(ctx);
+        }
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
         let shown = &mut self.surface_readings;

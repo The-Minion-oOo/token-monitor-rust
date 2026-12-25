@@ -81,6 +81,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Tray window at 125% and 150%.** Opening it only moves it, so its size can’t grow. A test opens it several times. I haven’t looked at it on a display with that scaling yet.
 - **Cursor sign-in in the browser.** Left out on purpose. It uses the client ID of Cursor’s own programs at an internal address. A pasted session token works instead. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor)
 - [x] **Muse limits from its website**, beside those of the Muse command. Checked with generated answers only. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **Reset forecast for Codex** from codex-resets.com, off until it is turned on. Checked with generated answers only. [Codex limits](WINDOWS_CODEX_LIMITS.md#reset-forecast)
 - [ ] **Matched captures** of these screens.
 
 ## Built and verified

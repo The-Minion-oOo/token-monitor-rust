@@ -422,6 +422,8 @@ impl TrayApp {
             }
             Section::Limits => {
                 let codex = &mut self.codex_limits;
+                let settings = &mut self.limit_settings;
+                let mut changed = false;
                 let mut parts = limits_view::list::Parts {
                     providers: &mut self.limit_providers,
                     credentials: &mut self.limit_credentials,
@@ -430,11 +432,11 @@ impl TrayApp {
                     accounts: &self.limit_accounts,
                     history_closed: self.limit_history.closed(),
                 };
-                let mut profiles = false;
                 let listed = self.limit_list.ui(ui, &mut parts, |ui| {
-                    profiles |= codex.accounts_ui(ui);
+                    changed |= codex.accounts_ui(ui);
+                    changed |= settings.reset_forecast_ui(ui);
                 });
-                if self.limit_settings.ui(ui) || listed || profiles {
+                if self.limit_settings.ui(ui) || listed || changed {
                     self.sync_limit_settings(ui.ctx());
                 }
                 ui.add_space(5.0);

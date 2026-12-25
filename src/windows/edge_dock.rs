@@ -345,6 +345,7 @@ pub(super) struct Dock {
     placed: bool,
     sender: Sender<Action>,
     last_style: Option<(Palette, Language, TextSize, currency::Display, bool)>,
+    last_forecast: Option<String>,
     expiry: Option<Instant>,
     dirty: bool,
     benchmark: bool,
@@ -369,6 +370,7 @@ impl Dock {
             placed: false,
             sender,
             last_style: None,
+            last_forecast: None,
             expiry: None,
             dirty: true,
             benchmark,
@@ -642,8 +644,10 @@ impl Dock {
         let show_used = limit_settings::show_used(ctx);
         let language = language_of(ctx);
         let style = (palette, language, text_size, currency, show_used);
+        let forecast = super::reset_forecast::line(ctx);
         if !self.dirty
             && self.last_style == Some(style)
+            && self.last_forecast == forecast
             && self.expiry.is_none_or(|when| now < when)
         {
             if let Some(when) = self.expiry {
@@ -653,12 +657,14 @@ impl Dock {
         }
         self.dirty = false;
         self.last_style = Some(style);
+        self.last_forecast.clone_from(&forecast);
         let items = self.saved.items();
         let style = items::Style {
             currency,
             show_used,
             automatic: self.saved.items.is_none() && self.saved.order.is_some(),
             history: self.saved.quota_history != QuotaHistory::Off,
+            forecast,
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
         self.expiry = next;
