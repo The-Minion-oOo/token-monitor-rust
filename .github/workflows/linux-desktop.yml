@@ -12,7 +12,7 @@ on:
         required: false
         type: string
       benchmark:
-        description: Compare the packaged build with Javis v0.108.0
+        description: Compare the packaged build with Javis v0.113.0
         type: boolean
         default: false
 
@@ -73,9 +73,9 @@ jobs:
           mkdir "$RUNNER_TEMP/javis-package"
           cd "$RUNNER_TEMP/javis-package"
           curl --fail --location --silent --show-error --retry 2 --max-time 90 \
-            https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage \
+            https://github.com/Javis603/token-monitor/releases/download/v0.113.0/Token-Monitor-0.113.0.AppImage \
             --output Javis.AppImage
-          echo '0c4e173ee4aef3c93de983911611c29ff6989b10c17549c12eec4df5a865584c  Javis.AppImage' | sha256sum --check
+          echo 'd0c22b501347f0474b229727fc17b27b3299a0ae02111a5933e40874162b30da  Javis.AppImage' | sha256sum --check
           chmod 0755 Javis.AppImage
           ./Javis.AppImage --appimage-extract > "$RUNNER_TEMP/javis-extract.log"
           scanner=$(find squashfs-root/resources -type f -name tokscale -print -quit)
