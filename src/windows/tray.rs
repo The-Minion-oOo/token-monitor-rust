@@ -11,7 +11,7 @@ use super::{
 };
 use crate::desktop_locale::{Language, Text, language_of, phrase};
 use crate::desktop_look::marks;
-use crate::desktop_look::rows::{self, card, choices, hero, menu, note, surface, switch_row};
+use crate::desktop_look::rows::{self, card, choices, hero, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
@@ -399,7 +399,11 @@ impl Settings {
         let previous = (self.saved, self.items.clone());
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
-        if let Some(index) = menu(ui, "Tray text", self.label(), DISPLAY_LABELS.into_iter()) {
+        let preset = |layout: Layout| layout.display_preset().unwrap_or(DISPLAY_PRESETS.len());
+        let (mut index, first) = (preset(self.saved), preset(Layout::default()));
+        let name = |index: usize| DISPLAY_LABELS[index];
+        let all = 0..DISPLAY_LABELS.len();
+        if rows::undo_menu(ui, "Tray text", &mut index, all, name, first) {
             chosen = true;
             next = DISPLAY_PRESETS.get(index).map_or(
                 Layout {

@@ -941,7 +941,7 @@ impl Settings {
             ),
         ] {
             let title = language.text(label);
-            rows::switch_row(ui, title, value);
+            rows::undo_switch(ui, title, value, false);
         }
         note(ui, language.text(Text::DetailCompactTokensNote));
         if Units::localized_suffixes(language).is_some() {

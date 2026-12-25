@@ -162,16 +162,13 @@ impl Settings {
         let initial = Options::default();
         card(ui, "Motion", |ui| {
             let title = "Reduce Motion";
-            let undo = undo(ui, title, options.reduce_motion != initial.reduce_motion);
             let choices = [
                 (ReduceMotion::System, "System"),
                 (ReduceMotion::On, "On"),
                 (ReduceMotion::Off, desktop_locale::text(ui, Text::MotionOff)),
             ];
             let value = &mut options.reduce_motion;
-            if rows::choices_with_reset(ui, title, undo.as_deref(), value, &choices).1 {
-                options.reduce_motion = initial.reduce_motion;
-            }
+            rows::undo_choices(ui, title, value, &choices, initial.reduce_motion);
             note(ui, "Reduce animations, or follow the system setting.");
             let title = "Token number animation";
             let choices = [(Numbers::Roll, "Digit roll"), (Numbers::Count, "Count up")]
@@ -184,10 +181,7 @@ impl Settings {
     pub(super) fn reopen_ui(&mut self, ui: &mut Ui) {
         let mut options = self.0.value;
         let label = "Open with the last page and date range";
-        let undo = undo(ui, label, !options.reopen_last);
-        if rows::switch_row_with_reset(ui, label, undo.as_deref(), &mut options.reopen_last) {
-            options.reopen_last = true;
-        }
+        rows::undo_switch(ui, label, &mut options.reopen_last, true);
         note(
             ui,
             "Otherwise the app opens with the first view and the default usage range.",
@@ -199,11 +193,7 @@ impl Settings {
     pub(super) fn home_ui(&mut self, ui: &mut Ui) {
         let mut options = self.0.value;
         let label = "Vendor colours on Home";
-        let undo = undo(ui, label, options.home_vendor_colors);
-        let on = &mut options.home_vendor_colors;
-        if rows::switch_row_with_reset(ui, label, undo.as_deref(), on) {
-            *on = false;
-        }
+        rows::undo_switch(ui, label, &mut options.home_vendor_colors, false);
         self.change(ui.ctx(), options);
     }
 
@@ -225,10 +215,7 @@ impl Settings {
                     initial.title_icon_only,
                 ),
             ] {
-                let undo = undo(ui, label, *value != initial);
-                if rows::switch_row_with_reset(ui, label, undo.as_deref(), value) {
-                    *value = initial;
-                }
+                rows::undo_switch(ui, label, value, initial);
             }
         });
         if let Some(message) = self.0.message {
@@ -236,14 +223,6 @@ impl Settings {
         }
         self.change(ui.ctx(), options);
     }
-}
-
-/// What the button says that takes a changed setting back to its first value.
-pub(super) fn undo(ui: &Ui, setting: &str, changed: bool) -> Option<String> {
-    changed.then(|| {
-        let text = desktop_locale::text(ui, Text::ResetSetting);
-        text.replace("{setting}", phrase(ui, setting))
-    })
 }
 
 /// The page and the date range that the main window showed last.

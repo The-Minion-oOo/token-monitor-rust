@@ -3,8 +3,8 @@
 use super::edge_dock::QuotaHistory;
 use super::limit_checks::burn_rate::BASE;
 use super::profile_json::{self, Stored};
-use crate::desktop_locale::{self, Language, phrase};
-use crate::desktop_look::rows::{card, choices, menu_with, note, switch_row};
+use crate::desktop_locale::{self, Language};
+use crate::desktop_look::rows::{card, note, switch_row, undo_choices, undo_menu, undo_switch};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -175,19 +175,18 @@ impl Settings {
         let mut next = saved;
         card(ui, "Updates", |ui| {
             let language = desktop_locale::language(ui);
-            menu_with(ui, "Refresh", &next.refresh_label(language), |ui| {
-                ui.selectable_value(&mut next.adaptive, true, phrase(ui, "Adaptive"));
-                for minutes in REFRESH_MINUTES {
-                    let selected = !next.adaptive && next.refresh_minutes == minutes;
-                    if ui
-                        .selectable_label(selected, minutes_label(language, minutes))
-                        .clicked()
-                    {
-                        next.adaptive = false;
-                        next.refresh_minutes = minutes;
-                    }
-                }
-            });
+            let first = Saved::default().refresh_minutes;
+            let mut chosen = (!next.adaptive).then_some(next.refresh_minutes);
+            let every = REFRESH_MINUTES.map(Some);
+            let name = |minutes: Option<u64>| match minutes {
+                Some(minutes) => minutes_label(language, minutes),
+                None => language.phrase("Adaptive").to_owned(),
+            };
+            let options = [None].into_iter().chain(every);
+            if undo_menu(ui, "Refresh", &mut chosen, options, name, Some(first)) {
+                next.adaptive = chosen.is_none();
+                next.refresh_minutes = chosen.unwrap_or(next.refresh_minutes);
+            }
             if next.adaptive {
                 note(
                     ui,
@@ -196,11 +195,14 @@ impl Settings {
             }
         });
         card(ui, "Display", |ui| {
-            switch_row(ui, "Show Source", &mut next.show_source);
+            let first = Saved::default();
+            undo_switch(ui, "Show Source", &mut next.show_source, first.show_source);
             switch_row(ui, "Mask account emails", &mut next.mask_emails);
             let bars = [(false, "Remaining"), (true, "Used")];
-            choices(ui, "Bars show", &mut next.show_used, &bars);
-            choices(ui, "History card", &mut next.history, &QuotaHistory::ALL);
+            let used = &mut next.show_used;
+            undo_choices(ui, "Bars show", used, &bars, first.show_used);
+            let opens = &QuotaHistory::ALL;
+            undo_choices(ui, "History card", &mut next.history, opens, first.history);
         });
         let changed = self.saved.save(next, load);
         if let Some(message) = self.saved.message {

@@ -1,7 +1,7 @@
 //! Cards, rows and controls shared by the settings pages.
 
 use super::{Look, bold, icons, icons::Icon, paint};
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{Text, fill, phrase};
 use eframe::egui::{
     self, Align, Color32, Id, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke,
     StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, vec2,
@@ -405,6 +405,86 @@ pub(crate) fn switch_row_with_reset(
     row(ui, label, undo, 34.0, |ui, _| {
         switch(ui, label, on);
     })
+}
+
+/// What the button says that takes a changed setting back to its first value.
+pub(crate) fn undo(ui: &Ui, setting: &str, changed: bool) -> Option<String> {
+    changed.then(|| {
+        let text = crate::desktop_locale::text(ui, Text::ResetSetting);
+        text.replace("{setting}", phrase(ui, setting))
+    })
+}
+
+/// A [`switch_row`] that can go back to its `first` value.
+pub(crate) fn undo_switch(ui: &mut Ui, label: &str, on: &mut bool, first: bool) {
+    let undo = undo(ui, label, *on != first);
+    if switch_row_with_reset(ui, label, undo.as_deref(), on) {
+        *on = first;
+    }
+}
+
+/// [`choices`] that can go back to the `first` value.
+pub(crate) fn undo_choices<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    first: T,
+) -> bool {
+    let undo = undo(ui, label, *value != first);
+    let (chosen, reset) = choices_with_reset(ui, label, undo.as_deref(), value, options);
+    if reset {
+        *value = first;
+    }
+    chosen || reset
+}
+
+/// A menu that can go back to the `first` value. `name` says what each of the `options` is.
+pub(crate) fn undo_menu<T: Copy + PartialEq, N: AsRef<str>>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    options: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> N,
+    first: T,
+) -> bool {
+    let before = *value;
+    let undo = undo(ui, label, before != first);
+    let named = name(before);
+    let selected = phrase(ui, named.as_ref());
+    let width = menu_width(ui, selected);
+    let reset = row(ui, label, undo.as_deref(), width, |ui, title| {
+        let menu = combo(label, selected).width(width).truncate();
+        let menu = menu.show_ui(ui, |ui| {
+            for option in options {
+                let name = name(option);
+                ui.selectable_value(value, option, phrase(ui, name.as_ref()));
+            }
+        });
+        _ = menu.response.labelled_by(title);
+    });
+    if reset {
+        *value = first;
+    }
+    *value != before
+}
+
+/// A number that can go back to its `first` value.
+pub(crate) fn undo_number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    first: u8,
+) {
+    let undo = undo(ui, label, *value != first);
+    let reset = row(ui, label, undo.as_deref(), 40.0, |ui, title| {
+        ui.add(egui::DragValue::new(value).range(range))
+            .labelled_by(title);
+    });
+    if reset {
+        *value = first;
+    }
 }
 
 /// A setting with its control at the right, or underneath when both do not fit. Returns

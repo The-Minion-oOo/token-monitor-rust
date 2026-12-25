@@ -12,7 +12,7 @@ use super::{
     tray::DISPLAY_LABELS,
 };
 use crate::desktop_locale::{self, Language, Text, language_of, phrase};
-use crate::desktop_look::rows::{card, choices, hero, menu, surface};
+use crate::desktop_look::rows::{card, hero, surface, undo_choices, undo_menu};
 use crate::desktop_ui::Compact;
 use chrono::Utc;
 use eframe::egui::{Button, Context, Ui};
@@ -414,8 +414,13 @@ impl Bubble {
         surface(ui, next.enabled, |ui| {
             card(ui, "Display & trigger", |ui| {
                 let triggers = [Trigger::Click, Trigger::Hover].map(|item| (item, item.label()));
-                chosen |= choices(ui, "Open on", &mut next.trigger, &triggers);
-                if let Some(index) = menu(ui, "Bubble display", label, displays.into_iter()) {
+                let first = Layout::default();
+                chosen |= undo_choices(ui, "Open on", &mut next.trigger, &triggers, first.trigger);
+                let mut index = next.display();
+                let all = 0..displays.len();
+                let name = |index: usize| displays[index];
+                let first = first.display();
+                if undo_menu(ui, "Bubble display", &mut index, all, name, first) {
                     chosen = true;
                     next.set_display(index);
                 }
