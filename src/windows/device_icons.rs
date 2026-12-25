@@ -80,6 +80,15 @@ pub(super) fn kind(ctx: &Context, device: Key<'_>, detected: Kind) -> Kind {
     shown(chosen().map_or(detected, |id| Kind::from_id(id)))
 }
 
+/// The kind of another computer, where only its ID is known. The first Hub with a choice for
+/// that ID counts.
+pub(super) fn peer(ctx: &Context, id: &str, detected: Kind) -> Kind {
+    let shared = shared(ctx);
+    let mut hubs = shared.chosen.iter().filter(|(hub, _)| *hub != "local");
+    let chosen = hubs.find_map(|(_, devices)| devices.get(id));
+    shown(chosen.map_or(detected, |id| Kind::from_id(id)))
+}
+
 pub(super) fn this(ctx: &Context) -> Kind {
     kind(ctx, Key::THIS, device_kind::host())
 }

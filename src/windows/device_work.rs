@@ -5,9 +5,10 @@ use super::dashboard_drawer::{self as drawer, Mark};
 use super::dashboard_window::{DeviceSource, DeviceState, DeviceUsage};
 use super::dashboard_work::{Data, cost_text};
 use super::model_settings::Aliases;
-use super::{currency, dashboard_details, dashboard_work, detail_tokens};
+use super::{currency, dashboard_details, dashboard_work, detail_tokens, device_icons};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, bold_font, scaled};
+use crate::device_kind::Kind;
 use crate::hub_client::Endpoint;
 use crate::hub_client::work::{DeviceWork, Reader, Request};
 use crate::projects::ProjectRange;
@@ -129,6 +130,8 @@ impl Desk {
 pub(super) struct Device {
     /// The ID and the name. `None` is this computer.
     pub name: Option<(String, String)>,
+    /// What it says it is.
+    pub kind: Kind,
     pub usage: DeviceUsage,
 }
 
@@ -194,6 +197,13 @@ impl Frame {
     }
 }
 
+pub(super) fn device_mark(ui: &Ui, device: &Device) -> Mark {
+    match &device.name {
+        Some((id, _)) => Mark::Peer(device_icons::peer(ui.ctx(), id, device.kind)),
+        None => Mark::Device,
+    }
+}
+
 /// The devices, the one with the most usage first.
 pub(super) fn device_rows(ui: &mut Ui, devices: &[Device], display: currency::Display) {
     let language = desktop_locale::language(ui);
@@ -223,7 +233,7 @@ pub(super) fn device_rows(ui: &mut Ui, devices: &[Device], display: currency::Di
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         let rect = rect.shrink2(vec2(8.0, 7.0));
         let icon = pos2(rect.left() + 7.0, rect.center().y);
-        Mark::Device.paint(ui, icon, 13.0, false);
+        device_mark(ui, device).paint(ui, icon, 13.0, false);
         let left = rect.left() + 24.0;
         let right = dashboard_work::paint_figures(ui, rect, &tokens, &cost) - 10.0;
         let text = |y, text: &str, font, color| {

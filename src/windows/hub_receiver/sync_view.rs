@@ -10,7 +10,7 @@ use crate::desktop_look::rows::{
     self, Side, card, fold_row, hint_field, menu, note, rule, switch_row, text_edit,
 };
 use crate::desktop_look::{Look, icons};
-use crate::device_kind::{self, Kind};
+use crate::device_kind;
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_client::{Connection, Status, UploadStatus};
 use crate::hub_endpoint::is_short_secret;
@@ -775,7 +775,7 @@ fn device_row(
                     let detected = if local {
                         device_kind::host()
                     } else {
-                        Kind::Computer
+                        device.kind
                     };
                     let label = format!("{} · {}", phrase(ui, "Device icon"), device.name);
                     ui.spacing_mut().button_padding.y = 1.0;

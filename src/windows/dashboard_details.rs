@@ -5,10 +5,12 @@ use super::dashboard_attribution::{self as attribution, share_text};
 use super::dashboard_drawer::{self as drawer, BarRow, DRAWER_COLUMNS, Drawer, Head, Mark};
 use super::dashboard_ribbon::{cache_hit, composition};
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
+use super::device_work::device_mark;
 use super::sessions::{RowLive, model_text};
 use super::{detail_tokens, model_settings, session_settings};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, rows, scaled};
+use crate::device_kind::Kind;
 use crate::projects::Project;
 use crate::session_activity::Setup;
 use crate::session_history::GroupKind;
@@ -604,19 +606,23 @@ fn workspace(
     }
     drawer::section(ui, language.text(Text::DashboardDevices), |_| ());
     let devices = data.devices.unwrap_or_default().iter();
-    let names: BTreeMap<_, _> = devices
-        .filter_map(|device| device.name.as_ref())
-        .map(|(id, name)| (id, name.as_str()))
+    let known: BTreeMap<_, _> = devices
+        .filter_map(|device| Some((&device.name.as_ref()?.0, device)))
         .collect();
     let mut used: Vec<_> = (project.devices.iter())
-        .map(|(id, &tokens)| (tokens, *names.get(id).unwrap_or(&id.as_str())))
+        .map(|(id, &tokens)| {
+            let device = known.get(id);
+            let name = device.and_then(|device| device.name.as_ref());
+            let mark = device.map_or(Mark::Peer(Kind::Computer), |device| device_mark(ui, device));
+            (tokens, name.map_or(id.as_str(), |(_, name)| name), mark)
+        })
         .collect();
     let here = total.saturating_sub(project.devices.values().sum());
-    used.push((here, super::devices::computer_name()));
-    used.retain(|(tokens, _)| *tokens > 0);
-    used.sort_by_key(|&(tokens, _)| Reverse(tokens));
-    for (tokens, device) in used {
-        row(ui, tokens, Mark::Device, device, palette.text);
+    used.push((here, super::devices::computer_name(), Mark::Device));
+    used.retain(|(tokens, ..)| *tokens > 0);
+    used.sort_by_key(|&(tokens, ..)| Reverse(tokens));
+    for (tokens, device, mark) in used {
+        row(ui, tokens, mark, device, palette.text);
     }
 }
 
