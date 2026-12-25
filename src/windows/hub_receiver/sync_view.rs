@@ -493,7 +493,7 @@ impl Receiver {
                     self.title_sharing.retry();
                 }
             }
-            self.pending_names_ui(ui);
+            self.pending_names_ui(ui, false);
             if let Some(error) = self.title_sharing.error() {
                 ui.label(phrase(ui, error));
             }
@@ -506,20 +506,52 @@ impl Receiver {
         change
     }
 
-    fn pending_names_ui(&mut self, ui: &mut Ui) {
-        if self.profiles.name_jobs().next().is_none() {
+    /// The name of this computer on every Hub. True when it changed.
+    pub(in crate::windows) fn device_id_ui(&mut self, ui: &mut Ui, hosted: Option<&Hub>) -> bool {
+        rule(ui);
+        let saved = self.profiles.chosen_id();
+        let mut text = self.device_id.clone().unwrap_or_else(|| saved.to_owned());
+        let field = text_edit(&mut text).char_limit(128);
+        hint_field(ui, "Device ID", "automatic", field);
+        let changed = text.trim() != saved;
+        self.device_id = (text != saved).then_some(text);
+        note(
+            ui,
+            "Names this computer on every Hub, where other devices can read it. Leave it empty for a random one.",
+        );
+        let mut save = false;
+        if changed {
+            rows::actions(ui, |ui| {
+                save = ui.button(phrase(ui, "Save")).clicked();
+                if ui.button(phrase(ui, "Cancel")).clicked() {
+                    self.device_id = None;
+                }
+            });
+        }
+        self.pending_names_ui(ui, true);
+        let hosted = || hosted.map(Hub::devices).unwrap_or_default();
+        save && self.save_device_id(&hosted(), ui.ctx())
+    }
+
+    /// `removes` is about devices with an earlier ID instead of names.
+    fn pending_names_ui(&mut self, ui: &mut Ui, removes: bool) {
+        if !self.profiles.name_jobs().any(|(_, job)| job == removes) {
             return;
         }
         ui.label(phrase(
             ui,
-            "Removal of previously shared project names is pending.",
+            if removes {
+                "A Hub still has this computer under its earlier ID. Its removal is pending."
+            } else {
+                "Removal of previously shared project names is pending."
+            },
         ));
         ui.horizontal_wrapped(|ui| {
             if ui.button(phrase(ui, "Retry now")).clicked() {
                 self.name_removal.retry();
             }
             if ui.button(phrase(ui, "Stop trying")).clicked()
-                && let Err(error) = self.profiles.abandon_names()
+                && let Err(error) = self.profiles.abandon_names(removes)
             {
                 self.error = Some(error);
             }
@@ -1062,7 +1094,7 @@ mod tests {
                 receiver.share_usage(false);
             }
             assert_eq!(receiver.profiles.name_jobs().count(), 1);
-            let shown = drawn(|ui| receiver.pending_names_ui(ui));
+            let shown = drawn(|ui| receiver.pending_names_ui(ui, false));
             assert!(shown["Retry now"] && shown["Stop trying"]);
             receiver.keep_last_summary(|id| {
                 let mut device = summary(false);
@@ -1076,7 +1108,7 @@ mod tests {
                 receiver.poll(&ctx, false, false);
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(!held() && drawn(|ui| receiver.pending_names_ui(ui)).is_empty());
+            assert!(!held() && drawn(|ui| receiver.pending_names_ui(ui, false)).is_empty());
             let devices = hub.dashboard_inventory().unwrap().devices.to_string();
             assert!(devices.contains("70"));
             if !again {
@@ -1284,5 +1316,32 @@ mod tests {
             let at = now - TimeDelta::seconds(seconds);
             assert_eq!(Language::English.age(at, now), text);
         }
+    }
+
+    #[test]
+    fn the_id_of_another_device_is_refused_and_a_free_one_is_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut receiver = Receiver::open(root.path(), &ctx);
+        let first = receiver.computer().to_owned();
+        let others = DeviceSummary::read(&json!([{"deviceId":"Studio"}]), Utc::now());
+        // Nothing is typed, and the random ID isn't shown as a choice.
+        assert!(!receiver.save_device_id(&others, &ctx));
+        assert_eq!(receiver.profiles.chosen_id(), "");
+        for (typed, taken) in [("Studio", false), ("..", false), (" Desk ", true)] {
+            receiver.device_id = Some(typed.into());
+            let shown = drawn(|ui| {
+                receiver.device_id_ui(ui, None);
+            });
+            assert!(shown.contains_key("Device ID") && shown.contains_key("Save"));
+            assert_eq!(receiver.save_device_id(&others, &ctx), taken);
+            assert_eq!(receiver.error.is_none(), taken);
+            assert_eq!(receiver.device_id.is_none(), taken);
+        }
+        assert_eq!(receiver.computer(), "Desk");
+        receiver.device_id = Some(String::new());
+        assert!(receiver.save_device_id(&others, &ctx));
+        assert!(receiver.computer() != "Desk" && receiver.profiles.chosen_id().is_empty());
+        assert!(!first.is_empty());
     }
 }

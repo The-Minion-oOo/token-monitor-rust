@@ -9,9 +9,9 @@ mod shared_settings_view;
 mod sync_view;
 mod title_sharing;
 
-use crate::hub::LOCAL_DEVICE_ID;
 use crate::hub::limits::SharedLimits;
 use crate::hub::subscriptions::Exchange;
+use crate::hub::{DeviceSummary, LOCAL_DEVICE_ID};
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
 };
@@ -113,6 +113,8 @@ pub(super) struct Receiver {
     accounts: AccountSync,
     title_sharing: Sharing,
     name_removal: NameRemoval,
+    /// What is typed as the device ID of this computer.
+    device_id: Option<String>,
     /// Titles are off on this computer, so none are sent or shown.
     titles_hidden: bool,
     outbound: Option<(u64, u64, [bool; 4])>,
@@ -193,6 +195,7 @@ impl Receiver {
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
             name_removal: NameRemoval::default(),
+            device_id: None,
             titles_hidden: false,
             outbound: None,
             uploaded: None,
@@ -331,6 +334,39 @@ impl Receiver {
     /// Whether the first answer about the history of the devices is still on its way.
     pub(super) fn reads_dashboard_history(&self) -> bool {
         self.dashboard_history.requested && self.dashboard_history.retry.is_none()
+    }
+
+    /// Takes the typed device ID. `hosted` has the devices of the Hub in this app.
+    fn save_device_id(&mut self, hosted: &[DeviceSummary], ctx: &Context) -> bool {
+        let Some(id) = self.device_id.take() else {
+            return false;
+        };
+        let id = id.trim();
+        let old = self.computer().to_owned();
+        let mut others = self.devices().iter().chain(hosted);
+        if id != old && others.any(|row| row.id == id) && !self.profiles.removes_device(id) {
+            self.error = Some("Another device already has this ID.");
+            self.device_id = Some(id.to_owned());
+            return false;
+        }
+        let titles = self
+            .active
+            .filter(|id| self.title_sharing.enabled(&self.profiles, *id));
+        self.error = self.profiles.choose_id(id).err();
+        if self.error.is_some() {
+            self.device_id = Some(id.to_owned());
+        }
+        if self.computer() == old {
+            return false;
+        }
+        if let Some(id) = titles {
+            self.title_sharing.change(&mut self.profiles, id, true);
+        }
+        // Uploads under the old ID end before the Hub removes that device.
+        if let Some(id) = self.active {
+            self.select(id, ctx);
+        }
+        true
     }
 
     fn share_usage(&mut self, enabled: bool) {

@@ -106,6 +106,8 @@ If the agent reaches the app’s own Hub through another name, such as a proxy, 
 
 Both use one device ID, kept in the app’s folder for your user. The usage and the days of one replace those of the other on the Hub, also after you switch. If only one of them tracks a tool, the Rust Hub keeps the totals and the days of that tool while the other one sends. A Hub of the original app keeps the totals but not the days. The app can know more old days, because it keeps the totals of logs that a tool has deleted. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
 
+If you choose another **Device ID** in the Windows app, the agent takes it over at its next start and removes the earlier device from its Hub.
+
 An agent inside WSL has its own user folder and can’t see the app. Leave out WSL sources in the app when that agent sends them.
 
 ## What is sent
