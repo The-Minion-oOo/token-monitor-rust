@@ -154,11 +154,8 @@ pub(super) fn sent_now(hub: &str) -> bool {
     let Ok(hub) = Endpoint::address(hub) else {
         return false;
     };
-    this_computer::folder().is_some_and(|folder| {
-        folder.is_dir()
-            && this_computer::claim(&folder, &this_computer::hub_name(&hub))
-                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
-    })
+    this_computer::folder()
+        .is_some_and(|folder| this_computer::taken(&folder, &this_computer::hub_name(&hub)))
 }
 
 fn found(reports: &[ModelReport; 3], language: Language) -> String {

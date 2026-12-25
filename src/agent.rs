@@ -145,43 +145,55 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-#[derive(Default, Deserialize, Serialize)]
+/// How long the agent waits after a Hub didn't remove the earlier ID.
+const RETIRE: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
     id: Option<uuid::Uuid>,
-    /// The ID it had before it took over the one of the app. The Hub can still have its usage.
+    /// The ID it had before it took over the one of the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     earlier: Option<uuid::Uuid>,
+    /// The Hub that can still have the usage under the earlier ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub: Option<String>,
+    /// When that Hub last didn't remove it.
+    #[serde(skip)]
+    failed: Option<Instant>,
 }
 
 impl Identity {
-    /// The ID that the app on this computer uses too, or else the one from this state directory.
-    fn open(root: &Path, shared: Option<&Path>) -> io::Result<String> {
+    /// Has the ID that the app on this computer uses too, or else the one from this state directory.
+    fn open(root: &Path, shared: Option<&Path>, hub: &str) -> io::Result<Self> {
         let path = root.join("identity.json");
-        let Self { id: own, earlier } = profile_json::read::<Self>(&path)?;
+        let mut identity = profile_json::read::<Self>(&path)?;
         let id = shared
             .and_then(this_computer::device)
-            .or(own)
+            .or(identity.id)
             .unwrap_or_else(uuid::Uuid::new_v4);
-        if own != Some(id) {
-            let earlier = own.or(earlier).filter(|earlier| *earlier != id);
-            let id = Some(id);
-            profile_json::write(&path, &Self { id, earlier })?;
+        if identity.id != Some(id) {
+            if let Some(own) = identity.id.replace(id) {
+                identity.earlier = Some(own);
+                identity.hub = Some(hub.to_owned());
+            }
+            profile_json::write(&path, &identity)?;
         }
         if let Some(folder) = shared {
             // Without that folder the agent still has its own copy.
             let _ = this_computer::set_device(folder, id);
         }
-        Ok(id.to_string())
+        // The file keeps it until the agent sends to that Hub again.
+        identity.earlier = identity
+            .earlier
+            .filter(|_| identity.hub.as_deref() == Some(hub));
+        Ok(identity)
     }
 
     /// Takes the usage under the earlier ID off the Hub once, because it would count twice.
-    async fn retire(root: &Path, client: &reqwest::Client, endpoint: &Endpoint) {
-        let path = root.join("identity.json");
-        let Ok(mut identity) = profile_json::read::<Self>(&path) else {
-            return;
-        };
-        let Some(earlier) = identity.earlier.take() else {
+    async fn retire(&mut self, root: &Path, client: &reqwest::Client, endpoint: &Endpoint) {
+        let waits = self.failed.is_some_and(|at| at.elapsed() < RETIRE);
+        let Some(earlier) = self.earlier.filter(|_| !waits) else {
             return;
         };
         let device = endpoint.resource(&["devices", &earlier.to_string()]);
@@ -190,25 +202,37 @@ impl Identity {
         let status = request.send().await.map(|response| response.status());
         let gone = [reqwest::StatusCode::OK, reqwest::StatusCode::NOT_FOUND];
         if status.is_ok_and(|status| gone.contains(&status)) {
-            let _ = profile_json::write(&path, &identity);
+            (self.earlier, self.hub) = (None, None);
+            // After a failure, the next start asks once more, and the Hub knows nothing of it.
+            let _ = profile_json::write(&root.join("identity.json"), self);
+        } else {
+            self.failed = Some(Instant::now());
         }
     }
 }
 
 /// Makes sure that no other program on this computer sends the same usage to this Hub.
 fn claim_usage(folder: Option<&Path>, hub: &str) -> io::Result<Option<File>> {
-    let claim = |folder| this_computer::claim(folder, hub);
+    let claim = |folder| {
+        this_computer::claim(folder, hub).or_else(|_| {
+            // A program that only looks is done at once.
+            std::thread::sleep(Duration::from_millis(100));
+            this_computer::claim(folder, hub)
+        })
+    };
     match folder.map(claim).transpose() {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "Token Monitor already sends the usage of this computer to this Hub. Quit the app or the other agent first.",
         )),
-        Err(_) => {
-            warn("Could not check whether another program sends the usage of this computer.");
-            Ok(None)
-        }
-        claimed => claimed,
+        claimed => Ok(claimed.unwrap_or_else(|_| unchecked())),
     }
+}
+
+/// Without the lock nothing can be agreed, and the agent sends all the same.
+fn unchecked() -> Option<File> {
+    warn("Could not check whether another program sends the usage of this computer.");
+    None
 }
 
 /// What the command line asks for.
@@ -554,9 +578,6 @@ impl Report for Lines {
     }
 }
 
-/// How long the agent waits before it asks again whether another program still sends.
-const TURN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
-
 /// The right to send the usage of this computer to a Hub.
 enum Turn {
     Now {
@@ -583,14 +604,13 @@ impl Turn {
             return Ok(None);
         };
         report.note(Note::Waiting)?;
-        loop {
-            tokio::time::sleep(TURN).await;
-            // The folder could be used before, so any other error passes too.
-            if let Ok(claim) = this_computer::claim(folder, hub) {
-                report.note(Note::Turn)?;
-                return Ok(Some(claim));
-            }
-        }
+        let (send, turn) = oneshot::channel();
+        this_computer::wait(folder, hub, |claim| _ = send.send(claim));
+        let Ok(Ok(claim)) = turn.await else {
+            return Ok(unchecked());
+        };
+        report.note(Note::Turn)?;
+        Ok(Some(claim))
     }
 }
 
@@ -600,6 +620,7 @@ struct Sender {
     /// Nothing is sent without one.
     endpoint: Option<Endpoint>,
     device: String,
+    identity: Identity,
     cache: PathBuf,
     _lock: Option<File>,
     turn: Turn,
@@ -622,6 +643,7 @@ impl Sender {
             Self {
                 endpoint: None,
                 device: "dry-run".to_owned(),
+                identity: Identity::default(),
                 cache,
                 _lock: None,
                 turn: Turn::Now { _claim: None },
@@ -632,10 +654,13 @@ impl Sender {
             let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
             let folder = this_computer::folder();
             let lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
-            let turn = Turn::take(folder.as_deref(), &endpoint.hub_name(), waits)?;
+            let hub = endpoint.hub_name();
+            let turn = Turn::take(folder.as_deref(), &hub, waits)?;
+            let identity = Identity::open(&options.state, folder.as_deref(), &hub)?;
             Self {
                 endpoint: Some(endpoint),
-                device: Identity::open(&options.state, folder.as_deref())?,
+                device: identity.id.unwrap_or_default().to_string(),
+                identity,
                 cache: options.state.join("tokscale"),
                 _lock: Some(lock),
                 turn,
@@ -687,11 +712,14 @@ impl Sender {
         };
         let client = client()?;
         let _claim = self.turn.wait(report).await?;
+        let mut identity = self.identity.clone();
         share(
             collect,
             async |body| {
                 upload(&client, endpoint, &self.device, body).await?;
-                Identity::retire(&self.options.state, &client, endpoint).await;
+                identity
+                    .retire(&self.options.state, &client, endpoint)
+                    .await;
                 Ok(())
             },
             report,
@@ -888,7 +916,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let mut wait = std::pin::pin!(turn.wait(&told));
-            let early = tokio::time::timeout(TURN * 5, &mut wait).await;
+            let early = tokio::time::timeout(Duration::from_millis(100), &mut wait).await;
             assert!(early.is_err());
             assert_eq!(*told.0.borrow(), ["waiting"]);
             drop(app);
@@ -902,6 +930,10 @@ mod tests {
         assert!(matches!(turn, Turn::Now { _claim: Some(_) }));
         assert!(runtime.block_on(turn.wait(&told)).unwrap().is_none());
         assert_eq!(told.0.borrow().len(), 2);
+        // Without the lock file nothing says that the other program has stopped.
+        let turn = Turn::Later(root.path().join("missing"), "one".into());
+        assert!(runtime.block_on(turn.wait(&told)).unwrap().is_none());
+        assert_eq!(told.0.borrow()[2..], ["waiting"]);
     }
 
     #[test]
@@ -959,13 +991,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (state, app) = (root.path().join("agent"), root.path().join("app"));
         std::fs::create_dir_all(&state).unwrap();
-        let own = Identity::open(&state, None).unwrap();
-        assert_eq!(Identity::open(&state, Some(&app)).unwrap(), own);
-        assert_eq!(this_computer::device(&app).unwrap().to_string(), own);
+        let open = |shared| Identity::open(&state, shared, "one").unwrap().id;
+        let own = open(None);
+        assert_eq!(open(Some(&app)), own);
+        assert_eq!(this_computer::device(&app), own);
         let id = uuid::Uuid::new_v4();
         this_computer::set_device(&app, id).unwrap();
-        assert_eq!(Identity::open(&state, Some(&app)).unwrap(), id.to_string());
-        assert_eq!(Identity::open(&state, None).unwrap(), id.to_string());
+        assert_eq!(open(Some(&app)), Some(id));
+        assert_eq!(open(None), Some(id));
 
         let sending = claim_usage(Some(&app), "one").unwrap();
         assert!(sending.is_some());
@@ -973,6 +1006,13 @@ mod tests {
         let refused = claim_usage(Some(&app), "one").unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
         assert!(claim_usage(None, "one").unwrap().is_none());
+        // Another program only looks whether someone sends.
+        let looks = this_computer::claim(&app, "three").unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(looks);
+        });
+        assert!(claim_usage(Some(&app), "three").unwrap().is_some());
         // The app still opens for the first time after that, because the setup is elsewhere.
         #[cfg(windows)]
         {
@@ -992,16 +1032,18 @@ mod tests {
     }
 
     #[test]
-    fn the_earlier_id_leaves_the_hub_once() {
+    fn the_earlier_id_leaves_its_hub_once() {
         use std::io::{Read, Write};
         let root = tempfile::tempdir().unwrap();
         let (state, app) = (root.path().join("agent"), root.path().join("app"));
         std::fs::create_dir_all(&state).unwrap();
-        let own = Identity::open(&state, None).unwrap();
+        let open = |shared, hub| Identity::open(&state, shared, hub).unwrap();
+        let own = open(None, "one").id.unwrap();
         this_computer::set_device(&app, uuid::Uuid::new_v4()).unwrap();
-        Identity::open(&state, Some(&app)).unwrap();
-        // It stays on the list of what to remove until the Hub has done it.
-        Identity::open(&state, Some(&app)).unwrap();
+        assert_eq!(open(Some(&app), "one").earlier, Some(own));
+        // Another Hub never had it, and the file keeps it for the one that did.
+        assert_eq!(open(Some(&app), "two").earlier, None);
+        let mut identity = open(Some(&app), "one");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let hub = std::thread::spawn(move || {
@@ -1026,14 +1068,17 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let earlier = || {
-            let path = state.join("identity.json");
-            let saved = profile_json::read::<Identity>(&path).unwrap().earlier;
-            saved.map(|id| id.to_string())
+        let retire = |identity: &mut Identity| {
+            runtime.block_on(identity.retire(&state, &client, &endpoint));
+            open(Some(&app), "one").earlier
         };
-        for left in [Some(own.clone()), None, None] {
-            runtime.block_on(Identity::retire(&state, &client, &endpoint));
-            assert_eq!(earlier(), left);
+        // A Hub that fails isn't asked again with every upload.
+        for _ in 0..3 {
+            assert_eq!(retire(&mut identity), Some(own));
+        }
+        identity.failed = None;
+        for _ in 0..2 {
+            assert_eq!(retire(&mut identity), None);
         }
         let asked = format!("DELETE /api/devices/{own} HTTP/1.1");
         assert_eq!(hub.join().unwrap(), [asked.clone(), asked]);
