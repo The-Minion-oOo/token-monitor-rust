@@ -1,4 +1,4 @@
-use crate::desktop_locale::{self, Language, Text, group_digits};
+use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::display;
 use crate::language::fixed;
 use eframe::egui::ThemePreference;
@@ -68,8 +68,9 @@ pub(crate) fn usage_row(ui: &mut Ui, name: &str, tokens: impl Display) {
     });
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn format_tokens(tokens: impl Display) -> String {
-    group_digits(&tokens.to_string(), ',')
+    crate::language::group_digits(&tokens.to_string(), ',')
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
