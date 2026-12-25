@@ -4,6 +4,7 @@
 
 use super::socket::{Socket, connect};
 use super::{Choice, Ledger, Reading, Task, executors, folder};
+use crate::platform::open_alone;
 use crate::transcripts::{Unread, is_conversation_uuid, tasks_started_here};
 use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Tool};
@@ -16,7 +17,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -86,12 +86,7 @@ impl Observer {
 fn lock(config: &Config) -> io::Result<File> {
     let folder = folder(config);
     fs::create_dir_all(&folder)?;
-    File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(folder.join("observer.lock"))
+    open_alone(&folder.join("observer.lock"))
 }
 
 async fn observe<S: AsyncRead + AsyncWrite + Unpin>(

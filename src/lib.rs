@@ -83,6 +83,13 @@ mod notch_geometry;
     all(target_os = "linux", feature = "linux-desktop")
 ))]
 mod outbound;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
+#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
+mod platform;
 #[cfg(any(target_os = "macos", test))]
 mod screen_geometry;
 #[cfg(any(windows, target_os = "macos", test))]

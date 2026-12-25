@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use super::project_roots::Project;
 use super::wsl::RunningDistributions;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
+use crate::platform::local_directory;
 use crate::session_activity::{Context, Live, Reading, Setup, State};
 use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -424,8 +425,7 @@ impl HomeSessions {
             .default_roots()
             .into_iter()
             .filter_map(|(tool, path)| {
-                (tool == Tool::Claude && claude_activity::local_directory(&path) == Some(true))
-                    .then_some(path)
+                (tool == Tool::Claude && local_directory(&path) == Some(true)).then_some(path)
             });
         let active_keys = claude
             .iter()
@@ -816,7 +816,7 @@ mod tests {
         let registry = config.claude_home.join("sessions");
         std::fs::create_dir_all(&registry).unwrap();
         let pid = std::process::id();
-        let started = claude_activity::process_start_ms(pid).unwrap();
+        let started = crate::platform::process_start(pid).unwrap();
         let started = DateTime::<Utc>::from_timestamp_millis(started).unwrap();
         let record = serde_json::json!({
             "pid": pid, "pidDomain": "win32", "sessionId": "fixture", "status": "busy",
