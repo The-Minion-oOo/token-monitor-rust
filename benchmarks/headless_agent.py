@@ -10,6 +10,7 @@ import secrets
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -169,6 +170,51 @@ def check(root, agent, hub, scanner, hermes):
         # Another state directory on this computer is still the same device.
         subprocess.run([*other, '--once'], env=env, check=True, timeout=30)
         assert check_tokens(3) == device
+    check_saved_setup(home, agent, scanner, clients, env, port, lambda: check_tokens(3) == device)
+
+
+def saved_setup(home):
+    if os.name == 'nt':
+        folder = home / 'AppData/Local/TokenMonitorRust'
+    elif sys.platform == 'darwin':
+        folder = home / 'Library/Application Support/Token Monitor Rust'
+    else:
+        folder = home / '.local/state/token-monitor-rust'
+    return folder / 'agent' / 'agent.json'
+
+
+def check_saved_setup(home, agent, scanner, clients, env, port, counted):
+    def command(*words):
+        return subprocess.run([str(agent), *words], env=env, capture_output=True, timeout=60,
+                              stdin=subprocess.DEVNULL, text=True, encoding='utf-8')
+
+    # Without a terminal nothing asks questions, and without a role nothing starts.
+    for words in (['setup'], ['run'], ['status'], ['once']):
+        refused = command(*words)
+        assert refused.returncode != 0 and not refused.stdout, refused
+    path = saved_setup(home)
+    assert not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        'role': 'both', 'bind': f'{HOST}:{port}', 'name': 'Generated agent', 'clients': clients,
+        'scanner': str(scanner), 'interval': 2,
+    }), encoding='utf-8')
+    preview = command('preview')
+    assert json.loads(preview.stdout)['hostname'] == 'Generated agent'
+    assert command('once').returncode != 0
+    log = home / 'both.log'
+    secret = env['TOKEN_MONITOR_RUST_HUB_SECRET']
+    with daemon([str(agent), 'run'], env, log) as both:
+        # One program is the Hub and the sender, and this computer is still one device.
+        assert wait_for(both, counted)
+        status = command('status')
+        assert status.returncode == 0, status.stdout + status.stderr
+        assert 'answers and accepts the secret' in status.stdout
+        assert 'sends the usage of this computer now' in status.stdout
+        assert 'Codex 420 today' in status.stdout
+        refused = command('run', 'agent')
+        assert refused.returncode != 0
+    assert secret not in status.stdout + status.stderr + preview.stdout + log.read_text()
 
 
 def main():

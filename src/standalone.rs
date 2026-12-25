@@ -1,6 +1,7 @@
 use crate::hub::{DEFAULT_BIND, HubSettings, SECRET_ENV, Server};
 use crate::profile_json;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
@@ -46,6 +47,25 @@ impl Options {
     }
 }
 
+/// A Hub that is ready to open.
+pub(crate) struct Start {
+    pub(crate) settings: HubSettings,
+    pub(crate) state: PathBuf,
+}
+
+impl Start {
+    /// Keep this while the runtime finishes pending state writes.
+    pub(crate) fn lock(&self) -> io::Result<File> {
+        profile_json::lock_directory(&self.state, ".hub.lock")
+    }
+
+    pub(crate) fn open(self) -> io::Result<Server> {
+        let server = Server::open(self.settings, true)?;
+        println!("Token Monitor Hub listening on {}", server.address()?);
+        Ok(server)
+    }
+}
+
 fn usage_error(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n{HELP}"))
 }
@@ -59,16 +79,15 @@ pub(crate) fn run() -> io::Result<()> {
     let settings = HubSettings::new(&options.bind, secret)?
         .with_session_titles(options.session_titles)
         .in_profile(&options.state);
-    let _lock = profile_json::lock_directory(&options.state, ".hub.lock")?;
-    // Keep the directory locked while the runtime finishes pending state writes.
+    let start = Start {
+        settings,
+        state: options.state,
+    };
+    let _lock = start.lock()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
-        let server = Server::open(settings, true)?;
-        println!("Token Monitor Hub listening on {}", server.address()?);
-        server.serve(shutdown()).await
-    })
+    runtime.block_on(async { start.open()?.serve(shutdown()).await })
 }
 
 #[cfg(windows)]

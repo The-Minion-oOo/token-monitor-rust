@@ -307,11 +307,6 @@ impl Tool {
         }
     }
 
-    #[cfg(any(
-        windows,
-        target_os = "macos",
-        all(target_os = "linux", feature = "linux-desktop")
-    ))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",

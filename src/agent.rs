@@ -1,4 +1,9 @@
 pub(crate) mod scan;
+mod settings;
+mod setup;
+mod status;
+#[allow(dead_code)]
+mod term;
 
 use crate::hub::{DEFAULT_BIND, SECRET_ENV};
 use crate::hub_endpoint::{Endpoint, read_json};
@@ -10,16 +15,31 @@ use chrono::{Local, NaiveDate};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use settings::{Role, Settings, environment_secret};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const HELP: &str = "Usage: token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
+const HELP: &str = "Usage: token-monitor-agent [command]
+
+Without a command, the agent starts what setup saved.
+
+  setup                  Choose what this computer does: agent, Hub or both
+  status                 Check the saved setup, the scanner and the Hub
+  run                    Start with plain output, as for a service
+  agent | hub | both     Start another role this time
+  once                   Send the usage one time
+  preview                Print what would be sent
+
+With options, the agent uses only these and nothing from setup:
+
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
 
 struct Options {
     hub: String,
+    secret: String,
     scanner: PathBuf,
     state: PathBuf,
     clients: Vec<ScannerClient>,
@@ -33,6 +53,7 @@ impl Options {
     fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Option<Self>> {
         let mut options = Self {
             hub: format!("http://{DEFAULT_BIND}"),
+            secret: environment_secret().unwrap_or_default(),
             scanner: PathBuf::from("tokscale"),
             state: PathBuf::from("agent-data"),
             clients: parse_clients("codex,claude")?,
@@ -55,16 +76,7 @@ impl Options {
                 Some("--scanner") => options.scanner = next()?.into(),
                 Some("--state-dir") => options.state = next()?.into(),
                 Some("--clients") => options.clients = parse_clients(&text(next()?)?)?,
-                Some("--name") => {
-                    let value = text(next()?)?;
-                    if value.trim().is_empty()
-                        || value.chars().count() > 120
-                        || value.chars().any(char::is_control)
-                    {
-                        return Err(invalid("Choose a device name from 1 to 120 characters."));
-                    }
-                    options.name = value.trim().to_owned();
-                }
+                Some("--name") => options.name = valid_name(&text(next()?)?)?,
                 Some("--interval") => {
                     let seconds = text(next()?)?
                         .parse()
@@ -101,6 +113,14 @@ fn parse_clients(value: &str) -> io::Result<Vec<ScannerClient>> {
         }
     }
     Ok(clients)
+}
+
+fn valid_name(name: &str) -> io::Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err(invalid("Choose a device name from 1 to 120 characters."));
+    }
+    Ok(name.to_owned())
 }
 
 fn text(value: OsString) -> io::Result<String> {
@@ -154,81 +174,316 @@ fn claim_usage(folder: Option<&Path>) -> io::Result<Option<File>> {
     }
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Command {
+    /// The role that setup saved, or another one this time.
+    Start {
+        role: Option<Role>,
+        plain: bool,
+    },
+    Setup,
+    Status,
+    Once,
+    Preview,
+    /// Options alone say everything, and nothing saved counts.
+    Options,
+}
+
+impl Command {
+    fn parse(args: &[OsString]) -> io::Result<Self> {
+        let unknown = || invalid("Unknown agent command. Use --help for the supported ones.");
+        let Some(first) = args.first() else {
+            return Ok(Self::Start {
+                role: None,
+                plain: false,
+            });
+        };
+        let first = first.to_str().ok_or_else(unknown)?;
+        if first.starts_with('-') {
+            return Ok(Self::Options);
+        }
+        let second = args.get(1).map(|role| {
+            let role = role.to_str().and_then(Role::named);
+            role.filter(|_| first == "run" && args.len() == 2)
+                .ok_or_else(unknown)
+        });
+        let second = second.transpose()?;
+        Ok(match first {
+            "run" => Self::Start {
+                role: second,
+                plain: true,
+            },
+            "setup" => Self::Setup,
+            "status" => Self::Status,
+            "once" => Self::Once,
+            "preview" => Self::Preview,
+            role => Self::Start {
+                role: Some(Role::named(role).ok_or_else(unknown)?),
+                plain: false,
+            },
+        })
+    }
+}
+
 pub(crate) fn run() -> io::Result<()> {
-    let Some(options) = Options::parse(std::env::args_os().skip(1))? else {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (role, plain) = match Command::parse(&args)? {
+        Command::Options => return start_with(args.into_iter()),
+        Command::Setup => return set_up(&settings::folder()?).map(|_| ()),
+        Command::Status => return status::run(&settings::folder()?),
+        Command::Once => return start_once(false),
+        Command::Preview => return start_once(true),
+        Command::Start { role, plain } => (role, plain),
+    };
+    let folder = settings::folder()?;
+    let mut saved = Settings::open(&folder)?;
+    let environment = environment_secret();
+    if saved.role.is_none() && role.is_none() {
+        // This is how an agent started before there was a setup.
+        if environment.is_some() && !plain {
+            return start_with(args.into_iter());
+        }
+        if plain || !term::interactive() {
+            return Err(invalid(
+                "Choose a role first with token-monitor-agent setup, or use the options of --help.",
+            ));
+        }
+        if !set_up(&folder)? {
+            return Ok(());
+        }
+        saved = Settings::open(&folder)?;
+    }
+    let role = role.or(saved.role).unwrap_or(Role::Agent);
+    note_environment(&saved, role, environment.as_deref());
+    let environment = environment.as_deref();
+    let server = role
+        .serves()
+        .then(|| saved.server(&folder, environment))
+        .transpose()?;
+    let sender = role
+        .sends()
+        .then(|| saved.sender(&folder, role, environment))
+        .transpose()?;
+    start(sender, server)
+}
+
+fn note_environment(saved: &Settings, role: Role, environment: Option<&str>) {
+    let own = if role.serves() {
+        &saved.own_secret
+    } else {
+        &saved.secret
+    };
+    if environment.is_some() && own.is_some() {
+        eprintln!("The secret in {SECRET_ENV} is used instead of the saved one.");
+    }
+}
+
+fn set_up(folder: &Path) -> io::Result<bool> {
+    if !term::interactive() {
+        return Err(invalid(
+            "Setup asks questions and needs a terminal. Elsewhere, use the options of --help.",
+        ));
+    }
+    let check = |hub: &str, secret: &str| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime
+            .map_err(|_| "the Hub client could not start")?
+            .block_on(status::reach(hub, secret))
+    };
+    let computer = setup::Computer {
+        name: setup::computer_name(),
+        scanner: beside_this_program().unwrap_or_else(|| PathBuf::from("tokscale")),
+        address: setup::private_address(),
+        sent_elsewhere: status::sent_now(),
+        check: &check,
+    };
+    match setup::run(&mut setup::Terminal, folder, &computer) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            println!("Nothing was saved.");
+            Ok(false)
+        }
+        result => result,
+    }
+}
+
+fn beside_this_program() -> Option<PathBuf> {
+    let name = format!("tokscale{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::current_exe().ok()?.with_file_name(name);
+    path.is_file().then_some(path)
+}
+
+/// Sends the usage once with the saved setup, or only prints it.
+fn start_once(preview: bool) -> io::Result<()> {
+    let folder = settings::folder()?;
+    let saved = Settings::open(&folder)?;
+    let options = match saved.role {
+        None => {
+            return Err(invalid(
+                "Choose a role first with token-monitor-agent setup.",
+            ));
+        }
+        Some(Role::Hub) => {
+            return Err(invalid(
+                "This computer is a Hub and reads no usage itself. Setup can change that.",
+            ));
+        }
+        Some(_) if preview => saved.collector(&folder)?,
+        Some(Role::Both) => {
+            return Err(invalid(
+                "This computer sends its usage to its own Hub, which only runs with token-monitor-agent run.",
+            ));
+        }
+        Some(Role::Agent) => {
+            let environment = environment_secret();
+            note_environment(&saved, Role::Agent, environment.as_deref());
+            saved.sender(&folder, Role::Agent, environment.as_deref())?
+        }
+    };
+    let options = Options {
+        once: true,
+        dry_run: preview,
+        ..options
+    };
+    start(Some(options), None)
+}
+
+fn start_with(args: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let Some(options) = Options::parse(args)? else {
         println!("{HELP}\nSet {SECRET_ENV} before uploading usage.");
         return Ok(());
     };
-    let endpoint = if options.dry_run {
-        None
-    } else {
-        let secret = std::env::var(SECRET_ENV).unwrap_or_default();
-        Some(Endpoint::new(&options.hub, &secret).map_err(invalid)?)
-    };
-    let temporary;
-    let _locks;
-    let (device, cache) = if options.dry_run {
-        temporary = tempfile::tempdir()?;
-        let cache = temporary.path().join("tokscale");
-        if options
-            .clients
-            .iter()
-            .any(|client| client.tool == Tool::Cursor)
-        {
-            scan::stage_cursor_cache(&options.state.join("tokscale"), &cache)?;
-        }
-        ("dry-run".to_owned(), cache)
-    } else {
-        let folder = this_computer::folder();
-        _locks = (
-            profile_json::lock_directory(&options.state, ".agent.lock")?,
-            claim_usage(folder.as_deref())?,
-        );
-        (
-            Identity::open(&options.state, folder.as_deref())?,
-            options.state.join("tokscale"),
-        )
-    };
-    std::fs::create_dir_all(&cache)?;
-    let scanner = scan::Scanner::new(&options.scanner, options.clients, cache)?;
+    start(Some(options), None)
+}
+
+fn start(sender: Option<Options>, server: Option<standalone::Start>) -> io::Result<()> {
+    let _hub_lock = server.as_ref().map(standalone::Start::lock).transpose()?;
+    let sender = sender.map(Sender::open).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        // The Hub listens before the agent has anything to send to it.
+        let server = server.map(standalone::Start::open).transpose()?;
+        let serve = async {
+            match server {
+                Some(server) => server.serve(std::future::pending()).await,
+                None => std::future::pending().await,
+            }
+        };
+        let send = async {
+            match &sender {
+                Some(sender) => sender.run().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            result = run_agent(&scanner, endpoint, &device, &options.name, options.once, options.interval) => result,
+            result = serve => result,
+            result = send => result,
             result = standalone::shutdown() => result,
         }
     })
 }
 
-async fn run_agent(
-    scanner: &scan::Scanner<'_>,
+/// Reads the usage of this computer and holds the right to send it.
+struct Sender {
+    options: Options,
+    /// Nothing is sent without one.
     endpoint: Option<Endpoint>,
-    device: &str,
-    name: &str,
-    once: bool,
-    interval: Duration,
-) -> io::Result<()> {
-    let Some(endpoint) = endpoint else {
-        let body = scanner.collect(device, name, interval).await?;
-        println!("{}", serde_json::to_string_pretty(&body)?);
-        return Ok(());
-    };
-    let client = reqwest::Client::builder()
+    device: String,
+    cache: PathBuf,
+    _locks: Option<(File, Option<File>)>,
+    _temporary: Option<tempfile::TempDir>,
+}
+
+impl Sender {
+    fn open(options: Options) -> io::Result<Self> {
+        let mut sender = if options.dry_run {
+            let temporary = tempfile::tempdir()?;
+            let cache = temporary.path().join("tokscale");
+            if options
+                .clients
+                .iter()
+                .any(|client| client.tool == Tool::Cursor)
+            {
+                scan::stage_cursor_cache(&options.state.join("tokscale"), &cache)?;
+            }
+            Self {
+                endpoint: None,
+                device: "dry-run".to_owned(),
+                cache,
+                _locks: None,
+                _temporary: Some(temporary),
+                options,
+            }
+        } else {
+            let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
+            let folder = this_computer::folder();
+            let locks = (
+                profile_json::lock_directory(&options.state, ".agent.lock")?,
+                claim_usage(folder.as_deref())?,
+            );
+            Self {
+                endpoint: Some(endpoint),
+                device: Identity::open(&options.state, folder.as_deref())?,
+                cache: options.state.join("tokscale"),
+                _locks: Some(locks),
+                _temporary: None,
+                options,
+            }
+        };
+        sender.options.secret.clear();
+        std::fs::create_dir_all(&sender.cache)?;
+        Ok(sender)
+    }
+
+    fn scanner(&self) -> io::Result<scan::Scanner<'_>> {
+        scan::Scanner::new(
+            &self.options.scanner,
+            self.options.clients.clone(),
+            self.cache.clone(),
+        )
+    }
+
+    async fn run(&self) -> io::Result<()> {
+        let Options {
+            name,
+            interval,
+            once,
+            ..
+        } = &self.options;
+        let scanner = self.scanner()?;
+        let collect = async || scanner.collect(&self.device, name, *interval).await;
+        let Some(endpoint) = &self.endpoint else {
+            println!("{}", serde_json::to_string_pretty(&collect().await?)?);
+            return Ok(());
+        };
+        let client = client()?;
+        share(
+            collect,
+            async |body| upload(&client, endpoint, &self.device, body).await,
+            *once,
+            *interval,
+        )
+        .await
+    }
+}
+
+fn client() -> io::Result<reqwest::Client> {
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
         .build()
-        .map_err(|_| io::Error::other("Could not start the Hub client."))?;
-    share(
-        async || scanner.collect(device, name, interval).await,
-        async |body| upload(&client, &endpoint, device, body).await,
-        once,
-        interval,
-    )
-    .await
+        .map_err(|_| io::Error::other("Could not start the Hub client."))
 }
 
 /// A finished scan, kept so a retry can send it without reading the logs again.
@@ -379,6 +634,36 @@ mod tests {
                 .unwrap()
                 .dry_run
         );
+    }
+
+    #[test]
+    fn commands_are_told_from_options_and_a_role_can_follow_run() {
+        let parse =
+            |args: &[&str]| Command::parse(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        let start = |role, plain| Command::Start { role, plain };
+        for (args, command) in [
+            (&[][..], start(None, false)),
+            (&["both"], start(Some(Role::Both), false)),
+            (&["run"], start(None, true)),
+            (&["run", "hub"], start(Some(Role::Hub), true)),
+            (&["setup"], Command::Setup),
+            (&["status"], Command::Status),
+            (&["once"], Command::Once),
+            (&["preview"], Command::Preview),
+            (&["--hub", "https://hub.example"], Command::Options),
+            (&["-h"], Command::Options),
+        ] {
+            assert_eq!(parse(args).unwrap(), command, "{args:?}");
+        }
+        for args in [
+            &["start"][..],
+            &["run", "setup"],
+            &["run", "agent", "hub"],
+            &["setup", "--hub"],
+            &["agent", "hub"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

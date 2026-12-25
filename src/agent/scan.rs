@@ -149,6 +149,17 @@ impl<'a> Scanner<'a> {
         })
     }
 
+    /// What the scanner calls itself.
+    pub(super) async fn version(&self) -> Option<String> {
+        let mut command = self.program();
+        command.arg("--version");
+        let run = tokio::time::timeout(SCAN_TIMEOUT, command.output()).await;
+        let output = run.ok()?.ok().filter(|output| output.status.success())?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        let line = text.lines().next()?.trim();
+        (!line.is_empty()).then(|| line.chars().take(80).collect())
+    }
+
     /// Reads the usage of Today, This Month and All Time, and whether prices were available.
     pub(crate) async fn reports(&self) -> io::Result<([ModelReport; 3], bool)> {
         let day = Local::now().date_naive();
