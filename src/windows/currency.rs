@@ -485,7 +485,18 @@ impl Settings {
         self.draft = Currency::find(code);
         self.input = self.saved_input();
         self.store();
+        // After a failed save the field belongs to the earlier currency again.
+        self.input = self.saved_input();
         self.saved.currency == code
+    }
+
+    /// Saves a rate whose field closed while it was being typed.
+    pub(super) fn settle(&mut self) {
+        let manual = self.saved.overrides.contains_key(self.draft.code);
+        if manual && self.input.trim() != self.saved_input() {
+            self.store();
+            self.input = self.saved_input();
+        }
     }
 
     fn saved_input(&self) -> String {
@@ -643,6 +654,7 @@ impl Settings {
                     String::new()
                 };
                 self.store();
+                self.input = self.saved_input();
             }
             if manual {
                 ui.horizontal(|ui| {
@@ -737,6 +749,50 @@ mod tests {
         }
         let spanish = view("USD", 1.0).hidden_amount(Language::Spanish, 0.00001);
         assert_eq!(spanish.unwrap(), "$0,000010");
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_rate_with_its_own_currency() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        for (code, rate) in [("JPY", "150"), ("EUR", "0.9")] {
+            assert!(settings.choose(code));
+            settings.input = rate.into();
+            settings.store();
+        }
+        let file = settings.path.clone();
+        settings.path = root.path().join("missing").join("display-currency.json");
+        fs::write(root.path().join("missing"), "").unwrap();
+        assert!(!settings.choose("JPY"));
+        assert_eq!((settings.code(), &*settings.input), ("EUR", "0.9"));
+        settings.path = file;
+        settings.settle();
+        assert_eq!(settings.saved.overrides["EUR"], 0.9);
+        assert_eq!(settings.saved.overrides["JPY"], 150.0);
+    }
+
+    #[test]
+    fn a_typed_rate_is_saved_when_its_field_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        settings.choose("EUR");
+        settings.input = "0.8".into();
+        // The rate is automatic, so the field isn't there.
+        settings.settle();
+        assert!(settings.automatic());
+        settings.store();
+        settings.input = " 0.85 ".into();
+        settings.settle();
+        let rate = |settings: &Settings| settings.saved.overrides.get("EUR").copied();
+        assert_eq!(rate(&Settings::open(root.path())), Some(0.85));
+        // What isn't a rate leaves the saved one.
+        settings.input = "abc".into();
+        settings.settle();
+        assert_eq!((rate(&settings), &*settings.input), (Some(0.85), "0.85"));
+        // An empty field means the automatic rate, as in Javis.
+        settings.input.clear();
+        settings.settle();
+        assert!(settings.automatic());
     }
 
     #[test]

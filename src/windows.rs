@@ -3036,6 +3036,7 @@ impl TrayApp {
     fn quit(&mut self, ctx: &Context) {
         self.dashboard_window.close(ctx, self.benchmark);
         self.quitting = true;
+        self.currency.settle();
         self.configure_limits();
         self.collection_settings.stop_cursor_sync();
         self.codex_limits.close();
@@ -4471,6 +4472,9 @@ impl eframe::App for TrayApp {
         let billed = !self.benchmark && billing.in_another_currency();
         drop(billing);
         self.currency.poll(ctx, billed);
+        if self.page != Page::Settings || !self.settings.is_main() || !self.visible {
+            self.currency.settle();
+        }
         let wake = ctx.clone();
         let next_sync = self.collection_settings.sync_cursor(
             &self.limit_credentials,

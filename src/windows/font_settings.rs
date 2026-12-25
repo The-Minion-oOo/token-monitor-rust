@@ -6,6 +6,7 @@ use crate::desktop_look::{self, Look, fonts, rows};
 use crate::profile_json;
 use eframe::egui::{self, Context, FontData, RichText, Ui};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 const LONGEST: usize = 160;
+/// Enough of a font file to tell it from another.
+const START: u32 = 4096;
 const SAMPLE: &str = "Aa 中文 0123";
 const MISSING: &str = "This font isn’t installed, so the default is shown.";
 const SAVE_FAILED: &str = "Couldn't save the font settings.";
@@ -99,6 +102,8 @@ pub(super) struct Settings {
     path: PathBuf,
     saved: Profile,
     draft: Profile,
+    /// The regular and bold face of the fonts in use, by the names they were chosen with.
+    own: BTreeMap<String, [Arc<FontData>; 2]>,
     /// Whether each named font is missing on this computer.
     missing: [bool; 2],
     message: Option<&'static str>,
@@ -112,6 +117,7 @@ impl Settings {
             path,
             draft: saved.clone(),
             saved,
+            own: BTreeMap::new(),
             missing: [false; 2],
             message: None,
         };
@@ -120,6 +126,8 @@ impl Settings {
     }
 
     fn apply(&mut self, ctx: &Context) {
+        // A font can have tens of megabytes, so one that is already here isn't read again.
+        let mut known = std::mem::take(&mut self.own);
         let mut source = |index: usize, choice: &Choice| {
             self.missing[index] = false;
             match choice.preset {
@@ -128,13 +136,16 @@ impl Settings {
                 Preset::System => fonts::Source::System,
                 Preset::Mono => fonts::Source::Mono,
                 Preset::Custom if choice.family.is_empty() => fonts::Source::App,
-                Preset::Custom => match installed(&choice.family) {
-                    Some(faces) => fonts::Source::Own(faces),
-                    None => {
+                Preset::Custom => {
+                    let name = &choice.family;
+                    let known = known.remove(name).or_else(|| self.own.get(name).cloned());
+                    let Some(faces) = known.or_else(|| installed(name)) else {
                         self.missing[index] = true;
-                        fonts::Source::App
-                    }
-                },
+                        return fonts::Source::App;
+                    };
+                    self.own.insert(name.clone(), faces.clone());
+                    fonts::Source::Own(faces)
+                }
             }
         };
         let interface = source(0, &self.saved.interface);
@@ -242,15 +253,15 @@ fn choice_ui(
 fn installed(families: &str) -> Option<[Arc<FontData>; 2]> {
     families.split(',').find_map(|name| {
         let name = name.trim().trim_matches(['"', '\'']).trim();
-        let regular = Arc::new(face(name, FW_NORMAL)?);
-        let bold = face(name, FW_BOLD).filter(|bold| *bold != *regular);
-        let bold = bold.map_or_else(|| regular.clone(), Arc::new);
+        let regular = face(name, FW_NORMAL, None)?;
+        let bold = face(name, FW_BOLD, Some(&regular)).unwrap_or_else(|| regular.clone());
         Some([regular, bold])
     })
 }
 
-/// The file of an installed font as Windows picks it for this weight.
-fn face(name: &str, weight: u32) -> Option<FontData> {
+/// The file of an installed font as Windows picks it for this weight. A `known` face from the
+/// same file saves reading that again.
+fn face(name: &str, weight: u32, known: Option<&Arc<FontData>>) -> Option<Arc<FontData>> {
     unsafe extern "system" fn found(
         _: *const LOGFONTW,
         _: *const TEXTMETRICW,
@@ -288,31 +299,47 @@ fn face(name: &str, weight: u32) -> Option<FontData> {
         } else {
             null_mut()
         };
-        let mut data = (Vec::new(), Vec::new());
+        let mut data = (None, Vec::new());
         if !font.is_null() {
             let before = SelectObject(dc, font);
-            let read = |table: u32| {
-                let size = GetFontData(dc, table, 0, null_mut(), 0);
-                if size == GDI_ERROR as u32 || size == 0 {
-                    return Vec::new();
-                }
+            let length = |table: u32| match GetFontData(dc, table, 0, null_mut(), 0) {
+                size if size == GDI_ERROR as u32 => 0,
+                size => size,
+            };
+            let read = |table: u32, size: u32| {
                 let mut bytes = vec![0; size as usize];
                 let read = GetFontData(dc, table, 0, bytes.as_mut_ptr().cast(), size);
                 bytes.truncate(if read == size { size as usize } else { 0 });
                 bytes
             };
-            let mut file = read(u32::from_le_bytes(*b"ttcf"));
-            if file.is_empty() {
-                file = read(0);
-            }
-            data = (file, read(u32::from_le_bytes(*b"name")));
+            let names = u32::from_le_bytes(*b"name");
+            let collection = u32::from_le_bytes(*b"ttcf");
+            let whole = if length(collection) > 0 {
+                collection
+            } else {
+                0
+            };
+            let size = length(whole);
+            // The start of a file lists its tables with their checksums.
+            let start = read(whole, size.min(START));
+            let same = |known: &&Arc<FontData>| {
+                known.bytes().len() == size as usize && known.bytes().starts_with(&start)
+            };
+            let file = known.filter(same).map(|known| known.font.clone());
+            let file = file.unwrap_or_else(|| Arc::new(read(whole, size)));
+            data = (Some(file), read(names, length(names)));
             SelectObject(dc, before);
             DeleteObject(font);
         }
         DeleteDC(dc);
         data
     };
-    fonts::own(file, &names, weight as f32)
+    let found = fonts::own(file?, &names, weight as f32)?;
+    // Windows makes the other weight from the same face when the font has none.
+    Some(match known.filter(|known| ***known == found) {
+        Some(known) => known.clone(),
+        None => found.into(),
+    })
 }
 
 #[cfg(test)]
@@ -327,12 +354,40 @@ mod tests {
         let [regular, _] = installed("MS Gothic").unwrap();
         let [other, _] = installed("MS PGothic").unwrap();
         assert_ne!(regular.index, other.index);
+        // Without a bold face there is only one.
+        let [regular, bold] = installed("MS Gothic").unwrap();
+        assert!(Arc::ptr_eq(&regular, &bold));
         // One file for every weight.
         let [regular, bold] = installed("Bahnschrift").unwrap();
         assert_ne!(regular.tweak.coords, bold.tweak.coords);
+        assert!(Arc::ptr_eq(&regular.font, &bold.font));
         for missing in ["", "No Such Font", "\"\"", &"x".repeat(40)] {
             assert!(installed(missing).is_none(), "{missing}");
         }
+    }
+
+    #[test]
+    fn a_font_in_use_is_not_read_again() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let own = |family: &str| Choice {
+            preset: Preset::Custom,
+            family: family.into(),
+        };
+        settings.draft.interface = own("Segoe UI");
+        settings.draft.display = own("Segoe UI");
+        settings.save(&ctx);
+        assert_eq!(settings.own.len(), 1);
+        let first = settings.own["Segoe UI"].clone();
+        settings.draft.display = own("Consolas");
+        settings.save(&ctx);
+        assert!(Arc::ptr_eq(&first[0], &settings.own["Segoe UI"][0]));
+        assert_eq!(settings.own.len(), 2);
+        // A font that nothing shows any more is given back.
+        settings.draft = Profile::default();
+        settings.save(&ctx);
+        assert!(settings.own.is_empty());
     }
 
     #[test]

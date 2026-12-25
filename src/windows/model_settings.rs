@@ -11,7 +11,8 @@ use serde::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 const RATES: [(&str, &str, &str); 5] = [
     (
@@ -409,8 +410,11 @@ impl Settings {
 
     /// Fills the rates that are still blank with the prices found.
     fn fill_rates(&mut self, language: Language) {
-        let Some(Ok(found)) = self.lookup.as_ref().map(Receiver::try_recv) else {
-            return;
+        let found = match self.lookup.as_ref().map(Receiver::try_recv) {
+            Some(Ok(found)) => found,
+            // The lookup ended without an answer.
+            Some(Err(TryRecvError::Disconnected)) => None,
+            Some(Err(TryRecvError::Empty)) | None => return,
         };
         self.lookup = None;
         let Some(editor) = &mut self.editor else {
@@ -623,6 +627,7 @@ impl Settings {
                 });
             if self.lookup.is_some() {
                 rows::note(ui, "Looking up current price…");
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
             } else if let Some(hint) = &editor.hint {
                 rows::note(ui, hint);
             }
@@ -844,6 +849,11 @@ mod tests {
         let (rates, hint) = answer(&mut settings, None);
         assert_eq!(rates[0], "2.5");
         assert!(hint.starts_with("No current price found"));
+        settings.editor.as_mut().unwrap().hint = None;
+        settings.lookup = Some(mpsc::channel().1);
+        settings.fill_rates(Language::English);
+        let hint = settings.editor.as_ref().unwrap().hint.as_ref().unwrap();
+        assert!(settings.lookup.is_none() && hint.starts_with("No current price found"));
 
         settings.save_rates(false).unwrap();
         let saved = settings.saved_models.as_ref().unwrap();
