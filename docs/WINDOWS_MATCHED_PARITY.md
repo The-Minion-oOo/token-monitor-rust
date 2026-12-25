@@ -1416,10 +1416,7 @@ I turned on **Show on all displays** in both apps, with two displays of 2560 × 
 
 ![The Edge Dock on two displays, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/edge-dock-displays.jpg)
 
-- The Sessions row names the working tool, where Javis shows its logo.
-- Javis draws a second, thin arc inside the ring while a tool works. Rust has no running indicator.
-- A new dock starts with Today, Sessions and Quota here, and with the connected limits in Javis.
-
+The Sessions row shows the logos of the working tools, and a thin arc turns inside the ring while a tool works. Rust moves the arc ten times a second and Javis thirty times. In a release build it took less than half a percent of one core, measured over 40 seconds with one dock. A new dock starts with the connected limits in both apps.
 
 ## Windows Main model ranking
 
@@ -1881,11 +1878,10 @@ I compared the first setup with Javis v0.114.0. Both apps started with an empty 
 
 The steps, texts, choices, places and sizes are the same. These parts are still different:
 
-- The app icon and the small drawings of the desktop are my own. The drawings in Javis show more detail.
+- The app icon is my own.
 - Factory Droid shows a letter instead of its logo.
-- The currency list has the codes alone, as in Settings. Javis adds the names.
 - **Launch at login** is gray in the picture, because a generated profile doesn’t touch Windows startup. An installed app can change it.
-- The blue preview of **Accent Blur** has no brighter corner.
+- In Light mode, the light behind the drawn main window and dock is white here and has a gray edge in Javis.
 
 For a capture with a generated profile, start the app with `--benchmark` and send `replay-setup`, then `capture-setup` with a file path on standard input.
 
