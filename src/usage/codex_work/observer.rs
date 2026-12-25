@@ -5,6 +5,7 @@
 use super::socket::{Socket, connect};
 use super::{Choice, Ledger, Reading, Task, executors, folder};
 use crate::transcripts::{Unread, is_conversation_uuid, tasks_started_here};
+use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Tool};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -14,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -29,12 +30,16 @@ const fn wait(seconds: u64) -> Duration {
 }
 
 const SERVER: &str = "https://codex-cloud-backend.chatgpt.com/";
-/// How often tasks are listed while one can run.
+/// How often tasks are listed while one runs. The server tells when another one starts.
 const POLL: Duration = wait(5);
-/// How often this computer is checked for something that can run a task, since that takes more
-/// than the list. The server tells when something that ran one is gone.
+/// How often tasks are listed while none runs, and how often this computer is checked for
+/// something that can run one. The server tells when something that ran one is gone.
 const IDLE: Duration = wait(30);
-const ANSWER: Duration = wait(15);
+/// The longest wait after failures in a row.
+const LONGEST: Duration = wait(600);
+pub(super) const ANSWER: Duration = wait(15);
+/// The sign-in of Codex takes a few kilobytes.
+const SIGN_IN_LIMIT: u64 = 1024 * 1024;
 /// Following a task again can load it on the server, so each attempt waits longer.
 const RETRY: Duration = wait(30);
 
@@ -68,7 +73,7 @@ impl Observer {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = stopped => {}
-                        () = observe(&config) => {}
+                        () = observe(&config, open) => {}
                     }
                 });
             }
@@ -89,11 +94,14 @@ fn lock(config: &Config) -> io::Result<File> {
         .open(folder.join("observer.lock"))
 }
 
-async fn observe(config: &Config) {
+async fn observe<S: AsyncRead + AsyncWrite + Unpin>(
+    config: &Config,
+    open: impl AsyncFn(&SignIn) -> io::Result<Socket<S>>,
+) {
     let _lock = loop {
         match lock(config) {
             Ok(lock) => break lock,
-            Err(_) => sleep(POLL).await,
+            Err(_) => sleep(IDLE).await,
         }
     };
     let mut ledger = Ledger::open(config);
@@ -101,8 +109,15 @@ async fn observe(config: &Config) {
     let mut account = String::new();
     let mut failures = 0;
     let mut started = Started::new(&config.codex_home);
+    let saved = config.codex_home.join("auth.json");
+    // The file with the sign-in that the server refused.
+    let mut refused = None;
     loop {
-        let Some(access) = Access::read(config, &mut started, None) else {
+        let file = path_is_available(&saved).then(|| stamp(&saved)).flatten();
+        let access = (refused != Some(file))
+            .then(|| Access::read(config, &mut started, None))
+            .flatten();
+        let Some(access) = access else {
             sleep(IDLE).await;
             continue;
         };
@@ -110,19 +125,26 @@ async fn observe(config: &Config) {
             account.clone_from(&access.sign_in.account);
             retries.clear();
         }
-        if let Ok(Ok(socket)) = timeout(ANSWER, open(&access.sign_in)).await {
-            let mut session = Session::new(socket, &mut ledger, &mut retries, access);
-            let look = |before: &Access| Access::read(config, &mut started, Some(before));
-            let ended = session.run(look).await;
-            if session.connected {
-                failures = 0;
+        match timeout(ANSWER, open(&access.sign_in)).await {
+            Ok(Ok(socket)) => {
+                let mut session = Session::new(socket, &mut ledger, &mut retries, access);
+                let look = |before: &Access| Access::read(config, &mut started, Some(before));
+                let ended = session.run(look).await;
+                if session.connected {
+                    failures = 0;
+                }
+                if ended.is_ok() {
+                    continue;
+                }
             }
-            if ended.is_ok() {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                refused = Some(file);
                 continue;
             }
+            _ => {}
         }
-        sleep((POLL * 2_u32.pow(failures)).min(wait(60))).await;
-        failures = (failures + 1).min(4);
+        sleep((POLL * 2_u32.pow(failures)).min(LONGEST)).await;
+        failures = (failures + 1).min(7);
     }
 }
 
@@ -174,6 +196,11 @@ impl Access {
 
 type Stamp = Option<(SystemTime, u64)>;
 
+fn stamp(file: &Path) -> Stamp {
+    let meta = fs::metadata(file).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// The tasks that ChatGPT's app started on this computer. The server lists the cloud tasks of the
 /// whole account, and each one must count on one computer only.
 struct Started {
@@ -194,10 +221,7 @@ impl Started {
 
     fn read(&mut self) -> &BTreeSet<String> {
         let log = self.file.with_extension("sqlite-wal");
-        let stamp = [&self.file, &log].map(|file| {
-            let meta = fs::metadata(file).ok()?;
-            Some((meta.modified().ok()?, meta.len()))
-        });
+        let stamp = [&self.file, &log].map(|file| stamp(file));
         if self.stamp != Some(stamp) {
             let read = match stamp[0] {
                 Some(_) => tasks_started_here(&self.file),
@@ -237,7 +261,16 @@ struct Tokens<'a> {
 
 impl SignIn {
     fn read(codex_home: &Path) -> Option<Self> {
-        let saved = Zeroizing::new(fs::read(codex_home.join("auth.json")).ok()?);
+        let file = codex_home.join("auth.json");
+        // Opening it would start a WSL distribution that is stopped.
+        let file = path_is_available(&file).then(|| File::open(file).ok())??;
+        let size = file.metadata().ok()?.len();
+        if size > SIGN_IN_LIMIT {
+            return None;
+        }
+        // With room for all of it, no copy of the sign-in is left behind.
+        let mut saved = Zeroizing::new(Vec::with_capacity(size as usize + 1));
+        file.take(size + 1).read_to_end(&mut saved).ok()?;
         let Saved { tokens } = serde_json::from_slice(&saved).ok()?;
         let claims = tokens.id_token.and_then(|token| {
             let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
@@ -374,7 +407,10 @@ struct Session<'a, S> {
     /// Tasks that started while the server's answer to something else was awaited.
     started: Vec<Value>,
     requests: u64,
+    /// The server has listed the tasks once.
     connected: bool,
+    /// A task that counts here was running in the last list.
+    running: bool,
 }
 
 impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
@@ -393,6 +429,7 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
             started: Vec::new(),
             requests: 0,
             connected: false,
+            running: false,
         }
     }
 
@@ -406,17 +443,20 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
         self.request("initialize", hello).await.map_err(lost)?;
         self.send(json!({"method": "initialized", "params": {}}))
             .await?;
-        self.connected = true;
         while let Some(access) =
             look(&self.access).filter(|access| access.sign_in == self.access.sign_in)
         {
             self.access = access;
             self.discover().await?;
-            let until = Instant::now() + POLL;
+            self.connected = true;
+            let mut until = Instant::now() + if self.running { POLL } else { IDLE };
             while let Some(message) = self.message(until).await? {
                 self.notice(&message)?;
                 for thread in std::mem::take(&mut self.started) {
                     self.follow(&thread).await?;
+                    if !self.followed.is_empty() {
+                        until = until.min(Instant::now() + POLL);
+                    }
                 }
             }
         }
@@ -425,8 +465,7 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
 
     async fn send(&mut self, message: Value) -> Result<(), Failure> {
         let text = message.to_string();
-        let sent = timeout(ANSWER, self.socket.send(&text)).await;
-        Ok(sent.map_err(|_| Failure::Lost)??)
+        Ok(self.socket.send(&text).await?)
     }
 
     async fn message(&mut self, until: Instant) -> Result<Option<Value>, Failure> {
@@ -465,6 +504,7 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
         let mut listed = BTreeSet::new();
         let mut cursors = BTreeSet::new();
         let mut cursor = None;
+        self.running = false;
         loop {
             let mut query = json!({
                 "archived": false,
@@ -487,6 +527,8 @@ impl<'a, S: AsyncRead + AsyncWrite + Unpin> Session<'a, S> {
                     followed.left |= own_task(thread, &self.access).is_none();
                 }
             }
+            let counts = |thread: &Value| own_task(thread, &self.access).is_some();
+            self.running |= threads.iter().any(|row| is_running(row) && counts(row));
             for thread in threads {
                 listed.extend(thread["id"].as_str().map(str::to_owned));
                 self.follow(thread).await?;
@@ -1020,6 +1062,133 @@ mod tests {
         assert_eq!(resumed, [TASK]);
         let session = format!("work-{TASK}");
         assert_eq!(super::super::counted(&config), [session].into());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_listed_again_soon_while_no_task_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(&Config::fixture(temp.path()));
+        for (status, soon) in [("active", true), ("idle", false)] {
+            let mut lists: Vec<Instant> = Vec::new();
+            talk(&mut ledger, &mut Retries::new(), [access()], |method, _| {
+                if method == "thread/list" {
+                    lists.push(Instant::now());
+                    if lists.len() > 2 {
+                        return None;
+                    }
+                    return list(vec![thread(TASK, status)]);
+                }
+                fine()
+            })
+            .await;
+            assert_eq!(lists[1] - lists[0] < IDLE, soon, "{status}");
+        }
+        // A task that starts is followed at once, and then looked at again soon.
+        let mut lists: Vec<Instant> = Vec::new();
+        let sent = talk(&mut ledger, &mut Retries::new(), [access()], |method, _| {
+            if method == "thread/list" {
+                lists.push(Instant::now());
+                return match lists.len() {
+                    1 => {
+                        let started = json!({"method": "thread/started",
+                            "params": {"thread": thread(TASK, "active")}});
+                        let empty = json!({"data": [], "nextCursor": null});
+                        Some((vec![], Some(empty), vec![started]))
+                    }
+                    2 => list(vec![thread(TASK, "active")]),
+                    _ => None,
+                };
+            }
+            fine()
+        })
+        .await;
+        assert_eq!(methods(&sent)[3], "thread/resume");
+        assert!(lists[1] - lists[0] < IDLE);
+    }
+
+    #[tokio::test]
+    async fn a_refused_list_waits_longer_each_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(&Config::fixture(temp.path()));
+        for refused in [true, false] {
+            let (near, far): (DuplexStream, _) = tokio::io::duplex(1024 * 1024);
+            let (mut retries, mut server) = (Retries::new(), Server(far));
+            let observe = async {
+                let socket = Socket::new(near);
+                let mut session = Session::new(socket, &mut ledger, &mut retries, access());
+                let ended = session.run(|last| Some(last.clone())).await;
+                (ended, session.connected)
+            };
+            let serve = async {
+                let mut lists = 0;
+                while let Some((_, data)) = server.receive().await {
+                    let message: Value = serde_json::from_slice(&data).unwrap();
+                    let list = message["method"] == "thread/list";
+                    lists += usize::from(list);
+                    if lists > 1 {
+                        break;
+                    }
+                    let mut answer = json!({"id": message["id"], "result": {"data": []}});
+                    if refused && list {
+                        answer = json!({"id": message["id"], "error": {"code": -1}});
+                    }
+                    if !message["id"].is_null() {
+                        server.send(0x81, answer.to_string().as_bytes()).await;
+                    }
+                }
+                drop(server);
+            };
+            let ((ended, connected), ()) = tokio::join!(observe, serve);
+            assert!(ended.is_err());
+            assert_eq!(connected, !refused, "it is a failed connection");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_is_not_sent_again_until_its_file_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(temp.path());
+        config.codex_work.cloud = true;
+        fs::create_dir_all(&config.codex_home).unwrap();
+        let sign_in = |token: &str| {
+            let saved = json!({"tokens": {"access_token": token, "account_id": "one"}});
+            fs::write(config.codex_home.join("auth.json"), saved.to_string()).unwrap();
+        };
+        sign_in("first");
+        let row = format!(
+            "INSERT INTO settings VALUES ('thread-client-id-v1:local%3A{TASK}', '\"client-new-thread:generated\"')"
+        );
+        let started = Started::new(&config.codex_home).file;
+        let table = "CREATE TABLE settings (key TEXT, value TEXT)";
+        crate::transcripts::write_fixture(&started, &[table, &row]);
+        let sent = std::cell::RefCell::new(Vec::new());
+        let open = async |own: &SignIn| -> io::Result<Socket<DuplexStream>> {
+            sent.borrow_mut().push(own.token.to_string());
+            Err(io::ErrorKind::PermissionDenied.into())
+        };
+        let look = async {
+            sleep(IDLE * 4).await;
+            assert_eq!(*sent.borrow(), ["first"]);
+            sign_in("second one");
+            sleep(IDLE * 4).await;
+        };
+        tokio::select! {
+            () = observe(&config, open) => {}
+            () = look => {}
+        }
+        assert_eq!(*sent.borrow(), ["first", "second one"]);
+    }
+
+    #[test]
+    fn a_sign_in_file_without_an_end_is_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut saved = json!({"tokens": {"access_token": "generated", "account_id": "one"}});
+        let file = temp.path().join("auth.json");
+        fs::write(&file, saved.to_string()).unwrap();
+        assert!(SignIn::read(temp.path()).is_some());
+        saved["padding"] = json!("a".repeat(2 * 1024 * 1024));
+        fs::write(&file, saved.to_string()).unwrap();
+        assert!(SignIn::read(temp.path()).is_none());
     }
 
     #[tokio::test]
