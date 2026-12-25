@@ -835,6 +835,50 @@ fn a_meter_shows_its_history_under_the_pointer() {
 }
 
 #[test]
+fn a_history_opens_on_a_click_and_shows_the_window_chosen_in_it() {
+    let mut quota = crate::windows::limit_history::tests::weekly(Utc::now());
+    quota.windows.push(Window::timed(300, 7.0, None));
+    let state = State {
+        provider: quota.provider,
+        status: Status::Ready,
+        quota: Some(quota),
+        account: None,
+        signed_in: false,
+    };
+    let accounts = accounts(vec![state], |_, _| (None, None));
+    let mut screen = Screen::new(400.0);
+    let draw = |ui: &mut Ui| assert!(page(ui, &accounts).is_none());
+    let open = |screen: &mut Screen, history, clicked: bool| {
+        limit_settings::tests::open_history(&screen.ctx, history);
+        let at = egui::pos2(60.0, 58.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        screen.frame(vec![egui::Event::PointerMoved(at)], draw);
+        if clicked {
+            screen.frame(vec![button(true)], draw);
+            screen.frame(vec![button(false)], draw);
+        }
+        for _ in 0..60 {
+            screen.frame(Vec::new(), draw);
+        }
+        screen.text.contains("Daily quota usage")
+    };
+    assert!(!open(&mut screen, QuotaHistory::Off, true));
+    assert!(!open(&mut screen, QuotaHistory::Click, false));
+    assert!(open(&mut screen, QuotaHistory::Click, true));
+    // It starts with the weekly window, whose cycle is known.
+    assert!(screen.text.contains("Remaining over time"));
+    let short = accounts[0].windows()[1].label.clone();
+    limit_settings::set_history_window(&screen.ctx, "codex", &short);
+    screen.frame(Vec::new(), draw);
+    assert!(screen.text.contains("Last 14 days · remaining"));
+}
+
+#[test]
 fn a_countdown_waits_until_its_text_changes() {
     for (seconds, longest) in [(5, 61), (4_000, 61), (86_399, 61), (90_000, 3_601)] {
         let left = TimeDelta::seconds(seconds);
