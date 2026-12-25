@@ -2,6 +2,7 @@
 
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Mutex, MutexGuard, Once};
+use std::time::{Duration, Instant};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,8 +29,19 @@ pub(super) enum Input {
 }
 
 /// Turns what a terminal sends into keys. An arrow arrives as several characters.
+struct Keys {
+    state: State,
+    /// Nothing followed the last character for a moment.
+    paused: bool,
+    /// Until then an answer about the background can come in parts. None is expected otherwise.
+    answer_until: Option<Instant>,
+}
+
+/// How long after the question, or after a part of the answer, more of it can come.
+const ANSWER: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
-enum Keys {
+enum State {
     #[default]
     Plain,
     Escape,
@@ -44,6 +56,51 @@ enum Keys {
 const REPORT: usize = 64;
 
 impl Keys {
+    /// `asked` tells that the background was just asked for.
+    fn new(asked: bool, now: Instant) -> Self {
+        Self {
+            state: State::Plain,
+            paused: false,
+            answer_until: asked.then(|| now + ANSWER),
+        }
+    }
+
+    fn read(&mut self, sent: char, now: Instant) -> Option<Input> {
+        if std::mem::take(&mut self.paused) && !self.continues(sent, now) {
+            self.state = State::Plain;
+        }
+        let input = self.state.read(sent);
+        match &self.state {
+            // An answer takes as long as it takes, one part after the other.
+            State::Report(text) | State::ReportEnd(text) if !text.is_empty() => {
+                self.answer_until = Some(now + ANSWER);
+            }
+            _ if matches!(input, Some(Input::Background(_))) => self.answer_until = None,
+            _ => (),
+        }
+        input
+    }
+
+    /// Whether a character after a pause can belong to what came before it.
+    fn continues(&self, sent: char, now: Instant) -> bool {
+        let expected = self.answer_until.is_some_and(|until| now < until);
+        match &self.state {
+            // Escape is also a key, and so is Alt with a bracket. Only an answer goes on like
+            // this, so the next key is never taken for a part of it.
+            State::Escape => expected && sent == ']',
+            State::Report(text) if text.is_empty() => expected && sent == '1',
+            State::Report(_) | State::ReportEnd(_) => expected,
+            State::Plain | State::Sequence => true,
+        }
+    }
+
+    /// Nothing follows for now.
+    fn pause(&mut self) {
+        self.paused = true;
+    }
+}
+
+impl State {
     fn read(&mut self, sent: char) -> Option<Input> {
         let state = std::mem::take(self);
         match (state, sent) {
@@ -86,14 +143,6 @@ impl Keys {
             _ => (),
         }
         None
-    }
-
-    /// Nothing follows for now, so an Escape was the key itself.
-    fn pause(&mut self) {
-        // Alt and a bracket start like a report.
-        if matches!(self, Self::Escape) || matches!(self, Self::Report(text) if text.is_empty()) {
-            *self = Self::Plain;
-        }
     }
 }
 
@@ -241,9 +290,10 @@ pub(super) fn size() -> (usize, usize) {
         .unwrap_or((80, 24))
 }
 
-/// Waits for keys until `take` returns false or the terminal is gone.
-pub(super) fn read(take: impl FnMut(Input) -> bool) -> io::Result<()> {
-    system::read(take)
+/// Waits for keys until `take` returns false or the terminal is gone. `asked` tells that
+/// `ask_background` comes right after this starts.
+pub(super) fn read(asked: bool, take: impl FnMut(Input) -> bool) -> io::Result<()> {
+    system::read(Keys::new(asked, Instant::now()), take)
 }
 
 /// Reads one line without showing it.
@@ -252,7 +302,7 @@ pub(super) fn hidden_line() -> io::Result<String> {
     // Without Enter there is no answer.
     let mut end = Some(io::ErrorKind::UnexpectedEof);
     let _raw = Raw::keys()?;
-    read(|input| {
+    read(false, |input| {
         match input {
             Input::Key(Key::Enter) => end = None,
             Input::Key(Key::Interrupt) => end = Some(io::ErrorKind::Interrupted),
@@ -270,6 +320,7 @@ mod system {
     use super::{Input, Keys};
     use rustix::termios::{self, OptionalActions, Termios};
     use std::io::{self, BufRead};
+    use std::time::Instant;
 
     pub(super) type Modes = Termios;
 
@@ -296,8 +347,7 @@ mod system {
         Some((size.ws_col, size.ws_row))
     }
 
-    pub(super) fn read(mut take: impl FnMut(Input) -> bool) -> io::Result<()> {
-        let mut keys = Keys::default();
+    pub(super) fn read(mut keys: Keys, mut take: impl FnMut(Input) -> bool) -> io::Result<()> {
         let mut terminal = io::stdin().lock();
         loop {
             let sent = match terminal.fill_buf() {
@@ -307,6 +357,7 @@ mod system {
             if sent.is_empty() {
                 return Ok(());
             }
+            let now = Instant::now();
             let mut used = 0;
             let mut more = true;
             for &byte in sent {
@@ -317,7 +368,7 @@ mod system {
                 } else {
                     char::REPLACEMENT_CHARACTER
                 };
-                more = keys.read(sent).is_none_or(&mut take);
+                more = keys.read(sent, now).is_none_or(&mut take);
                 if !more {
                     break;
                 }
@@ -335,6 +386,7 @@ mod system {
 mod system {
     use super::{Input, Keys};
     use std::io;
+    use std::time::Instant;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_SCREEN_BUFFER_INFOEX, ENABLE_ECHO_INPUT,
@@ -426,8 +478,7 @@ mod system {
         ))
     }
 
-    pub(super) fn read(mut take: impl FnMut(Input) -> bool) -> io::Result<()> {
-        let mut keys = Keys::default();
+    pub(super) fn read(mut keys: Keys, mut take: impl FnMut(Input) -> bool) -> io::Result<()> {
         loop {
             let mut record = INPUT_RECORD::default();
             let mut count = 0;
@@ -444,7 +495,7 @@ mod system {
                     if event.bKeyDown == 0 || unit == 0 {
                         (None, 0)
                     } else {
-                        (keys.read(sent), event.wRepeatCount.max(1))
+                        (keys.read(sent, Instant::now()), event.wRepeatCount.max(1))
                     }
                 }
                 WINDOW_BUFFER_SIZE_EVENT => (Some(Input::Resized), 1),
@@ -469,10 +520,11 @@ mod tests {
     use super::*;
 
     fn keys(parts: &[&str]) -> Vec<Key> {
-        let mut keys = Keys::default();
+        let now = Instant::now();
+        let mut keys = Keys::new(false, now);
         let mut found = Vec::new();
         for part in parts {
-            let sent = part.chars().filter_map(|sent| keys.read(sent));
+            let sent = part.chars().filter_map(|sent| keys.read(sent, now));
             found.extend(sent.filter_map(|input| match input {
                 Input::Key(key) => Some(key),
                 _ => None,
@@ -513,9 +565,10 @@ mod tests {
     #[test]
     fn the_answer_about_the_background_types_nothing() {
         let read = |sent: &str| {
-            let mut keys = Keys::default();
+            let now = Instant::now();
+            let mut keys = Keys::new(false, now);
             sent.chars()
-                .filter_map(|sent| keys.read(sent))
+                .filter_map(|sent| keys.read(sent, now))
                 .collect::<Vec<_>>()
         };
         let after = |light| vec![Input::Background(light), Input::Key(Key::Char('q'))];
@@ -538,6 +591,66 @@ mod tests {
         let long = read(&format!("\x1b]{}q", "x".repeat(REPORT + 1)));
         assert_eq!(long.last(), Some(&Input::Key(Key::Char('q'))));
         assert_eq!(read("\x1b]11;\x1b[A"), [Input::Key(Key::Up)]);
+    }
+
+    /// Reads parts that arrive the given milliseconds after the question.
+    fn arriving(parts: &[(u64, &str)]) -> Vec<Input> {
+        let start = Instant::now();
+        let mut keys = Keys::new(true, start);
+        let mut found = Vec::new();
+        for (after, part) in parts {
+            let now = start + Duration::from_millis(*after);
+            found.extend(part.chars().filter_map(|sent| keys.read(sent, now)));
+            keys.pause();
+        }
+        found
+    }
+
+    #[test]
+    fn an_answer_in_parts_types_nothing() {
+        let answer = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\";
+        let key = |sent| Input::Key(Key::Char(sent));
+        for at in 1..answer.len() {
+            let (first, rest) = answer.split_at(at);
+            let read = arriving(&[(20, first), (60, rest), (90, "q")]);
+            assert_eq!(read, [Input::Background(true), key('q')], "{first:?}");
+        }
+        // Once it began, each part has a second of its own.
+        let mut after = 0;
+        let mut slow = Vec::new();
+        for at in 0..answer.len() {
+            after += if at < 3 { 300 } else { 900 };
+            slow.push((after, &answer[at..=at]));
+        }
+        assert_eq!(arriving(&slow), [Input::Background(true)]);
+    }
+
+    #[test]
+    fn no_key_is_lost_while_an_answer_can_come_or_after_it() {
+        let key = |sent| Input::Key(Key::Char(sent));
+        let answer = "\x1b]11;rgb:00/00/00\x07";
+        for (parts, expected) in [
+            // Escape is a key too, and what follows it is the next one.
+            (vec![(10, "\x1b"), (20, "q")], vec![key('q')]),
+            (vec![(10, "\x1b]"), (20, "q")], vec![key('q')]),
+            (
+                vec![(10, "2"), (20, "\x1b"), (30, "3")],
+                vec![key('2'), key('3')],
+            ),
+            // The answer came, or it never does.
+            (
+                vec![(10, answer), (20, "\x1b"), (30, "]"), (40, "1")],
+                vec![Input::Background(false), key(']'), key('1')],
+            ),
+            (
+                vec![(1_000, "\x1b"), (1_010, "]"), (1_020, "1")],
+                vec![key(']'), key('1')],
+            ),
+            // One that stops in the middle holds the keys for a second only.
+            (vec![(10, "\x1b]11;rgb:"), (1_010, "q")], vec![key('q')]),
+        ] {
+            assert_eq!(arriving(&parts), expected, "{parts:?}");
+        }
     }
 
     #[test]
