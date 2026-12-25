@@ -7,7 +7,7 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 | Package | Verified in Rust | Open work |
 | --- | --- | --- |
 | Quota alerts | Native Settings view on Windows, macOS, and Linux. Low, restored, and full Codex session alerts on Windows. | Background notifications and other verified quota sources. |
-| Model Intelligence 0.1.0 | Its Dashboard page on Windows, with the scores of the package, newer scores, score history, and **My models**. | A comparison with Javis on screen, and the **Refresh now** button. |
+| Model Intelligence 0.1.0 | Its Dashboard page on Windows, with the scores of the package, newer scores, score history, and **My models**. | The **Refresh now** button. |
 | OpenAI API Credit | The package review shows one Settings view, package settings, and one Limits module. It can't be installed, and the review says so. | The balance display settings, credentials, and balance retrieval. |
 | Placement fixture | The package review shows six declared surfaces and nine targets. | Mounting views, changing content slots, and registering tray actions. |
 
