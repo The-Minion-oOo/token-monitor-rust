@@ -57,8 +57,8 @@ pub struct Setup {
     pub effort: Option<String>,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl Setup {
+    #[cfg(desktop)]
     pub(crate) fn or(mut self, older: &Self) -> Self {
         self.model = self.model.or_else(|| older.model.clone());
         self.effort = self.effort.or_else(|| older.effort.clone());
@@ -78,13 +78,11 @@ pub(crate) fn effort(value: &str) -> Option<String> {
 
 /// How much of its context window a session's last request filled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Context {
     pub(crate) tokens: u64,
     pub(crate) window: u64,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl Context {
     fn new(tokens: u64, window: u64) -> Option<Self> {
         (tokens > 0 && window > 0).then_some(Self { tokens, window })
@@ -97,7 +95,7 @@ impl Context {
 }
 
 /// What the end of a transcript says about its session.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Live {
     pub(crate) state: State,
@@ -112,7 +110,7 @@ pub(crate) struct Live {
 }
 
 /// A transcript's reading, kept until the file changes.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug)]
 pub(crate) struct Reading {
     stamp: (Option<std::time::SystemTime>, u64),
@@ -121,7 +119,6 @@ pub(crate) struct Reading {
 }
 
 #[derive(Default)]
-#[cfg_attr(not(windows), allow(dead_code))]
 struct Turn {
     context: Option<Context>,
     setup: Setup,
@@ -423,7 +420,7 @@ fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item = &[u8]> {
         .filter(|line| line.last() == Some(&b'\n'))
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn read_live(
     file: File,
     tool: crate::usage::Tool,
@@ -476,7 +473,7 @@ pub(crate) fn read_live(
 }
 
 /// The window Claude Code assumes for a model, which the transcript doesn't record.
-#[cfg(windows)]
+#[cfg(desktop)]
 fn claude_window(model: &str) -> u64 {
     const NATIVE: [&str; 11] = [
         "opus-5",
@@ -511,7 +508,7 @@ fn claude_window(model: &str) -> u64 {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl Live {
     /// Reads the settings and usage of one Claude reply.
     fn observe_reply(&mut self, entry: &Value, last_message: &mut String) {
@@ -574,7 +571,7 @@ impl Live {
 }
 
 /// The settings one Claude reply recorded.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn claude_setup(entry: &Value) -> Setup {
     let named = if entry["perTurnEffort"].is_null() {
         &entry["effort"]
@@ -590,7 +587,7 @@ pub(crate) fn claude_setup(entry: &Value) -> Setup {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 fn claude_live<'a>(rows: impl Iterator<Item = &'a [u8]>) -> Live {
     let mut live = Live::default();
     let mut last_message = String::new();
@@ -682,7 +679,7 @@ mod tests {
     use std::fs;
     use std::io::Write;
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn claude_activity_requires_a_message_or_prompt() {
         let malformed = b"partial";
@@ -702,7 +699,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn claude_completion_stays_ended_until_a_new_prompt() {
         let reply = br#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#;
@@ -771,7 +768,7 @@ mod tests {
         assert_eq!(setup.effort.as_deref(), Some("low"));
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn claude_replies_carry_their_model_effort_context_and_cache() {
         let reply = |id: &str, time: &str, read: u64, extra: Value| {
@@ -846,7 +843,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn an_unchanged_transcript_is_read_once() {
         let folder = tempfile::tempdir().unwrap();

@@ -707,7 +707,7 @@ mod tests {
         json!({"id": id, "originator": "codex_work_desktop", "threadSource": "user",
             "model": "gpt-generated", "name": "Generated task", "path": null, "ephemeral": false,
             "status": {"type": status},
-            "environments": [{"environmentId": "here", "cwd": "C:\\generated"}]})
+            "environments": [{"environmentId": "here", "cwd": "/generated"}]})
     }
 
     fn with(mut thread: Value, field: &str, value: Value) -> Value {
@@ -817,9 +817,9 @@ mod tests {
         let mut ledger = Ledger::open(&config);
         let mut lists = 0;
         let mut resumed = 0;
-        let elsewhere = json!([{"environmentId": "there", "cwd": "C:\\generated"}]);
-        let two = json!([{"environmentId": "here", "cwd": "C:\\a"},
-            {"environmentId": "here", "cwd": "C:\\b"}]);
+        let elsewhere = json!([{"environmentId": "there", "cwd": "/generated"}]);
+        let two = json!([{"environmentId": "here", "cwd": "/a"},
+            {"environmentId": "here", "cwd": "/b"}]);
         let others = [
             with(thread(OTHERS[0], "active"), "environments", elsewhere),
             with(thread(OTHERS[1], "active"), "environments", two),

@@ -1,7 +1,7 @@
 #[cfg(windows)]
 use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
-#[cfg(windows)]
+#[cfg(desktop)]
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 #[cfg(not(windows))]
@@ -46,7 +46,7 @@ pub(super) fn read_limited<T: DeserializeOwned>(path: &Path, limit: u64) -> io::
 }
 
 /// A choice from a newer version falls back instead of making the whole file unreadable.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn read_known<'de, D, T>(input: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -57,7 +57,7 @@ where
 }
 
 /// Keeps an unreadable file beside its replacement as `name.unreadable-1.json`.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
     fs::rename(path, unreadable(path)?)
 }
@@ -76,7 +76,7 @@ pub(crate) fn unreadable(path: &Path) -> io::Result<PathBuf> {
 
 /// Prepares a path whose first read failed for saving. Returns the saved value when it can be read
 /// now. Moves a damaged file aside. Leaves the file alone after any other error.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn recover<T>(
     path: &Path,
     load: impl FnOnce(&Path) -> io::Result<T>,
@@ -92,7 +92,7 @@ pub(crate) fn recover<T>(
 }
 
 /// How `save` left the file.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Saved<T> {
     Written,
@@ -102,7 +102,7 @@ pub(crate) enum Saved<T> {
     Loaded(T),
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl<T> Saved<T> {
     /// The value that was loaded instead of saving, and what to tell the user.
     pub(crate) fn outcome(self) -> (Option<T>, Option<&'static str>) {
@@ -122,7 +122,7 @@ impl<T> Saved<T> {
 
 /// Writes `value`. While `unreadable` is set because the first read failed, the file is tried
 /// again first. An error leaves it in place.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn save<T: Serialize>(
     path: &Path,
     value: &T,
@@ -133,7 +133,7 @@ pub(crate) fn save<T: Serialize>(
 }
 
 /// Like `save`, for settings that write the file their own way.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn save_with<T>(
     path: &Path,
     unreadable: &mut bool,
@@ -156,7 +156,7 @@ pub(crate) fn save_with<T>(
 
 /// Like `save`, for settings that drop the drawings and items they don't know. A file that has
 /// some is first copied beside the new one as `name.newer-1.json`. Returns `Saved::outcome`.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn save_items<T: Serialize>(
     path: &Path,
     value: &T,
@@ -169,7 +169,7 @@ pub(crate) fn save_items<T: Serialize>(
     Ok((loaded, message.or(kept.then_some(newer))))
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 fn keep_newer<T: Serialize>(
     path: &Path,
     load: impl Fn(&Path) -> io::Result<T>,
@@ -206,7 +206,7 @@ fn keep_newer<T: Serialize>(
             Ok(old) if old == bytes => return Ok(true),
             Ok(_) => number += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return atomic_file::write(&kept, &bytes).map(|()| true);
+                return write_bytes(&kept, bytes, FILE_LIMIT).map(|()| true);
             }
             Err(error) => return Err(error),
         }
@@ -218,7 +218,7 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 /// Writes a file without spaces that [`read_limited`] can read with the same limit.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(super) fn write_limited(path: &Path, value: &impl Serialize, limit: u64) -> io::Result<()> {
     write_bytes(path, serde_json::to_vec(value)?, limit)
 }
@@ -247,7 +247,7 @@ pub(crate) fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result
 }
 
 /// Settings that are saved as soon as one of them changes.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) struct Stored<T> {
     pub(crate) path: PathBuf,
     pub(crate) value: T,
@@ -255,7 +255,7 @@ pub(crate) struct Stored<T> {
     pub(crate) unreadable: bool,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl<T: Default + PartialEq + Serialize> Stored<T> {
     pub(crate) fn open(path: PathBuf, load: impl FnOnce(&Path) -> io::Result<T>) -> Self {
         let loaded = load(&path);
@@ -303,11 +303,9 @@ mod tests {
         lock_directory(root.path(), "app.lock").unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn saving_after_a_failed_read_keeps_or_loads_the_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("numbers.json");
         let mut unreadable = false;
@@ -316,11 +314,7 @@ mod tests {
         };
         assert_eq!(try_save(1, &mut unreadable), Ok(Saved::Written));
 
-        let locked = OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         unreadable = true;
         assert!(try_save(2, &mut unreadable).is_err());
         assert!(unreadable);
@@ -344,7 +338,7 @@ mod tests {
         assert!(!unreadable);
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn a_newer_file_is_kept_once_before_its_items_are_dropped() {
         /// Knows the items that are numbers.
