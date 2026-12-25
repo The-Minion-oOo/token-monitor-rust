@@ -533,7 +533,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             if window.used.is_some() || window.detail.is_some() {
                 response.on_hover_ui(|ui| {
                     if let Some(detail) = &window.detail {
-                        ui.label(detail);
+                        ui.label(language(ui).refill(&DETAILS, detail));
                     }
                     if let Some(chart) = account.quota.as_ref().and_then(past) {
                         history::show(ui, &chart, color);
@@ -597,9 +597,30 @@ fn value_now(language: Language, window: &Window, show_used: bool, now: DateTime
     reading(language, window, show_used)
 }
 
+/// What a reading says beside its percentage. The first one that fits counts, so the longer
+/// ones come first.
+const DETAILS: [&str; 16] = [
+    "{used} of {total} credits used",
+    "{count} credits used",
+    "{used} of {total} requests used",
+    "{used} of {total} quota units used",
+    "{count} quota units used",
+    "{used} used of {total} purchased",
+    "{used} used of {total}",
+    "{amount} remaining of {total}",
+    "{amount} remaining",
+    "{share}% of {total}",
+    "{amount} spent this month",
+    "{amount} spent in total",
+    "{used} of {total} used",
+    "{amount} used",
+    "Key expires {time}",
+    "Monthly tool allowance",
+];
+
 /// A percentage with the word that says which way it counts, or an amount.
 pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
-    let value = window.value(show_used);
+    let value = window.value(language, show_used);
     match window.used {
         Some(used) => {
             let word = limit_settings::shown(used, show_used).1;

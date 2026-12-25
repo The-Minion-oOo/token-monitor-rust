@@ -1,4 +1,5 @@
 use super::rpc::Window;
+use crate::desktop_locale::Language;
 use crate::windows::limit_history::same_cycle;
 use crate::windows::limit_readings;
 use crate::windows::{atomic_file, profile_json};
@@ -26,7 +27,6 @@ const RECENT: TimeDelta = TimeDelta::hours(6);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Account {
     key: String,
-    pub label: String,
     pub preview_name: Option<String>,
     pub presentation_key: Option<String>,
 }
@@ -36,15 +36,18 @@ impl Account {
         &self.key
     }
 
+    /// Its name when the account gives none.
+    pub fn label(&self, language: Language) -> String {
+        language.fill("Codex account {id}", &[("id", &&self.key[..8])])
+    }
+
     pub fn codex(user: &str, workspace: &str) -> Option<Self> {
         if !valid_id(user, 128) || !valid_id(workspace, 128) {
             return None;
         }
         let key = hash(None, b"codex", &[user.as_bytes(), workspace.as_bytes()])?;
-        let label = format!("Codex account {}", &key[..8]);
         Some(Self {
             key,
-            label,
             preview_name: None,
             presentation_key: None,
         })
@@ -61,7 +64,6 @@ impl Account {
         )?;
         Some(Self {
             key,
-            label: format!("Claude profile {slot}"),
             preview_name: None,
             presentation_key: None,
         })

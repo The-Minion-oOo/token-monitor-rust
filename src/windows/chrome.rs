@@ -4,8 +4,7 @@ pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::motion;
 use super::tray::Presence;
-use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{self, Text, fill, phrase, text};
 use crate::desktop_look::rows::{menu, note, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
 use crate::profile_json;
@@ -542,10 +541,14 @@ impl Chrome {
         let mode = self.window_mode;
         let position = WindowMode::ALL.iter().position(|item| *item == mode);
         let next = WindowMode::ALL[position.map_or(0, |index| (index + 1) % 3)];
-        let [current, following] = [mode, next].map(|mode| Language::English.text(mode.label()));
+        let [current, following] = [mode, next].map(|mode| text(ui, mode.label()));
         let pinned = mode != WindowMode::Normal;
         let icon = Control::Pin(mode);
-        let name = format!("{current}; click for {following}");
+        let name = fill(
+            ui,
+            "{current}; click for {following}",
+            &[("current", &current), ("following", &following)],
+        );
         let pin = control(ui, icon, &name, pinned, visible || pinned, size);
         ui.spacing_mut().item_spacing = item_spacing;
         if pin.clicked() {

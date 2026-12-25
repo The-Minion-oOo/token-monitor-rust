@@ -621,7 +621,7 @@ mod tests {
                     let title = window.title(language, false);
                     (
                         title,
-                        window.value(false),
+                        window.value(crate::desktop_locale::Language::English, false),
                         window.reset,
                         window.detail.clone(),
                     )
