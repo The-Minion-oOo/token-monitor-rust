@@ -439,6 +439,8 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             untracked: [Tool::CatPaw].into(),
             codex_work: Default::default(),
             scan_wsl: false,
+            codex_work_walk: Default::default(),
+            whole_reports: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
