@@ -5,11 +5,15 @@ mod hub_endpoint;
 mod hub_stream;
 mod hub_wire;
 mod js_json;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod language;
 pub mod plugin_package;
 mod profile_json;
 mod scanner_report;
 mod standalone;
 mod this_computer;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod vendors;
 
 #[cfg(any(
     windows,

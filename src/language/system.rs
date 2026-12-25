@@ -1,5 +1,5 @@
 #[cfg(windows)]
-pub(super) fn preferred_languages() -> Vec<String> {
+pub(crate) fn preferred_languages() -> Vec<String> {
     use std::ptr;
     use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 
@@ -35,7 +35,7 @@ pub(super) fn preferred_languages() -> Vec<String> {
 
 /// The first day of the week in a Windows locale.
 #[cfg(windows)]
-pub(super) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
+pub(crate) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
     use windows_sys::Win32::Globalization::{
         GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE, LOCALE_RETURN_NUMBER,
     };
@@ -55,7 +55,7 @@ pub(super) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn preferred_languages() -> Vec<String> {
+pub(crate) fn preferred_languages() -> Vec<String> {
     objc2_foundation::NSLocale::preferredLanguages()
         .iter()
         .map(|name| name.to_string())
@@ -63,7 +63,7 @@ pub(super) fn preferred_languages() -> Vec<String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn preferred_languages() -> Vec<String> {
+pub(crate) fn preferred_languages() -> Vec<String> {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|key| std::env::var(key).ok().filter(|locale| !locale.is_empty()));
