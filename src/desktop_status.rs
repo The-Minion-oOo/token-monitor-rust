@@ -365,8 +365,15 @@ impl Status {
         }
         #[cfg(not(windows))]
         self.check_row(ui);
-        if self.report.is_some() {
-            ui.ctx().request_repaint_after(AGE_REFRESH);
+        if let Some(report) = &self.report {
+            // The seconds only count on while the window is in use.
+            let recent = Utc::now() - report.checked < chrono::TimeDelta::minutes(1);
+            let wait = if recent && ui.input(|input| input.focused) {
+                Duration::from_secs(1)
+            } else {
+                AGE_REFRESH
+            };
+            ui.ctx().request_repaint_after(wait);
         }
         egui::ScrollArea::vertical()
             .id_salt("provider-status")
@@ -417,7 +424,13 @@ impl Status {
                 ..Row::default()
             };
         };
-        let age = desktop_locale::language(ui).age(report.checked, Utc::now());
+        let now = Utc::now();
+        let seconds = (now - report.checked).num_seconds().max(0);
+        let age = if seconds < 60 {
+            fill(ui, "{seconds}s ago", &[("seconds", &seconds)])
+        } else {
+            desktop_locale::language(ui).age(report.checked, now)
+        };
         let Some(reading) = reading else {
             return Row {
                 headline: phrase(ui, "Status check failed").to_owned(),
@@ -433,8 +446,7 @@ impl Status {
                 phrase(ui, "Maintenance in progress").to_owned()
             }
             None if healthy => phrase(ui, "All systems operational").to_owned(),
-            None if affected.is_empty() => phrase(ui, reading.health.label()).to_owned(),
-            None => affected.clone(),
+            None => phrase(ui, reading.summary()).to_owned(),
         };
         let maintenance = reading.scheduled_maintenance + usize::from(reading.maintenance_active);
         let mut about: Vec<_> = [

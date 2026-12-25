@@ -177,6 +177,8 @@ impl Health {
 pub(super) struct Reading {
     pub(super) health: Health,
     pub(super) incident: Option<String>,
+    /// What the page says about itself, for a problem without an incident.
+    pub(super) summary: Option<String>,
     pub(super) incidents: usize,
     pub(super) scheduled_maintenance: usize,
     pub(super) maintenance_active: bool,
@@ -185,6 +187,14 @@ pub(super) struct Reading {
 }
 
 impl Reading {
+    pub(super) fn summary(&self) -> &str {
+        self.summary.as_deref().unwrap_or(match self.health {
+            Health::Operational => "All systems operational",
+            Health::Degraded => "Degraded Performance",
+            Health::Outage => "Partial Service Outage",
+        })
+    }
+
     fn affect(&mut self, health: Health, component: &str) {
         self.health = self.health.max(health);
         if health != Health::Operational && self.components.len() < 12 {
@@ -263,6 +273,10 @@ fn statuspage(value: &Value, scope: &[&str]) -> Option<Reading> {
         } else {
             Health::Operational
         },
+        // The words about a whole page don't fit a part of it.
+        summary: text(&value["status"]["description"])
+            .filter(|_| scope.is_empty())
+            .map(display_text),
         updated: text(&value["page"]["updated_at"]).and_then(timestamp),
         maintenance_active: scope.is_empty()
             && text(&value["status"]["indicator"]) == Some("maintenance"),
@@ -529,6 +543,22 @@ mod tests {
             let reading = provider.read(body.as_bytes());
             assert_eq!(reading.map(|row| row.health), expected, "{}", provider.id);
         }
+    }
+
+    #[test]
+    fn a_page_describes_itself_and_a_part_of_it_does_not() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../benchmarks/provider_status_fixtures.json"
+        ))
+        .unwrap();
+        let mut page = fixture["github"].clone();
+        page["status"]["description"] = "Partially Degraded Service".into();
+        let whole = statuspage(&page, &[]).unwrap();
+        assert_eq!(whole.summary(), "Partially Degraded Service");
+        let part = statuspage(&page, COPILOT).unwrap();
+        assert_eq!(part.summary, None);
+        assert_eq!(part.health, Health::Degraded);
+        assert_eq!(part.summary(), "Degraded Performance");
     }
 
     #[test]
