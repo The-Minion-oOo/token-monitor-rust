@@ -185,7 +185,8 @@ pub(super) fn shown(used_percent: f64, show_used: bool) -> (f64, &'static str) {
     }
 }
 
-/// Keeps the first and last character before each @ and leaves other text as it is.
+/// Keeps the first and last character before each @ and leaves other text as it is. Those would
+/// be all of a name with one or two characters.
 fn mask_emails(label: &str) -> String {
     let words: Vec<_> = label.split(' ').map(mask_email).collect();
     words.join(" ")
@@ -195,12 +196,16 @@ fn mask_email(word: &str) -> Cow<'_, str> {
     let Some((local, domain)) = word.rsplit_once('@') else {
         return word.into();
     };
-    let mut letters = local.chars();
-    let (Some(first), false) = (letters.next(), domain.is_empty()) else {
+    if local.is_empty() || domain.is_empty() {
         return word.into();
-    };
-    let last = letters.next_back().map(String::from).unwrap_or_default();
-    format!("{first}***{last}@{domain}").into()
+    }
+    let mut letters = local.chars();
+    match (letters.next(), letters.next_back()) {
+        (Some(first), Some(last)) if letters.next().is_some() => {
+            format!("{first}***{last}@{domain}").into()
+        }
+        _ => format!("***@{domain}").into(),
+    }
 }
 
 #[cfg(test)]
@@ -311,13 +316,15 @@ pub(super) mod tests {
     fn masked_emails_keep_the_domain_and_workspace() {
         for (label, masked) in [
             ("first.last@example.com", "f***t@example.com"),
-            ("a@example.com · Team", "a***@example.com · Team"),
+            ("a@example.com · Team", "***@example.com · Team"),
+            ("ab@example.com", "***@example.com"),
+            ("abc@example.com", "a***c@example.com"),
             ("Workspace", "Workspace"),
             ("@example.com", "@example.com"),
             ("name@", "name@"),
             (
                 "Team · first.last@example.com · a@example.com",
-                "Team · f***t@example.com · a***@example.com",
+                "Team · f***t@example.com · ***@example.com",
             ),
             ("Work first.last@example.com", "Work f***t@example.com"),
         ] {
@@ -326,6 +333,6 @@ pub(super) mod tests {
         let ctx = Context::default();
         assert_eq!(account_label(&ctx, "a@example.com"), "a@example.com");
         mask(&ctx);
-        assert_eq!(account_label(&ctx, "a@example.com"), "a***@example.com");
+        assert_eq!(account_label(&ctx, "a@example.com"), "***@example.com");
     }
 }
