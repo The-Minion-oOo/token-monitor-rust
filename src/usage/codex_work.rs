@@ -91,6 +91,8 @@ struct Walked {
 
 /// A file system that doesn't date its folders is read again after this.
 const WALK_AGAIN: Duration = Duration::from_secs(10 * 60);
+/// Some file systems count whole seconds, and FAT two of them.
+const SAME_TIME: Duration = Duration::from_secs(3);
 
 /// A task with a log of Codex's own counts from that log alone. Only folders that changed are
 /// read, and a log that can't be renamed now is tried again before the next scan.
@@ -121,7 +123,9 @@ pub(super) fn leave_out_logged(config: &Config, running: &RunningDistributions) 
             Some((_, within)) => within.clone(),
             None => {
                 let (within, settled) = leave_out(&folder, &own, &counted);
-                if let Some(changed) = changed.filter(|_| settled) {
+                // Another file can still come at the same time on the folder's clock.
+                let old = |at: &SystemTime| at.elapsed().is_ok_and(|age| age > SAME_TIME);
+                if let Some(changed) = changed.filter(|at| settled && old(at)) {
                     walked.folders.insert(folder, (changed, within.clone()));
                 }
                 within
@@ -600,36 +604,36 @@ pub(super) mod tests {
 
     #[test]
     fn only_folders_that_changed_are_read_again() {
+        use std::os::windows::fs::OpenOptionsExt;
         let (_temp, config, _) = recorded();
         let running = RunningDistributions::default();
         let day = config.codex_home.join("sessions/2026/12/01");
         fs::create_dir_all(&day).unwrap();
-        leave_out_logged(&config, &running);
-        // This folder looks unchanged, so what it holds is not looked at.
-        let changed = {
-            let mut walked = config.codex_work_walk.0.lock().unwrap();
-            assert_eq!(walked.folders.len(), 4);
-            fs::write(
-                day.join(format!("rollout-2026-12-01T10-00-00-{TASK}.jsonl")),
-                "",
-            )
-            .unwrap();
-            let changed = fs::metadata(&day).unwrap().modified().unwrap();
-            let known = walked.folders.get_mut(&day).unwrap();
-            std::mem::replace(&mut known.0, changed)
+        let earlier = SystemTime::now() - Duration::from_secs(60);
+        let date = |folder: &Path, at| {
+            // A folder only opens with FILE_FLAG_BACKUP_SEMANTICS.
+            let mut options = File::options();
+            let folder = options.write(true).custom_flags(0x0200_0000).open(folder);
+            folder.unwrap().set_modified(at).unwrap();
         };
-        leave_out_logged(&config, &running);
+        let read = || {
+            leave_out_logged(&config, &running);
+            config.codex_work_walk.0.lock().unwrap().folders.len()
+        };
+        // These have just changed, so they are read again.
+        assert_eq!(read(), 0);
+        day.ancestors()
+            .take(4)
+            .for_each(|folder| date(folder, earlier));
+        assert_eq!(read(), 4);
+        let own = format!("rollout-2026-12-01T10-00-00-{TASK}.jsonl");
+        fs::write(day.join(own), "").unwrap();
+        // This folder looks unchanged, so what it holds is not looked at.
+        date(&day, earlier);
+        read();
         assert_eq!(counted(&config).len(), 1);
-        config
-            .codex_work_walk
-            .0
-            .lock()
-            .unwrap()
-            .folders
-            .get_mut(&day)
-            .unwrap()
-            .0 = changed;
-        leave_out_logged(&config, &running);
+        date(&day, earlier + Duration::from_secs(9));
+        read();
         assert!(counted(&config).is_empty());
     }
 
