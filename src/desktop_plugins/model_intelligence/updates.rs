@@ -94,6 +94,7 @@ impl Files {
         let mut files = vec![self.package()];
         if !keep_data {
             files.extend([self.kept(), self.history()]);
+            files.extend(self.set_aside()?);
         }
         for file in files {
             remove(&file)?;
@@ -102,13 +103,23 @@ impl Files {
         remove(&self.profile.join(LOCK))
     }
 
+    /// The damaged files that [`State::attempt`] put beside the new one.
+    fn set_aside(&self) -> io::Result<Vec<PathBuf>> {
+        let next = profile_json::unreadable(&self.kept())?;
+        let names = (1..).map(|number| {
+            let name = format!("unreadable-{number}.json");
+            self.kept().with_extension(name)
+        });
+        Ok(names.take_while(|name| *name != next).collect())
+    }
+
     fn read_package(&self) -> Option<Scores> {
         let scores = profile_json::read_limited(&self.package(), SCORES_LIMIT);
         scores.ok().filter(Scores::valid)
     }
 
-    /// The last publication. Only a missing file is an empty one. After any other error the file
-    /// must stay as it is.
+    /// The last publication. Only a missing file is an empty one. `InvalidData` is damage. After
+    /// any other error the file must stay as it is.
     fn read_kept(&self) -> io::Result<Kept> {
         let kept = match profile_json::read_limited::<Kept>(&self.kept(), KEPT_LIMIT) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Kept::default()),
@@ -203,7 +214,14 @@ impl State {
     fn attempt(&mut self, now: DateTime<Utc>) -> io::Result<bool> {
         let _lock = self.files.lock()?;
         // Another window may have asked in the meantime.
-        self.kept = self.files.read_kept()?;
+        self.kept = match self.files.read_kept() {
+            // It never gets better, and the checks would stop for good.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                profile_json::set_aside(&self.files.kept())?;
+                Kept::default()
+            }
+            kept => kept?,
+        };
         let history = self.files.read_history();
         // A damaged history doesn't stop the checks. One that can't be opened now would miss a day.
         if let Err(error) = &history
@@ -505,17 +523,37 @@ mod tests {
         let mut later = State::load(files.clone()).unwrap();
         assert_eq!(days(&later), ["2026-12-04", "2026-12-05"]);
         assert!(later.attempt(at("2026-12-06")).unwrap());
+    }
 
-        // A damaged file is no reason to ask again and to replace it either.
-        for damaged in [
+    #[test]
+    fn a_damaged_file_is_kept_aside_and_the_checks_go_on() {
+        let (profile, files) = installed("2026-12-01");
+        let aside = |number| {
+            let name = format!("model-intelligence.unreadable-{number}.json");
+            profile.path().join(name)
+        };
+        let damaged = [
             &b"{broken"[..],
             br#"{"scores":{"schema":1},"attemptedAt":1}"#,
-        ] {
+        ];
+        for (number, damaged) in (1..).zip(damaged) {
             std::fs::write(files.kept(), damaged).unwrap();
             let mut state = State::load(files.clone()).unwrap();
-            assert!(state.attempt(at("2026-12-08")).is_err());
-            assert_eq!(std::fs::read(files.kept()).unwrap(), damaged);
+            let now = at("2026-12-08");
+            assert!(state.attempt(now).unwrap());
+            assert_eq!(std::fs::read(aside(number)).unwrap(), damaged);
+            // The hour counts again from this attempt.
+            assert!(!state.attempt(now).unwrap());
+            let next = publication("2026-12-08");
+            state.finish(body(&next), now, || true);
+            assert!(!state.kept.failed);
+            let later = State::load(files.clone()).unwrap();
+            assert_eq!(*later.status(true, false).scores, next);
         }
+        files.uninstall(true).unwrap();
+        assert!(aside(1).exists() && aside(2).exists());
+        files.uninstall(false).unwrap();
+        assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
     }
 
     #[test]
