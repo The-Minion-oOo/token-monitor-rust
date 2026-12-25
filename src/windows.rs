@@ -99,6 +99,7 @@ mod surface_facts;
 mod sync_settings;
 mod theme;
 mod token_rate;
+mod tool_details;
 mod tool_limits;
 mod tool_list;
 mod tools_usage;

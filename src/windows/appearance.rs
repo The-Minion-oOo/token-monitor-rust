@@ -1918,8 +1918,14 @@ mod tests {
             });
             let mut collection = collection_settings::Settings::open(Config::fixture(path));
             let mut tools = tool_list::Settings::open(path);
+            use super::super::tool_details::Usage;
             check("collection", &mut |ui| {
-                collection.ui(ui, &mut tools, |tool| tool == Tool::Codex);
+                collection.ui(
+                    ui,
+                    &mut tools,
+                    |tool| tool == Tool::Codex,
+                    |_| Usage::default(),
+                );
             });
             let mut limits = limit_settings::Settings::open(path);
             check("limits", &mut |ui| {

@@ -7,7 +7,7 @@ use crate::platform::{
     roaming_app_data, user_home,
 };
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -264,35 +264,48 @@ fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
 
 /// The tools with a source folder or file on this device. It only looks at names, but a
 /// network folder can be slow, so call it from a worker.
-pub(crate) fn installed_tools(config: &Config) -> BTreeSet<Tool> {
-    find_tools(config, &RunningDistributions::default(), holds_sessions)
+pub(crate) fn tool_sources(config: &Config) -> BTreeMap<Tool, Vec<ToolSource>> {
+    find_sources(config, &RunningDistributions::default(), holds_sessions)
 }
 
-fn find_tools(
+/// A folder or file that a tool's usage is read from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ToolSource {
+    pub path: PathBuf,
+    pub exists: bool,
+}
+
+fn find_sources(
     config: &Config,
     running: &RunningDistributions,
     holds_sessions: impl Fn(&Path) -> bool,
-) -> BTreeSet<Tool> {
+) -> BTreeMap<Tool, Vec<ToolSource>> {
     let filled = |path: &Path| path.read_dir().is_ok_and(|mut dir| dir.next().is_some());
     let caches = [
         (Tool::Amp, config.amp_exports.clone()),
         (Tool::Antigravity, config.antigravity_cache.clone()),
     ];
-    let mut found: BTreeSet<_> = known_roots(config)
-        .filter(|(_, path)| running.reaches(path) && holds_sessions(path))
+    let cursor = config.cursor_cache.clone();
+    let rows = known_roots(config)
+        .map(|(tool, path)| (tool, running.reaches(&path) && holds_sessions(&path), path))
         .chain(
             caches
                 .into_iter()
-                .filter(|(_, path)| running.reaches(path) && filled(path)),
+                .map(|(tool, path)| (tool, running.reaches(&path) && filled(&path), path)),
         )
-        .map(|(tool, _)| tool)
-        .collect();
-    if running.reaches(&config.cursor_cache)
-        && has_cursor_exports(config.cursor_cache.clone()).unwrap_or(false)
-    {
-        found.insert(Tool::Cursor);
+        .chain([(
+            Tool::Cursor,
+            running.reaches(&cursor) && has_cursor_exports(cursor.clone()).unwrap_or(false),
+            cursor,
+        )]);
+    let mut sources = BTreeMap::<Tool, Vec<ToolSource>>::new();
+    for (tool, exists, path) in rows {
+        let sources = sources.entry(tool).or_default();
+        if !sources.iter().any(|source| source.path == path) {
+            sources.push(ToolSource { path, exists });
+        }
     }
-    found
+    sources
 }
 
 fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
@@ -1033,6 +1046,7 @@ pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
 mod tests {
     use super::*;
     use notify::{RecursiveMode, Watcher};
+    use std::collections::BTreeSet;
     use std::fs;
 
     /// The tools of this system. CatPaw doesn't run on Linux.
@@ -1050,12 +1064,16 @@ mod tests {
         // Cursor has only its exports.
         assert_eq!(missing.collect::<Vec<_>>(), [Tool::Cursor]);
 
-        assert!(!installed_tools(&config).contains(&Tool::Cursor));
+        let found = |tool| {
+            tool_sources(&config)[&tool]
+                .iter()
+                .any(|source| source.exists)
+        };
+        assert!(!found(Tool::Cursor));
         fs::create_dir_all(&config.cursor_cache).unwrap();
         fs::write(config.cursor_cache.join("usage.json"), "[]").unwrap();
         fs::create_dir_all(config.scanner_home.join(".pi/agent/sessions")).unwrap();
-        let found = installed_tools(&config);
-        assert!(found.contains(&Tool::Cursor) && found.contains(&Tool::Pi));
+        assert!(found(Tool::Cursor) && found(Tool::Pi));
     }
 
     #[cfg(windows)]
@@ -1196,7 +1214,7 @@ mod tests {
         config.cursor_cache.clone_from(&stopped);
         config.amp_exports.clone_from(&stopped);
         let opened = std::cell::RefCell::new(Vec::new());
-        let found = find_tools(
+        let sources = find_sources(
             &config,
             &RunningDistributions::fixture(&["Started"]),
             |path| {
@@ -1204,7 +1222,9 @@ mod tests {
                 path == started || path == stopped
             },
         );
-        assert_eq!(found, [Tool::Goose].into());
+        let mut found = sources.into_values().flatten();
+        let found = found.find(|source| source.exists).map(|source| source.path);
+        assert_eq!(found, Some(started.clone()));
         assert!(!opened.borrow().contains(&stopped));
     }
 
