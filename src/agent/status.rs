@@ -136,7 +136,7 @@ async fn rows(
             }
             Err(error) => add(Text::Usage, Err(failed(error))),
         }
-        let counted = if sent_now() {
+        let counted = if sent_now(&address) {
             Text::SentNow
         } else {
             Text::NotSentNow
@@ -149,11 +149,14 @@ async fn rows(
     rows
 }
 
-/// Whether a program sends the usage of this computer now.
-pub(super) fn sent_now() -> bool {
+/// Whether a program sends the usage of this computer to this Hub now.
+pub(super) fn sent_now(hub: &str) -> bool {
+    let Ok(hub) = Endpoint::address(hub) else {
+        return false;
+    };
     this_computer::folder().is_some_and(|folder| {
         folder.is_dir()
-            && this_computer::claim(&folder)
+            && this_computer::claim(&folder, &this_computer::hub_name(&hub))
                 .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
     })
 }

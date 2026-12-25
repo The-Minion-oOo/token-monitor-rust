@@ -2322,7 +2322,8 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
-    usage_sender: crate::this_computer::Sender,
+    /// For the Hub in this app and for the connected one. An agent can send to one of them.
+    usage_senders: [crate::this_computer::Sender; 2],
     collection_error: Option<&'static str>,
     hub_usage_version: u64,
     hub_session_days: Option<(NaiveDate, crate::hub_client::PriorDays)>,
@@ -2571,7 +2572,8 @@ impl TrayApp {
             detail_revision: 0,
             hub_observed_at: None,
             hub_stale: false,
-            usage_sender: crate::this_computer::Sender::new(state_root.clone()),
+            usage_senders: [&state_root; 2]
+                .map(|folder| crate::this_computer::Sender::new(folder.clone())),
             collection_error: None,
             hub_usage_version: 0,
             hub_session_days: None,
@@ -3479,7 +3481,7 @@ impl TrayApp {
         if let Some(hub) = &mut self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
             && !self.snapshot_saved
-            && self.usage_sender.sends()
+            && self.usage_senders[0].sends()
         {
             hub.set_collection_interval(self.collection_settings.interval());
             let usage = crate::hub::LocalUsage::new(
@@ -3497,18 +3499,27 @@ impl TrayApp {
         if self.quitting {
             return;
         }
-        let wants = self.hub.is_some() || self.hub_receiver.shares_usage(own_hub);
-        let started = self.usage_sender.follow(wants);
-        if self.usage_sender.elsewhere() {
-            ctx.request_repaint_after(crate::this_computer::Sender::RETRY);
-            if let Some(hub) = &self.hub {
+        let hosted = own_hub.map(|address| crate::this_computer::hub_here(address.port()));
+        let connected = self.hub_receiver.shares_usage(own_hub);
+        let hubs = [
+            hosted.as_deref(),
+            connected.filter(|_| connected != hosted.as_deref()),
+        ];
+        let mut started = [false; 2];
+        for ((sender, hub), started) in self.usage_senders.iter_mut().zip(hubs).zip(&mut started) {
+            let ctx = ctx.clone();
+            let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
+            *started = sender.follow(hub, wake);
+        }
+        if let Some(hub) = &self.hub {
+            if self.usage_senders[0].elsewhere() {
                 hub.leave_out_local();
-            }
-        } else if started {
-            if let Some(hub) = &self.hub {
+            } else if started[0] {
                 // The app adds what an agent sent before.
                 hub.remove_device(self.hub_receiver.computer());
             }
+        }
+        if started.contains(&true) {
             self.publish_hub();
             ctx.request_repaint();
         }
@@ -3519,7 +3530,7 @@ impl TrayApp {
 
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         self.follow_usage_sender(own_hub, ctx);
-        let sends = !self.quitting && self.usage_sender.sends();
+        let sends = !self.quitting && self.usage_senders[1].sends();
         let sharing_sessions = sends && self.hub_receiver.shares_sessions(own_hub);
         self.collector.watch_hub_session_days(sharing_sessions);
         if !sharing_sessions {
@@ -5952,7 +5963,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("usage");
         assert!(is_new_profile(&folder));
-        let lock = crate::this_computer::claim(&folder).unwrap();
+        let lock = crate::this_computer::claim(&folder, "hub").unwrap();
         crate::this_computer::set_device(&folder, uuid::Uuid::new_v4()).unwrap();
         assert!(is_new_profile(&folder));
         std::fs::write(folder.join("app.lock"), "").unwrap();

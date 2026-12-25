@@ -183,7 +183,7 @@ impl TrayApp {
             if chosen.is_some() {
                 return;
             }
-            if self.usage_sender.elsewhere() {
+            if self.usage_senders.iter().any(|sender| sender.elsewhere()) {
                 note(ui, phrase(ui, AGENT_SENDS));
             }
             if method == Method::Local {
