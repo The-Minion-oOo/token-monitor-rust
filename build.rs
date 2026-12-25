@@ -1,4 +1,5 @@
-//! Gives the Windows app its icon, which Explorer and the taskbar read from the exe.
+//! Names the builds with the desktop app, and gives the Windows app its icon, which Explorer and
+//! the taskbar read from the exe.
 
 use std::path::Path;
 use std::{env, fs};
@@ -9,7 +10,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={SOURCE}");
     let target = |name| env::var(name).unwrap_or_default();
-    if target("CARGO_CFG_TARGET_OS") != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
+    let system = target("CARGO_CFG_TARGET_OS");
+    println!("cargo:rustc-check-cfg=cfg(desktop)");
+    if matches!(system.as_str(), "windows" | "macos")
+        || (system == "linux" && env::var_os("CARGO_FEATURE_LINUX_DESKTOP").is_some())
+    {
+        println!("cargo:rustc-cfg=desktop");
+    }
+    if system != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
         return;
     }
     let icon = fs::read(SOURCE).expect("The icon file");

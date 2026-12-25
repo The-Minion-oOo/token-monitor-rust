@@ -1,6 +1,7 @@
 use super::*;
 use crate::history::Store;
 use crate::transcripts::ClaudeSession;
+use crate::transcripts::Sqlite;
 use crate::usage::{
     Calendar, Collector, Config, graph_command, run_report, run_scanner, scan_today,
     scan_with_sources, scanner_clients,
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 use snapshots::Limits;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{c_int, c_void};
 use std::os::windows::fs::OpenOptionsExt;
 use std::ptr;
 
@@ -290,86 +291,6 @@ impl Fixture {
         };
         let guard = Guard::new(&cancelled, &|| Ok(true), Instant::now());
         home.refresh(&self.config.cache, limits, &guard).is_ok()
-    }
-}
-
-#[link(name = "winsqlite3")]
-unsafe extern "C" {
-    fn sqlite3_open_v2(
-        path: *const c_char,
-        db: *mut *mut c_void,
-        flags: c_int,
-        vfs: *const c_char,
-    ) -> c_int;
-    fn sqlite3_close(db: *mut c_void) -> c_int;
-    fn sqlite3_exec(
-        db: *mut c_void,
-        sql: *const c_char,
-        row: Option<
-            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
-        >,
-        context: *mut c_void,
-        error: *mut *mut c_char,
-    ) -> c_int;
-}
-
-pub(in crate::usage) struct Sqlite(*mut c_void);
-
-impl Sqlite {
-    pub(in crate::usage) fn open(path: &Path, flags: c_int) -> Self {
-        let path = CString::new(path.to_str().unwrap()).unwrap();
-        let mut db = ptr::null_mut();
-        let opened = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db, flags, ptr::null()) };
-        assert_eq!(opened, 0);
-        Self(db)
-    }
-
-    /// Opens a copy as the scanner does, which leaves its WAL alone.
-    fn read(path: &Path) -> Self {
-        Self::open(path, 1)
-    }
-
-    /// Keeps every row in the WAL until a checkpoint is asked for.
-    fn wal(path: &Path) -> Self {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // Read, write and create.
-        let db = Self::open(path, 2 | 4);
-        db.run("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
-        db
-    }
-
-    /// Runs `sql` and returns the first column.
-    pub(in crate::usage) fn run(&self, sql: &str) -> Vec<String> {
-        unsafe extern "C" fn row(
-            rows: *mut c_void,
-            _: c_int,
-            values: *mut *mut c_char,
-            _: *mut *mut c_char,
-        ) -> c_int {
-            // SQLite passes the vector below and at least one text column.
-            let text = unsafe { CStr::from_ptr(*values) };
-            let rows = unsafe { &mut *rows.cast::<Vec<String>>() };
-            rows.push(text.to_str().unwrap().to_owned());
-            0
-        }
-        let sql = CString::new(sql).unwrap();
-        let mut rows = Vec::<String>::new();
-        let context = ptr::from_mut(&mut rows).cast();
-        let result =
-            unsafe { sqlite3_exec(self.0, sql.as_ptr(), Some(row), context, ptr::null_mut()) };
-        assert_eq!(result, 0, "{sql:?}");
-        rows
-    }
-
-    fn rows(&self) -> Vec<String> {
-        assert_eq!(self.run("PRAGMA integrity_check"), ["ok"]);
-        self.run("SELECT id FROM t ORDER BY id")
-    }
-}
-
-impl Drop for Sqlite {
-    fn drop(&mut self) {
-        unsafe { sqlite3_close(self.0) };
     }
 }
 
