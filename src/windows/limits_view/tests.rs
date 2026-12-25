@@ -872,3 +872,48 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
     }
     assert_eq!(with_workbuddy_total(&screen.ctx, both), [total]);
 }
+
+#[test]
+fn a_subscription_is_offered_every_account_but_no_address() {
+    let kimi = |slot| State {
+        account: Some(slot),
+        ..state("kimi", Status::Ready, vec![Window::timed(300, 1.0, None)])
+    };
+    let states = vec![
+        workbuddy("workbuddy", Some("a"), [1.0, 2.0]),
+        kimi(1),
+        kimi(2),
+        kimi(3),
+        state(
+            "deepseek",
+            Status::Ready,
+            vec![Window::timed(300, 1.0, None)],
+        ),
+        state("zai", Status::NotSetUp, Vec::new()),
+    ];
+    let name = |slot| match slot {
+        Some(1) => Some("Work".to_owned()),
+        Some(2) => Some("me@example.com".to_owned()),
+        _ => None,
+    };
+    let known = accounts(states, |slot, key| {
+        (None, name(slot).or(key.map(|_| "you@example.com".into())))
+    });
+    let offered = billing_accounts(&known);
+    let found: Vec<_> = offered
+        .iter()
+        .map(|account| {
+            let binding = &account.binding;
+            assert!(binding.account_email.is_empty() && !binding.profile_name.contains('@'));
+            let keyed = !binding.account_key.is_empty();
+            (&*account.service, keyed, &*binding.profile_name)
+        })
+        .collect();
+    let expected = [
+        ("workbuddy", true, ""),
+        ("kimi", false, "Work"),
+        ("deepseek", false, ""),
+    ];
+    assert_eq!(found, expected);
+    assert_eq!(offered[0].shown.as_deref(), Some("you@example.com"));
+}

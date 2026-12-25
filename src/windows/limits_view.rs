@@ -7,6 +7,7 @@ pub(super) mod list;
 
 use super::TrayApp;
 use super::appearance::Palette;
+use super::billing_services;
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
@@ -14,6 +15,7 @@ use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Credits, Kind, Provider, Quota, State, Status, Window, reading};
 use super::limit_settings;
 use super::reset_forecast;
+use super::subscriptions::Binding;
 use super::tool_limits;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
@@ -294,6 +296,36 @@ fn with_workbuddy_total(ctx: &egui::Context, accounts: Vec<Account>) -> Vec<Acco
         }
         None => accounts,
     }
+}
+
+/// The accounts a subscription can be bound to. One without a key or a name can be told only
+/// when it is the only one of its provider.
+pub(super) fn billing_accounts(accounts: &[Account]) -> Vec<billing_services::Account> {
+    let used = accounts
+        .iter()
+        .filter(|account| account.quota.is_some() || account.slot.is_some());
+    let named = used.filter_map(|account| {
+        let details = account.details();
+        let origin = details.and_then(|details| details.origin.as_ref()?.key.clone());
+        let own = details.and_then(|details| Some(details.key.as_ref()?.key.clone()));
+        let key = own.or(origin).unwrap_or_default();
+        // An address stays on this computer.
+        let name = account.name.clone().filter(|name| !has_address(name));
+        let profile = name.filter(|_| key.is_empty()).unwrap_or_default();
+        if key.is_empty() && profile.is_empty() && account.place.1 > 1 {
+            return None;
+        }
+        Some(billing_services::Account {
+            service: account.entry().id.into(),
+            binding: Binding {
+                account_key: key,
+                profile_name: profile,
+                ..Binding::default()
+            },
+            shown: account.name.clone(),
+        })
+    });
+    named.collect()
 }
 
 /// The text beside a provider without a current reading.

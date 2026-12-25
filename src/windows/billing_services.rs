@@ -173,11 +173,20 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
 pub(super) struct Account {
     pub service: String,
     pub binding: Binding,
+    /// Its name on this computer. A record keeps only the key, because a name can be an address
+    /// and other devices can read the list.
+    pub shown: Option<String>,
 }
 
 impl Account {
     pub(super) fn label(&self, ui: &Ui) -> String {
-        label(desktop_locale::language(ui), &self.binding)
+        if let Some(shown) = &self.shown {
+            return shown.clone();
+        }
+        let language = desktop_locale::language(ui);
+        Some(label(language, &self.binding))
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| language.fill("Account {number}", &[("number", &1)]))
     }
 }
 
@@ -268,6 +277,7 @@ pub(super) fn choices(records: &[Record], accounts: &[Account]) -> Vec<Account> 
             choices.push(Account {
                 service: record.provider.clone(),
                 binding: record.binding.clone(),
+                shown: None,
             });
         }
     }
@@ -289,6 +299,7 @@ mod tests {
                 profile_name: name.into(),
                 ..Binding::default()
             },
+            shown: None,
         }
     }
 
