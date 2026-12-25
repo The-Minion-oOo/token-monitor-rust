@@ -15,8 +15,8 @@ impl Display for Unread {
 
 impl std::error::Error for Unread {}
 
-/// Writes a line. Only a reader that has gone is an error. A full disk under a log doesn't stop
-/// the program.
+/// Writes a line. Only a reader that has gone is an error, which ends a command that has nothing
+/// else to do. A full disk under a log doesn't stop the program.
 pub(crate) fn say(line: impl Display) -> io::Result<()> {
     written(writeln!(io::stdout().lock(), "{line}"))
 }
@@ -28,6 +28,11 @@ fn written(result: io::Result<()>) -> io::Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// Writes a line of a program that goes on, whether anyone reads it or not.
+pub(crate) fn log(line: impl Display) {
+    let _ = say(line);
 }
 
 /// Writes a line about a problem, if anyone reads it.

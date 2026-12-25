@@ -86,10 +86,10 @@ def wait_for(process, read):
 
 
 @contextmanager
-def daemon(argv, env, log):
+def daemon(argv, env, log, output=None):
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
-    with log.open('wb') as output, subprocess.Popen(argv, env=env, creationflags=flags,
-            stdout=output, stderr=output) as process:
+    with log.open('wb') as errors, subprocess.Popen(argv, env=env, creationflags=flags,
+            stdout=output or errors, stderr=errors) as process:
         try:
             yield process
         except BaseException:
@@ -216,7 +216,7 @@ def check_saved_setup(home, agent, scanner, clients, env, port, counted):
         assert refused.returncode != 0
     assert secret not in status.stdout + status.stderr + preview.stdout + log.read_text()
     check_turns(home, agent, scanner, clients, env, port, counted)
-    check_closed_pipe(home, agent, env)
+    check_closed_pipe(home, agent, env, counted)
     if os.name != 'nt':
         check_terminal(agent, env)
     check_other_versions(path, command)
@@ -240,9 +240,9 @@ def check_turns(home, agent, scanner, clients, env, port, counted):
             assert counted()
 
 
-def check_closed_pipe(home, agent, env):
-    for words in (['status'], ['run'], ['--help']):
-        log = home / 'closed.log'
+def check_closed_pipe(home, agent, env, counted):
+    log = home / 'closed.log'
+    for words in (['status'], ['--help']):
         with log.open('wb') as errors, subprocess.Popen([str(agent), *words], env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors) as process:
             process.stdout.close()
@@ -252,6 +252,13 @@ def check_closed_pipe(home, agent, env):
                 if process.poll() is None:
                     process.kill()
         assert b'panicked' not in log.read_bytes()
+    # A service goes on, because one that ends without a failure isn't started again.
+    with daemon([str(agent), 'run'], env, log, subprocess.PIPE) as both:
+        both.stdout.close()
+        assert wait_for(both, counted)
+        time.sleep(5)
+        assert both.poll() is None and counted()
+    assert b'panicked' not in log.read_bytes()
 
 
 def check_terminal(agent, env):

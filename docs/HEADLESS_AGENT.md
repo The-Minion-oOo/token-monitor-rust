@@ -28,7 +28,7 @@ The Hub listens on this computer only, unless I choose a private or Tailscale ad
 
 | Command | What it does |
 | --- | --- |
-| `token-monitor-agent` | Starts the saved role, with the dashboard in a terminal and plain lines elsewhere |
+| `token-monitor-agent` | Starts the saved role, or setup the first time, with the dashboard in a terminal and plain lines elsewhere |
 | `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
 | `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
 | `token-monitor-agent status` | Checks the setup, Tokscale and the Hub |
@@ -53,6 +53,8 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 ```
+
+With `run`, the agent and the Hub go on when nothing reads their output any more. `status`, `once` and `preview` end without an error then.
 
 A service from before setup, which starts `token-monitor-agent` without arguments and with the secret in its environment, works as it did and ignores the saved setup. Add `run` to use what setup saved.
 

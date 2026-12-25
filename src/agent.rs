@@ -15,7 +15,7 @@ mod words;
 use crate::hub::{self, DEFAULT_BIND, SECRET_ENV};
 use crate::hub_endpoint::{Endpoint, read_json};
 use crate::language::Language;
-use crate::output::{say, warn};
+use crate::output::{log, say, warn};
 use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
@@ -35,7 +35,8 @@ use tokio::sync::oneshot;
 
 const HELP: &str = "Usage: token-monitor-agent [command]
 
-Without a command, the agent starts what setup saved.
+Without a command, the agent starts what setup saved. The first time, it opens setup in a terminal.
+Without a terminal and with the secret in the environment, it ignores what setup saved. Use run there.
 
   setup                  Choose what this computer does: agent, Hub or both
   status                 Check the saved setup, the scanner and the Hub
@@ -465,7 +466,7 @@ fn start(
             None => (None, None),
         };
         if let (None, Some(address)) = (&dashboard, address) {
-            say(format_args!("Token Monitor Hub listening on {address}"))?;
+            log(format_args!("Token Monitor Hub listening on {address}"));
         }
         let watch = server.as_ref().map(hub::Server::watch);
         let serve = async {
@@ -522,7 +523,7 @@ trait Report {
         false
     }
 
-    /// An error means that nobody can see it any more, and ends the agent.
+    /// An error ends the agent.
     fn note(&self, note: Note) -> io::Result<()>;
 
     /// Waits for the next turn. `sent` says that the last one went well.
@@ -531,21 +532,22 @@ trait Report {
     }
 }
 
-/// Plain lines, as for a log.
+/// Plain lines, as for a log. The agent goes on when nobody reads them any more, because a service
+/// that ends without a failure isn't started again.
 struct Lines;
 
 impl Report for Lines {
     fn note(&self, note: Note) -> io::Result<()> {
         match note {
-            Note::Waiting => say(
+            Note::Waiting => log(
                 "Another program sends the usage of this computer to this Hub. This one waits until it stops.",
-            )?,
-            Note::Turn => say("The other program has stopped sending.")?,
+            ),
+            Note::Turn => log("The other program has stopped sending."),
             Note::Sending => (),
-            Note::Shared(body) => say(format_args!(
+            Note::Shared(body) => log(format_args!(
                 "Shared {} Today tokens.",
                 body["periods"]["today"]["totalTokens"]
-            ))?,
+            )),
             Note::Failed { error, .. } => warn(format_args!("{error} Retrying.")),
         }
         Ok(())
