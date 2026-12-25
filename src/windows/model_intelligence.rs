@@ -1258,9 +1258,9 @@ fn notes(ui: &mut Ui, page: &Page<'_>) {
     let muted = page.look.readable();
     let status = page.status;
     let font = font(ui, 11.0);
+    // The title depends on it, so the header is told whether it is open.
     let id = ui.make_persistent_id("model-intelligence-notes");
-    let open =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let open = ui.data(|data| data.get_temp(id)).unwrap_or(false);
     let mut title = egui::text::LayoutJob::default();
     let summary = format!(
         "{} · Artificial Analysis / Design Arena · Models.dev",
@@ -1268,12 +1268,13 @@ fn notes(ui: &mut Ui, page: &Page<'_>) {
     );
     let plain = egui::TextFormat::simple(font.clone(), muted);
     title.append(&summary, 0.0, plain);
-    if status.failed && !status.checking && !open.is_open() {
+    if status.failed && !status.checking && !open {
         let warning = egui::TextFormat::simple(font, page.palette.warning);
         title.append(&format!(" · {}", words.offline), 0.0, warning);
     }
-    egui::CollapsingHeader::new(title)
+    let shown = egui::CollapsingHeader::new(title)
         .id_salt(id)
+        .open(Some(open))
         .show_unindented(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             sync_line(ui, page);
@@ -1308,6 +1309,10 @@ fn notes(ui: &mut Ui, page: &Page<'_>) {
                 text(ui, line, 11.0, false, muted);
             }
         });
+    if shown.header_response.clicked() {
+        ui.data_mut(|data| data.insert_temp(id, !open));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Where the scores come from and whether the last check worked.
@@ -1485,6 +1490,24 @@ mod tests {
             let found = names.find(|(name, at)| name.starts_with(&start) && at.top() > table);
             found.map(|(_, at)| *at)
         }
+    }
+
+    /// Javis shows it in the same cases: until a check works again, except during one.
+    #[test]
+    fn a_failed_check_is_told_beside_the_sources() {
+        let mut window = Window::new(1180.0);
+        let sources = "Sources & method · Artificial Analysis / Design Arena · Models.dev";
+        let failed = format!("{sources} · Update unavailable · showing saved data");
+        for (last, checking) in [(false, false), (true, false), (true, true)] {
+            (window.status.failed, window.status.checking) = (last, checking);
+            let names = window.read(Vec::new());
+            let told = last && !checking;
+            assert_eq!((names.has(&failed), names.has(sources)), (told, !told));
+        }
+        // Opened, the line below tells it.
+        window.status.checking = false;
+        let names = window.click(&failed);
+        assert!(!names.has(&failed) && names.has(sources));
     }
 
     #[test]
