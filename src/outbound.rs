@@ -34,12 +34,9 @@ struct Bypass {
     port: Option<u16>,
 }
 
-/// The route in effect now. Windows can also have a saved proxy.
+/// The route in effect now.
 pub(crate) fn current() -> Policy {
-    #[cfg(windows)]
-    return crate::windows::proxy::policy();
-    #[cfg(not(windows))]
-    Policy::from_env(|name| std::env::var(name).ok())
+    crate::windows::proxy::policy()
 }
 
 impl Policy {
@@ -67,7 +64,6 @@ impl Policy {
         }))
     }
 
-    #[cfg(windows)]
     pub fn fixed(address: &str, bypass: &[String]) -> Self {
         let route = proxy(address);
         Self(Some(Fixed {
@@ -77,7 +73,6 @@ impl Policy {
         }))
     }
 
-    #[cfg(windows)]
     pub fn blocked() -> Self {
         Self(Some(Fixed {
             http: Route::Blocked,
@@ -86,7 +81,6 @@ impl Policy {
         }))
     }
 
-    #[cfg(windows)]
     pub fn follows_system(&self) -> bool {
         self.0.is_none()
     }
@@ -255,5 +249,5 @@ pub(crate) fn is_private_hub(hub: &Url) -> bool {
         }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

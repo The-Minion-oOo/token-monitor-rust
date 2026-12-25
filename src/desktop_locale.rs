@@ -52,7 +52,6 @@ impl Language {
 
     /// A text that was put together in English, such as a saved one. Each part between dots
     /// follows the first of the templates that it fits, with an amount in every gap.
-    #[cfg(windows)]
     pub(crate) fn refill(self, templates: &[&str], text: &str) -> String {
         let part = |part: &str| {
             let filled = templates.iter().find_map(|template| {
@@ -160,7 +159,6 @@ impl Language {
 }
 
 /// What stands in the gaps of `template` in `text`.
-#[cfg(windows)]
 fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
     let mut pieces = template.split('{');
     let mut rest = text.strip_prefix(pieces.next()?)?;

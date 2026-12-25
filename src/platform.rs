@@ -124,15 +124,35 @@ pub(crate) mod testing {
     /// Nobody can read the file until this is dropped.
     #[cfg(unix)]
     pub(crate) fn shut(path: &Path) -> impl Drop + use<> {
+        allow(path, 0o000, 0o600)
+    }
+
+    #[cfg(unix)]
+    fn allow(path: &Path, now: u32, later: u32) -> impl Drop + use<> {
         use std::fs::{Permissions, set_permissions};
         use std::os::unix::fs::PermissionsExt;
-        struct Shut(PathBuf);
-        impl Drop for Shut {
+        struct Allowed(PathBuf, u32);
+        impl Drop for Allowed {
             fn drop(&mut self) {
-                set_permissions(&self.0, Permissions::from_mode(0o600)).unwrap();
+                set_permissions(&self.0, Permissions::from_mode(self.1)).unwrap();
             }
         }
-        set_permissions(path, Permissions::from_mode(0o000)).unwrap();
-        Shut(path.to_owned())
+        set_permissions(path, Permissions::from_mode(now)).unwrap();
+        Allowed(path.to_owned(), later)
+    }
+
+    /// Keeps a file readable that nothing can replace or remove, until the result is dropped.
+    #[cfg(windows)]
+    pub(crate) fn fixed(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let mut options = std::fs::File::options();
+        let options = options.read(true).share_mode(FILE_SHARE_READ);
+        options.open(path).unwrap()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn fixed(path: &Path) -> impl Drop + use<> {
+        allow(path.parent().unwrap(), 0o500, 0o700)
     }
 }

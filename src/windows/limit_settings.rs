@@ -210,8 +210,8 @@ fn mask_email(word: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::collection_settings::tests::frame as click_frame;
     use super::*;
+    use crate::desktop_look::rows::clicked as click_frame;
 
     pub(in crate::windows) fn mask(ctx: &Context) {
         let mask_emails = true;

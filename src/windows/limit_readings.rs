@@ -1,9 +1,11 @@
 //! The limit readings the app already has, in one shape for Home, the Dashboard, the
 //! Edge Dock, the floating bubble and the tray. Nothing here starts a request.
 
+#[cfg(windows)]
+use super::appearance::Palette;
 use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
-use super::{appearance::Palette, limit_providers, limit_settings, tool_limits};
+use super::{limit_providers, limit_settings, tool_limits};
 use crate::desktop_locale::Language;
 use crate::hub::shared_settings::has_address;
 use crate::tray_quota::{self, Observation, duration_label};
@@ -70,6 +72,7 @@ impl Provider {
         self.entry().color
     }
 
+    #[cfg(windows)]
     pub(super) fn color(self, palette: Palette) -> eframe::egui::Color32 {
         palette.vendor(self.vendor())
     }
@@ -271,6 +274,18 @@ pub(super) fn codex_plan(name: &str) -> Option<String> {
     })
 }
 
+/// A percentage with the word that says which way it counts, or an amount.
+pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
+    let value = window.value(language, show_used);
+    match window.used {
+        Some(used) => {
+            let word = limit_settings::shown(used, show_used).1;
+            format!("{value} {}", language.phrase(word))
+        }
+        None => value,
+    }
+}
+
 /// The length of a window of so many minutes.
 pub(super) fn lasting(minutes: f64) -> Option<TimeDelta> {
     TimeDelta::try_seconds((minutes * 60.0) as i64).filter(|length| *length > TimeDelta::zero())
@@ -382,7 +397,7 @@ impl Window {
 
     /// The label and the reading, such as `5h 64% left`.
     pub(super) fn brief(&self, language: Language, show_used: bool) -> String {
-        let reading = super::limits_view::reading(language, self, show_used);
+        let reading = reading(language, self, show_used);
         format!("{} {reading}", language.phrase(&self.label))
     }
 
