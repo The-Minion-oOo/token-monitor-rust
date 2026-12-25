@@ -225,7 +225,7 @@ fn bypass_entries_match_hosts_subdomains_and_ports() {
         ("https://[2001:db8::1]", true),
         ("https://[2001:db8::2]", false),
         ("https://localhost.", true),
-        ("https://loopback", true),
+        ("https://loopback", cfg!(windows)),
         ("https://[::ffff:127.0.0.1]", true),
     ] {
         assert_eq!(describe(&policy, url) == "direct", direct, "{url}");

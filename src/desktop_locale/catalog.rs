@@ -404,6 +404,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Allow devices to sync session titles", "允許裝置同步會話標題", "允许设备同步会话标题", "기기의 세션 제목 동기화 허용", "デバイスによるセッションタイトルの同期を許可", "Permitir que os dispositivos sincronizem títulos de sessões", "Permitir que los dispositivos sincronicen títulos de sesiones"],
     ["Allow the plugin to use your totals by model in Settings → Plugins", "請在「設定 → 外掛」中允許此外掛使用你的各模型總量", "请在“设置 → 插件”中允许此插件使用你的各模型总量", "설정 → 플러그인에서 플러그인이 모델별 합계를 사용하도록 허용하세요", "「設定 → プラグイン」で、モデル別の合計の使用をプラグインに許可してください", "Permita que o plugin use seus totais por modelo em Configurações → Plugins", "Permite que el plugin use tus totales por modelo en Ajustes → Plugins"],
     ["Already recorded", "已有紀錄", "已有记录", "이미 기록됨", "記録済み", "Já registrada", "Ya registrada"],
+    ["Also show {profile}", "同時顯示 {profile}", "同时显示 {profile}", "{profile}도 표시", "{profile} も表示", "Mostrar também {profile}", "Mostrar también {profile}"],
     ["Always visible", "永遠顯示", "始终显示", "항상 표시", "常に表示", "Sempre visível", "Siempre visible"],
     ["Amber", "琥珀色", "琥珀色", "앰버", "アンバー", "Âmbar", "Ámbar"],
     ["Amount", "金額", "金额", "금액", "金額", "Valor", "Importe"],

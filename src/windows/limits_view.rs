@@ -26,7 +26,10 @@ impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
         self.plugins.show_quota_alert(ui);
         match page(ui, &self.limit_accounts) {
-            Some(CODEX) => _ = self.codex_limits.refresh(ui.ctx()),
+            Some(CODEX) => {
+                self.codex_limits.refresh(ui.ctx());
+                self.limit_checks.refresh(Some(CODEX));
+            }
             Some(CLAUDE) => _ = self.claude_limits.refresh(ui.ctx()),
             Some(tool) => self.limit_checks.refresh(Some(tool)),
             None => (),

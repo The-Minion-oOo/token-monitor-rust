@@ -168,6 +168,7 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
     let source = provider.source;
     let read = |credential: &Credential| source.check(credential, &job.cancelled);
     let snapshot = match &job.wanted.origin {
+        Origin::Codex(_) => return Err(Status::NotSetUp.into()),
         Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
         Origin::Cli => read(&Credential::default())?,
         Origin::Saved(record) => {

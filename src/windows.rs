@@ -2439,8 +2439,18 @@ impl TrayApp {
             state_root.join("limit-history.json"),
             limit_credentials.ids(),
         );
+        let codex_limits = codex_limits::Limits::new(
+            codex_limits::Source::Codex,
+            options.config.codex_home.clone(),
+            options.config.state_root().join("codex-quota-history.json"),
+            limits,
+        );
         let history = Arc::clone(&limit_history);
+        let codex_history = codex_limits.history();
         let check = move |job: &limit_checks::Job| {
+            if let limit_checks::Origin::Codex(profile) = &job.wanted.origin {
+                return codex_limits::read_beside(profile, &codex_history, job);
+            }
             let mut quota = tool_limits::check_in_background(job)?;
             history.keep(job, &mut quota);
             Ok(quota)
@@ -2451,12 +2461,6 @@ impl TrayApp {
             announced.store(true, Ordering::Relaxed);
             limit_wake.request_repaint_of(egui::ViewportId::ROOT);
         });
-        let codex_limits = codex_limits::Limits::new(
-            codex_limits::Source::Codex,
-            options.config.codex_home.clone(),
-            options.config.state_root().join("codex-quota-history.json"),
-            limits,
-        );
         let claude_limits = codex_limits::Limits::new(
             codex_limits::Source::Claude,
             options.config.claude_home.clone(),
@@ -2788,9 +2792,10 @@ impl TrayApp {
         let codex = self.quota.as_ref();
         let codex = codex.and_then(|quota| Quota::local_codex(quota, now));
         let claude = self.claude_quota.and_then(|quota| quota.quota(now));
-        let mut states = self.limit_checks.states();
-        states.extend(self.codex_limits.state(codex, now));
+        // The active Codex profile comes before the others.
+        let mut states: Vec<_> = self.codex_limits.state(codex, now).into_iter().collect();
         states.extend(self.claude_limits.state(claude, now));
+        states.extend(self.limit_checks.states());
         states.extend(self.limit_reports.states());
         let mut shown = self.limit_providers.shown();
         if self.benchmark {
@@ -2826,6 +2831,7 @@ impl TrayApp {
         let accounts = limits_view::accounts(states.clone(), |slot, key| {
             let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
             let named = named.or_else(|| self.limit_credentials.name(slot?));
+            let named = named.or_else(|| self.codex_limits.profile_name(slot?));
             (
                 key.and_then(|key| hub.provider_rank(key)),
                 named.map(Into::into),
@@ -5061,6 +5067,10 @@ impl eframe::App for TrayApp {
         let benchmark = self.benchmark;
         let (received, checked) =
             codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
+        if received {
+            // Another profile can be the active one now.
+            self.configure_limits();
+        }
         let changed = updated || checked || self.claude_quota != claude_quota;
         self.claude_quota = claude_quota;
         let due = self.readings_due(changed, ctx);

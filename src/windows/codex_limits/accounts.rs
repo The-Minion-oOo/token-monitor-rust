@@ -1,6 +1,7 @@
 use super::super::{limit_settings::account_label, profile_json};
 use super::history::Account;
 use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_look::rows;
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -15,12 +16,26 @@ pub(in crate::windows) enum Choice {
     Saved(usize),
 }
 
+impl Choice {
+    /// Stands for the account in the lists, where a saved credential has its random id. The
+    /// profiles keep their places, because one can only be added.
+    fn slot(self) -> u64 {
+        match self {
+            Self::Default => 1,
+            Self::Saved(index) => index as u64 + 2,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(in crate::windows) struct Profile {
     label: String,
     home: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binding: Option<String>,
+    /// Read it beside the active profile. One from an earlier version waits for its switch.
+    #[serde(default)]
+    beside: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -29,6 +44,14 @@ struct Saved {
     profiles: Vec<Profile>,
     active: Choice,
     default_binding: Option<String>,
+    default_beside: bool,
+}
+
+/// A profile that is read while another one is active.
+#[derive(Clone, PartialEq)]
+pub(in crate::windows) struct Beside {
+    choice: Choice,
+    pub(super) home: PathBuf,
 }
 
 pub(super) struct Profiles {
@@ -53,6 +76,17 @@ pub(in crate::windows) enum BenchmarkCommand {
     Check(Choice),
     Confirm,
     Cancel,
+}
+
+impl Beside {
+    pub(in crate::windows) fn slot(&self) -> u64 {
+        self.choice.slot()
+    }
+
+    /// The profile Codex itself uses.
+    pub(in crate::windows) fn is_default(&self) -> bool {
+        self.choice == Choice::Default
+    }
 }
 
 impl Profiles {
@@ -114,6 +148,45 @@ impl Profiles {
             Choice::Default => self.saved.default_binding.as_deref(),
             Choice::Saved(index) => self.saved.profiles.get(index)?.binding.as_deref(),
         }
+    }
+
+    fn choices(&self) -> impl Iterator<Item = Choice> + use<> {
+        std::iter::once(Choice::Default).chain((0..self.saved.profiles.len()).map(Choice::Saved))
+    }
+
+    fn is_beside(&self, choice: Choice) -> bool {
+        match choice {
+            Choice::Default => self.saved.default_beside,
+            Choice::Saved(index) => self.saved.profiles[index].beside,
+        }
+    }
+
+    /// The profiles to read beside the active one. A switched-off one isn't started.
+    pub fn beside(&self) -> Vec<Beside> {
+        self.choices()
+            .filter(|&choice| choice != self.active() && self.is_beside(choice))
+            .filter_map(|choice| {
+                let home = self.home(choice)?.to_owned();
+                Some(Beside { choice, home })
+            })
+            .collect()
+    }
+
+    /// The slot of the active profile, unless it is the one Codex itself uses.
+    pub fn active_slot(&self) -> Option<u64> {
+        (self.active() != Choice::Default).then(|| self.active().slot())
+    }
+
+    /// The name the user gave the profile of a slot.
+    pub fn name(&self, slot: u64) -> Option<&str> {
+        let saved = |choice: &Choice| choice.slot() == slot && *choice != Choice::Default;
+        self.choices().find(saved).map(|choice| self.label(choice))
+    }
+
+    fn set_beside(&mut self, choice: Choice, on: bool) -> Result<(), &'static str> {
+        let mut candidate = self.saved.clone();
+        candidate.set_beside(choice, on);
+        self.save(candidate)
     }
 
     fn label(&self, choice: Choice) -> &str {
@@ -184,6 +257,7 @@ impl Profiles {
             label: label.into(),
             home,
             binding: None,
+            beside: true,
         });
         self.save(candidate)
     }
@@ -201,6 +275,10 @@ impl Profiles {
                     .binding = binding;
             }
         }
+        // Two profiles that were both shown stay so.
+        if choice != self.active() && self.is_beside(choice) {
+            candidate.set_beside(self.active(), true);
+        }
         candidate.active = choice;
         self.save(candidate)
     }
@@ -217,9 +295,7 @@ impl Profiles {
                     egui::ComboBox::from_label(phrase(ui, "Limits profile"))
                         .selected_text(active)
                         .show_ui(ui, |ui| {
-                            for choice in std::iter::once(Choice::Default)
-                                .chain((0..self.saved.profiles.len()).map(Choice::Saved))
-                            {
+                            for choice in self.choices() {
                                 let label = self.shown(ui, choice);
                                 if ui
                                     .selectable_label(choice == self.active(), label)
@@ -279,6 +355,15 @@ impl Profiles {
                             }
                         });
                     }
+                    let active = self.active();
+                    for choice in self.choices().filter(|&choice| choice != active) {
+                        let profile = self.shown(ui, choice);
+                        let label = fill(ui, "Also show {profile}", &[("profile", &profile)]);
+                        let mut on = self.is_beside(choice);
+                        if rows::switch_row(ui, &label, &mut on) {
+                            self.message = self.set_beside(choice, on).err();
+                        }
+                    }
                     ui.collapsing(phrase(ui, "Add an existing Codex profile"), |ui| {
                         let label = ui.label(phrase(ui, "Profile name"));
                         ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(64))
@@ -291,6 +376,7 @@ impl Profiles {
                                 label: self.draft_label.clone(),
                                 home: self.draft_path.trim().into(),
                                 binding: None,
+                                beside: true,
                             };
                             self.message = match self.add(profile) {
                                 Ok(()) => {
@@ -311,6 +397,15 @@ impl Profiles {
                 }
             });
         action
+    }
+}
+
+impl Saved {
+    fn set_beside(&mut self, choice: Choice, on: bool) {
+        match choice {
+            Choice::Default => self.default_beside = on,
+            Choice::Saved(index) => self.profiles[index].beside = on,
+        }
     }
 }
 
@@ -375,6 +470,45 @@ mod tests {
     use crate::windows::limit_settings::tests::mask;
 
     #[test]
+    fn profiles_shown_side_by_side_stay_so_after_a_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let home = root.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            home
+        };
+        let (default, path) = (folder("default"), root.path().join("p.json"));
+        // A file of an earlier version. Its profile waits for the switch.
+        let older = serde_json::json!({"profiles":[{"label":"First", "home":folder("first")}]});
+        profile_json::write(&path, &older).unwrap();
+        let mut profiles = Profiles::open(path.clone(), default.clone());
+        assert!(profiles.beside().is_empty());
+        let added = serde_json::json!({"label":"Second", "home":folder("second")});
+        profiles
+            .add(serde_json::from_value(added).unwrap())
+            .unwrap();
+        let slots = |profiles: &Profiles| -> Vec<_> {
+            let beside = profiles.beside().into_iter();
+            beside.map(|own| (own.slot(), own.is_default())).collect()
+        };
+        assert_eq!(slots(&profiles), [(3, false)]);
+        assert_eq!(profiles.name(3), Some("Second"));
+        assert_eq!((profiles.name(1), profiles.active_slot()), (None, None));
+
+        let account = Account::codex("user", "workspace").unwrap();
+        profiles.activate(Choice::Saved(1), &account).unwrap();
+        assert_eq!(slots(&profiles), [(1, true)]);
+        assert_eq!(profiles.active_slot(), Some(3));
+        profiles.set_beside(Choice::Saved(0), true).unwrap();
+        let restarted = Profiles::open(path, default);
+        assert_eq!(slots(&restarted), [(1, true), (2, false)]);
+        // Going to one that wasn't shown leaves the switches as they are.
+        profiles.set_beside(Choice::Default, false).unwrap();
+        profiles.activate(Choice::Default, &account).unwrap();
+        assert_eq!(slots(&profiles), [(2, false), (3, false)]);
+    }
+
+    #[test]
     fn an_email_used_as_a_profile_name_is_masked() {
         let root = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(root.path().join("p.json"), root.path().into());
@@ -382,6 +516,7 @@ mod tests {
             label: "first.last@example.com".into(),
             home: root.path().into(),
             binding: None,
+            beside: false,
         });
         profiles.saved.active = Choice::Saved(0);
         frame(Some("Codex accounts · f***t@example.com"), |ui| {
