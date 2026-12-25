@@ -1063,7 +1063,7 @@ fn sums_of_fractions_are_written_with_two_decimals() {
         .map(|size| json!({"CycleCapacitySizePrecise":size,"CycleCapacityRemainPrecise":0}));
     let body = json!({"data":{"Accounts":packages}});
     assert_eq!(
-        detail(parsers::workbuddy(&body, 100, false)),
+        detail(parsers::workbuddy(&body, 100, false, Utc::now())),
         "0.3 of 0.3 credits used · 0 remaining"
     );
 }
@@ -1203,6 +1203,7 @@ fn workbuddy_labels_follow_confirmed_personal_accounts() {
 
 #[test]
 fn workbuddy_rejects_incomplete_or_unreliable_totals() {
+    let now = Utc::now();
     for credential in ["zed.session=fixture", "==="] {
         let result = Provider::WorkBuddyCn.check_with(
             credential,
@@ -1215,18 +1216,18 @@ fn workbuddy_rejects_incomplete_or_unreliable_totals() {
     let mut mixed = workbuddy_fixture();
     mixed["data"]["Accounts"][1]["userId"] = json!("fixture-other-user");
     assert_eq!(
-        parsers::workbuddy(&mixed, WORKBUDDY_PAGE_SIZE, false),
+        parsers::workbuddy(&mixed, WORKBUDDY_PAGE_SIZE, false, now),
         Err(Error::Forbidden)
     );
     let mut incomplete = workbuddy_fixture();
     incomplete["data"]["TotalCount"] = json!(4);
     assert_eq!(
-        parsers::workbuddy(&incomplete, WORKBUDDY_PAGE_SIZE, false),
+        parsers::workbuddy(&incomplete, WORKBUDDY_PAGE_SIZE, false, now),
         Err(Error::Unavailable)
     );
     let nested = json!({"data":{"TotalCount":4,"HasMore":true,"Response":{"Data":workbuddy_fixture()["data"].clone()}}});
     assert_eq!(
-        parsers::workbuddy(&nested, WORKBUDDY_PAGE_SIZE, false),
+        parsers::workbuddy(&nested, WORKBUDDY_PAGE_SIZE, false, now),
         Err(Error::Unavailable)
     );
     let huge = json!({"Status":0,"CycleCapacitySizePrecise":1e308,"CycleCapacityUsedPrecise":1e308,"CycleCapacityRemainPrecise":0});
@@ -1235,13 +1236,91 @@ fn workbuddy_rejects_incomplete_or_unreliable_totals() {
             &json!({"Accounts":[huge.clone(),huge]}),
             WORKBUDDY_PAGE_SIZE,
             false,
+            now,
         ),
         Err(Error::Invalid)
     );
     assert_eq!(
-        parsers::workbuddy(&json!({"code":429}), WORKBUDDY_PAGE_SIZE, false),
+        parsers::workbuddy(&json!({"code":429}), WORKBUDDY_PAGE_SIZE, false, now),
         Err(Error::Throttled)
     );
+}
+
+#[test]
+fn workbuddy_counts_used_up_packages_until_they_expire() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-08-09T10:00:00Z").unwrap();
+    let now = now.with_timezone(&Utc);
+    let read = |packages: Value| {
+        let body = json!({"data":{"Accounts":packages}});
+        parsers::workbuddy(&body, WORKBUDDY_PAGE_SIZE, false, now)
+    };
+    let package = |status: u8, size: f64, left: f64, end: Value| {
+        let mut row = end;
+        row["Status"] = status.into();
+        row["CycleCapacitySizePrecise"] = size.into();
+        row["CycleCapacityRemainPrecise"] = left.into();
+        row
+    };
+    let detail = |packages| read(packages).unwrap()[0].detail.clone().unwrap();
+
+    // The remainder a used-up package still reports can't be spent.
+    let mixed = json!([
+        package(0, 100.0, 60.0, json!({})),
+        package(3, 50.0, 5.0, json!({}))
+    ]);
+    assert_eq!(detail(mixed), "90 of 150 credits used · 60 remaining");
+    let spent = read(json!([package(3, 108.0, 0.0, json!({}))])).unwrap();
+    expected_meters(&spent, &[100.0]);
+    let other = json!([
+        package(1, 100.0, 40.0, json!({})),
+        package(4, 100.0, 0.0, json!({}))
+    ]);
+    assert_eq!(read(other), Ok(Vec::new()));
+
+    // Ten in the morning UTC is six in the evening in China.
+    let ms = now.timestamp_millis();
+    for (end, counts) in [
+        (json!({"DeductionEndTime":ms - 1}), false),
+        (json!({"DeductionEndTime":(ms - 1).to_string()}), false),
+        (json!({"DeductionEndTime":ms}), true),
+        (json!({"PackageEndTime":"2026-08-09 17:59:59"}), false),
+        (json!({"PackageEndTime":"2026-08-09 18:00:00"}), true),
+        (json!({"ExpiredTime":" 2026-08-09T17:59:59 "}), false),
+        (json!({"ExpiredTime":"2026-08-09T18:00:00"}), true),
+        (json!({"ExpiredTime":"2026-08-09 17:59:59.999"}), false),
+        (json!({"ExpiredTime":"2026-08-09T09:59:59Z"}), false),
+        (json!({"ExpiredTime":"2026-08-09T10:00:00.000Z"}), true),
+        (json!({"ExpiredTime":"2026-08-09T04:59:59-05:00"}), false),
+        (json!({"ExpiredTime":"2026-08-09T05:00:00-05:00"}), true),
+        (json!({"CycleEndTime":"2026-08-09 17:59:59"}), false),
+        (
+            json!({"DeductionEndTime":ms + 1,"CycleEndTime":"2026-08-09 17:59:59"}),
+            true,
+        ),
+        (
+            json!({"DeductionEndTime":0,"ExpiredTime":"0000-00-00 00:00:00","CycleEndTime":ms - 1}),
+            false,
+        ),
+        (json!({"ExpiredTime":""}), true),
+    ] {
+        let packages = json!([
+            package(0, 100.0, 60.0, json!({})),
+            package(3, 50.0, 0.0, end.clone())
+        ]);
+        let shown = if counts {
+            "90 of 150 credits used · 60 remaining"
+        } else {
+            "40 of 100 credits used · 60 remaining"
+        };
+        assert_eq!(detail(packages), shown, "{end}");
+    }
+
+    // A size that can't be read matters only while the package counts.
+    let mut broken = package(3, 50.0, 0.0, json!({"DeductionEndTime":ms}));
+    broken["CycleCapacitySizePrecise"] = json!("unknown");
+    assert_eq!(read(json!([broken])), Err(Error::Invalid));
+    broken["DeductionEndTime"] = json!(ms - 1);
+    assert_eq!(read(json!([broken])), Ok(Vec::new()));
 }
 
 /// Answers `GET /route` and `POST /route` from `answers`, and anything else with a 404.
