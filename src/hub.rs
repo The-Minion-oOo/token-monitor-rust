@@ -187,6 +187,8 @@ struct LatestSnapshot {
     local_limits: limits::Local,
     /// An agent sends the usage of this computer, so the app adds none.
     local_elsewhere: bool,
+    /// The device ID under which an agent on this computer sends the same usage as the app.
+    computer: Option<Arc<str>>,
     frame: Option<Arc<Frame>>,
     /// The window replaces this at once. `change` never brings an earlier one back.
     secret: Arc<[u8]>,
@@ -275,7 +277,14 @@ impl LatestSnapshot {
         {
             shared.write(&mut Arc::make_mut(&mut local.published).stats);
         }
-        let peers = uploads.devices();
+        let mut peers = uploads.devices();
+        // An agent can reach this Hub under a name that doesn't tell the app which Hub it is. Then
+        // both send, and one of them counts: the agent while it uploads, and the app otherwise.
+        let own = |peer: &&devices::Device| Some(peer.id()) == self.computer.as_deref();
+        let sent = peers.iter().any(|peer| own(peer) && !peer.stale(now));
+        if !sent && self.local.is_some() {
+            peers.retain(|peer| !own(peer));
+        }
         let local_only = peers.is_empty();
         let stale = self.local.as_ref().is_some_and(|(_, local)| local.stale);
         let sources = self.local_limits.source(stale).into_iter();
@@ -292,6 +301,7 @@ impl LatestSnapshot {
         let local = self
             .local
             .as_ref()
+            .filter(|_| !sent)
             .map(|(_, observation)| &observation.published);
         let mut published = match (local_only, local) {
             (true, Some(local)) => Arc::clone(local),
@@ -580,12 +590,15 @@ pub(crate) struct LocalUsage {
     history: Option<History>,
     lifetime: Option<ModelReport>,
     recent: Option<RecentModelReports>,
+    computer: Arc<str>,
 }
 
 #[cfg(windows)]
 impl LocalUsage {
-    /// Copies the totals per tool and model, not the sessions.
+    /// Copies the totals per tool and model, not the sessions. `computer` is the device ID that an
+    /// agent on this computer uses.
     pub(crate) fn new(
+        computer: &str,
         snapshot: &Snapshot,
         history: Option<&History>,
         lifetime: Option<&ModelReport>,
@@ -607,6 +620,7 @@ impl LocalUsage {
                 ranges: Vec::new(),
                 graph_matched: recent.graph_matched,
             }),
+            computer: computer.into(),
         }
     }
 }
@@ -714,6 +728,7 @@ impl Hub {
             state.change(|latest, uploads| {
                 latest.local = Some((day, observation));
                 latest.local_elsewhere = false;
+                latest.computer = Some(usage.computer);
                 latest.refresh(day, now, uploads)
             });
         });
@@ -775,7 +790,7 @@ impl Hub {
         observed: DateTime<Utc>,
         stale: bool,
     ) {
-        let usage = LocalUsage::new(snapshot, None, None, None);
+        let usage = LocalUsage::new("this-computer", snapshot, None, None, None);
         self.publish(usage, observed, stale);
         self.settle();
     }
@@ -1516,7 +1531,7 @@ mod tests {
                 tools: BTreeMap::from([(Tool::Codex, tokens)]),
                 sessions: vec![],
             };
-            LocalUsage::new(&snapshot, None, None, None)
+            LocalUsage::new("this-computer", &snapshot, None, None, None)
         };
         let upload = hub.uploads.lock().unwrap();
         for input in 1..=20 {
@@ -1590,6 +1605,25 @@ mod tests {
         hub.remove_device("this-computer");
         hub.publish_and_wait(&usage, Utc::now(), false);
         assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
+
+        // An agent that calls this Hub by another name sends at the same time.
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &agent).contains(" 200 "));
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        assert_eq!(today(), (json!(17), vec![json!("this-computer")]));
+        // The app counts again once the agent is quiet, without a moment where both or none do.
+        let mut latest = hub.latest.borrow().clone();
+        let uploads = hub.uploads.lock().unwrap();
+        for (minutes, id) in [(9, "this-computer"), (11, LOCAL_DEVICE_ID)] {
+            latest.refresh(day, Utc::now() + TimeDelta::minutes(minutes), &uploads);
+            let stats = &latest.frame.as_ref().unwrap().published.stats;
+            assert_eq!(stats["devices"].as_array().unwrap().len(), 1, "{minutes}");
+            assert_eq!(stats["devices"][0]["deviceId"], id);
+        }
+        // Without usage of its own, the app leaves the last one of the agent.
+        latest.reset_local();
+        latest.refresh(day, Utc::now() + TimeDelta::minutes(12), &uploads);
+        let stats = &latest.frame.as_ref().unwrap().published.stats;
+        assert_eq!(stats["devices"][0]["deviceId"], "this-computer");
     }
 
     #[test]
