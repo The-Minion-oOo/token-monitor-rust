@@ -14,7 +14,9 @@ CodeBuddy, WorkBuddy, and DeepSeek Harness sessions show the title that is saved
 
 Each reply keeps its token total and price on the right. OpenCode, Pi, OMP, and Senpi use the cost recorded with each reply. For other tools, and when Pi, OMP, or Senpi recorded none, each reply shows its share of the session’s estimated cost, by tokens. A Claude Code session’s total also covers the subagents it started. That part, and any reply the app can’t read, is on one line above the replies as **Subagents and other usage**, so the line and the replies add up to the session’s row for the selected range. A split price is marked **partial** when some of the session’s tokens have no price. Reasonix reports one cost for the whole session, so its replies show none. The tools a reply used have their own line, which also takes the price when the window is narrow. The session’s latest model and time are at the top, and pointing at a reply shows its own. [Matched reply captures](WINDOWS_MATCHED_PARITY.md#windows-session-reply-token-and-price-layout) · [Current Windows detail layout](WINDOWS_MATCHED_PARITY.md#windows-session-detail-spacing)
 
-Antigravity sessions open too when their conversation is stored on this computer, also those of its CLI, its IDE, Orca and T3 Code. I tested this with generated conversations. If the app can’t find one, the session still shows its totals.
+Antigravity sessions open too when their conversation is stored on this computer, also those of its CLI, its IDE, Orca and T3 Code. I tested this with generated conversations. If the app can’t find one, the session still shows its totals. Each reply shows how its text starts next to its number, and pointing at it shows more.
+
+When OpenCode compacts a conversation, the tokens for that are listed as **Compaction summary**. They count for the session but not as a reply.
 
 Logs of any size open, since the app reads them line by line. It shows up to 100,000 replies and reads for at most 10 seconds. When a session is longer than that, a line above the replies says that only its first part is shown.
 

@@ -1442,6 +1442,9 @@ pub struct Turn {
     pub reported_cost: Option<f64>,
     #[serde(skip)]
     pub tools: Vec<String>,
+    /// How the reply starts, for tools whose replies are shown with their words.
+    #[serde(skip)]
+    pub text: Option<String>,
     #[serde(skip)]
     pub reply_number: usize,
     #[serde(skip)]
