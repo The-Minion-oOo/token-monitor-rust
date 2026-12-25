@@ -307,6 +307,14 @@ impl Settings {
         self.saved.save(next, |path| load(path, &self.base))
     }
 
+    pub(super) fn set_cadence(&mut self, cadence: Cadence) -> Change {
+        if self.save(|profile| profile.cadence = cadence) {
+            Change::Restart
+        } else {
+            Change::None
+        }
+    }
+
     /// `used` tells which tools have usage.
     pub(super) fn ui(
         &mut self,

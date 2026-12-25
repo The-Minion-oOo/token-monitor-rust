@@ -427,6 +427,19 @@ impl Settings {
         }
     }
 
+    pub(super) fn code(&self) -> &'static str {
+        Currency::find(&self.saved.currency).code
+    }
+
+    /// Saves another currency with the rate it already had. Returns whether it is saved now.
+    pub(super) fn choose(&mut self, code: &str) -> bool {
+        self.draft = Currency::find(code);
+        let known = self.saved.overrides.get(self.draft.code);
+        self.input = known.map_or_else(String::new, ToString::to_string);
+        self.message = Some(self.save().unwrap_or_else(|error| error));
+        self.saved.currency == code
+    }
+
     fn automatic(&self) -> bool {
         self.saved.currency != "USD" && !self.saved.overrides.contains_key(&self.saved.currency)
     }

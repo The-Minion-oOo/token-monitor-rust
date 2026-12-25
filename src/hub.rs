@@ -944,11 +944,16 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
             previous_revision = Some(frame.update.revision);
             Some(Ok::<_, Infallible>(Event::default().event(name).data(data)))
         });
-    no_store(
+    let mut response = no_store(
         Sse::new(events)
             .keep_alive(KeepAlive::new().interval(HEARTBEAT).text("hb"))
             .into_response(),
-    )
+    );
+    // A reverse proxy such as nginx would hold the updates back otherwise.
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response
 }
 
 async fn remove_device(
@@ -1459,6 +1464,12 @@ mod tests {
         let peer = json!({"deviceId":"peer","today":{"totalTokens":17}});
         assert!(send(&hub, "POST", "/api/ingest", &auth, &peer).contains(" 200 "));
         let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &v4));
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(stream.read_line(&mut head).unwrap(), 0);
+        }
+        // A reverse proxy passes each update on instead of collecting them.
+        assert!(head.contains("x-accel-buffering: no"), "{head}");
         let first = read_event(&mut stream, "snapshot");
         assert_eq!(first["stats"]["subscriptionsUpdatedAt"], "");
 

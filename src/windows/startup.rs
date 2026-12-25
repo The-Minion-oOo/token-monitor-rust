@@ -187,6 +187,22 @@ impl Settings {
             });
     }
 
+    /// Whether this copy starts at sign-in. `None` where that can't be changed.
+    pub(super) fn enabled(&self) -> Option<bool> {
+        let entry = self.entry.as_ref()?;
+        Some(entry.status() == Status::On)
+    }
+
+    /// Returns whether the change is in effect.
+    pub(super) fn set(&mut self, enable: bool) -> bool {
+        let Some(entry) = &self.entry else {
+            return false;
+        };
+        let changed = entry.update(RUN, enable);
+        self.refresh();
+        matches!(changed, Ok(true)) && self.enabled() == Some(enable)
+    }
+
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         let label = desktop_locale::text(ui, Text::StartAtLogin);
         let Some(entry) = &self.entry else {

@@ -54,8 +54,10 @@ impl Settings {
         };
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, proxy: impl FnOnce(&mut Ui) -> bool) -> bool {
+    /// Returns whether the proxy was saved and whether the setup should open again.
+    pub(super) fn ui(&mut self, ui: &mut Ui, proxy: impl FnOnce(&mut Ui) -> bool) -> (bool, bool) {
         let mut proxy_saved = false;
+        let mut replay = false;
         fold_card(ui, "Advanced", "Proxy & config", None, |ui| {
             proxy_saved = proxy(ui);
             ui.add_space(6.0);
@@ -93,8 +95,10 @@ impl Settings {
             if self.open_failed {
                 note(ui, "Could not open the profile folder.");
             }
+            let replayed = button_row(ui, "First-launch walkthrough", "Replay setup", true);
+            replay = replayed.clicked();
         });
-        proxy_saved
+        (proxy_saved, replay)
     }
 }
 

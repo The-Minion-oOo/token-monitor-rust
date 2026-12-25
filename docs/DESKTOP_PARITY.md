@@ -19,11 +19,32 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes. A scan that keeps failing is repeated less often each time.
 
+## First setup on Windows
+
+The setup follows Javis v0.113.0: the same four steps, choices, wording and first values. These parts differ:
+
+- The language and the look change while I choose them. The tray icon and the Edge Dock wait for the last step.
+- Replay setup only changes what I pick in it. Colors that I set myself stay.
+- The accents have tooltips and translated names for screen readers.
+- If a choice can't be saved, the window stays open and says so.
+
+My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I haven't compared the window with Javis on screen yet. The macOS and Linux apps don't have the setup.
+
 ## Notch and iCloud on macOS
 
 The Notch panel follows Codex sessions in the last two day folders and searches the older folders every 30 seconds, so a session resumed from an earlier day appears within that time.
 
 A Mac counts in the iCloud totals while its file is in the shared folder. After the file is deleted, the Mac stops counting once its last update is 10 minutes old.
+
+### Subscriptions in iCloud Drive
+
+Macs that use the same folder share one list of subscriptions, in the document format of Javis v0.113.0 (`schemaVersion` 2). Each Mac writes only its own file, and the newest document counts. My files stay in my own folder, so the two apps don't read each other's list there.
+
+- The first Mac with subscriptions starts the list. A Mac that joins later gets the shared one.
+- A record that only exists on one Mac is never dropped. That Mac asks whether to add or discard it. It also asks when two Macs changed the list at the same moment, or when a record is deleted before the other Mac shared a change of its own.
+- While a file isn't downloaded yet or can't be read, nothing is written.
+
+The macOS app shows the shared list under **Settings → iCloud Drive**. It can't edit subscriptions yet, so its own records come from a `billing.json` that I put in the profile, in the format of the Windows app. I tested the list with generated records, and Javis v0.113.0's sync code read and extended it. It still needs a run on a Mac.
 
 ## Codex account switching
 

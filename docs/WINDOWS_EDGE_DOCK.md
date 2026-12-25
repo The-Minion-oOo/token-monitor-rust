@@ -1,6 +1,6 @@
 # Windows Edge Dock
 
-Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. Each change is saved right away. Click Sessions for Session history, or any other item for Home.
+Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. Each change is saved right away. Drag the open rail to move it up or down, to the other side or to another display. Click Sessions for Session history, or any other item for Home.
 
 | Visibility | What the dock does |
 | --- | --- |
@@ -9,6 +9,8 @@ Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen e
 | Fullscreen auto-hide | The rail stays open, then folds to its handle while an app is fullscreen on that display. |
 
 The dock uses the same usage and pricing reports as Home. Limits items show readings the app already has from Home, the limits pages, or local Codex and Claude Code files, and drop them once they expire. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
+
+**Show on all displays** is off by default. It puts a dock with the same items on every display. I can drag each one within its display, and it goes back to that place when the display is connected again, also as the main display or with another scaling. **Screen edge** moves the docks I never dragged. Turning the setting off brings the single dock back to its own place. [Javis displays](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/architecture.md)
 
 **Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
 
@@ -22,15 +24,19 @@ The dock uses the same usage and pricing reports as Home. Limits items show read
 
 I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
 
+A drag keeps the rail on the nearer side. In Javis it can also float away from the edges.
+
+The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. Dragging with a pointer on real displays still needs a check.
+
 Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a specific account for other providers than Codex, floating placement, or the glass style.
 
 ### Rail placement
 
-The Windows rail is 64 DIPs wide, curves into the screen edge at both ends, and sits 30% of the usable vertical travel down the selected display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep the rows aligned at fractional scaling.
+The Windows rail is 64 DIPs wide, curves into the screen edge at both ends, and starts 30% of the usable vertical travel down its display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep the rows aligned at fractional scaling.
 
 ```mermaid
 flowchart LR
-    Display["Selected display work area"] --> Position["30% of usable vertical travel"]
+    Display["Work area of the display"] --> Position["30% of usable vertical travel, or where I dropped it"]
     Position --> Rail["64 DIP rail at the chosen edge"]
     Rail --> Card["Card for the item"]
 ```

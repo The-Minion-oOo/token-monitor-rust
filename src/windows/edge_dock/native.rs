@@ -1,7 +1,8 @@
-use super::geometry::{Geometry, HISTORY_LINES};
+use super::geometry::{Edge, Geometry, HISTORY_LINES, Place};
 use super::hover::{Change, Hover, Pointer, View};
 use super::items::{Cell, Item, Line, Meter};
-use super::{Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
+use super::places::{Home, Spot, nearest};
+use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_look::marks::Mark;
 use crate::windows::{
     BenchmarkEvent,
@@ -12,18 +13,19 @@ use crate::windows::{
     limit_readings::Provider,
     surface::{
         Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen,
-        popup_message, px, rect, select_display, text,
+        popup_message, px, rect, text,
     },
 };
 use eframe::egui::Color32;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
@@ -36,13 +38,28 @@ const PEEK_POLL_MS: u32 = 90;
 const OPEN_POLL_MS: u32 = 40;
 /// The wait before a dock that could not be drawn is tried again.
 const RETRY_MS: u32 = 2_000;
+/// The left button in the keys that come with a pointer move.
+const LEFT_HELD: WPARAM = 1;
+/// How far the pointer moves before a press becomes a drag.
+const DRAG_START: i32 = 4;
 
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
     popup: Popup<State>,
 }
 
+/// A press on the rail that is or can become a drag.
+struct Drag {
+    start: POINT,
+    /// How far below the top of the rail it holds, without the scale of the display.
+    grab: i32,
+    /// Where the dock is now, once it moves: the display by its name, and the place there.
+    at: Option<(String, Place)>,
+}
+
 struct State {
+    /// The display this dock stays on, or `None` for the one that follows the settings.
+    home: Home,
     layout: Layout,
     items: Vec<Item>,
     /// The item in the first row of a rail that is too long for the screen.
@@ -56,21 +73,28 @@ struct State {
     /// The row of the open card that shows its history.
     history: Option<usize>,
     pressed: Option<(View, Pointer)>,
+    drag: Option<Drag>,
     tracking: bool,
     dpi: u32,
     /// How often the timer tried in vain to draw the dock.
     retries: u32,
     fullscreen: HWND,
     on_open: Box<dyn Fn(Item)>,
+    tell: Box<dyn Fn(Event)>,
     benchmark: bool,
 }
 
 impl Window {
-    pub(super) fn new(benchmark: bool, on_open: impl Fn(Item) + 'static) -> Option<Self> {
+    pub(super) fn new(
+        benchmark: bool,
+        home: Home,
+        on_open: impl Fn(Item) + 'static,
+        tell: impl Fn(Event) + 'static,
+    ) -> Option<Self> {
         static REGISTERED: OnceLock<bool> = OnceLock::new();
         let capture =
             benchmark && std::env::var_os("TOKEN_MONITOR_BENCHMARK_DOCK_CAPTURE").is_some();
-        let state = State::new(benchmark, Box::new(on_open));
+        let state = State::new(benchmark, home, Box::new(on_open), Box::new(tell));
         let popup = Popup::open(&REGISTERED, CLASS, TITLE, Some(window_proc), capture, state)?;
         unsafe {
             let style = GetWindowLongPtrW(popup.window, GWL_EXSTYLE);
@@ -92,6 +116,7 @@ impl Window {
         if changed {
             state.hover = Hover::new(layout.visibility() == Visibility::AutoHide);
             state.pressed = None;
+            state.drag = None;
             state.layout = layout.clone();
             state.items = layout.items();
             state.first = 0;
@@ -121,8 +146,14 @@ impl Window {
 }
 
 impl State {
-    fn new(benchmark: bool, on_open: Box<dyn Fn(Item)>) -> Self {
+    fn new(
+        benchmark: bool,
+        home: Home,
+        on_open: Box<dyn Fn(Item)>,
+        tell: Box<dyn Fn(Event)>,
+    ) -> Self {
         Self {
+            home,
             layout: Layout::default(),
             items: Vec::new(),
             first: 0,
@@ -133,17 +164,31 @@ impl State {
             hover: Hover::new(true),
             history: None,
             pressed: None,
+            drag: None,
             tracking: false,
             dpi: 96,
             retries: 0,
             fullscreen: null_mut(),
             on_open,
+            tell,
             benchmark,
         }
     }
 
+    /// The display and the place on it, while a drag holds the dock too.
+    fn spot(&self) -> Option<Spot<'_>> {
+        let drag = self.drag.as_ref().and_then(|drag| drag.at.as_ref());
+        if let Some((name, place)) = drag
+            && let Some(display) = self.displays.iter().find(|item| item.matches(name))
+        {
+            let place = *place;
+            return Some(Spot { display, place });
+        }
+        self.layout.spot(&self.displays, self.home.as_deref())
+    }
+
     fn reflow(&mut self, window: HWND, recheck_display: bool) {
-        let Some(display) = select_display(&self.displays, self.layout.display.as_deref()) else {
+        let Some(Spot { display, place }) = self.spot() else {
             self.geometry = None;
             self.sync_visibility(window, recheck_display);
             return;
@@ -167,7 +212,7 @@ impl State {
         self.history = history;
         let mut geometry = Geometry::new(
             work,
-            self.layout.edge,
+            place,
             self.layout.scales(self.dpi, work),
             self.hover.view == View::Peek,
             &self.layout.rings(),
@@ -217,7 +262,7 @@ impl State {
                 displays: self.displays.len(),
                 dpi: self.dpi,
                 primary,
-                edge: self.layout.edge.label(),
+                edge: place.edge.label(),
                 card: self.card_label(),
                 focus_preserved: before == unsafe { GetForegroundWindow() },
             });
@@ -256,7 +301,7 @@ impl State {
         let row = self.hover.view.card();
         let row = row.map(|card| card.saturating_sub(self.first).min(geometry.rows - 1));
         let line = data.palette.outline();
-        shape::cut(canvas.pixels_mut(), geometry, self.layout.edge, row, line);
+        shape::cut(canvas.pixels_mut(), geometry, geometry.edge, row, line);
         Some(canvas)
     }
 
@@ -289,7 +334,7 @@ impl State {
         let previous = self.fullscreen;
         let collapses = self.layout.collapses_on_fullscreen();
         self.fullscreen = if collapses || self.layout.hides_on_fullscreen() {
-            let display = select_display(&self.displays, self.layout.display.as_deref());
+            let display = self.spot().map(|spot| spot.display);
             fullscreen::tracked_window(window, display, previous, recheck_display)
         } else {
             null_mut()
@@ -314,6 +359,7 @@ impl State {
             let previous_view = self.hover.view;
             self.hover.reset();
             self.pressed = None;
+            self.drag = None;
             if self.hover.view != previous_view {
                 self.reflow(window, false);
             }
@@ -328,7 +374,7 @@ impl State {
     fn schedule_hover(&self, window: HWND, now: Instant) {
         unsafe {
             KillTimer(window, HOVER_TIMER);
-            if self.geometry.is_none() || self.suppressed() {
+            if self.geometry.is_none() || self.suppressed() || self.dragging() {
                 return;
             }
             let wait = self
@@ -386,6 +432,9 @@ impl State {
     }
 
     fn update_hover(&mut self, window: HWND) {
+        if self.dragging() {
+            return;
+        }
         let now = Instant::now();
         if self.layout.quota_history == QuotaHistory::Hover {
             self.open_history(window, self.history_row());
@@ -441,7 +490,100 @@ impl State {
         }
     }
 
-    fn motion(&mut self, window: HWND) {
+    fn dragging(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.at.is_some())
+    }
+
+    fn press(&mut self, window: HWND) {
+        let pointer = self.pointer();
+        self.pressed = Some((self.hover.view, pointer));
+        // Only the open rail moves. The handle opens it first.
+        self.drag = None;
+        if matches!(pointer, Pointer::Rail | Pointer::Cell(_))
+            && let Some(geometry) = self.geometry
+            && let Some(start) = cursor()
+        {
+            let below = start.y - geometry.window.y - geometry.rail.y;
+            self.drag = Some(Drag {
+                start,
+                grab: below * 96 / geometry.scales.rail as i32,
+                at: None,
+            });
+            unsafe { SetCapture(window) };
+        }
+    }
+
+    /// Moves the dock along with the pointer. Returns whether a drag is under way.
+    fn follow(&mut self, window: HWND, at: POINT) -> bool {
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        let start = px(DRAG_START, self.dpi);
+        let (x, y) = (at.x - drag.start.x, at.y - drag.start.y);
+        if drag.at.is_none() && x * x + y * y < start * start {
+            return false;
+        }
+        let display = match &self.home {
+            Some(home) => self.displays.iter().find(|item| item.matches(home)),
+            None => nearest(&self.displays, at.x, at.y),
+        };
+        let Some(display) = display else {
+            return true;
+        };
+        let work = display.work;
+        let scales = self.layout.scales(display.dpi, work);
+        let rail = Geometry::new(work, Edge::Left, scales, false, &self.layout.rings(), None);
+        let place = rail.dropped(work, (at.x, at.y), px(drag.grab, scales.rail));
+        let next = Some((display.preferred_id().to_owned(), place));
+        if drag.at != next {
+            let from = drag.at.as_ref().map(|(name, _)| name);
+            let crossed = from.is_none_or(|name| !display.matches(name));
+            if let Some(drag) = &mut self.drag {
+                drag.at = next;
+            }
+            self.pressed = None;
+            self.history = None;
+            self.hover.hold();
+            self.reflow(window, crossed);
+        }
+        true
+    }
+
+    /// Ends a press. Returns whether it was a drag, whose place is then saved.
+    fn drop_dock(&mut self, window: HWND) -> bool {
+        let dragged = self.dragging();
+        let spot = self.spot().filter(|_| dragged);
+        let moved = spot.map(|spot| self.layout.dropped(&self.displays, &self.home, spot));
+        if self.drag.take().is_some() {
+            unsafe { ReleaseCapture() };
+        }
+        if let Some(moved) = moved {
+            // The settings follow with the same place, so the rail stays open meanwhile.
+            self.layout.apply(&moved);
+            (self.tell)(Event::Moved(moved));
+            self.update_hover(window);
+        }
+        dragged
+    }
+
+    /// Puts the dock back when Windows ends a drag.
+    fn cancel_drag(&mut self, window: HWND) {
+        self.pressed = None;
+        let dragged = self.dragging();
+        self.drag = None;
+        if dragged {
+            self.reflow(window, true);
+        }
+    }
+
+    fn motion(&mut self, window: HWND, held: bool) {
+        if !held {
+            self.drop_dock(window);
+        } else if let Some(at) = cursor()
+            && self.follow(window, at)
+        {
+            return;
+        }
         if !self.tracking {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -455,6 +597,9 @@ impl State {
     }
 
     fn click(&mut self, window: HWND) {
+        if self.drop_dock(window) {
+            return;
+        }
         let before = self.hover.view;
         let pointer = self.pointer();
         if self.pressed.take() != Some((before, pointer)) {
@@ -507,16 +652,22 @@ unsafe extern "system" fn window_proc(
         popup_message::<State>(window, message, wparam, lparam, |state| {
             match message {
                 LAYOUT_CHANGED => {
-                    state.hover.reset();
-                    state.pressed = None;
+                    // A drag to a display with another scale also ends up here.
+                    if !state.dragging() {
+                        state.hover.reset();
+                        state.pressed = None;
+                    }
                     state.displays = displays();
                     state.reflow(window, true);
+                    if state.home.is_some() {
+                        (state.tell)(Event::Displays);
+                    }
                 }
                 fullscreen::VISIBILITY_CHANGED => state.sync_visibility(window, false),
                 WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
                     state.sync_visibility(window, false)
                 }
-                WM_MOUSEMOVE => state.motion(window),
+                WM_MOUSEMOVE => state.motion(window, wparam & LEFT_HELD != 0),
                 WM_MOUSELEAVE => {
                     state.tracking = false;
                     state.pressed = None;
@@ -529,9 +680,9 @@ unsafe extern "system" fn window_proc(
                     state.reflow(window, true);
                 }
                 WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
-                WM_LBUTTONDOWN => state.pressed = Some((state.hover.view, state.pointer())),
+                WM_LBUTTONDOWN => state.press(window),
                 WM_LBUTTONUP => state.click(window),
-                WM_CANCELMODE | WM_CAPTURECHANGED => state.pressed = None,
+                WM_CANCELMODE | WM_CAPTURECHANGED => state.cancel_drag(window),
                 _ => return false,
             }
             true
@@ -852,7 +1003,7 @@ mod tests {
     #[test]
     fn the_dock_takes_the_scale_of_the_display_it_moves_to() {
         use crate::windows::surface::tests::{keep_off_screen, two_displays};
-        let dock = Window::new(false, |_| {}).unwrap();
+        let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
         keep_off_screen(dock.popup.window);
         let mut state = dock.popup.state.borrow_mut();
         state.displays = two_displays();
@@ -864,8 +1015,84 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_moves_the_dock_and_is_saved_once_it_ends() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use std::{cell::RefCell, rc::Rc};
+        for (home, expected) in [(None, "DISPLAY2"), (Some("DISPLAY1"), "DISPLAY1")] {
+            let told = Rc::new(RefCell::new(Vec::new()));
+            let tell = told.clone();
+            let dock = Window::new(
+                false,
+                home.map(str::to_owned),
+                |_| {},
+                move |event| {
+                    tell.borrow_mut().push(event);
+                },
+            )
+            .unwrap();
+            let window = dock.popup.window;
+            keep_off_screen(window);
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = two_displays();
+            state.layout.all_displays = home.is_some();
+            state.hover.hold();
+            state.reflow(window, false);
+            let first = state.geometry.unwrap().window;
+            let start = POINT {
+                x: first.x + 30,
+                y: first.y + 40,
+            };
+            let hold = || Drag {
+                start,
+                grab: 40,
+                at: None,
+            };
+            state.drag = Some(hold());
+            // A press that hardly moves stays a click.
+            let near = POINT {
+                x: start.x + 2,
+                y: start.y + 2,
+            };
+            assert!(!state.follow(window, near) && !state.dragging());
+
+            let there = state.displays.iter().find(|item| item.matches("DISPLAY2"));
+            let work = there.unwrap().work;
+            let far = POINT {
+                x: work.x + work.width - 5,
+                y: work.y + work.height,
+            };
+            assert!(state.follow(window, far));
+            let spot = state.spot().unwrap();
+            assert_eq!(spot.display.preferred_id(), expected);
+            assert_eq!(spot.place.offset, 10_000);
+            // Windows took the pointer away, so the dock goes back.
+            state.cancel_drag(window);
+            assert_eq!(state.geometry.unwrap().window, first);
+            assert!(told.borrow().is_empty());
+
+            state.drag = Some(hold());
+            state.follow(window, far);
+            let last = state.geometry.unwrap().window;
+            assert!(state.drop_dock(window) && !state.drop_dock(window));
+            let told = told.borrow();
+            let [Event::Moved(moved)] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            let mut saved = Layout {
+                all_displays: home.is_some(),
+                ..Layout::default()
+            };
+            saved.apply(moved);
+            assert_eq!(saved, state.layout);
+            state.hover.hold();
+            state.reflow(window, false);
+            assert_eq!(state.geometry.unwrap().window, last);
+        }
+    }
+
+    #[test]
     fn a_dock_that_could_not_be_drawn_is_tried_again() {
-        let dock = Window::new(false, |_| {}).unwrap();
+        let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
         let window = dock.popup.window;
         // Windows draws no picture for a window without a screen, so this one is far from it.
         let mut displays = crate::windows::surface::tests::two_displays();
@@ -946,7 +1173,7 @@ mod tests {
             active.saturating_sub(first),
             rows + more(opened == Some(true)),
         );
-        let mut state = State::new(false, Box::new(|_| {}));
+        let mut state = State::new(false, None, Box::new(|_| {}), Box::new(|_| {}));
         state.layout = layout;
         state.items = items;
         state.first = first;

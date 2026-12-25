@@ -404,6 +404,10 @@ fn is_keyboard_close(message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
 }
 
 pub(super) fn is_dashboard(window: HWND) -> bool {
+    is_titled(window, TITLE)
+}
+
+fn is_titled(window: HWND, name: &str) -> bool {
     let on_this_thread =
         unsafe { GetWindowThreadProcessId(window, ptr::null_mut()) == GetCurrentThreadId() };
     if !on_this_thread {
@@ -415,18 +419,24 @@ pub(super) fn is_dashboard(window: HWND) -> bool {
         && title[..length as usize]
             .iter()
             .copied()
-            .eq(TITLE.encode_utf16())
+            .eq(name.encode_utf16())
 }
 
 pub(super) fn find(root: HWND) -> Option<HWND> {
+    find_titled(root, TITLE)
+}
+
+/// Another window of this app, by its title.
+pub(super) fn find_titled(root: HWND, name: &'static str) -> Option<HWND> {
     struct Search {
         root: HWND,
+        name: &'static str,
         matched: HWND,
     }
     unsafe extern "system" fn visit(window: HWND, address: LPARAM) -> i32 {
         // EnumThreadWindows invokes this callback synchronously.
         let search = unsafe { &mut *(address as *mut Search) };
-        if window != search.root && is_dashboard(window) {
+        if window != search.root && is_titled(window, search.name) {
             search.matched = window;
             0
         } else {
@@ -435,6 +445,7 @@ pub(super) fn find(root: HWND) -> Option<HWND> {
     }
     let mut search = Search {
         root,
+        name,
         matched: ptr::null_mut(),
     };
     unsafe {

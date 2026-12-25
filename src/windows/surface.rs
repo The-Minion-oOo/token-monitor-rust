@@ -89,6 +89,33 @@ impl Display {
         self.ids.first().map_or(&self.name, String::as_str)
     }
 
+    /// What a place for this display can be saved under. The number that Windows gives a
+    /// display can move to another one, so it only counts without an ID.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let name = self.ids.is_empty().then_some(self.name.as_str());
+        self.ids.iter().map(String::as_str).chain(name)
+    }
+
+    #[cfg(test)]
+    pub fn fixture(
+        name: &str,
+        ids: &[&str],
+        primary: bool,
+        bounds: Rect,
+        work: Rect,
+        dpi: u32,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            ids: ids.iter().map(|&id| id.to_owned()).collect(),
+            primary,
+            work,
+            bounds,
+            monitor: null_mut(),
+            dpi,
+        }
+    }
+
     pub fn label(&self) -> String {
         let name = self
             .name

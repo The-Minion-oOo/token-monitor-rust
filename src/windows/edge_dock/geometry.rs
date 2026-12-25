@@ -28,6 +28,11 @@ fn length(rings: &[bool], compact: bool) -> i32 {
     2 * (SHOULDER + PADDING) + cells.sum::<i32>().max(HEIGHTS[0][1] + GAP) - GAP
 }
 
+/// The free space above and below a rail at its ends.
+fn margin(work: Rect, dpi: u32, rail: i32) -> i32 {
+    px(8, dpi).min((work.height - rail) / 2)
+}
+
 fn cell_height(ring: bool, compact: bool) -> i32 {
     HEIGHTS[usize::from(compact)][usize::from(!ring)]
 }
@@ -42,6 +47,34 @@ pub(super) enum Card {
 
 impl Card {
     pub const ALL: [Self; 3] = [Self::Usage, Self::Sessions, Self::Limits];
+}
+
+/// How far down the screen a dock starts, in ten-thousandths of the way it can go.
+pub(super) const OFFSET: u16 = 3_000;
+
+/// The edge a dock hangs on, and how far down.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Place {
+    #[serde(deserialize_with = "crate::windows::profile_json::read_known")]
+    pub edge: Edge,
+    #[serde(deserialize_with = "super::places::read_offset")]
+    pub offset: u16,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Edge::default().into()
+    }
+}
+
+impl From<Edge> for Place {
+    fn from(edge: Edge) -> Self {
+        Self {
+            edge,
+            offset: OFFSET,
+        }
+    }
 }
 
 /// Effective DPI for the screen, the rail and its card. Margins and wake
@@ -65,6 +98,7 @@ impl From<u32> for Scales {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Geometry {
+    pub edge: Edge,
     pub window: Rect,
     pub rail: Rect,
     pub card: Option<Rect>,
@@ -92,12 +126,13 @@ impl Geometry {
     /// cells the rail wants to show.
     pub fn new(
         work: Rect,
-        edge: Edge,
+        place: impl Into<Place>,
         scales: impl Into<Scales>,
         collapsed: bool,
         rings: &[bool],
         card_rows: Option<usize>,
     ) -> Self {
+        let Place { edge, offset } = place.into();
         let scales = scales.into();
         let Scales { dpi, rail, card } = scales;
         let fits = |points| px(points, rail) <= work.height;
@@ -148,9 +183,9 @@ impl Geometry {
             Edge::Left => (work.x, 0, rail_width + space),
             Edge::Right => (work.x + work.width - width, card_width + space, 0),
         };
-        let margin = px(8, dpi).min((work.height - rail_height) / 2);
+        let margin = margin(work, dpi, rail_height);
         let travel = i64::from(work.height - rail_height - 2 * margin);
-        let top = work.y + margin + ((travel * 3 + 5) / 10) as i32;
+        let top = work.y + margin + ((travel * i64::from(offset) + 5_000) / 10_000) as i32;
         // A tall card extends the window. The rail keeps its place on the screen.
         let lines = card_rows.unwrap_or(0) as i32 + 1;
         let padding = px(CARD_TOP, card) + px(CARD_HINT, card);
@@ -177,6 +212,7 @@ impl Geometry {
             }
         };
         Self {
+            edge,
             window: Rect {
                 x,
                 y: window_top,
@@ -207,6 +243,26 @@ impl Geometry {
             tail,
             most,
             line: px(CARD_LINE, card).min((window_height - padding) / lines),
+        }
+    }
+
+    /// The place of this open rail after a drop. `grab` is how far below its top the pointer
+    /// holds it.
+    pub fn dropped(self, work: Rect, (x, y): (i32, i32), grab: i32) -> Place {
+        let margin = margin(work, self.scales.dpi, self.rail.height);
+        let travel = i64::from(work.height - self.rail.height - 2 * margin);
+        let down = i64::from(y - grab - work.y - margin).clamp(0, travel.max(0));
+        Place {
+            edge: if x < work.x + work.width / 2 {
+                Edge::Left
+            } else {
+                Edge::Right
+            },
+            offset: if travel > 0 {
+                ((down * 10_000 + travel / 2) / travel) as u16
+            } else {
+                OFFSET
+            },
         }
     }
 

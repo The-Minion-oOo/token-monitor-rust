@@ -2,6 +2,7 @@ mod geometry;
 mod hover;
 mod items;
 mod native;
+mod places;
 mod shape;
 
 use super::composition::pick;
@@ -16,11 +17,13 @@ use super::{
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
+use crate::desktop_look::rows::{card, choices, hero, menu, note, slider, surface, switch_row};
 use eframe::egui::{Context, Ui};
-use geometry::{Card, Edge, Scales, rail_length};
+use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
 use items::{Cell, Item};
+use places::{Home, Moved};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -32,6 +35,23 @@ struct Layout {
     #[serde(deserialize_with = "profile_json::read_known")]
     edge: Edge,
     display: Option<String>,
+    /// How far down the single dock sits.
+    #[serde(deserialize_with = "places::read_offset")]
+    offset: u16,
+    /// A dock on every display instead of the chosen one.
+    all_displays: bool,
+    /// `None` follows `edge`, which stays with the single dock.
+    #[serde(
+        deserialize_with = "profile_json::read_known",
+        skip_serializing_if = "Option::is_none"
+    )]
+    all_displays_edge: Option<Edge>,
+    /// Where the dock of each display was dragged to.
+    #[serde(
+        deserialize_with = "places::read_places",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    places: BTreeMap<String, Place>,
     auto_hide: bool,
     /// Older settings only have `auto_hide`.
     #[serde(
@@ -153,6 +173,14 @@ pub(super) enum Shortcut {
     Side(Edge),
 }
 
+/// What a dock on the screen tells the app.
+#[derive(Debug)]
+pub(super) enum Event {
+    Moved(Moved),
+    /// A display was added, removed or changed.
+    Displays,
+}
+
 const SAVE_FAILED: &str = "Could not save Edge Dock settings.";
 const READ_FAILED: &str = "Could not read saved Edge Dock settings.";
 
@@ -162,6 +190,10 @@ impl Default for Layout {
             enabled: false,
             edge: Edge::Right,
             display: None,
+            offset: OFFSET,
+            all_displays: false,
+            all_displays_edge: None,
+            places: BTreeMap::new(),
             auto_hide: true,
             mode: None,
             trigger_range: TriggerRange::default(),
@@ -284,7 +316,9 @@ pub(super) struct Dock {
     /// The saved settings while a slider previews another size.
     before_drag: Option<Layout>,
     displays: Option<Vec<Display>>,
-    window: Option<native::Window>,
+    windows: BTreeMap<Home, native::Window>,
+    /// Whether `windows` has the docks that the settings and displays need.
+    placed: bool,
     sender: Sender<Action>,
     last_style: Option<(Palette, TextSize, currency::Display, bool)>,
     expiry: Option<Instant>,
@@ -307,7 +341,8 @@ impl Dock {
             unavailable: false,
             before_drag: None,
             displays: None,
-            window: None,
+            windows: BTreeMap::new(),
+            placed: false,
             sender,
             last_style: None,
             expiry: None,
@@ -343,7 +378,7 @@ impl Dock {
         match shortcut {
             Shortcut::Toggle => self.saved.enabled,
             Shortcut::Mode(mode) => self.saved.visibility() == mode,
-            Shortcut::Side(edge) => self.saved.edge == edge,
+            Shortcut::Side(edge) => self.saved.edge() == edge,
         }
     }
 
@@ -356,7 +391,7 @@ impl Dock {
         match shortcut {
             Shortcut::Toggle => next.enabled = !enabled,
             Shortcut::Mode(mode) => next.set_visibility(mode),
-            Shortcut::Side(edge) => next.edge = edge,
+            Shortcut::Side(edge) => next.set_edge(edge),
         }
         if next == self.saved {
             return Ok(false);
@@ -367,8 +402,26 @@ impl Dock {
         Ok(enabled != self.saved.enabled)
     }
 
+    /// Returns whether the tray menu has to follow.
+    pub(super) fn handle(&mut self, event: Event) -> bool {
+        self.invalidate();
+        match event {
+            Event::Moved(moved) => {
+                let mut next = self.saved.clone();
+                next.apply(&moved);
+                next != self.saved && self.save_layout(next)
+            }
+            Event::Displays => {
+                self.displays = None;
+                self.placed = false;
+                false
+            }
+        }
+    }
+
     fn save_layout(&mut self, layout: Layout) -> bool {
         let before_drag = self.before_drag.take();
+        self.placed = false;
         self.invalidate();
         let result = profile_json::save_items(
             &self.path,
@@ -401,8 +454,8 @@ impl Dock {
         hero(
             ui,
             title,
-            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it.",
-            &[mode.label(), next.edge.label()]
+            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. Drag to move or switch sides.",
+            &[mode.label(), next.edge().label()]
                 .map(|text| phrase(ui, text))
                 .join(" · "),
             &mut next.enabled,
@@ -419,9 +472,20 @@ impl Dock {
                     ];
                     chosen |= choices(ui, "Reveal trigger area", &mut next.trigger_range, &ranges);
                 }
+                switch_row(ui, "Show on all displays", &mut next.all_displays);
+                if next.all_displays {
+                    note(
+                        ui,
+                        "Each display remembers where you drag its Dock. Screen edge sets the default.",
+                    );
+                }
                 let edges = [Edge::Left, Edge::Right].map(|edge| (edge, edge.label()));
-                chosen |= choices(ui, "Screen edge", &mut next.edge, &edges);
-                chosen |= self.display_menu(ui, &mut next.display);
+                let mut edge = next.edge();
+                chosen |= choices(ui, "Screen edge", &mut edge, &edges);
+                next.set_edge(edge);
+                if !next.all_displays {
+                    chosen |= self.display_menu(ui, &mut next.display);
+                }
                 if mode != Visibility::AlwaysExceptFullScreen {
                     switch_row(ui, "Hide during fullscreen", &mut next.hide_on_fullscreen);
                 }
@@ -515,7 +579,8 @@ impl Dock {
         facts: impl FnOnce() -> Facts<'a>,
     ) {
         if !self.enabled() {
-            self.window = None;
+            self.windows.clear();
+            self.placed = false;
             self.expiry = None;
             return;
         }
@@ -547,29 +612,50 @@ impl Dock {
             ctx.request_repaint_after(when.saturating_duration_since(now));
         }
 
-        if self.window.is_none() && !self.unavailable {
-            let wake = ctx.clone();
-            let sender = self.sender.clone();
-            self.window = native::Window::new(self.benchmark, move |item| {
+        if !self.placed && !self.unavailable {
+            self.place(ctx);
+        }
+        let readouts = Readouts {
+            cells,
+            palette,
+            text_size,
+        };
+        for window in self.windows.values_mut() {
+            window.update(&self.saved, readouts.clone());
+        }
+    }
+
+    /// Opens a dock for each display that needs one and closes the others.
+    fn place(&mut self, ctx: &Context) {
+        self.placed = true;
+        let displays = if self.saved.all_displays {
+            displays()
+        } else {
+            Vec::new()
+        };
+        let shown = self.windows.keys().cloned().collect();
+        let homes = self.saved.homes(&displays, shown);
+        self.windows.retain(|home, _| homes.contains(home));
+        for home in homes {
+            if self.windows.contains_key(&home) {
+                continue;
+            }
+            let (wake, sender) = (ctx.clone(), self.sender.clone());
+            let open = move |item| {
                 let action = if matches!(item, Item::Sessions { .. }) {
                     Action::Sessions
                 } else {
                     Action::Show
                 };
                 dispatch(&sender, &wake, action);
-            });
-            self.unavailable = self.window.is_none();
+            };
+            let (wake, sender) = (ctx.clone(), self.sender.clone());
+            let tell = move |event| dispatch(&sender, &wake, Action::Dock(event));
+            if let Some(window) = native::Window::new(self.benchmark, home.clone(), open, tell) {
+                self.windows.insert(home, window);
+            }
         }
-        if let Some(window) = &mut self.window {
-            window.update(
-                &self.saved,
-                Readouts {
-                    cells,
-                    palette,
-                    text_size,
-                },
-            );
-        }
+        self.unavailable = self.windows.is_empty();
     }
 }
 

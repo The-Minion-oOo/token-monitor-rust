@@ -1,6 +1,6 @@
 use super::super::dashboard_drawer::{self as drawer, Mark};
 use super::super::token_rate::{amount, reading};
-use super::super::{Palette, dashboard_work, rate_chart};
+use super::super::{Palette, dashboard_work, motion, rate_chart};
 use super::status_label;
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{self, Look, bold, bold_font, icons, paint};
@@ -138,7 +138,11 @@ fn sparkline(ui: &Ui, rect: Rect, velocity: &Velocity, live: bool, unit: RateUni
         .filter(|(at, _)| now.saturating_duration_since(*at) <= HISTORY)
         .map(|(at, usage)| (*at, unit.of(*usage)))
         .collect();
-    let points: Vec<Pos2> = rate_chart::curve(&readings)
+    let id = ui.scope_id().with("rates");
+    let animated = motion::visible(ui);
+    let drawn = rate_chart::show(ui, id, &readings, unit, live, animated);
+    let points: Vec<Pos2> = drawn
+        .curve
         .into_iter()
         .map(|point| place(point.x, point.y))
         .collect();
@@ -167,7 +171,8 @@ fn sparkline(ui: &Ui, rect: Rect, velocity: &Velocity, live: bool, unit: RateUni
     if live {
         painter.circle_filled(last, 5.0, color.gamma_multiply(0.25));
     }
-    painter.circle_filled(last, 2.3, color);
+    let (size, strength) = drawn.dot;
+    painter.circle_filled(last, 2.3 * size, color.gamma_multiply(strength));
 }
 
 /// Three rows tall whatever the count, so the card keeps its height.

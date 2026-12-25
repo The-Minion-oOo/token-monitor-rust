@@ -62,7 +62,7 @@ impl Language {
         Self::CHOICES.into_iter().find(|choice| choice.tag() == tag)
     }
 
-    fn label(self, active: Self) -> &'static str {
+    pub(crate) fn label(self, active: Self) -> &'static str {
         match self {
             Self::System => active.text(Text::System),
             Self::English => "English",
@@ -466,6 +466,19 @@ impl Settings {
         let viewports: Vec<_> = ctx.input(|input| input.raw.viewports.keys().copied().collect());
         for viewport in viewports {
             ctx.request_repaint_of(viewport);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn choice(&self) -> Language {
+        self.choice
+    }
+
+    /// Shows a language without saving it.
+    #[cfg(windows)]
+    pub(crate) fn preview(&mut self, choice: Language, ctx: &Context) {
+        if choice != self.choice {
+            self.apply(ctx, choice);
         }
     }
 

@@ -148,6 +148,11 @@ impl Hover {
         None
     }
 
+    /// Keeps the rail open without a card, for a drag.
+    pub(super) fn hold(&mut self) {
+        self.set_view(View::Rail);
+    }
+
     pub(super) fn reset(&mut self) {
         self.set_view(self.idle);
     }
