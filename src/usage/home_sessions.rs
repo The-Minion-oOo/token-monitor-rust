@@ -278,7 +278,7 @@ impl HomeSessions {
             .skip(usize::from(HOME_MAX_ROWS))
             .filter(|session| {
                 session.tool == Tool::Claude
-                    || (session.tool.is_core()
+                    || (session.tool.records_activity()
                         && active_within(READING_MS, session.last_active_ms, now_ms))
             })
             .map(HomeSession::new)
@@ -331,7 +331,7 @@ impl HomeSessions {
             .iter()
             .enumerate()
             .filter(|(index, row)| {
-                row.key.0.is_core()
+                row.key.0.records_activity()
                     && (*index < limit || (today_keys.contains(&row.key) && row.readable(now)))
             })
             .map(|(_, row)| row.key.clone())
@@ -521,7 +521,8 @@ impl HomeSessions {
             .skip(limit)
             .chain(&self.extra_live_today)
             .filter(|row| {
-                (row.key.0.is_core() && active_within(READING_MS, row.last_active_ms, now_ms))
+                (row.key.0.records_activity()
+                    && active_within(READING_MS, row.last_active_ms, now_ms))
                     || (row.key.0 == Tool::Claude
                         && claude.get(&row.key.1).is_some_and(|process| {
                             matches!(process.state(now_ms), Some(State::Running | State::Waiting))
@@ -926,6 +927,67 @@ mod tests {
     }
 
     #[test]
+    fn buddy_sessions_run_between_steps_and_a_finished_subagent_stops() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        for (tool, folder) in [
+            (Tool::CodeBuddy, ".codebuddy/projects"),
+            (Tool::WorkBuddy, ".workbuddy/projects"),
+        ] {
+            let project = config.scanner_home.join(folder).join("generated");
+            std::fs::create_dir_all(project.join("parent/subagents")).unwrap();
+            let session = |id: &str, path: &str, kinds: [&str; 2]| {
+                let meta = r#"{"type":"session-meta","sessionId":"agent-1"}"#;
+                let rows = kinds.map(|kind| {
+                    let row = serde_json::json!({
+                        "sessionId": id, "type": kind, "role": "assistant", "status": "completed",
+                    });
+                    format!("{row}\n")
+                });
+                std::fs::write(project.join(path), format!("{meta}\n{}", rows.concat())).unwrap();
+                let mut session = codex_session(&config, now, 1, 1, "task_started");
+                (session.tool, session.id) = (tool, id.to_owned());
+                session
+            };
+            let mut home = HomeSessions::default();
+            home.today(&Snapshot {
+                day: now.date_naive(),
+                total: 0,
+                tools: BTreeMap::new(),
+                sessions: vec![
+                    session("parent", "parent.jsonl", ["message", "function_call"]),
+                    session("quiet", "quiet.jsonl", ["ai-title", "ai-title"]),
+                    session(
+                        "child",
+                        "parent/subagents/agent-1.jsonl",
+                        ["function_call", "message"],
+                    ),
+                ],
+            });
+            // The second session is outside the rows of Home and is still read.
+            let preview = home.update(
+                &config,
+                now,
+                1,
+                &Default::default(),
+                |_, _| BTreeMap::new(),
+                || false,
+            );
+            let rows = preview.unwrap().recorded.into_iter();
+            let rows: BTreeMap<_, _> = rows
+                .map(|row| (row.key.1.clone(), (row.state(now), row.finished(now))))
+                .collect();
+            let expected = [
+                ("parent", (State::Running, false)),
+                ("quiet", (State::Running, false)),
+                ("child", (State::Idle, true)),
+            ];
+            let expected = expected.map(|(id, shown)| (id.to_owned(), shown));
+            assert_eq!(rows, expected.into(), "{tool:?}");
+        }
+    }
+
+    #[test]
     fn a_transcript_in_a_stopped_distribution_is_not_opened() {
         let root = tempfile::tempdir().unwrap();
         let (config, now) = (Config::fixture(root.path()), Utc::now());
@@ -980,7 +1042,7 @@ mod tests {
         };
         home.today(&today);
         assert_eq!([asked(&mut home), asked(&mut home)], [1, 0]);
-        // Tools other than Codex and Claude Code have no titles to look for.
+        // Pi has no titles to look for.
         today.sessions[0].tool = Tool::Pi;
         home.today(&today);
         assert_eq!([asked(&mut home), asked(&mut home)], [1, 0]);

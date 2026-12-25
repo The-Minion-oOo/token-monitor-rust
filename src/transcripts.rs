@@ -1,5 +1,5 @@
 mod antigravity;
-mod buddy;
+pub(crate) mod buddy;
 mod buddy_extension;
 pub(crate) mod claude_desktop;
 mod dsh;
@@ -10,7 +10,7 @@ mod sqlite;
 
 use crate::session_activity::{Reading, Setup, claude_setup, effort};
 use crate::usage::wsl::RunningDistributions;
-use crate::usage::{Config, Session, Tokens, Tool, codex_work, shared_model_label};
+use crate::usage::{Config, Session, Tokens, Tool, buddy_roots, codex_work, shared_model_label};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -530,7 +530,10 @@ impl TitleCache {
         );
         codex_work::add_titles(config, &mut catalog.sources);
         let complete = self.scan_roots(
-            config.roots().filter(|(tool, _)| tool.is_core()),
+            config
+                .roots()
+                .chain(buddy_roots(&config.scanner_home))
+                .filter(|(tool, _)| tool.records_activity()),
             &mut catalog,
             Walk::Home,
             running,
@@ -601,6 +604,10 @@ impl TitleCache {
             .count();
         let mut scanned = walk.visited;
         'roots: for (tool, dir) in roots.filter(|(_, dir)| running.reaches(dir)) {
+            let mut wanted = sources.iter().filter(|((of, _), _)| *of == tool);
+            if purpose != Walk::Details && wanted.all(|(_, source)| source.transcript.is_some()) {
+                continue;
+            }
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
             }
@@ -664,8 +671,11 @@ impl TitleCache {
                             };
                             key.1 = id;
                         }
-                        if tool == Tool::CodeBuddy
+                        // A subagent's file is named after the agent.
+                        if tool.is_buddy()
                             && !sources.contains_key(&key)
+                            && (stem.starts_with("agent-")
+                                || path.iter().any(|part| part == "subagents"))
                             && let Some(id) = buddy::first_session_id(&path)
                         {
                             key.1 = id;

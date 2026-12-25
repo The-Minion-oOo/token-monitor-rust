@@ -716,7 +716,7 @@ fn desktop_roots(home: &Path, xdg: &Path) -> [(Tool, PathBuf); 10] {
     ]
 }
 
-pub(super) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
+pub(crate) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
     [
         (Tool::CodeBuddy, home.join(".codebuddy/projects")),
         (Tool::WorkBuddy, home.join(".workbuddy-ai/projects")),

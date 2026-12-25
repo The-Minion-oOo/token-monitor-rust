@@ -204,6 +204,12 @@ impl Tool {
         matches!(self, Self::Codex | Self::Claude)
     }
 
+    /// Whether the transcript says if a session is running.
+    #[cfg(windows)]
+    pub(crate) fn records_activity(self) -> bool {
+        self.is_core() || self.is_buddy()
+    }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
