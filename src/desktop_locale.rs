@@ -1,8 +1,8 @@
 mod catalog;
 
 use crate::desktop_look::rows;
+pub(crate) use crate::language::Language;
 use crate::language::preferred_languages;
-pub(crate) use crate::language::{Language, group_digits};
 use crate::profile_json;
 pub(crate) use catalog::Text;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -195,6 +195,24 @@ impl Language {
                     .map_or_else(String::new, |(_, month)| month.to_owned())
             }
             _ => date.format("%B %Y").to_string(),
+        }
+    }
+
+    /// The name of a month alone, as in "December".
+    #[cfg(windows)]
+    pub(crate) fn month_name(self, date: NaiveDate) -> String {
+        match self {
+            Self::SimplifiedChinese => {
+                let names = "一 二 三 四 五 六 七 八 九 十 十一 十二";
+                let name = names.split(' ').nth(date.month0() as usize);
+                format!("{}月", name.unwrap_or_default())
+            }
+            Self::TraditionalChinese | Self::Japanese | Self::Korean => self.short_month(date),
+            Self::Portuguese | Self::Spanish => {
+                let date = self.month(date);
+                date.split(" de ").next().unwrap_or_default().to_owned()
+            }
+            _ => date.format("%B").to_string(),
         }
     }
 
@@ -552,7 +570,7 @@ mod tests {
                     let mut lines = text.split("\\\n");
                     let mut text = lines.next().unwrap().to_owned();
                     lines.for_each(|line| text.push_str(line.trim_start()));
-                    found.push(text.replace("\\\"", "\""));
+                    found.push(text.replace("\\\"", "\"").replace("\\n", "\n"));
                 }
             }
         }
@@ -608,7 +626,7 @@ mod tests {
                 let mono = FontId::monospace(15.0);
                 let phrases = catalog::PHRASES.iter().map(|row| row[selected.column()]);
                 let labels = catalog::ALL_TEXT.iter().map(|key| selected.text(*key));
-                for value in labels.chain(phrases) {
+                for value in labels.chain(phrases).flat_map(str::lines) {
                     assert!(
                         ui.fonts_mut(|fonts| fonts.has_glyphs(&body, value)),
                         "{} {value}",
@@ -619,6 +637,14 @@ mod tests {
                     ui.fonts_mut(|fonts| fonts.has_glyphs(&mono, selected.text(Text::TotalTokens)))
                 );
                 assert!(ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &selected.date(date))));
+                #[cfg(windows)]
+                for month in (1..=12).filter_map(|month| date.with_month(month)) {
+                    let name = selected.month_name(month);
+                    assert!(
+                        ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &name)),
+                        "{name}"
+                    );
+                }
             });
             output.textures_delta.clear();
         }

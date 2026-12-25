@@ -347,6 +347,18 @@ impl Billing {
         }
     }
 
+    /// What the subscriptions returned in a year whose usage is in `days`.
+    pub(super) fn year_value(
+        &self,
+        rates: currency::BillingRates,
+        year: i32,
+        today: NaiveDate,
+        days: &[crate::recap::Day],
+    ) -> Option<crate::recap::YearValue> {
+        let last = today.min(NaiveDate::from_ymd_opt(year, 12, 31)?);
+        summary::year_value(self.records(), rates, last, days)
+    }
+
     fn data<'a>(&'a self, held: &'a (Key, Overview)) -> Data<'a> {
         Data {
             records: self.records(),

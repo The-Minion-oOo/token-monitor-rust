@@ -823,22 +823,17 @@ impl ScannerTokens {
 #[derive(Deserialize)]
 pub(crate) struct Graph {
     pub(crate) contributions: Vec<Contribution>,
-    #[serde(
-        default,
-        rename = "timeMetrics",
-        deserialize_with = "graph_active_total"
-    )]
-    total_active_ms: Option<u64>,
+    #[serde(default, rename = "timeMetrics")]
+    pub(crate) time_metrics: serde_json::Value,
 }
 
 impl Graph {
-    #[cfg(windows)]
     pub(crate) fn reported_active_ms(&self) -> Option<u64> {
-        self.total_active_ms
+        self.time_metrics["totalActiveTimeMs"].as_u64()
     }
 
     pub(crate) fn omitted_daily_active_ms(&self) -> Option<u64> {
-        let total = self.total_active_ms?;
+        let total = self.reported_active_ms()?;
         let daily = self
             .contributions
             .iter()
@@ -869,15 +864,6 @@ impl Contribution {
     pub(crate) fn active_ms(&self, omitted: Option<u64>) -> Option<u64> {
         self.active_ms.unwrap_or(omitted)
     }
-}
-
-fn graph_active_total<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .get("totalActiveTimeMs")
-        .and_then(serde_json::Value::as_u64))
 }
 
 fn present_graph_counter<'de, D>(deserializer: D) -> Result<Option<Option<u64>>, D::Error>

@@ -112,6 +112,8 @@ mod live_rate;
 #[cfg(windows)]
 mod projects;
 #[cfg(windows)]
+mod recap;
+#[cfg(windows)]
 mod session_history;
 #[cfg(windows)]
 mod transcripts;

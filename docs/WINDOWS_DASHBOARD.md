@@ -2,6 +2,8 @@
 
 Choose **Overview** in the view menu for the activity in the chosen range. **Dashboard** at the end of that menu opens the separate window. There, **Trends** shows tokens or cost by tool or model for 7, 30, or 90 days, 1 year, and All. All starts at the first day Trends receives. For this PC that is at most 370 days back, which is also how many days Javis collects. Use **Search options** to choose tools or models, and switch between Bars and K-line. Click a legend row, or focus it and press Enter or Space, to isolate one series. **Daily Breakdown** lists 60 days per page with the top tool, tokens, cost, and change from the day before. Hover over a day for its exact token counts, or select it to open its tools or models in the drawer. [Matched Trends captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-toolbar)
 
+**Recap** in the separate window tells a year of usage as a short animation, with a card to save or copy. [Yearly recap](WINDOWS_RECAP.md)
+
 In the separate Dashboard’s **Settings**, use **Display mode** to choose Normal window, Floating above apps, or Desktop pinned. Desktop pinned keeps the Dashboard at its current position and size. The Dashboard saves this setting separately from the main window.
 
 **Background** follows the main app by default. You can choose Solid, Acrylic, Mica, Mica Alt, or Accent Blur for the Dashboard. Available materials depend on Windows and its transparency settings.

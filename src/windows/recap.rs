@@ -1,0 +1,18 @@
+//! The yearly recap in the windows: the invitation to it, and what tells the story.
+
+mod bar;
+mod caption;
+mod card;
+mod data;
+mod engine;
+mod invite;
+mod marks;
+mod page;
+mod particles;
+mod shaders;
+mod stage;
+mod story;
+
+pub(super) use data::{Desk, Frame, HERE};
+pub(super) use invite::{Invite, season};
+pub(super) use page::Page;

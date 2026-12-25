@@ -24,6 +24,8 @@ Limits, model breakdown, sessions, activity, trend, and subscriptions are enable
 
 Home activity shows the current calendar month and the previous 11 months in one row of weeks. Scroll sideways to see older dates. Select a tile or the active-day count to open Dashboard Activity. The trend shows up to 45 days with usage, includes Today, and stays on the same dates when you switch the Home summary range. Focus the line and use the arrow keys, Home, or End to read a date's total. [Latest activity capture](assets/windows-home-activity/rust-home-activity-wide.jpg) · [Home activity comparison](WINDOWS_MATCHED_PARITY.md#home-activity-and-trend)
 
+From December 15 to January 31 the app offers the yearly recap once there are at least seven active days in the year. A small dialog asks first. **Play** opens the recap in the Dashboard. **Later** puts a card at the top of Home, which stays until I play or close it. During these weeks the tray menu lists the recap under **Open View** too. The answer is saved for each year in the app’s own data folder, so the dialog doesn’t come back after a restart. The days are counted from this computer’s history, and from the devices on a Hub once the Dashboard has read theirs. [Yearly recap](WINDOWS_RECAP.md)
+
 ## Compare with Javis
 
 I set the order and visibility in a separate profile of Javis v0.108.0 and restarted it. Its Home sections came back in the saved order. The range setting changed the middle tab to Last 30 Days, and the app reopened on the previously viewed Today range. Javis puts its chart and heatmap in one Activity section. [Javis settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#settings)

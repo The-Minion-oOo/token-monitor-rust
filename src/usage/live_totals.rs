@@ -527,6 +527,7 @@ mod tests {
             favorite_model: None,
             activity_prices: BTreeMap::new(),
             year: Some(YearUsage::new(BTreeMap::new())),
+            recap_note: None,
         };
         let live = models(&[("gpt-5.4", usage(400, 4.0, 0))]);
         let mut verified = models(&[]);

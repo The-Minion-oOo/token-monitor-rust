@@ -31,6 +31,7 @@ use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
 use crate::live_rate::ModelCounters;
 use crate::projects::{Project, ProjectRange, ProjectReport};
+use crate::recap;
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
@@ -516,6 +517,8 @@ pub(crate) struct LifetimeOverview {
     pub activity_prices: BTreeMap<NaiveDate, ActivityDayPrice>,
     /// This year's usage by day and tool, when the daily prices are verified.
     pub year: Option<YearUsage>,
+    /// What the recap can only learn about a year during it.
+    pub recap_note: Option<(i32, recap::YearNote)>,
 }
 
 type YearDays = BTreeMap<NaiveDate, BTreeMap<Tool, ModelUsage>>;
@@ -626,18 +629,24 @@ fn lifetime_overview(
         .into_iter()
         .max_by(|(a, left), (b, right)| left.cmp(right).then_with(|| b.cmp(a)))
         .map(|(label, _)| label.to_owned());
+    let active_dates: Box<[_]> = dates
+        .into_iter()
+        .filter_map(|(day, active)| active.then_some(day))
+        .collect();
+    let ends = active_dates.first().zip(active_dates.last());
+    let recap_note = ends
+        .zip(recap::Records::read(&graph.time_metrics))
+        .and_then(|((&first, &last), records)| recap::year_note([first, last], records));
     Some(LifetimeOverview {
         today,
         counts,
         peak_tokens,
-        active_dates: dates
-            .into_iter()
-            .filter_map(|(day, active)| active.then_some(day))
-            .collect(),
+        active_dates,
         current_streak,
         favorite_model,
         activity_prices,
         year: year.map(YearUsage::new),
+        recap_note,
     })
 }
 
@@ -1746,6 +1755,7 @@ pub enum DetailView {
     DashboardWork(ProjectRange),
     Activity,
     ModelTrends { pricing: bool, extended: bool },
+    Recap,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1796,6 +1806,9 @@ impl DetailDemand {
 
     /// Waits for a pause in writing, but only for a bounded time.
     fn changed(&mut self, due: Instant, now: Instant) {
+        if self.view == Some(DetailView::Recap) {
+            return;
+        }
         let limit = *self.behind.get_or_insert(now) + BACKGROUND_WAIT;
         self.schedule(due.min(limit));
     }
@@ -1806,7 +1819,7 @@ impl DetailDemand {
     }
 
     fn wake_if_idle(&mut self, due: Instant) {
-        if self.view.is_some() {
+        if self.view.is_some_and(|view| view != DetailView::Recap) {
             self.due.get_or_insert(due);
         }
     }
@@ -1827,6 +1840,7 @@ pub enum DetailReport {
         report: ModelTrends,
         activity: Option<ActivityReport>,
     },
+    Recap(Box<recap::Report>),
 }
 
 /// Tells the history which sessions other logs have too, after a scan.
@@ -1884,6 +1898,35 @@ fn scan_activity(
         history: archive.history,
         warning,
         retained_active_dates: archive.active_dates,
+    })
+}
+
+/// Everything the yearly recap tells about. It is read once a visit: a story keeps its figures.
+fn scan_recap(
+    config: &Config,
+    calendar: &Calendar,
+    titles: &mut TitleCache,
+    agents: &agent_sources::AgentRoots,
+    project_roots: &mut ProjectRoots,
+    cancelled: impl Fn() -> bool,
+) -> Result<recap::Report, &'static str> {
+    let graph = scan_model_graph(config, graph_command(config, calendar), &cancelled)?;
+    let graph = graph.ok_or(UNREADABLE_OUTPUT)?;
+    let graph: Graph = serde_json::from_slice(&graph).map_err(|_| UNREADABLE_OUTPUT)?;
+    let history = recap::History::local(&graph)?;
+    drop(graph);
+    let work = dashboard_work::scan(
+        config,
+        calendar,
+        ProjectRange::AllTime,
+        titles,
+        agents,
+        project_roots,
+        cancelled,
+    )?;
+    Ok(recap::Report {
+        history,
+        sessions: recap::sessions(&work),
     })
 }
 
@@ -2742,6 +2785,16 @@ impl Collector {
                                 scan_activity(&config, calendar, store, cancelled)
                                     .map(DetailReport::Activity)
                             }
+                            DetailView::Recap => scan_recap(
+                                &config,
+                                calendar,
+                                &mut titles,
+                                &agents,
+                                &mut project_roots,
+                                cancelled,
+                            )
+                            .map(Box::new)
+                            .map(DetailReport::Recap),
                             DetailView::ModelTrends { pricing, extended } => {
                                 let first = if extended {
                                     crate::calendar::activity_start(calendar.day)
@@ -2796,6 +2849,7 @@ impl Collector {
                                 Ok(DetailReport::DashboardWork(report)) if report.more_titles => {
                                     Some(HISTORY_QUIET)
                                 }
+                                Ok(DetailReport::Recap(_)) => None,
                                 _ => (!smart).then_some(interval),
                             };
                             send(Update::Detail {
@@ -3847,6 +3901,13 @@ mod tests {
         assert_eq!(detail.due, Some(start + BACKGROUND_WAIT));
         assert!(!detail.overdue(start + BACKGROUND_WAIT - DEBOUNCE));
         assert!(detail.overdue(start + BACKGROUND_WAIT));
+
+        // The recap keeps the figures it began with.
+        detail.select(Some(DetailView::Recap), 2, start);
+        detail.due = None;
+        detail.changed(start, start);
+        detail.wake_if_idle(start);
+        assert!(detail.due.is_none());
 
         // A closed view stays idle.
         detail.select(None, 2, start);

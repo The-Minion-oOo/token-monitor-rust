@@ -21,6 +21,12 @@ const NUMBERS: &[&str] = &[
     "unclassifiedTokens",
     "unpricedTokens",
 ];
+const TIME_METRICS: &[&str] = &[
+    "totalActiveTimeMs",
+    "longestContinuousMs",
+    "maxConcurrentSessions",
+    "sessionCount",
+];
 const BREAKDOWNS: &[&str] = &["perClient", "perModel"];
 
 #[derive(Clone, Default)]
@@ -152,6 +158,17 @@ impl HistoryDocument {
             if let Some(value) = count(&raw["summary"][field]) {
                 wire["summary"][field] = value.into();
             }
+        }
+        // The yearly recap of a device tells its longest run and its most sessions at once.
+        if raw["summary"]["timeMetrics"].is_object() {
+            let read = |field: &str| {
+                Some((
+                    field.to_owned(),
+                    count(&raw["summary"]["timeMetrics"][field])?.into(),
+                ))
+            };
+            let metrics = TIME_METRICS.iter().filter_map(|field| read(field));
+            wire["summary"]["timeMetrics"] = Value::Object(metrics.collect());
         }
         if raw["dailyTotals"].is_array() {
             let totals = normalize_rows(&raw["dailyTotals"], "date", false);
@@ -735,6 +752,22 @@ mod tests {
             "daily":[{"date":day,"tokens":10}], "summary":{"activeDaysComplete":true}
         });
         assert!(!range_value(no_calendar, day, day).complete);
+    }
+
+    #[test]
+    fn a_device_keeps_its_longest_run_and_its_most_sessions_at_once() {
+        let history = |metrics: Value| {
+            let update = HistoryUpdate::read(&json!({"historyAvailable": true, "history": {
+                "daily": [{"date": "2026-12-12", "tokens": 10}],
+                "summary": {"timeMetrics": metrics}}}));
+            update.wire().unwrap()["summary"]["timeMetrics"].clone()
+        };
+        let metrics = json!({"longestContinuousMs": 7_200_000, "maxConcurrentSessions": 3});
+        let mut sent = metrics.clone();
+        sent["note"] = json!("private");
+        sent["sessionCount"] = json!(-4);
+        assert_eq!(history(sent), metrics);
+        assert_eq!(history(json!("no")), Value::Null);
     }
 
     #[test]

@@ -13,7 +13,10 @@ use eframe::egui::{self, Color32, Context, Id, Rect, Response, Shape, Stroke, Th
 pub(crate) use expand::follow_expand_requests;
 pub(crate) use fonts::{bold, display, font, install};
 #[cfg(windows)]
-pub(crate) use fonts::{bold_font, install_sans, sans_style, scaled, set_text_scale};
+pub(crate) use fonts::{
+    bold_font, draw_glyphs_anew, install_sans, mark_font, outline, sans_style, scaled,
+    set_text_scale,
+};
 pub(crate) use icons::paint;
 
 /// The theme colors that the shared controls use.

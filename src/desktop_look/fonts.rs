@@ -6,6 +6,8 @@ use eframe::egui::epaint::text::{Blob, VariationCoords};
 use eframe::egui::{
     Context, FontData, FontDefinitions, FontFamily, FontId, RichText, Style, TextStyle, Ui,
 };
+#[cfg(windows)]
+use eframe::egui::{Pos2, pos2};
 use skrifa::MetadataProvider;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -249,6 +251,27 @@ pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
     FontId::new(scaled(ui, size), family)
 }
 
+/// Lets go of the picture with every glyph drawn so far and draws those still in use again. It
+/// only grows, so after large text it would keep its size.
+#[cfg(windows)]
+pub(crate) fn draw_glyphs_anew(ctx: &Context) {
+    const TURN: &str = "turn";
+    let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+    // egui does nothing when the fonts are the same. No family has this one.
+    if fonts.font_data.remove(TURN).is_none() {
+        let unused = Arc::new(FontData::from_static(HACK));
+        fonts.font_data.insert(TURN.into(), unused);
+    }
+    ctx.set_fonts(fonts);
+    ctx.request_repaint();
+}
+
+/// The bold face that also draws the app's mark.
+#[cfg(windows)]
+pub(crate) fn mark_font(ctx: &Context) -> FontFamily {
+    named(ctx, BOLD)
+}
+
 fn scale_id() -> eframe::egui::Id {
     eframe::egui::Id::unique("text-scale")
 }
@@ -284,6 +307,92 @@ pub(crate) fn bold(ui: &Ui, text: impl Into<String>) -> RichText {
 /// Large totals.
 pub(crate) fn display(ui: &Ui, text: impl Into<String>) -> RichText {
     RichText::new(text).family(named(ui, DISPLAY)).strong()
+}
+
+/// The outline of `text` in the face of large totals as straight lines, for a font size of 1 with
+/// the baseline at 0, and how wide the text is.
+#[cfg(windows)]
+pub(crate) fn outline(ctx: &Context, text: &str) -> (Vec<[Pos2; 2]>, f32) {
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::{DrawSettings, OutlinePen};
+
+    #[derive(Default)]
+    struct Pen {
+        lines: Vec<[Pos2; 2]>,
+        shift: f32,
+        start: Pos2,
+        at: Pos2,
+    }
+    impl Pen {
+        fn curve(&mut self, point: impl Fn(f32) -> Pos2) {
+            for step in 1..=8 {
+                let to = point(step as f32 / 8.0);
+                self.lines.push([self.at, to]);
+                self.at = to;
+            }
+        }
+    }
+    impl OutlinePen for Pen {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.at = pos2(self.shift + x, -y);
+            self.start = self.at;
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            let to = pos2(self.shift + x, -y);
+            self.lines.push([self.at, to]);
+            self.at = to;
+        }
+        fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+            let points = [
+                self.at,
+                pos2(self.shift + cx, -cy),
+                pos2(self.shift + x, -y),
+            ];
+            let curve = [
+                points[0],
+                points[0].lerp(points[1], 2.0 / 3.0),
+                points[2].lerp(points[1], 2.0 / 3.0),
+                points[2],
+            ];
+            self.curve(|t| cubic(curve, t));
+        }
+        fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+            let to = |x: f32, y: f32| pos2(self.shift + x, -y);
+            let curve = [self.at, to(ax, ay), to(bx, by), to(x, y)];
+            self.curve(|t| cubic(curve, t));
+        }
+        fn close(&mut self) {
+            self.lines.push([self.at, self.start]);
+            self.at = self.start;
+        }
+    }
+    fn cubic(points: [Pos2; 4], t: f32) -> Pos2 {
+        let [a, b, c] = [0, 1, 2].map(|at| points[at].lerp(points[at + 1], t));
+        a.lerp(b, t).lerp(b.lerp(c, t), t)
+    }
+
+    let family = named(ctx, DISPLAY);
+    let data = ctx.fonts(|fonts| {
+        let fonts = fonts.definitions();
+        let name = fonts.families.get(&family)?.first()?;
+        fonts.font_data.get(name).cloned()
+    });
+    let mut pen = Pen::default();
+    let font = data
+        .as_ref()
+        .and_then(|data| intact((*data.font).as_ref(), data.index));
+    if let Some(font) = font {
+        let (glyphs, map) = (font.outline_glyphs(), font.charmap());
+        let metrics = font.glyph_metrics(Size::new(1.0), LocationRef::default());
+        for glyph in text.chars().filter_map(|letter| map.map(letter)) {
+            if let Some(shape) = glyphs.get(glyph) {
+                let settings = DrawSettings::unhinted(Size::new(1.0), LocationRef::default());
+                _ = shape.draw(settings, &mut pen);
+            }
+            pen.shift += metrics.advance_width(glyph).unwrap_or(0.0);
+        }
+    }
+    (pen.lines, pen.shift)
 }
 
 #[cfg(test)]
@@ -418,6 +527,28 @@ mod tests {
                 }
             });
             output.textures_delta.clear();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn large_text_leaves_no_large_picture_behind() {
+        let ctx = Context::default();
+        let height = |size: f32| {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                ui.label(RichText::new("2026").size(size));
+            });
+            output.textures_delta.clear();
+            ctx.fonts(|fonts| fonts.image().resolution()[1])
+        };
+        let small = height(12.0);
+        let large = height(200.0);
+        assert!(large > small);
+        assert_eq!(height(12.0), large);
+        for _ in 0..2 {
+            draw_glyphs_anew(&ctx);
+            assert_eq!(height(12.0), small);
+            assert_eq!(height(200.0), large);
         }
     }
 }

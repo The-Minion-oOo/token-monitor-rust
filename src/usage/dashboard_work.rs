@@ -28,6 +28,17 @@ pub(crate) struct Row {
     pub(crate) title: String,
 }
 
+impl Row {
+    /// The title the session was given, or nothing when it goes by its project or ID.
+    pub(crate) fn recorded_title(&self) -> &str {
+        if self.title == untitled(&self.session) {
+            ""
+        } else {
+            &self.title
+        }
+    }
+}
+
 /// One session, or the sessions that share a row.
 pub(crate) struct Entry {
     pub(crate) kind: Option<GroupKind>,
