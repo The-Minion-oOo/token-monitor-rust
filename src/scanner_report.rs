@@ -2,33 +2,15 @@ use chrono::NaiveDate;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
 use std::path::{Path, PathBuf};
 
 /// How long to wait after a number of failures in a row. The wait doubles up to 64 times
 /// the first one, because a report in an unknown format fails the same way every time.
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
 pub(crate) fn retry_after(first: std::time::Duration, failures: u32) -> std::time::Duration {
     first * (1 << failures.saturating_sub(1).min(6))
 }
 
 /// The folders with the logs that Codex and Claude write.
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
 pub(crate) fn transcript_roots(codex_home: &Path, claude_home: &Path) -> [(Tool, PathBuf); 4] {
     [
         (Tool::Codex, codex_home.join("sessions")),
@@ -39,12 +21,6 @@ pub(crate) fn transcript_roots(codex_home: &Path, claude_home: &Path) -> [(Tool,
 }
 
 /// The scanner looks for Claude Desktop in these folders of the home on every system.
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
 pub(crate) fn claude_desktop_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
     [
         "Library/Application Support/Claude",
@@ -64,23 +40,11 @@ pub(crate) fn claude_desktop_roots(home: &Path) -> impl Iterator<Item = PathBuf>
 }
 
 /// Below these, the scanner reads only the `projects` and `transcripts` of a `.claude` folder.
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
 pub(crate) const CLAUDE_DESKTOP_SESSIONS: [&str; 2] =
     ["local-agent-mode-sessions", "claude-code-sessions"];
 
 /// The settings file of every cc-mirror variant and the transcripts folder it names, which can be
 /// anywhere. Variants can be links. Only the settings are opened.
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
 pub(crate) fn cc_mirror_projects(home: &Path) -> impl Iterator<Item = (PathBuf, PathBuf)> {
     use std::{fs, io::Read};
     const VARIANTS: usize = 64;

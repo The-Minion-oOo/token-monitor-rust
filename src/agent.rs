@@ -1,12 +1,19 @@
+mod agent_view;
+mod dashboard;
+mod draw;
+mod hub_view;
 pub(crate) mod scan;
+mod screen;
 mod settings;
 mod setup;
 mod status;
-#[allow(dead_code)]
+mod summary;
 mod term;
+mod words;
 
-use crate::hub::{DEFAULT_BIND, SECRET_ENV};
+use crate::hub::{self, DEFAULT_BIND, SECRET_ENV};
 use crate::hub_endpoint::{Endpoint, read_json};
+use crate::language::Language;
 use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
@@ -265,7 +272,8 @@ pub(crate) fn run() -> io::Result<()> {
         .sends()
         .then(|| saved.sender(&folder, role, environment))
         .transpose()?;
-    start(sender, server)
+    let dashboard = (!plain && term::interactive()).then_some(saved.language);
+    start(sender, server, dashboard)
 }
 
 fn note_environment(saved: &Settings, role: Role, environment: Option<&str>) {
@@ -352,7 +360,7 @@ fn start_once(preview: bool) -> io::Result<()> {
         dry_run: preview,
         ..options
     };
-    start(Some(options), None)
+    start(Some(options), None, None)
 }
 
 fn start_with(args: impl Iterator<Item = OsString>) -> io::Result<()> {
@@ -360,10 +368,15 @@ fn start_with(args: impl Iterator<Item = OsString>) -> io::Result<()> {
         println!("{HELP}\nSet {SECRET_ENV} before uploading usage.");
         return Ok(());
     };
-    start(Some(options), None)
+    start(Some(options), None, None)
 }
 
-fn start(sender: Option<Options>, server: Option<standalone::Start>) -> io::Result<()> {
+/// `dashboard` is the language for one, or nothing for plain lines.
+fn start(
+    sender: Option<Options>,
+    server: Option<standalone::Start>,
+    dashboard: Option<Language>,
+) -> io::Result<()> {
     let _hub_lock = server.as_ref().map(standalone::Start::lock).transpose()?;
     let sender = sender.map(Sender::open).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -372,6 +385,25 @@ fn start(sender: Option<Options>, server: Option<standalone::Start>) -> io::Resu
     runtime.block_on(async {
         // The Hub listens before the agent has anything to send to it.
         let server = server.map(standalone::Start::open).transpose()?;
+        let address = server.as_ref().map(hub::Server::address).transpose()?;
+        // An old console without escape sequences gets lines too.
+        let raw = dashboard.and_then(|language| Some((language, term::Raw::screen().ok()?)));
+        let (dashboard, raw) = match raw {
+            Some((language, raw)) => {
+                let local = sender.as_ref().map(|sender| sender.device.clone());
+                let own = address.map(|address| (address.to_string(), local));
+                let agent = sender.as_ref().map(Sender::names);
+                let interval = sender.as_ref().map(|sender| sender.options.interval);
+                let prompt = interval.is_some_and(|time| time <= Duration::from_secs(300));
+                let dashboard = dashboard::Dashboard::new(language, agent, own, prompt);
+                (Some(dashboard), Some(raw))
+            }
+            None => (None, None),
+        };
+        if let (None, Some(address)) = (&dashboard, address) {
+            println!("Token Monitor Hub listening on {address}");
+        }
+        let watch = server.as_ref().map(hub::Server::watch);
         let serve = async {
             match server {
                 Some(server) => server.serve(std::future::pending()).await,
@@ -379,17 +411,71 @@ fn start(sender: Option<Options>, server: Option<standalone::Start>) -> io::Resu
             }
         };
         let send = async {
-            match &sender {
-                Some(sender) => sender.run().await,
-                None => std::future::pending().await,
+            match (&sender, &dashboard) {
+                (Some(sender), Some(dashboard)) => sender.run(dashboard).await,
+                (Some(sender), None) => sender.run(&Lines).await,
+                (None, _) => std::future::pending().await,
+            }
+        };
+        let show = async {
+            match (&dashboard, raw) {
+                (Some(dashboard), Some(raw)) => dashboard.run(raw, watch).await,
+                _ => std::future::pending().await,
             }
         };
         tokio::select! {
             result = serve => result,
             result = send => result,
+            result = show => result,
             result = standalone::shutdown() => result,
         }
     })
+}
+
+/// Something that happens while usage is sent.
+enum Note<'a> {
+    Sending,
+    Shared(&'a Value),
+    Failed {
+        error: &'a io::Error,
+        /// The logs were read, so only the way to the Hub failed.
+        scanned: bool,
+    },
+}
+
+/// Tells the user what the agent does, and says when it goes on.
+trait Report {
+    /// Before the logs are read.
+    async fn scan(&self) {}
+
+    fn scanned(&self, _overview: scan::Overview, _took: Duration) {}
+
+    fn wants_sessions(&self) -> bool {
+        false
+    }
+
+    fn note(&self, note: Note);
+
+    /// Waits for the next turn. `sent` says that the last one went well.
+    async fn wait(&self, delay: Duration, _sent: bool) {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// Plain lines, as for a log.
+struct Lines;
+
+impl Report for Lines {
+    fn note(&self, note: Note) {
+        match note {
+            Note::Sending => (),
+            Note::Shared(body) => println!(
+                "Shared {} Today tokens.",
+                body["periods"]["today"]["totalTokens"]
+            ),
+            Note::Failed { error, .. } => eprintln!("{error} Retrying."),
+        }
+    }
 }
 
 /// Reads the usage of this computer and holds the right to send it.
@@ -452,7 +538,17 @@ impl Sender {
         )
     }
 
-    async fn run(&self) -> io::Result<()> {
+    /// This computer and the Hub, as a dashboard names them.
+    fn names(&self) -> (String, String) {
+        let hub = self.endpoint.as_ref().map(|endpoint| {
+            let host = endpoint.stream.host_str().unwrap_or_default();
+            let port = endpoint.stream.port();
+            port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+        });
+        (self.options.name.clone(), hub.unwrap_or_default())
+    }
+
+    async fn run(&self, report: &impl Report) -> io::Result<()> {
         let Options {
             name,
             interval,
@@ -460,7 +556,14 @@ impl Sender {
             ..
         } = &self.options;
         let scanner = self.scanner()?;
-        let collect = async || scanner.collect(&self.device, name, *interval).await;
+        let collect = async || {
+            report.scan().await;
+            let started = Instant::now();
+            let overview = scanner.overview(report.wants_sessions()).await?;
+            let body = scanner.update(&overview.reports, &self.device, name, *interval)?;
+            report.scanned(overview, started.elapsed());
+            Ok(body)
+        };
         let Some(endpoint) = &self.endpoint else {
             println!("{}", serde_json::to_string_pretty(&collect().await?)?);
             return Ok(());
@@ -469,6 +572,7 @@ impl Sender {
         share(
             collect,
             async |body| upload(&client, endpoint, &self.device, body).await,
+            report,
             *once,
             *interval,
         )
@@ -514,6 +618,7 @@ const FIRST_RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 
 async fn share(
     mut collect: impl AsyncFnMut() -> io::Result<Value>,
     mut send: impl AsyncFnMut(&Value) -> io::Result<()>,
+    report: &impl Report,
     once: bool,
     interval: Duration,
 ) -> io::Result<()> {
@@ -535,6 +640,7 @@ async fn share(
                     Scan { body, day, at }
                 }
             };
+            report.note(Note::Sending);
             match send(&scan.body).await {
                 Ok(()) => Ok(scan),
                 Err(error) => {
@@ -544,12 +650,10 @@ async fn share(
             }
         }
         .await;
+        let sent = result.is_ok();
         let delay = match result {
             Ok(scan) => {
-                println!(
-                    "Shared {} Today tokens.",
-                    scan.body["periods"]["today"]["totalTokens"]
-                );
+                report.note(Note::Shared(&scan.body));
                 if once {
                     return Ok(());
                 }
@@ -560,13 +664,16 @@ async fn share(
                 return Err(error);
             }
             Err(error) => {
-                eprintln!("{error} Retrying.");
+                report.note(Note::Failed {
+                    error: &error,
+                    scanned: waiting.is_some(),
+                });
                 let delay = retry;
                 retry = next_retry(retry, waiting.is_some(), interval);
                 delay.min(interval)
             }
         };
-        tokio::time::sleep(delay).await;
+        report.wait(delay, sent).await;
     }
 }
 
@@ -714,6 +821,7 @@ mod tests {
                     }
                     .into())
                 },
+                &Lines,
                 false,
                 Duration::from_millis(interval),
             ));
@@ -784,6 +892,7 @@ mod tests {
                     _ => io::ErrorKind::PermissionDenied.into(),
                 })
             },
+            &Lines,
             false,
             Duration::from_secs(60),
         )

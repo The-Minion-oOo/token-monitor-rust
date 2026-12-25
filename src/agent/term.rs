@@ -122,6 +122,14 @@ impl Drop for Raw {
     }
 }
 
+/// Whether the screen is still ours. A crash of a background task gives it back, and the rest of
+/// the program goes on.
+pub(super) fn open() -> bool {
+    OPEN.lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .is_some()
+}
+
 fn leave() {
     let open = OPEN
         .lock()

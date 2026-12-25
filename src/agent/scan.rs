@@ -1,11 +1,13 @@
 use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows};
 use crate::scanner_report::{
-    Graph, ModelReport, ScannerClient, ScannerModelReport, Tool, WindowBatch, is_complete_report,
-    read_model_report,
+    Counters, Graph, ModelReport, ScannerClient, ScannerModelReport, ScannerModelRow, Tokens, Tool,
+    WindowBatch, is_complete_report, optional_counter, read_model_report,
 };
-use chrono::{Datelike, Local, SecondsFormat, Utc};
+use chrono::{Datelike, Local, NaiveDate, SecondsFormat, Utc};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -103,6 +105,130 @@ pub(super) fn stage_cursor_cache(source: &Path, target: &Path) -> io::Result<()>
     Ok(())
 }
 
+/// How many of the latest sessions are kept.
+const LATEST: usize = 3;
+
+/// A scan with everything that a dashboard shows.
+pub(super) struct Overview {
+    pub(super) reports: [ModelReport; 3],
+    pub(super) graph: Option<Graph>,
+    pub(super) sessions: Option<[Vec<SessionUse>; 3]>,
+}
+
+/// The usage of one session. Its title, its folder and its ID stay out.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SessionUse {
+    pub(super) tool: Tool,
+    /// The one that used the most, and how many there are.
+    pub(super) model: String,
+    pub(super) models: usize,
+    pub(super) last_ms: i64,
+    pub(super) tokens: Tokens,
+    pub(super) cost: f64,
+    pub(super) unpriced: u64,
+    pub(super) calls: Option<u64>,
+    pub(super) timed: Counters,
+}
+
+impl SessionUse {
+    /// Output tokens in a second, of the usage that has a duration.
+    pub(super) fn rate(&self) -> Option<u64> {
+        let duration = self.timed.total_duration_ms;
+        let output = self.timed.timed_output_tokens.checked_mul(1_000)?;
+        let rate = (output + duration / 2).checked_div(duration)?;
+        u64::try_from(rate).ok().filter(|&rate| rate > 0)
+    }
+}
+
+#[derive(Deserialize)]
+struct SessionReport {
+    entries: Vec<SessionRow>,
+    sessions: Vec<SessionTime>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionRow {
+    session_id: Option<String>,
+    #[serde(default, deserialize_with = "optional_counter")]
+    message_count: Option<u64>,
+    #[serde(flatten)]
+    usage: ScannerModelRow,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionTime {
+    client: ScannerClient,
+    session_id: String,
+    last_active_ms: Option<i64>,
+}
+
+fn latest_sessions(report: SessionReport) -> Vec<SessionUse> {
+    let mut rows: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for row in report.entries {
+        if let Some(id) = row.session_id.clone() {
+            let key = (row.usage.client, id);
+            rows.entry(key).or_default().push(row);
+        }
+    }
+    let mut times: Vec<_> = report
+        .sessions
+        .into_iter()
+        .filter_map(|time| {
+            let last = time.last_active_ms.filter(|&ms| ms > 0)?;
+            Some((last, (time.client, time.session_id)))
+        })
+        .collect();
+    times.sort_unstable_by(|a, b| b.cmp(a));
+    let sessions = times.into_iter().filter_map(|(last_ms, key)| {
+        let rows = rows.remove(&key)?;
+        let mut session = SessionUse {
+            tool: key.0.tool,
+            model: String::new(),
+            models: 0,
+            last_ms,
+            tokens: Tokens::default(),
+            cost: 0.0,
+            unpriced: 0,
+            calls: Some(0),
+            timed: Counters::default(),
+        };
+        let mut models: BTreeMap<_, u64> = BTreeMap::new();
+        for SessionRow {
+            usage,
+            message_count,
+            ..
+        } in rows
+        {
+            let tokens = usage.tokens.counts(session.tool).ok()?;
+            session.tokens.add(tokens).ok()?;
+            // The scanner writes a missing price as zero.
+            if usage.cost > 0.0 {
+                session.cost += usage.cost;
+            } else {
+                session.unpriced += tokens.total();
+            }
+            session.calls = session
+                .calls
+                .zip(message_count)
+                .and_then(|(sum, count)| sum.checked_add(count));
+            let timed = usage.performance.as_ref();
+            let timed = timed.and_then(|timed| timed.counters(session.tool, tokens));
+            session.timed.add(timed.unwrap_or_default());
+            *models.entry(usage.model).or_default() += tokens.total();
+        }
+        session.models = models.len();
+        session.model = models.into_iter().max_by_key(|(_, tokens)| *tokens)?.0;
+        (session.tokens.total() > 0).then_some(session)
+    });
+    sessions.take(LATEST).collect()
+}
+
+fn first_of_month(day: NaiveDate) -> NaiveDate {
+    day.with_day(1).expect("every month has a first day")
+}
+
 pub(crate) struct Scanner<'a> {
     executable: &'a Path,
     clients: Vec<ScannerClient>,
@@ -162,21 +288,34 @@ impl<'a> Scanner<'a> {
 
     /// Reads the usage of Today, This Month and All Time, and whether prices were available.
     pub(crate) async fn reports(&self) -> io::Result<([ModelReport; 3], bool)> {
+        let (reports, graph) = self.usage().await?;
+        Ok((reports, graph.is_some()))
+    }
+
+    /// The usage with its days, and the latest sessions if someone wants to see them.
+    pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
+        let (reports, graph) = self.usage().await?;
+        let sessions = if sessions {
+            self.sessions().await
+        } else {
+            None
+        };
+        Ok(Overview {
+            reports,
+            graph,
+            sessions,
+        })
+    }
+
+    async fn usage(&self) -> io::Result<([ModelReport; 3], Option<Graph>)> {
         let day = Local::now().date_naive();
-        let first = day.with_day(1).expect("every month has a first day");
+        let first = first_of_month(day);
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
-        let mut command = self.command(&zone);
-        command
-            .args(["--json", "--group-by", "client,model"])
-            .arg("--window")
-            .arg(format!("today:{day}:{day}"))
-            .arg("--window")
-            .arg(format!("month:{first}:{day}"))
-            .args(["--window", "allTime::"]);
         let WindowBatch {
             schema_version,
             mut windows,
-        } = read::<WindowBatch<ScannerModelReport>>(command).await?;
+        } = read::<WindowBatch<ScannerModelReport>>(self.windows(&zone, day, "client,model"))
+            .await?;
         if schema_version != 1 || windows.len() != 3 {
             return Err(io::Error::other(
                 "Tokscale returned incomplete usage ranges.",
@@ -217,20 +356,44 @@ impl<'a> Scanner<'a> {
             report_for("month", Some(first..=day))?,
             report_for("allTime", None)?,
         ];
-        Ok((reports, graph.is_some()))
+        Ok((reports, graph))
     }
 
-    pub(super) async fn collect(
+    fn windows(&self, zone: &str, day: NaiveDate, group_by: &str) -> Command {
+        let first = first_of_month(day);
+        let mut command = self.command(zone);
+        command
+            .args(["--json", "--group-by", group_by])
+            .arg("--window")
+            .arg(format!("today:{day}:{day}"))
+            .arg("--window")
+            .arg(format!("month:{first}:{day}"))
+            .args(["--window", "allTime::"]);
+        command
+    }
+
+    /// The latest sessions of each period. Without them the rest is still worth showing.
+    async fn sessions(&self) -> Option<[Vec<SessionUse>; 3]> {
+        let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
+        let day = Local::now().date_naive();
+        let command = self.windows(&zone, day, "client,session,model");
+        let mut batch = read::<WindowBatch<SessionReport>>(command).await.ok()?;
+        let mut latest = |key| Some(latest_sessions(batch.windows.remove(key)?));
+        Some([latest("today")?, latest("month")?, latest("allTime")?])
+    }
+
+    /// The update for a Hub.
+    pub(super) fn update(
         &self,
+        reports: &[ModelReport; 3],
         device: &str,
         name: &str,
         interval: Duration,
     ) -> io::Result<Value> {
-        let (reports, _) = self.reports().await?;
         let day = reports[0].day;
         let mut periods = Map::new();
         for (key, models) in ["today", "month", "allTime"].into_iter().zip(reports) {
-            let period = model_period(&models)
+            let period = model_period(models)
                 .filter(|period| {
                     period["totalTokens"]
                         .as_u64()
@@ -360,6 +523,45 @@ async fn read<T: DeserializeOwned>(mut command: Command) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_latest_sessions_keep_their_figures_and_nothing_private() {
+        let row = |client: &str, id: Option<&str>, model: &str, input: u64, cost: f64| {
+            json!({
+                "client": client, "sessionId": id, "model": model, "input": input, "output": 40,
+                "cacheRead": 50, "cacheWrite": 0, "reasoning": 0, "messageCount": 2, "cost": cost,
+                "title": "generated title", "performance": {
+                    "timedTokens": 90, "timedOutputTokens": 40, "timedReasoningTokens": 0,
+                    "totalDurationMs": 400
+                }
+            })
+        };
+        let time = |client: &str, id: &str, last: i64| json!({"client": client, "sessionId": id, "lastActiveMs": last});
+        let report = json!({
+            "groupBy": "client,session,model",
+            "entries": [
+                row("codex", Some("old"), "gpt-5.4", 10, 0.5),
+                row("codex", Some("new"), "gpt-5.4", 10, 0.5),
+                row("codex", Some("new"), "gpt-5.5", 100, 0.0),
+                row("claude", Some("new"), "claude-sonnet-4-6", 10, 0.5),
+                row("claude", Some("third"), "claude-sonnet-4-6", 10, 0.5),
+                row("claude", None, "claude-sonnet-4-6", 10, 0.5),
+                row("claude", Some("no time"), "claude-sonnet-4-6", 10, 0.5),
+            ],
+            "sessions": [
+                time("codex", "old", 5), time("claude", "new", 20), time("codex", "new", 30),
+                time("claude", "third", 10), time("claude", "gone", 40), time("claude", "no time", 0),
+            ],
+        });
+        let sessions = latest_sessions(serde_json::from_value(report).unwrap());
+        let last: Vec<_> = sessions.iter().map(|session| session.last_ms).collect();
+        assert_eq!(last, [30, 20, 10]);
+        let first = &sessions[0];
+        assert_eq!((first.model.as_str(), first.models), ("gpt-5.5", 2));
+        assert_eq!((first.tokens.total(), first.calls), (290, Some(4)));
+        assert_eq!((first.cost, first.unpriced), (0.5, 190));
+        assert_eq!(first.rate(), Some(100));
+    }
 
     #[test]
     fn a_dry_run_can_stage_live_and_archived_cursor_exports() {

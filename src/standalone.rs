@@ -60,9 +60,7 @@ impl Start {
     }
 
     pub(crate) fn open(self) -> io::Result<Server> {
-        let server = Server::open(self.settings, true)?;
-        println!("Token Monitor Hub listening on {}", server.address()?);
-        Ok(server)
+        Server::open(self.settings, true)
     }
 }
 
@@ -87,7 +85,11 @@ pub(crate) fn run() -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async { start.open()?.serve(shutdown()).await })
+    runtime.block_on(async {
+        let server = start.open()?;
+        println!("Token Monitor Hub listening on {}", server.address()?);
+        server.serve(shutdown()).await
+    })
 }
 
 #[cfg(windows)]

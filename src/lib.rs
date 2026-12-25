@@ -5,7 +5,6 @@ mod hub_endpoint;
 mod hub_stream;
 mod hub_wire;
 mod js_json;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod language;
 pub mod plugin_package;
 mod profile_json;
@@ -84,11 +83,14 @@ mod outbound;
 mod screen_geometry;
 #[cfg(any(windows, target_os = "macos", test))]
 mod session_activity;
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-desktop"),
+        test
+    )),
+    allow(dead_code)
+)]
 mod source_stamp;
 
 #[cfg(windows)]
