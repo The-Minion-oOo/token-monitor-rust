@@ -8,6 +8,8 @@ use zeroize::Zeroizing;
 const READ_ONLY: c_int = 0x01;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
+const INTEGER: c_int = 1;
+const BLOB: c_int = 4;
 const COLUMN_LIMIT: c_int = 4 * 1024 * 1024;
 
 #[link(name = "winsqlite3")]
@@ -40,6 +42,9 @@ unsafe extern "C" {
     fn sqlite3_finalize(statement: *mut c_void) -> c_int;
     fn sqlite3_column_text(statement: *mut c_void, index: c_int) -> *const c_char;
     fn sqlite3_column_bytes(statement: *mut c_void, index: c_int) -> c_int;
+    fn sqlite3_column_blob(statement: *mut c_void, index: c_int) -> *const c_void;
+    fn sqlite3_column_int64(statement: *mut c_void, index: c_int) -> i64;
+    fn sqlite3_column_type(statement: *mut c_void, index: c_int) -> c_int;
     fn sqlite3_progress_handler(
         db: *mut c_void,
         instructions: c_int,
@@ -140,6 +145,45 @@ impl Statement<'_> {
         std::str::from_utf8(unsafe { std::slice::from_raw_parts(text.cast(), len as usize) }).ok()
     }
 
+    pub(super) fn integer(&self, index: c_int) -> Option<i64> {
+        let raw = self.raw.as_ptr();
+        (unsafe { sqlite3_column_type(raw, index) } == INTEGER)
+            .then(|| unsafe { sqlite3_column_int64(raw, index) })
+    }
+
+    pub(super) fn blob(&self, index: c_int) -> Option<&[u8]> {
+        let raw = self.raw.as_ptr();
+        if unsafe { sqlite3_column_type(raw, index) } != BLOB {
+            return None;
+        }
+        // Valid until the next step, like the text of a column. An empty value has no address.
+        let bytes = unsafe { sqlite3_column_blob(raw, index) };
+        let len = usize::try_from(unsafe { sqlite3_column_bytes(raw, index) }).ok()?;
+        if bytes.is_null() {
+            return (len == 0).then_some(&[]);
+        }
+        Some(unsafe { std::slice::from_raw_parts(bytes.cast(), len) })
+    }
+
+    /// The bytes a column holds.
+    pub(super) fn size(&self, index: c_int) -> u64 {
+        self.blob(index).map_or(0, |bytes| bytes.len() as u64)
+    }
+
+    /// Goes through the rows of a query without a key, like `scan`.
+    pub(super) fn rows(&mut self, mut row: impl FnMut(&Self) -> bool) -> bool {
+        let stmt = self.raw.as_ptr();
+        let complete = loop {
+            match unsafe { sqlite3_step(stmt) } {
+                DONE => break true,
+                ROW if row(self) => continue,
+                _ => break false,
+            }
+        };
+        unsafe { sqlite3_reset(stmt) };
+        complete
+    }
+
     /// Returns true after reaching the end of the result. The row callback can stop early.
     pub(super) fn scan(&mut self, key: &str, mut row: impl FnMut(&Self) -> bool) -> bool {
         let Ok(len) = c_int::try_from(key.len()) else {
@@ -149,13 +193,7 @@ impl Statement<'_> {
         // The text remains borrowed until both the scan and clear_bindings finish.
         let complete = if unsafe { sqlite3_bind_text(stmt, 1, key.as_ptr().cast(), len, None) } == 0
         {
-            loop {
-                match unsafe { sqlite3_step(stmt) } {
-                    DONE => break true,
-                    ROW if row(self) => continue,
-                    _ => break false,
-                }
-            }
+            self.rows(&mut row)
         } else {
             false
         };
