@@ -21,6 +21,7 @@ const SANS_BOLD: &str = "sans-bold";
 /// Heavier than the bold text of the Dashboard, for a few numbers and headings.
 const HEAVY: &str = "heavy";
 pub(super) const TRANSLATIONS: &str = "translations";
+const BOLD_TRANSLATIONS: &str = "bold-translations";
 /// Consolas keeps its line gap under the text, which would sit high in every row.
 pub(super) const LOWERED: f32 = 0.1;
 /// Has arrows and shapes that the system fonts lack.
@@ -290,6 +291,15 @@ pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>, langua
     if has(ctx, SANS) {
         add_sans(&mut fonts, &folder, &chosen);
     }
+    #[cfg(windows)]
+    if let (Some(_), Some(language)) = (translations, languages.first())
+        && let Some(font) = super::fallback::bold_font(&folder, *language)
+    {
+        fonts
+            .font_data
+            .insert(BOLD_TRANSLATIONS.into(), font.into());
+    }
+    embolden(&mut fonts);
     ctx.set_fonts(fonts);
     let translated = translations.is_some();
     let fallback = Arc::new(Fallback::new(folder, languages, translated, chosen));
@@ -305,7 +315,26 @@ pub(crate) fn install_sans(ctx: &Context) {
         let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
         let folder = folder().unwrap_or_default();
         add_sans(&mut fonts, &folder, &Chosen::of(ctx));
+        embolden(&mut fonts);
         ctx.set_fonts(fonts);
+    }
+}
+
+/// The app's own glyphs for other languages have one weight, so bold text takes an installed
+/// font before them.
+fn embolden(fonts: &mut FontDefinitions) {
+    if !fonts.font_data.contains_key(BOLD_TRANSLATIONS) {
+        return;
+    }
+    for family in [BOLD, DISPLAY, SANS_BOLD, HEAVY] {
+        let Some(names) = fonts.families.get_mut(&FontFamily::Name(family.into())) else {
+            continue;
+        };
+        if let Some(at) = names.iter().position(|name| name == TRANSLATIONS)
+            && !names.iter().any(|name| name == BOLD_TRANSLATIONS)
+        {
+            names.insert(at, BOLD_TRANSLATIONS.into());
+        }
     }
 }
 

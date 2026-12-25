@@ -41,7 +41,31 @@ mod installed {
             _ => &[],
         }
     }
+
+    fn bold(language: Language) -> Option<Face> {
+        let file = match language {
+            Language::SimplifiedChinese => "msyhbd.ttc",
+            Language::TraditionalChinese => "msjhbd.ttc",
+            Language::Japanese => "YuGothB.ttc",
+            Language::Korean => "malgunbd.ttf",
+            _ => return None,
+        };
+        Some(Face(file, 0, None))
+    }
+
+    /// The bold letters of a language that has none in the window's own fonts.
+    pub(in crate::desktop_look) fn bold_font(
+        folder: &Path,
+        language: Language,
+    ) -> Option<FontData> {
+        let face = bold(language)?;
+        let bytes = map(File::open(folder.join(face.0)).ok()?)?;
+        intact(&bytes, face.1)?;
+        Some(font_data(Arc::new(bytes), &face))
+    }
 }
+#[cfg(windows)]
+pub(super) use installed::bold_font;
 
 #[cfg(target_os = "macos")]
 mod installed {
@@ -228,13 +252,17 @@ impl Fallback {
             if !same_disk(&self.folder, &file.metadata().ok()?) {
                 return None;
             }
-            // SAFETY: Installed fonts are replaced by updates, not rewritten in place, and
-            // Windows refuses to shorten a mapped file. The pages stay shared with other apps.
-            let bytes = unsafe { Mmap::map(&file) }.ok()?;
+            let bytes = map(file)?;
             intact(&bytes, face.1)?;
             Some(font_data(Arc::new(bytes), &face))
         })
     }
+}
+
+fn map(font: File) -> Option<Mmap> {
+    // SAFETY: Installed fonts are replaced by updates, not rewritten in place, and Windows
+    // refuses to shorten a mapped file. The pages stay shared with other apps.
+    unsafe { Mmap::map(&font) }.ok()
 }
 
 impl FontProvider for Fallback {
