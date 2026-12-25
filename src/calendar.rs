@@ -1,7 +1,7 @@
-#[cfg(windows)]
+#[cfg(desktop)]
 use chrono::{Datelike, Weekday};
 use chrono::{Days, NaiveDate};
-#[cfg(windows)]
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const ACTIVITY_DAYS: u64 = 370;
@@ -12,7 +12,7 @@ pub(crate) fn activity_start(through: NaiveDate) -> NaiveDate {
         .unwrap_or(NaiveDate::MIN)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 fn week_start_setting<T>(read: impl FnOnce(&AtomicU8) -> T) -> T {
     #[cfg(not(test))]
     static FIRST: AtomicU8 = AtomicU8::new(0);
@@ -27,14 +27,14 @@ fn week_start_setting<T>(read: impl FnOnce(&AtomicU8) -> T) -> T {
 }
 
 /// Chooses the weekday that This Week starts on in every view. Returns whether it changed.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn set_week_start(first: Weekday) -> bool {
     let first = first.num_days_from_monday() as u8;
     week_start_setting(|saved| saved.swap(first, Ordering::Relaxed)) != first
 }
 
 /// The first day of This Week.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn week_start(today: NaiveDate) -> NaiveDate {
     let first = u32::from(week_start_setting(|saved| saved.load(Ordering::Relaxed)));
     let days = (today.weekday().num_days_from_monday() + 7 - first) % 7;
@@ -43,7 +43,7 @@ pub(crate) fn week_start(today: NaiveDate) -> NaiveDate {
         .unwrap_or(NaiveDate::MIN)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn home_activity_month(today: NaiveDate) -> NaiveDate {
     use chrono::Months;
 
@@ -53,7 +53,7 @@ pub(crate) fn home_activity_month(today: NaiveDate) -> NaiveDate {
         .unwrap_or(NaiveDate::MIN)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn home_activity_start(today: NaiveDate) -> NaiveDate {
     let first = home_activity_month(today);
     first
@@ -61,7 +61,7 @@ pub(crate) fn home_activity_start(today: NaiveDate) -> NaiveDate {
         .unwrap_or(first)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn activity_scan_start(today: NaiveDate) -> NaiveDate {
     activity_start(today).min(home_activity_start(today))
 }

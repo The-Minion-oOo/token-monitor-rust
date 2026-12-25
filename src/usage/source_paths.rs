@@ -1,15 +1,18 @@
 use super::wsl::{RunningDistributions, path_is_available};
 use super::{Config, Tool};
+#[cfg(windows)]
+use crate::platform::known_folder;
+use crate::platform::{
+    LOCAL_FOLDER, LOCAL_VARIABLE, ROAMING_FOLDER, ROAMING_VARIABLE, absolute, local_app_data,
+    roaming_app_data, user_home,
+};
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, Read};
-use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
-};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
 
 /// Every VS Code extension logs here. CodeBuddy is one of them.
 const CODE_LOGS: &str = "Code/logs";
@@ -83,7 +86,7 @@ const ANTIGRAVITY_HOSTS: [&str; 3] = [
 fn orca_folders(home: &Path) -> Vec<PathBuf> {
     let bases = ["AppData/Roaming", "Library/Application Support", ".config"];
     let mut folders: Vec<_> = bases.map(|base| home.join(base).join("orca")).into();
-    let app_data = env_path("APPDATA").map(|base| base.join("orca"));
+    let app_data = env_path(ROAMING_VARIABLE).map(|base| base.join("orca"));
     let own = [app_data, env_path("ORCA_USER_DATA_PATH")];
     for folder in own.into_iter().flatten().filter(|path| path.is_absolute()) {
         if !folders.iter().any(|known| same_folder(known, &folder)) {
@@ -159,27 +162,6 @@ fn opencode_databases_in(folder: &Path, running: &RunningDistributions) -> Vec<P
     paths
 }
 
-pub(super) fn roaming_app_data() -> Option<PathBuf> {
-    known_folder(&FOLDERID_RoamingAppData).or_else(|| env_path("APPDATA"))
-}
-
-pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    let mut raw = std::ptr::null_mut();
-    // The system returns a caller-owned, NUL-terminated UTF-16 path.
-    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
-    if raw.is_null() {
-        return None;
-    }
-    let path = (result >= 0).then(|| unsafe {
-        let len = (0..).take_while(|&index| *raw.add(index) != 0).count();
-        PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
-            raw, len,
-        )))
-    });
-    unsafe { CoTaskMemFree(raw.cast()) };
-    path
-}
-
 fn owned(
     tool: Tool,
     paths: impl IntoIterator<Item = PathBuf>,
@@ -194,7 +176,7 @@ fn tracked(
     roots
         .into_iter()
         .filter(|(tool, _)| config.tracks(*tool))
-        .filter_map(|(_, path)| std::path::absolute(path).ok())
+        .filter_map(|(_, path)| absolute(path).ok())
 }
 
 /// The folders of the tracked tools that stay the same while the collector runs.
@@ -234,7 +216,7 @@ fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     }
     let t3 = t3_folder(home).join(ANTIGRAVITY_HOSTS[2]);
     roots.push((Tool::Antigravity, t3));
-    if let Some(path) = opencode_override().and_then(|p| std::path::absolute(p).ok())
+    if let Some(path) = opencode_override().and_then(|p| absolute(p).ok())
         && let Some(parent) = path.parent()
     {
         roots.push((Tool::OpenCode, parent.to_path_buf()));
@@ -260,7 +242,8 @@ fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
             goose.push(path.join(desktop));
         } else {
             goose.push(home.join("AppData/Roaming").join(desktop));
-            goose.extend(roaming_app_data().map(|p| p.join(desktop)));
+            let native = cfg!(windows).then(roaming_app_data).flatten();
+            goose.extend(native.map(|p| p.join(desktop)));
         }
         goose.extend([
             xdg.join("goose/sessions"),
@@ -314,8 +297,13 @@ fn find_tools(
 
 fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
     let home = &config.scanner_home;
-    let kiro = [scanner_app_data(home), home.join(".config")]
-        .map(|base| base.join("Kiro/User/globalStorage/kiro.kiroagent"));
+    let config_folder = home.join(".config");
+    let kiro = [
+        scanner_app_data(home).join("Kiro"),
+        config_folder.join("Kiro"),
+        config_folder.join("kiro"),
+    ]
+    .map(|app| app.join("User/globalStorage/kiro.kiroagent"));
     config
         .roots()
         .chain(tool_roots(home))
@@ -342,6 +330,9 @@ pub(crate) fn dsh_sessions(home: &Path) -> PathBuf {
 
 pub(crate) fn reasonix_state(home: &Path) -> PathBuf {
     configured_reasonix_state(home).unwrap_or_else(|| {
+        if !cfg!(windows) {
+            return home.join(".reasonix");
+        }
         nonblank_path("APPDATA")
             .unwrap_or_else(|| home.join("AppData/Roaming"))
             .join("reasonix")
@@ -362,7 +353,7 @@ fn configured_reasonix_state(home: &Path) -> Option<PathBuf> {
                     .strip_prefix("~/")
                     .or_else(|| path.strip_prefix("~\\"))
                     .map(|relative| home.join(relative))
-                    .or_else(|| std::path::absolute(path).ok()),
+                    .or_else(|| absolute(path).ok()),
             }
         })
 }
@@ -404,7 +395,7 @@ fn cli_archive_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         (Tool::Reasonix, reasonix.join("sessions")),
         (Tool::Reasonix, reasonix.join("projects")),
     ];
-    if configured_reasonix_state(home).is_none() {
+    if cfg!(windows) && configured_reasonix_state(home).is_none() {
         let stats = roaming_app_data().map(|roaming| roaming.join("reasonix/stats"));
         roots.extend(owned(Tool::Reasonix, stats));
     }
@@ -466,6 +457,10 @@ fn extra_cli_tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
         },
         |root| vec![root],
     );
+    if !cfg!(windows) {
+        let runs = headless.iter().map(|root| root.join("codex"));
+        roots.extend(owned(Tool::Codex, runs));
+    }
     let mut mcode: Vec<_> = headless.iter().map(|root| root.join("mcode")).collect();
 
     if let Some(path) = ["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"]
@@ -582,6 +577,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The variables that say where a tool keeps its data.
+#[cfg(windows)]
 const DATA_VARIABLES: [&str; 43] = [
     "APPDATA",
     "BB_DATA_DIR",
@@ -630,14 +626,16 @@ const DATA_VARIABLES: [&str; 43] = [
 
 /// Whether the environment or one of these paths leads to where the signed-in Windows user
 /// keeps data, whatever USERPROFILE says.
+#[cfg(windows)]
 pub(crate) fn personal<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
     let set = DATA_VARIABLES.into_iter().filter_map(nonblank_path);
     paths.into_iter().any(|path| own_data(path)) || set.into_iter().any(|path| own_data(&path))
 }
 
 /// The home folder itself, its folders with a dot, and the app data without its Temp folder.
+#[cfg(windows)]
 fn own_data(path: &Path) -> bool {
-    let Some(home) = known_folder(&FOLDERID_Profile).map(|home| resolved(&home)) else {
+    let Some(home) = user_home().map(|home| resolved(&home)) else {
         return true;
     };
     let path = resolved(path);
@@ -665,8 +663,9 @@ fn own_data(path: &Path) -> bool {
 }
 
 /// The path as Windows knows it, in lower case. Its last folders may not exist yet.
+#[cfg(windows)]
 fn resolved(path: &Path) -> PathBuf {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let path = absolute(path).unwrap_or_else(|_| path.into());
     let known = path.ancestors().find_map(|known| {
         let rest = path.strip_prefix(known).ok()?;
         Some(known.canonicalize().ok()?.join(rest))
@@ -679,13 +678,13 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 fn scanner_app_data(home: &Path) -> PathBuf {
-    // An isolated scanner home has its own AppData. The native profile can
-    // have a roaming folder redirected to a different drive.
-    known_folder(&FOLDERID_Profile)
+    // An isolated scanner home has its own app data. The user's own can be redirected to a
+    // different folder or drive.
+    user_home()
         .is_some_and(|profile| same_folder(home, &profile))
         .then(roaming_app_data)
         .flatten()
-        .unwrap_or_else(|| home.join("AppData/Roaming"))
+        .unwrap_or_else(|| home.join(ROAMING_FOLDER))
 }
 
 fn desktop_roots(home: &Path, xdg: &Path) -> [(Tool, PathBuf); 10] {
@@ -725,12 +724,10 @@ pub(crate) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
 }
 
 pub(crate) fn codebuddy_extension_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let local = nonblank_path("LOCALAPPDATA");
     let default = home.join("AppData/Local/CodeBuddyExtension/Data");
-    let override_path = local
-        .map(|local| local.join("CodeBuddyExtension/Data"))
-        .filter(|path| path != &default);
-    std::iter::once(default).chain(override_path)
+    let local = nonblank_path(LOCAL_VARIABLE).unwrap_or_else(|| home.join(LOCAL_FOLDER));
+    let own = Some(local.join("CodeBuddyExtension/Data")).filter(|path| path != &default);
+    std::iter::once(default).chain(own)
 }
 
 fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
@@ -762,32 +759,42 @@ fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
         .map(|name| base.join(name));
         roots.extend(owned(Tool::Proma, paths));
     }
-    for base in [home.join("AppData/Roaming")]
+    // Elsewhere the reference app leaves the logs of VS Code alone, because they are so many.
+    let logs = [home.join("AppData/Roaming")]
         .into_iter()
-        .chain(roaming_app_data())
-    {
+        .chain(roaming_app_data());
+    for base in logs.filter(|_| cfg!(windows)) {
         let paths = ["CodeBuddy CN/logs", CODE_LOGS].map(|name| base.join(name));
         roots.extend(owned(Tool::CodeBuddy, paths));
     }
     for base in [home.join("AppData/Local")]
         .into_iter()
-        .chain(known_folder(&FOLDERID_LocalAppData))
+        .chain(local_app_data())
     {
         let logs = base.join("CodeBuddyExtension/Logs");
         let paths = ["CodeBuddyIDE", "VSCode"].map(|name| logs.join(name));
         roots.extend(owned(Tool::CodeBuddy, paths));
     }
-    let data = scanner_app_data(home);
-    let paths = ["catpaw-moon", "catpaw-overseas"].map(|name| data.join(name));
-    roots.extend(owned(Tool::CatPaw, paths));
+    if cfg!(not(target_os = "linux")) {
+        let data = scanner_app_data(home);
+        let paths = ["catpaw-moon", "catpaw-overseas"].map(|name| data.join(name));
+        roots.extend(owned(Tool::CatPaw, paths));
+    }
     roots
 }
+
+/// Kimi's own app, which Linux doesn't have.
+const KIMI_DESKTOP: &str = if cfg!(target_os = "macos") {
+    "Library/Application Support/kimi-desktop"
+} else {
+    "AppData/Roaming/kimi-desktop"
+};
 
 fn cli_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     let gemini = nonblank_path("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini"));
     let grok = nonblank_path("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
     let kimi = nonblank_path("KIMI_CODE_HOME").unwrap_or_else(|| home.join(".kimi-code"));
-    let desktop = home.join("AppData/Roaming/kimi-desktop/daimon-share");
+    let desktop = home.join(KIMI_DESKTOP).join("daimon-share");
     const WORK: &str = "daimon/runtime/kimi-code/home/sessions";
     let mut roots = vec![
         (Tool::Gemini, gemini.join("tmp")),
@@ -810,7 +817,7 @@ fn kimi_work_root() -> Option<PathBuf> {
     let desktop = env_path("APPDATA")?.join("kimi-desktop");
     let share = read_kimi_share(&desktop.join("daimon-storage.json"))
         .unwrap_or_else(|| desktop.join("daimon-share"));
-    std::path::absolute(share.join("daimon/runtime/kimi-code/home/sessions")).ok()
+    absolute(share.join("daimon/runtime/kimi-code/home/sessions")).ok()
 }
 
 fn read_kimi_share(config: &Path) -> Option<PathBuf> {
@@ -880,7 +887,7 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     roots.extend(owned(Tool::Copilot, exporter));
     let zed_xdg = xdg.join("zed/threads/threads.db");
     let zed_native = (!zed_xdg.is_file())
-        .then(|| known_folder(&FOLDERID_LocalAppData))
+        .then(local_app_data)
         .flatten()
         .map(|root| root.join("Zed/threads/threads.db"));
     let macos = home.join("Library/Application Support");
@@ -1028,12 +1035,18 @@ mod tests {
     use notify::{RecursiveMode, Watcher};
     use std::fs;
 
+    /// The tools of this system. CatPaw doesn't run on Linux.
+    fn tools() -> impl Iterator<Item = Tool> {
+        let here = |tool: &Tool| !cfg!(target_os = "linux") || *tool != Tool::CatPaw;
+        Tool::ALL.into_iter().filter(here)
+    }
+
     #[test]
     fn every_tool_has_a_known_source() {
         let folder = tempfile::tempdir().unwrap();
         let config = Config::fixture(folder.path());
         let known: BTreeSet<_> = known_roots(&config).map(|(tool, _)| tool).collect();
-        let missing = Tool::ALL.into_iter().filter(|tool| !known.contains(tool));
+        let missing = tools().filter(|tool| !known.contains(tool));
         // Cursor has only its exports.
         assert_eq!(missing.collect::<Vec<_>>(), [Tool::Cursor]);
 
@@ -1045,6 +1058,7 @@ mod tests {
         assert!(found.contains(&Tool::Cursor) && found.contains(&Tool::Pi));
     }
 
+    #[cfg(windows)]
     #[test]
     fn opencode_is_not_looked_for_in_a_stopped_distribution() {
         let home = tempfile::tempdir().unwrap();
@@ -1056,10 +1070,11 @@ mod tests {
         assert_eq!(found(RunningDistributions::without(home.path())), 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_the_data_of_the_windows_user_is_personal() {
         let made = tempfile::tempdir().unwrap();
-        let own = known_folder(&FOLDERID_Profile).unwrap();
+        let own = user_home().unwrap();
         let local = own.join("AppData/Local");
         for path in [
             own.clone(),
@@ -1084,13 +1099,17 @@ mod tests {
 
     #[test]
     fn the_folders_of_agents_in_other_apps_are_watched() {
-        let home = Path::new("C:/generated");
+        let home = &absolute("/generated").unwrap();
+        let orca = home.join(ROAMING_FOLDER).join("orca");
         let mut config = Config::fixture(home);
-        config.scanner_home = home.to_owned();
+        config.scanner_home.clone_from(home);
         let mut roots = watch_roots(&config);
         roots.extend(changing_watch_roots(&config));
         let wakes = |path: &str| {
-            let path = home.join(path);
+            let path = match path.strip_prefix("orca/") {
+                Some(path) => orca.join(path),
+                None => home.join(path),
+            };
             roots.iter().any(|root| relevant_change(root, &path))
         };
         const TRANSCRIPT: &str = ".system_generated/logs/transcript.jsonl";
@@ -1100,10 +1119,10 @@ mod tests {
             ".gemini/antigravity-ide/conversations/one.db-wal",
             &format!(".gemini/antigravity/brain/one/{TRANSCRIPT}"),
             ".gemini/antigravity-acp/conversations/one.db",
-            "AppData/Roaming/orca/agy-sessions/agent/conversations/one.db",
-            &format!("AppData/Roaming/orca/antigravity-chat/agent/brain/one/{TRANSCRIPT}"),
+            "orca/agy-sessions/agent/conversations/one.db",
+            &format!("orca/antigravity-chat/agent/brain/one/{TRANSCRIPT}"),
             ".t3/userdata/providers/antigravity/one/antigravity-acp/conversations/one.db",
-            "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/opencode/opencode.db-wal",
+            "orca/managed-data-accounts/opencode/one/data/opencode/opencode.db-wal",
             ".grok/agent-host/sessions/one/usage.json",
             ".raven/telemetry/usage-2026-12-01.jsonl",
             ".augment/sessions/one.json",
@@ -1112,9 +1131,9 @@ mod tests {
         }
         for path in [
             ".gemini/antigravity/brain/one/picture.png",
-            "AppData/Roaming/orca/agy-sessions/agent/brain/one/plan.md",
-            "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/other/file",
-            "AppData/Roaming/orca/logs/main.log",
+            "orca/agy-sessions/agent/brain/one/plan.md",
+            "orca/managed-data-accounts/opencode/one/data/other/file",
+            "orca/logs/main.log",
         ] {
             assert!(!wakes(path), "{path}");
         }
@@ -1124,7 +1143,11 @@ mod tests {
     fn opencode_accounts_in_orca_are_read_too() {
         let home = tempfile::tempdir().unwrap();
         let own = home.path().join(".local/share/opencode");
-        let orca = home.path().join("AppData/Roaming/orca").join(ORCA_OPENCODE);
+        let orca = home
+            .path()
+            .join(ROAMING_FOLDER)
+            .join("orca")
+            .join(ORCA_OPENCODE);
         let accounts = ["one", "two"].map(|id| orca.join(id).join("data/opencode"));
         for folder in accounts.iter().chain([&own]) {
             fs::create_dir_all(folder).unwrap();
@@ -1137,6 +1160,7 @@ mod tests {
                 .iter()
                 .all(|folder| running.contains(&folder.join("opencode.db")))
         );
+        #[cfg(windows)]
         assert_eq!(
             found(RunningDistributions::without(home.path())),
             [""; 0].map(PathBuf::from)
@@ -1157,6 +1181,7 @@ mod tests {
         assert!(holds_sessions(logs.parent().unwrap()));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_stopped_distribution_is_never_opened_to_look_for_tools() {
         let folder = tempfile::tempdir().unwrap();
@@ -1195,12 +1220,7 @@ mod tests {
         fs::write(elsewhere.join("variant.json"), "{}").unwrap();
         fs::write(own.join("variant.json"), r#"{"configDir": "~/named"}"#).unwrap();
         let link = home.join(".cc-mirror").join("linked");
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([&link, &elsewhere])
-            .output()
-            .unwrap();
-        assert!(made.status.success());
+        crate::platform::testing::link_folder(&elsewhere, &link);
 
         let mut config = Config::fixture(home);
         config.scanner_home = home.to_owned();
@@ -1239,7 +1259,7 @@ mod tests {
         };
         config.untracked.clear();
         let all = watched(&config);
-        for tool in Tool::ALL {
+        for tool in tools() {
             config.untracked = [tool].into();
             let rest = watched(&config);
             assert!(rest.is_subset(&all) && rest.len() < all.len(), "{tool:?}");
@@ -1260,12 +1280,12 @@ mod tests {
 
     #[test]
     fn claude_desktop_changes_count_only_where_the_scanner_reads() {
-        let home = Path::new("C:/generated");
+        let home = &absolute("/generated").unwrap();
         let mut config = Config::fixture(home);
-        config.scanner_home = home.to_owned();
+        config.scanner_home.clone_from(home);
         let roots = watch_roots(&config);
         let relevant = |path: &str| {
-            let path = home.join("AppData/Roaming/Claude").join(path);
+            let path = home.join(ROAMING_FOLDER).join("Claude").join(path);
             roots.iter().any(|root| relevant_change(root, &path))
         };
         for path in [

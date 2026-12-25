@@ -13,7 +13,6 @@ mod agent_sources;
 mod amp_cache;
 mod claude_activity;
 pub(crate) mod codex_work;
-pub(crate) use claude_activity::local_directory;
 mod dashboard_work;
 mod home_sessions;
 mod live_totals;
@@ -25,17 +24,18 @@ pub(crate) use dashboard_work::{Entry as WorkEntry, Row as WorkSessionRow};
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
 mod source_paths;
+#[cfg_attr(not(windows), path = "usage/without_wsl.rs")]
 pub(crate) mod wsl;
 
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
 use crate::live_rate::ModelCounters;
+use crate::platform::{ROAMING_FOLDER, child_job, in_background, path_units, roaming_app_data};
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::recap;
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
-use crate::windows::child_job::ChildJob;
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
 pub(crate) use home_sessions::{
@@ -48,7 +48,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, BufReader, Read};
-use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -57,10 +56,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub(crate) use crate::platform::{known_folder, local_directory};
 pub(crate) use agent_sources::pi_header;
+#[cfg(windows)]
+pub(crate) use source_paths::personal;
 pub(crate) use source_paths::{
-    buddy_roots, codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, personal,
-    reasonix_state,
+    buddy_roots, codebuddy_extension_roots, dsh_sessions, installed_tools, reasonix_state,
 };
 
 /// The worker's waits. Its tests run them 100 times faster.
@@ -92,7 +94,6 @@ const REPORT_LIMIT: u64 = if cfg!(test) {
 /// Session history covers seven ranges in one report, which is read as it arrives.
 const SESSION_REPORT_LIMIT: u64 = 7 * REPORT_LIMIT;
 const UNREADABLE_OUTPUT: &str = "Could not read the scanner output.";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
@@ -446,7 +447,6 @@ impl OverviewCounts {
     }
 }
 
-#[cfg(windows)]
 pub(crate) fn dashboard_token_parts(tokens: &Tokens) -> [u128; 4] {
     [
         u128::from(tokens.input),
@@ -459,7 +459,6 @@ pub(crate) fn dashboard_token_parts(tokens: &Tokens) -> [u128; 4] {
 pub(crate) struct OverviewDay {
     pub tokens: ByTool<u64>,
     pub counts: OverviewCounts,
-    #[cfg(windows)]
     pub parts: [u128; 4],
 }
 
@@ -470,7 +469,6 @@ impl OverviewDay {
         mut observe_model: impl FnMut(&'graph crate::scanner_report::GraphRow, u64),
     ) -> Option<Self> {
         let mut tokens = empty_tool_counts::<u64>();
-        #[cfg(windows)]
         let mut parts = [0; 4];
         for client in &row.clients {
             let tool = client.client.tool;
@@ -478,7 +476,6 @@ impl OverviewDay {
             let total = counts.total();
             tokens[tool.index()] = tokens[tool.index()].checked_add(total)?;
             observe_model(client, total);
-            #[cfg(windows)]
             for (sum, part) in parts.iter_mut().zip(dashboard_token_parts(&counts)) {
                 *sum += part;
             }
@@ -494,7 +491,6 @@ impl OverviewDay {
                 messages,
                 active_ms: row.active_ms(omitted_active_ms),
             },
-            #[cfg(windows)]
             parts,
         })
     }
@@ -699,7 +695,6 @@ impl ModelReport {
 pub type DailyModels = BTreeMap<Tool, BTreeMap<String, u64>>;
 
 /// What one model used in a period. Parts that nobody reported stay unknown.
-#[cfg(windows)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ModelTotal {
     pub name: String,
@@ -886,8 +881,12 @@ pub struct Config {
 
 impl Config {
     pub(crate) fn default_tokscale_config(home: &std::path::Path) -> PathBuf {
-        source_paths::roaming_app_data()
-            .unwrap_or_else(|| home.join("AppData/Roaming"))
+        // Tokscale doesn't use the usual folder of macOS.
+        if cfg!(target_os = "macos") {
+            return home.join(".config/tokscale");
+        }
+        roaming_app_data()
+            .unwrap_or_else(|| home.join(ROAMING_FOLDER))
             .join("tokscale")
     }
 
@@ -996,7 +995,7 @@ impl Config {
             .map(|(_, path)| path)
             .chain([self.home.clone(), self.cache.clone()])
             .chain((self.scanner_home != self.home).then(|| self.scanner_home.clone()))
-            .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
+            .map(|path| path_units(&path))
             .collect();
         if self.scan_wsl {
             serde_json::to_string(&(paths, &self.extra_roots, "wsl"))
@@ -1689,8 +1688,11 @@ fn read_scanner<T: Output + Send + 'static>(
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .env("TOKSCALE_EXTRA_DIRS", extra)
-        .env_remove(crate::hub::SECRET_ENV)
-        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+        .env_remove(crate::hub::SECRET_ENV);
+    // Elsewhere the runs that Tokscale recorded for Codex have always counted.
+    if cfg!(windows) {
+        command.env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+    }
     hide_stopped_folders(
         &mut command,
         std::env::vars_os(),
@@ -1698,14 +1700,13 @@ fn read_scanner<T: Output + Send + 'static>(
         &wsl::RunningDistributions::default(),
     );
     let arguments = command.get_args().map(ToOwned::to_owned).collect();
-    let mut child = command
+    let mut child = in_background(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "Could not start Tokscale. Check the scanner path.")?;
-    let mut job = ChildJob::attach(child.as_raw_handle());
+    let mut job = child_job(&child);
     let stdout = child.stdout.take().expect("scanner output is piped");
     let read_report = thread::spawn(move || {
         let mut report = stdout.take(limit + 1);
@@ -3342,37 +3343,20 @@ fn scanner_key(config: &Config) -> Option<String> {
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
-    let path: Vec<_> = config.scanner.as_os_str().encode_wide().collect();
-    let cursor = config.cursor_ready().then(|| {
-        config
-            .cursor_cache
-            .as_os_str()
-            .encode_wide()
-            .collect::<Vec<_>>()
-    });
     serde_json::to_string(&(
-        path,
+        path_units(&config.scanner),
         meta.len(),
         modified.as_nanos(),
         scanner_clients(config, config.cursor_ready()),
         config.codex_work_logs().is_some(),
-        cursor,
-        config.antigravity_cache_ready.then(|| {
-            config
-                .antigravity_cache
-                .as_os_str()
-                .encode_wide()
-                .collect::<Vec<_>>()
-        }),
         config
-            .amp_exports
-            .as_os_str()
-            .encode_wide()
-            .collect::<Vec<_>>(),
-        source_paths::amp_legacy(&config.scanner_home)
-            .as_os_str()
-            .encode_wide()
-            .collect::<Vec<_>>(),
+            .cursor_ready()
+            .then(|| path_units(&config.cursor_cache)),
+        config
+            .antigravity_cache_ready
+            .then(|| path_units(&config.antigravity_cache)),
+        path_units(&config.amp_exports),
+        path_units(&source_paths::amp_legacy(&config.scanner_home)),
     ))
     .ok()
 }
@@ -3469,7 +3453,9 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::testing::scanner;
 
+    #[cfg(windows)]
     #[test]
     fn the_scanner_gets_no_folder_of_a_stopped_distribution() {
         let root = tempfile::tempdir().unwrap();
@@ -3570,8 +3556,7 @@ mod tests {
             .updates
             .recv_timeout(Duration::from_secs(20))
             .unwrap();
-        assert!(!copy.exists());
-        assert!(!config.cache.join("wsl-staging/h00000000").exists());
+        assert_eq!(copy.exists(), !cfg!(windows));
         drop(collector);
 
         write(
@@ -3606,8 +3591,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(root.path());
         // The command shell passes its output pipe to the process it waits for.
-        config.scanner = root.path().join("scanner.cmd");
-        std::fs::write(&config.scanner, "@ping -n 20 127.0.0.1\r\n").unwrap();
+        config.scanner = scanner(root.path(), "@ping -n 20 127.0.0.1", "sleep 20; true");
         let start = Instant::now();
         let command = Command::new(&config.scanner);
         let result = run_scanner(&config, command, &wsl::Roots::default(), || {
@@ -3615,6 +3599,15 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Prints the file `report.json` and ends with this code.
+    fn printing_scanner(root: &std::path::Path, code: u8) -> PathBuf {
+        scanner(
+            root,
+            &format!("@type \"%~dp0report.json\"\r\n@exit /b {code}"),
+            &format!(r#"cat "${{0%/*}}/report.json"; exit {code}"#),
+        )
     }
 
     /// Runs a session scan with a scanner that saves its arguments and prints `report`.
@@ -3630,12 +3623,11 @@ mod tests {
         report: &[u8],
         mut config: Config,
     ) -> Result<SessionIndex, &'static str> {
-        config.scanner = root.join("scanner.cmd");
-        std::fs::write(
-            &config.scanner,
-            "@echo %*>\"%~dp0args\"\r\n@type \"%~dp0report\"\r\n",
-        )
-        .unwrap();
+        config.scanner = scanner(
+            root,
+            "@echo %*>\"%~dp0args\"\r\n@type \"%~dp0report\"",
+            r#"echo "$@" > "${0%/*}/args"; cat "${0%/*}/report""#,
+        );
         std::fs::write(root.join("report"), report).unwrap();
         let calendar = Calendar {
             day: NaiveDate::from_ymd_opt(2027, 1, 6).unwrap(),
@@ -3751,8 +3743,11 @@ mod tests {
     fn an_oversized_report_is_named_before_the_scanner_failure_it_causes() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(root.path());
-        config.scanner = root.path().join("scanner.cmd");
-        std::fs::write(&config.scanner, "@echo 0123456789\r\n@exit /b 1\r\n").unwrap();
+        config.scanner = scanner(
+            root.path(),
+            "@echo 0123456789\r\n@exit /b 1",
+            "echo 0123456789; exit 1",
+        );
         let read = |limit| {
             let command = Command::new(&config.scanner);
             read_scanner(
@@ -3791,9 +3786,7 @@ mod tests {
     fn a_complete_report_counts_even_if_the_scanner_ends_with_an_error() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(root.path());
-        config.scanner = root.path().join("scanner.cmd");
-        let script = "@type \"%~dp0report.json\"\r\n@exit /b 3\r\n";
-        std::fs::write(&config.scanner, script).unwrap();
+        config.scanner = printing_scanner(root.path(), 3);
         let whole = json!({"groupBy": "client,model", "entries": []}).to_string();
         let windows = json!({"schemaVersion": 1, "windows": {}}).to_string();
         let error = json!({"error": "No prices", "entries": []}).to_string();
@@ -3825,10 +3818,8 @@ mod tests {
     fn a_report_with_an_error_or_without_a_tool_never_counts() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(root.path());
-        config.scanner = root.path().join("scanner.cmd");
-        let run = |report: &str, code: u8, today: &str| {
-            let script = format!("@type \"%~dp0report.json\"\r\n@exit /b {code}\r\n");
-            std::fs::write(&config.scanner, script).unwrap();
+        let mut run = |report: &str, code: u8, today: &str| {
+            config.scanner = printing_scanner(root.path(), code);
             std::fs::write(root.path().join("report.json"), report).unwrap();
             let mut command = Command::new(&config.scanner);
             command.args(["--since", today]);
@@ -3925,47 +3916,31 @@ mod tests {
         );
     }
 
-    /// Runs `test` in a process of its own. Its environment names only a generated folder, so
-    /// the worker reads nothing of the person who runs the tests.
+    /// Runs `test` in a process of its own, with a scanner that answers each kind of report with
+    /// the file of that name and fails without one.
     fn isolated(name: &str, test: impl FnOnce(&std::path::Path, Config)) {
-        const ROOT: &str = "TOKEN_MONITOR_WORKER_TEST";
-        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
-            let mut config = Config::fixture(&root);
-            config.scanner = root.join("scanner.cmd");
-            return test(&root, config);
-        }
-        let root = tempfile::tempdir().unwrap();
-        // Answers each kind of report with the file of that name, and fails without one.
-        let scanner = [
-            "@echo off",
-            "set kind=none",
-            r#"if "%~6"=="client,session,model" set kind=history"#,
-            r#"if "%~6"=="client,session,model" if "%~8"=="--since" set kind=today"#,
-            r#"if "%~6"=="client,model" set kind=models"#,
-            r#"if "%~6"=="client,workspace,session,model" set kind=detail"#,
-            r#"if not exist "%~dp0%kind%.json" exit /b 1"#,
-            r#"type "%~dp0%kind%.json""#,
-        ];
-        std::fs::write(root.path().join("scanner.cmd"), scanner.join("\r\n")).unwrap();
-        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        let home = root.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args(["--exact", &format!("usage::tests::{name}"), "--nocapture"])
-            .current_dir(&home)
-            .env_clear()
-            .env("SystemRoot", &system)
-            .env("ComSpec", system.join("System32/cmd.exe"))
-            .env("PATH", system.join("System32"))
-            .env(ROOT, root.path());
-        for name in ["TEMP", "TMP"] {
-            command.env(name, root.path());
-        }
-        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
-            command.env(name, &home);
-        }
-        assert!(command.status().unwrap().success());
+        crate::platform::testing::isolated(&format!("usage::tests::{name}"), |root| {
+            let command_file = [
+                "@echo off",
+                "set kind=none",
+                r#"if "%~6"=="client,session,model" set kind=history"#,
+                r#"if "%~6"=="client,session,model" if "%~8"=="--since" set kind=today"#,
+                r#"if "%~6"=="client,model" set kind=models"#,
+                r#"if "%~6"=="client,workspace,session,model" set kind=detail"#,
+                r#"if not exist "%~dp0%kind%.json" exit /b 1"#,
+                r#"type "%~dp0%kind%.json""#,
+            ];
+            let script = r#"kind=none
+case "$6" in
+client,session,model) kind=history; [ "$8" = --since ] && kind=today;;
+client,model) kind=models;;
+client,workspace,session,model) kind=detail;;
+esac
+exec cat "${0%/*}/$kind.json""#;
+            let mut config = Config::fixture(root);
+            config.scanner = scanner(root, &command_file.join("\r\n"), script);
+            test(root, config);
+        });
     }
 
     /// The times of the next `count` updates of each kind that `kind` names.

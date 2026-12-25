@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod daily;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod outbound;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod read;
 mod schema;
 use schema::{Index, Key, Kind, Page, Row};

@@ -4,6 +4,7 @@
 
 use super::socket::{Socket, connect};
 use super::{Choice, Ledger, Reading, Task, executors, folder};
+use crate::platform::open_alone;
 use crate::transcripts::{Unread, is_conversation_uuid, tasks_started_here};
 use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Tool};
@@ -16,7 +17,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -86,12 +86,7 @@ impl Observer {
 fn lock(config: &Config) -> io::Result<File> {
     let folder = folder(config);
     fs::create_dir_all(&folder)?;
-    File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(folder.join("observer.lock"))
+    open_alone(&folder.join("observer.lock"))
 }
 
 async fn observe<S: AsyncRead + AsyncWrite + Unpin>(
@@ -696,7 +691,7 @@ fn is_running(thread: &Value) -> bool {
 mod tests {
     use super::super::socket::tests::Server;
     use super::*;
-    use crate::usage::wsl::tests::Sqlite;
+    use crate::transcripts::Sqlite;
     use tokio::io::DuplexStream;
 
     const TASK: &str = "01a2b3c4-0000-7000-8000-000000000001";
@@ -712,7 +707,7 @@ mod tests {
         json!({"id": id, "originator": "codex_work_desktop", "threadSource": "user",
             "model": "gpt-generated", "name": "Generated task", "path": null, "ephemeral": false,
             "status": {"type": status},
-            "environments": [{"environmentId": "here", "cwd": "C:\\generated"}]})
+            "environments": [{"environmentId": "here", "cwd": "/generated"}]})
     }
 
     fn with(mut thread: Value, field: &str, value: Value) -> Value {
@@ -822,9 +817,9 @@ mod tests {
         let mut ledger = Ledger::open(&config);
         let mut lists = 0;
         let mut resumed = 0;
-        let elsewhere = json!([{"environmentId": "there", "cwd": "C:\\generated"}]);
-        let two = json!([{"environmentId": "here", "cwd": "C:\\a"},
-            {"environmentId": "here", "cwd": "C:\\b"}]);
+        let elsewhere = json!([{"environmentId": "there", "cwd": "/generated"}]);
+        let two = json!([{"environmentId": "here", "cwd": "/a"},
+            {"environmentId": "here", "cwd": "/b"}]);
         let others = [
             with(thread(OTHERS[0], "active"), "environments", elsewhere),
             with(thread(OTHERS[1], "active"), "environments", two),

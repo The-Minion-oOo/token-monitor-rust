@@ -139,7 +139,6 @@ impl Policy {
     /// A client for one Hub. A Hub on this computer, the local network or
     /// Tailscale is direct. Plain HTTP is limited to those addresses, so its
     /// secret is never sent through a proxy.
-    #[cfg(not(target_os = "macos"))]
     pub fn hub_client(&self, hub: &Url) -> ClientBuilder {
         if hub.scheme() == "http" || is_private_hub(hub) {
             Client::builder()
@@ -240,7 +239,6 @@ fn is_local(host: &str) -> bool {
 }
 
 /// Judged from the address as written, without a DNS lookup.
-#[cfg(not(target_os = "macos"))]
 pub(crate) fn is_private_hub(hub: &Url) -> bool {
     let host = hub.host_str().unwrap_or_default();
     let host = host.strip_suffix('.').unwrap_or(host);

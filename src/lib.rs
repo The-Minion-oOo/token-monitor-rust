@@ -1,3 +1,6 @@
+// macOS and Linux use only a part of this so far. Windows builds still name what nothing uses.
+#![cfg_attr(all(desktop, not(windows)), allow(dead_code, unused_imports))]
+
 mod agent;
 mod calendar;
 mod hub;
@@ -16,54 +19,23 @@ mod this_system;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod vendors;
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod desktop_import;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod desktop_locale;
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(desktop)]
 mod desktop_look;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod desktop_plugins;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod desktop_status;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod desktop_ui;
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(all(desktop, any(not(windows), test)))]
+#[cfg_attr(windows, allow(dead_code))]
 mod desktop_usage;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod discord_presence;
 #[cfg(any(windows, target_os = "macos", test))]
 mod edge_geometry;
@@ -77,15 +49,13 @@ mod linux;
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod notch_geometry;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 mod outbound;
+#[cfg(desktop)]
+mod platform;
 #[cfg(any(target_os = "macos", test))]
 mod screen_geometry;
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 mod session_activity;
 #[cfg_attr(
     not(any(
@@ -100,36 +70,32 @@ mod source_stamp;
 #[cfg(windows)]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod collection;
 #[cfg(windows)]
 mod dpapi;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod history;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod hub_client;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod live_rate;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod projects;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod recap;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod session_history;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod transcripts;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod tray_quota;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod usage;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 pub fn run_desktop() -> eframe::Result {
     if let Some(result) = desktop_import::command() {
         return result.map_err(|error| eframe::Error::AppCreation(Box::new(error)));
