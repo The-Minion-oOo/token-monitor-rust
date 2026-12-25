@@ -5,7 +5,7 @@ use super::super::rpc::{Error, Window};
 use crate::platform::HOME_VARIABLE;
 use crate::windows::limit_readings::plausible;
 use crate::windows::tool_limits::{self, cli};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::Value;
 use std::env;
 use std::ffi::OsStr;
@@ -231,7 +231,8 @@ fn resets(line: &str, now: DateTime<Local>) -> Option<DateTime<Utc>> {
         NaiveTime::from_hms_opt(hour % 12 + 12 * half as u32, minute.parse().ok()?, 0)
     };
     let local = |date: NaiveDate, time| date.and_time(time).and_local_timezone(Local).earliest();
-    let later = |at: &DateTime<Local>| *at > now;
+    // One that has just passed isn't the next day's or year's.
+    let later = |at: &DateTime<Local>| *at > now - TimeDelta::minutes(10);
     let at = if let Some(time) = clock(&words) {
         let today = now.date_naive();
         local(today, time)
@@ -309,6 +310,18 @@ mod tests {
             (
                 "Current week (all models)\nCurrent week (Sonnet only)\n80% used",
                 vec![],
+            ),
+            // It can be printed right after the reset.
+            (
+                "Current session\n1% used\nResets 2:55pm\nCurrent week\n2% used\nResets Jun 13 at 3pm",
+                vec![
+                    (300, 1.0, at("2026-06-13 14:55")),
+                    (10080, 2.0, at("2026-06-13 15:00")),
+                ],
+            ),
+            (
+                "Current session\n1% used\nResets 2:45pm",
+                vec![(300, 1.0, at("2026-06-14 14:45"))],
             ),
             ("Current session\n12%\nResets 13pm", vec![]),
             ("Total cost: $0.00\n65% used", vec![]),
