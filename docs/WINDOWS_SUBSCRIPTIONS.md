@@ -34,9 +34,11 @@ Amounts are stored as whole hundredths in their own currency. Totals convert eac
 
 ## One list on every device
 
-When the app is connected to a Hub, or runs one, all its devices share one list. The first device to connect fills an empty Hub with its own records. If the Hub already has a list, records that are only on this computer or differ are set aside. You can then choose **Add them to the shared list** or **Discard**. They wait separately for each Hub. The list of an earlier Hub, or one that a Hub has lost, is set aside in the same way, so this computer never drops its last copy.
+When the app is connected to a Hub, or runs one, all its devices can share one list. The app asks once for each Hub before it sends or reads anything. **Share the list** lets every device with the Hub’s secret read and change the plans, prices, dates, notes and account names. **Keep it on this device** leaves the list here, where it can be edited as without a Hub, and the Subscriptions page keeps **Share the list** for later. A Hub that already shared the list before this version isn’t asked about again. Javis shares the list as soon as it connects, and I changed that on purpose.
 
-A change is saved once the Hub confirms it. If another device changed the list first, the app shows the newer list and keeps what you typed. While the Hub can’t be reached, the last confirmed list stays visible and changes wait until it is back. Balances you note under a top-up stay on this computer because the shared format has no place for them.
+The first device to connect fills an empty Hub with its own records. If the Hub already has a list, records that are only on this computer or differ are set aside. You can then choose **Add them to the shared list** or **Discard**. They wait separately for each Hub. The list of an earlier Hub, or one that a Hub has lost, is set aside in the same way, so this computer never drops its last copy.
+
+A change is saved once the Hub confirms it. If another device changed the list first, the app shows the newer list and keeps what you typed. While the Hub can’t be reached, the last confirmed list stays visible, but a change can’t be saved. What you typed stays in the editor so you can save it once the Hub is back. Balances you note under a top-up stay on this computer because the shared format has no place for them.
 
 A connected Hub comes before the one this app runs. Saving needs a Hub that supports version 2 of the shared list. Javis has it since v0.113.0, and an app from before that can’t change the list on a Rust Hub.
 
@@ -50,7 +52,7 @@ Earlier versions kept them in `subscriptions.json` and `top-ups.json`. The app r
 
 If a file is damaged or comes from a newer version, the app leaves it as it is and refuses to save until it can be read. When only one of the two older files is damaged, the records in the other are still shown.
 
-The copy of a shared list is in `billing.json` too, with the records that were set aside. An answer that doesn’t confirm a whole list never replaces it. A Hub keeps its list in `hub-subscriptions.json`.
+The copy of a shared list is in `billing.json` too, with the records that were set aside and the answer for each Hub. An answer that doesn’t confirm a whole list never replaces it. A Hub keeps its list in `hub-subscriptions.json`.
 
 ## Checks
 

@@ -40,7 +40,7 @@
   <tr>
     <td valign="top" width="33%"><b>Glance, don’t dig</b><br>Keep usage in the Windows tray, on the edge of the screen or in a floating bubble.</td>
     <td valign="top" width="33%"><b>Keep your history</b><br>Daily totals are saved on your computer for up to 400 days, so your trends can outlast a tool’s old logs.</td>
-    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals, model names, plans and limits, not prompts or code. Session titles are shared only if you turn that on, and on Windows you can hide them in the app too. Limit checks send a saved key or sign-in to its own provider.</td>
+    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals, model names, plans and limits, not prompts or code. A Hub shares my subscriptions only after I agree, and it passes on account emails if the original desktop app sends them. Session titles are shared only if you turn that on, and on Windows you can hide them in the app too. Limit checks send a saved key or sign-in to its own provider.</td>
   </tr>
 </table>
 
