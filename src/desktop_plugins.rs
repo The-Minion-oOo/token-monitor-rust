@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod model_intelligence;
 mod picker;
 #[cfg(windows)]
 mod quota_alerts;
@@ -17,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
@@ -285,6 +289,8 @@ pub(crate) struct Plugins {
     #[cfg(windows)]
     quota: quota_alerts::Monitor,
     #[cfg(windows)]
+    models: model_intelligence::Monitor,
+    #[cfg(windows)]
     view: windows_settings::View,
 }
 
@@ -321,6 +327,8 @@ impl Plugins {
             } else {
                 "quota-alerts.json"
             })),
+            #[cfg(windows)]
+            models: model_intelligence::Monitor::new(profile),
             #[cfg(windows)]
             view: windows_settings::View::default(),
         }
@@ -512,7 +520,9 @@ impl Plugins {
 
     /// Moves to the chosen package. The switch, the placement and the preferences stay.
     fn update(&mut self) {
-        if let Some((plugin, package)) = self.reviewed().filter(|_| self.update_available()) {
+        if let Some((plugin, package)) = self.reviewed().filter(|_| self.update_available())
+            && self.prepare(plugin)
+        {
             self.edit(|saved| {
                 if let Some(installed) = saved.installation_mut(plugin) {
                     installed.digest = package.digest.into();
@@ -521,8 +531,26 @@ impl Plugins {
         }
     }
 
+    /// Saves what the plugin needs from the package being looked at.
+    fn prepare(&mut self, plugin: Plugin) -> bool {
+        #[cfg(windows)]
+        if plugin == Plugin::ModelIntelligence {
+            let report = self.preview.as_ref();
+            let scores = report.and_then(|report| report.model_scores.as_deref());
+            if self.models.install(scores).is_err() {
+                self.settings_error = Some("Could not save the model scores of the plugin.");
+                return false;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = plugin;
+        true
+    }
+
     fn add(&mut self, enabled: bool) {
-        if let Some((plugin, package)) = self.reviewed().filter(|_| !self.reviewed_installed()) {
+        if let Some((plugin, package)) = self.reviewed().filter(|_| !self.reviewed_installed())
+            && self.prepare(plugin)
+        {
             self.edit(|saved| {
                 *saved.installation_mut(plugin) = Some(Installation {
                     digest: package.digest.into(),
@@ -570,6 +598,21 @@ impl Plugins {
         Vec::from_iter(shown.then_some(DashboardPage::ModelIntelligence))
     }
 
+    /// What the page of Model Intelligence shows while it is `visible`. Nothing stays in memory
+    /// after that.
+    #[cfg(windows)]
+    pub(crate) fn watch_models(
+        &mut self,
+        visible: bool,
+    ) -> Option<Arc<model_intelligence::Status>> {
+        if visible && self.running(Plugin::ModelIntelligence) {
+            self.models.open()
+        } else {
+            self.models.close();
+            None
+        }
+    }
+
     #[cfg(windows)]
     fn enable(&mut self, plugin: Plugin, enabled: bool) {
         if self.saved.plugins_enabled {
@@ -589,6 +632,13 @@ impl Plugins {
     #[cfg(windows)]
     fn uninstall(&mut self, plugin: Plugin, keep_data: bool) {
         self.remove(plugin);
+        if plugin == Plugin::ModelIntelligence
+            && !self.has(plugin)
+            && self.settings_error.is_none()
+            && self.models.uninstall().is_err()
+        {
+            self.settings_error = Some("Could not delete the model scores of the plugin.");
+        }
         if !keep_data
             && plugin == Plugin::QuotaAlerts
             && !self.has(plugin)

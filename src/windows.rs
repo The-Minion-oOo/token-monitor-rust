@@ -57,6 +57,7 @@ mod limit_readings;
 mod limit_settings;
 mod limits_view;
 mod model_chart;
+mod model_intelligence;
 mod model_settings;
 mod models_view;
 mod motion;
@@ -99,7 +100,7 @@ mod wsl_panel;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
-use crate::desktop_plugins::{self, PageAction as PluginPageAction};
+use crate::desktop_plugins::{self, DashboardPage, PageAction as PluginPageAction};
 use crate::desktop_ui::{Compact, format_tokens, icon_pixels};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
@@ -3286,6 +3287,14 @@ impl TrayApp {
     }
 
     fn publish_dashboard_window(&mut self, ctx: &Context) {
+        let page = self.dashboard_window.plugin_page();
+        let models = page == Some(DashboardPage::ModelIntelligence);
+        let status = self.plugins.watch_models(models);
+        if models {
+            let frame = model_intelligence::Frame { status };
+            self.dashboard_window.publish_model_intelligence(ctx, frame);
+            return;
+        }
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {

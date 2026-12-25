@@ -307,6 +307,10 @@ pub struct Report {
     background_default: bool,
     pub(crate) host_settings: bool,
     quota_alert_settings: Option<InternalSettings>,
+    /// The text with the model scores of Model Intelligence.
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub(crate) model_scores: Option<String>,
     pub(crate) limits_modules: usize,
     skins: usize,
     required_javis_version: Option<String>,
@@ -503,6 +507,15 @@ fn quota_alert_settings(
     .then_some(values)
 }
 
+/// The scores are data in a script, which is read and never run.
+#[cfg(windows)]
+fn model_scores(id: &str, files: &BTreeMap<String, String>) -> Option<String> {
+    let encoded = files
+        .get("snapshot.mjs")
+        .filter(|_| id == "model-intelligence")?;
+    String::from_utf8(STANDARD.decode(encoded).ok()?).ok()
+}
+
 fn content_digest(manifest: &str, files: &BTreeMap<String, String>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"[\"tmplugin-content-v2\",");
@@ -587,6 +600,8 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         .ok_or_else(|| invalid("The plugin needs a usable name."))?;
     check_files(&manifest, &files)?;
     let quota_alert_settings = quota_alert_settings(&manifest, &files);
+    #[cfg(windows)]
+    let model_scores = model_scores(&manifest.id, &files);
     let views = view_reports(manifest.views, &name, manifest.ui.is_some())?;
     Ok(Report {
         id: manifest.id,
@@ -602,6 +617,8 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         files: files.len(),
         views,
         quota_alert_settings,
+        #[cfg(windows)]
+        model_scores,
         limits_modules: manifest.limits.len(),
         skins: manifest.skins.len(),
         required_javis_version: manifest.engines.token_monitor,

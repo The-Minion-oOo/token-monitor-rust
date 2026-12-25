@@ -492,6 +492,7 @@ mod tests {
     use crate::desktop_look::rows::drawn;
     use crate::desktop_plugins::{DashboardPage, load};
     use crate::plugin_package::{MODEL_INTELLIGENCE, QUOTA_ALERTS, Report};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::path::Path;
 
     fn installed(profile: &Path) -> Plugins {
@@ -698,17 +699,48 @@ mod tests {
 
     /// A generated package that passes for the one with `digest`.
     fn package(id: &str, digest: &str) -> Report {
+        let scores = crate::desktop_plugins::model_intelligence::tests::source("2026-12-10");
         let package = serde_json::json!({
             "format": 2,
             "manifest": {
                 "tmApi": 1, "id": id, "version": "0.1.0", "name": {"en": "Fixture"},
-                "ui": "ui.mjs", "files": ["ui.mjs"],
+                "ui": "ui.mjs", "files": ["ui.mjs", "snapshot.mjs"],
             },
-            "files": {"ui.mjs": "Ly8gZml4dHVyZQ=="},
+            "files": {"ui.mjs": "Ly8gZml4dHVyZQ==", "snapshot.mjs": STANDARD.encode(scores)},
         });
         let mut report = crate::plugin_package::inspect(package.to_string().as_bytes()).unwrap();
         report.content_digest = digest.into();
         report
+    }
+
+    #[test]
+    fn model_scores_come_from_the_package_and_leave_with_the_plugin() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        let mut report = package("model-intelligence", MODEL_INTELLIGENCE[0].digest);
+        let scores = report.model_scores.take();
+        plugins.preview = Some(report);
+        plugins.add(true);
+        // Without its scores the plugin isn't installed.
+        assert!(!plugins.has(Plugin::ModelIntelligence) && plugins.settings_error.is_some());
+
+        plugins.preview.as_mut().unwrap().model_scores = scores;
+        plugins.add(true);
+        assert!(plugins.settings_error.is_none());
+        assert!(plugins.watch_models(false).is_none());
+        let status = plugins.watch_models(true).unwrap();
+        assert_eq!(status.scores.models.len(), 7);
+        plugins.enable(Plugin::ModelIntelligence, false);
+        assert!(plugins.watch_models(true).is_none());
+        // Nothing of a disabled plugin stays in memory.
+        assert_eq!(std::sync::Arc::strong_count(&status), 1);
+        plugins.uninstall(Plugin::ModelIntelligence, true);
+        assert!(
+            !profile
+                .path()
+                .join("model-intelligence-package.json")
+                .exists()
+        );
     }
 
     #[test]

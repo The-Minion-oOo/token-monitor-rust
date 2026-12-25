@@ -1,7 +1,6 @@
 use super::activity::ActivityView;
 mod devices;
 mod header;
-mod plugin_page;
 mod settings_popup;
 
 use super::activity_stage::{self, Metric, Stage};
@@ -13,7 +12,7 @@ use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history};
+use super::{billing_calendar, billing_history, model_intelligence};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
@@ -165,6 +164,7 @@ enum Frame {
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(Box<billing::Frame>),
+    ModelIntelligence(model_intelligence::Frame),
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -223,6 +223,7 @@ struct WindowContent {
     trends: dashboard_trends::View,
     overview: Overview,
     billing_view: billing::DashboardView,
+    model_intelligence: model_intelligence::View,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
     /// The shared style and the Dashboard's own style made from it.
@@ -261,6 +262,7 @@ impl WindowContent {
             trends: dashboard_trends::View::default(),
             overview: Overview::default(),
             billing_view: billing::DashboardView::default(),
+            model_intelligence: model_intelligence::View::default(),
             frame: None,
             observation: None,
             style: None,
@@ -585,6 +587,7 @@ impl Window {
                         overview,
                         trends,
                         billing_view,
+                        model_intelligence: models,
                         period: previous_period,
                         ..
                     } = &mut *content;
@@ -637,7 +640,13 @@ impl Window {
                                 ui.small("Reading subscriptions…");
                             }
                         }
-                        Pane::Plugin(page) => plugin_page::draw(ui, page),
+                        Pane::Plugin(DashboardPage::ModelIntelligence) => {
+                            let frame = match frame {
+                                Some(Frame::ModelIntelligence(frame)) => Some(&*frame),
+                                _ => None,
+                            };
+                            model_intelligence::draw(ui, frame, models);
+                        }
                     }
                 });
             ctx.set_global_style(shared);
@@ -1036,6 +1045,9 @@ impl Window {
             if content.pages == pages {
                 return;
             }
+            if !pages.contains(&DashboardPage::ModelIntelligence) {
+                content.model_intelligence = model_intelligence::View::default();
+            }
             content.pages = pages;
         }
         if ended {
@@ -1336,6 +1348,28 @@ impl Window {
 
     pub(super) fn showing_subscriptions(&self) -> bool {
         self.reading() && self.pane == Pane::Subscriptions
+    }
+
+    /// The page of a plugin while someone can see it.
+    pub(super) fn plugin_page(&self) -> Option<DashboardPage> {
+        match self.pane {
+            Pane::Plugin(page) if self.reading() => Some(page),
+            _ => None,
+        }
+    }
+
+    pub(super) fn publish_model_intelligence(
+        &self,
+        ctx: &Context,
+        frame: model_intelligence::Frame,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Plugin(DashboardPage::ModelIntelligence)
+            && !matches!(&content.frame, Some(Frame::ModelIntelligence(current)) if *current == frame)
+        {
+            content.frame = Some(Frame::ModelIntelligence(frame));
+            ctx.request_repaint_of(id());
+        }
     }
 
     pub(super) fn calendar_control(
