@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
 pub(crate) use source_paths::{
-    codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, personal,
+    buddy_roots, codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, personal,
     reasonix_state,
 };
 

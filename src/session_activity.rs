@@ -455,6 +455,17 @@ pub(crate) fn read_live(
             let (bytes, partial) = read_tail(file, stamp.1)?;
             claude_live(complete_lines(&bytes, partial))
         }
+        tool if tool.is_buddy() => {
+            let (bytes, partial) = read_tail(file, stamp.1)?;
+            let state = crate::transcripts::buddy::state(complete_lines(&bytes, partial));
+            Live {
+                // A long tool result can fill the whole tail, so a recent session runs until
+                // its transcript says otherwise.
+                state: state.unwrap_or(State::Running),
+                finished: state == Some(State::Idle),
+                ..Live::default()
+            }
+        }
         _ => Live::default(),
     };
     Ok(Reading {
