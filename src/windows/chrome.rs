@@ -430,9 +430,11 @@ impl Chrome {
             egui::TextStyle::Heading,
         );
         let size = text.size();
-        let place = egui::pos2(rect.left(), rect.center().y - size.y / 2.0);
+        // The date tabs beside it are a little taller than the row.
+        let middle = rect.top() + 15.0;
+        let place = egui::pos2(rect.left(), middle - text.mesh_bounds.center().y);
         ui.painter().galley(place, text, palette.text);
-        let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, rect.center().y + 3.0);
+        let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, middle + 3.0);
         let color = if self.connected {
             palette.accent
         } else {
@@ -1013,5 +1015,35 @@ mod tests {
             ..zoomed
         };
         assert!(CaptionPixels::unpack(locked.pack()) == locked);
+    }
+
+    #[test]
+    fn the_title_mark_is_in_the_middle_of_the_title_bar() {
+        for zoom in [1.0, 1.25, 1.5] {
+            let ctx = Context::default();
+            ctx.set_zoom_factor(zoom);
+            let mut middle = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                // The date tabs are 30 points tall and start with the row.
+                middle = ui.cursor().top() + 15.0;
+                Chrome::default().mark(ui, CAPTION_MARK_WIDTH);
+            });
+            output.textures_delta.clear();
+            let mut sigma = None;
+            let mut dot = None;
+            for draw in &output.shapes {
+                match &draw.shape {
+                    egui::Shape::Text(text) => sigma = Some(text.visual_bounding_rect().center().y),
+                    egui::Shape::Circle(circle) => dot = Some(circle.center.y),
+                    _ => {}
+                }
+            }
+            let (sigma, dot) = (sigma.unwrap(), dot.unwrap());
+            assert!(
+                (sigma - middle).abs() <= 1.0 / zoom,
+                "{zoom}: {sigma} beside {middle}"
+            );
+            assert_eq!(dot, middle + 3.0);
+        }
     }
 }
