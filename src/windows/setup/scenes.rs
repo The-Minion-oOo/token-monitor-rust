@@ -158,7 +158,7 @@ pub(super) fn material(painter: &Painter, area: Rect, material: Background) {
         Background::Mica => (hex(0x3e4754), hex(0x1f232b), 0, 46),
         _ => (hex(0x4b5563), hex(0x181c24), 0, 56),
     };
-    gradient(painter, area, [3.0; 2], from, to);
+    gradient(painter, area, [8.0; 2], from, to);
     let fill = match material {
         Background::Accent => Color32::from_rgba_unmultiplied(140, 160, 190, fill),
         Background::Mica => Color32::from_rgba_unmultiplied(42, 46, 54, 209),
@@ -174,11 +174,11 @@ pub(super) fn theme(painter: &Painter, area: Rect, theme: Choice) {
     let half = |area: Rect, shown: Rect, light: bool| {
         let painter = painter.with_clip_rect(shown.intersect(painter.clip_rect()));
         let (from, to, fill, ink) = if light {
-            (hex(0xdde5ef), hex(0xf4f6f9), hex(0xffffff), hex(0x1f1e1c))
+            (hex(0xdce4ee), hex(0xf4f6f9), hex(0xffffff), hex(0x1f1e1c))
         } else {
             (hex(0x272b33), hex(0x121419), hex(0x1c1d20), hex(0xecebe8))
         };
-        gradient(&painter, area, [3.0; 2], from, to);
+        gradient(&painter, area, [8.0; 2], from, to);
         let window = area.shrink2(vec2(9.0, 8.0));
         let line = Stroke::new(0.75, ink.gamma_multiply(0.16));
         painter.rect(window, 5.0, fill, line, StrokeKind::Inside);

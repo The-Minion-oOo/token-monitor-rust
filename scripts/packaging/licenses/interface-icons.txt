@@ -15,8 +15,9 @@ copy in Token Monitor.
 
 Token Monitor: https://github.com/Javis603/token-monitor
 The limits gauge, redrawn as lines from its settings icon, the sync method and connection
-icons, the refresh arrow and spinner, the folder beside a project's name (project-row), and the
-bell of the Quota alerts plugin. Its license is in the Token Monitor notice.
+icons, the refresh arrow and spinner, the folder beside a project's name (project-row), the
+bell of the Quota alerts plugin, and the arrow, lock, pulse, coin and power icons of the setup.
+Its license is in the Token Monitor notice.
 
 The plain circle, the two window mode arrows and the arrows that switch the rate unit were
 drawn for this app.

@@ -12,6 +12,7 @@ use super::theme::{self, Choice};
 use super::{Action, Period, TrayApp, UsageView, chrome, dashboard_display_mode, tray};
 use crate::collection::Cadence;
 use crate::desktop_locale::Language;
+use crate::desktop_look::install_sans;
 use crate::profile_json;
 use crate::scanner_report::{ByTool, Tool};
 use chrono::Local;
@@ -305,6 +306,7 @@ impl Setup {
     }
 
     fn show(&mut self, ctx: &Context, choices: Choices, wsl: Option<bool>) {
+        install_sans(ctx);
         let view = View::new(self.due, choices, wsl);
         self.open = Some(Arc::new(Mutex::new(view)));
         let paint = ViewportCommand::RequestPaintWhileHidden;
