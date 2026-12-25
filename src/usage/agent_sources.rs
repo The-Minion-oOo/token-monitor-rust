@@ -27,7 +27,7 @@ impl AgentRoots {
 fn configured_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|path| !path.to_string_lossy().trim().is_empty())
-        .and_then(|path| std::path::absolute(path).ok())
+        .and_then(|path| crate::platform::absolute(path).ok())
 }
 
 fn folders(path: &Path) -> impl Iterator<Item = PathBuf> {
