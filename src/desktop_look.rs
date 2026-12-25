@@ -1,5 +1,6 @@
 //! The fonts, colors, icons and settings rows that give every window the same look.
 
+mod fallback;
 mod fonts;
 pub(crate) mod icons;
 pub(crate) mod marks;

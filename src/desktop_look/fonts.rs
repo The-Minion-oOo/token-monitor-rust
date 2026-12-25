@@ -1,6 +1,8 @@
 //! Installed system fonts for the desktop windows. A missing file keeps egui's own fonts.
 
-use eframe::egui::epaint::text::VariationCoords;
+use super::fallback::{Fallback, Order};
+use crate::desktop_locale::Language;
+use eframe::egui::epaint::text::{Blob, VariationCoords};
 use eframe::egui::{
     Context, FontData, FontDefinitions, FontFamily, FontId, RichText, Style, TextStyle, Ui,
 };
@@ -13,9 +15,13 @@ const BOLD: &str = "bold";
 const DISPLAY: &str = "display";
 /// The Dashboard's text. Its bold text uses the display face.
 const SANS: &str = "sans";
+pub(super) const TRANSLATIONS: &str = "translations";
+/// Consolas keeps its line gap under the text, which would sit high in every row.
+pub(super) const LOWERED: f32 = 0.1;
 
 /// A file, the face inside it and a weight for variable fonts.
-struct Face(&'static str, u32, Option<f32>);
+#[derive(Clone, Copy)]
+pub(super) struct Face(pub &'static str, pub u32, pub Option<f32>);
 
 #[cfg(windows)]
 const FACES: [(&str, &[Face]); 4] = [
@@ -101,8 +107,8 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// egui panics on a face it cannot parse, so this reads the face the same way first and
-/// checks that every table is in the file and that the face can draw a letter.
-fn usable(bytes: &[u8], index: u32) -> bool {
+/// checks that every table is in the file and that the face can draw `letter`.
+pub(super) fn usable(bytes: &[u8], index: u32, letter: char) -> bool {
     let Ok(font) = skrifa::FontRef::from_index(bytes, index) else {
         return false;
     };
@@ -112,7 +118,7 @@ fn usable(bytes: &[u8], index: u32) -> bool {
     });
     let size = skrifa::instance::Size::unscaled();
     let metrics = font.metrics(size, skrifa::instance::LocationRef::default());
-    let letter = font.charmap().map('n');
+    let letter = font.charmap().map(letter);
     complete
         && metrics.units_per_em > 0
         && metrics.ascent > metrics.descent
@@ -120,27 +126,35 @@ fn usable(bytes: &[u8], index: u32) -> bool {
 }
 
 fn load(folder: &Path, face: &Face) -> Option<FontData> {
-    let bytes = read(&folder.join(face.0)).filter(|bytes| usable(bytes, face.1))?;
-    let mut data = FontData::from_owned(bytes);
-    data.index = face.1;
+    let bytes = read(&folder.join(face.0)).filter(|bytes| usable(bytes, face.1, 'n'))?;
+    Some(font_data(Arc::new(bytes), face))
+}
+
+pub(super) fn font_data(bytes: Blob, face: &Face) -> FontData {
+    let mut data = FontData::from_blob(bytes, face.1);
     if face.0.starts_with("consola") {
-        // Consolas keeps its line gap under the text, which would sit high in every row.
-        data.tweak.y_offset_factor = 0.1;
+        data.tweak.y_offset_factor = LOWERED;
     }
     if let Some(weight) = face.2 {
         data.tweak.coords = VariationCoords::new([(b"wght", weight)]);
     }
-    Some(data)
+    data
 }
 
 /// Changes the fonts to those for `translations`, the glyphs of a language no other font covers.
-pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>) {
+/// Other text falls back to installed fonts, those for the reader's own `languages` first.
+pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>, languages: &[Language]) {
     let sans = has(ctx, SANS);
     let mut fonts = definitions_in(&folder().unwrap_or_default(), translations);
     if sans {
         add_sans(&mut fonts, &folder().unwrap_or_default());
     }
     ctx.set_fonts(fonts);
+    let folder = folder().unwrap_or_default();
+    let fallback = Arc::new(Fallback::new(folder, languages, translations.is_some()));
+    ctx.set_font_providers(vec![fallback.clone()]);
+    ctx.add_plugin(Order(fallback.clone()));
+    ctx.with_plugin(|order: &mut Order| order.0 = fallback);
 }
 
 /// Loads the Dashboard's text, which no other window needs.
@@ -153,7 +167,10 @@ pub(crate) fn install_sans(ctx: &Context) {
     }
 }
 
-fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDefinitions {
+pub(super) fn definitions_in(
+    folder: &Path,
+    translations: Option<&'static [u8]>,
+) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut shared = fonts.families[&FontFamily::Proportional].clone();
     // Hack has arrows and shapes that the proportional fonts lack.
@@ -164,10 +181,10 @@ fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDef
     }
     if let Some(bytes) = translations {
         let data = Arc::new(FontData::from_static(bytes));
-        fonts.font_data.insert("translations".into(), data);
-        shared.push("translations".into());
+        fonts.font_data.insert(TRANSLATIONS.into(), data);
+        shared.push(TRANSLATIONS.into());
         let monospace = fonts.families.get_mut(&FontFamily::Monospace);
-        monospace.expect("Font").push("translations".into());
+        monospace.expect("Font").push(TRANSLATIONS.into());
     }
     fonts
         .families
@@ -200,6 +217,12 @@ fn add_sans(fonts: &mut FontDefinitions, folder: &Path) {
         family.insert(0, SANS.into());
         fonts.families.insert(FontFamily::Name(SANS.into()), family);
     }
+}
+
+/// Whether the Latin letters of `family` are Consolas.
+pub(super) fn latin_is_lowered(family: &FontFamily) -> bool {
+    let other = matches!(family, FontFamily::Name(name) if matches!(&**name, SANS | DISPLAY));
+    cfg!(windows) && !other
 }
 
 fn has(ctx: &Context, name: &str) -> bool {
@@ -314,7 +337,7 @@ mod tests {
             for byte in damaged.iter_mut().skip(spot).take(16) {
                 *byte = !*byte;
             }
-            if usable(&damaged, 0) {
+            if usable(&damaged, 0, 'n') {
                 draw(damaged);
             }
         }
@@ -323,12 +346,16 @@ mod tests {
     #[test]
     fn only_a_window_with_the_sans_style_changes_its_faces() {
         let ctx = Context::default();
-        install(&ctx, None);
+        install(&ctx, None, &[]);
         assert!(!has(&ctx, SANS));
         install_sans(&ctx);
         // Another language keeps it.
         let installed = has(&ctx, SANS);
-        install(&ctx, Some(include_bytes!("../desktop_locale/fonts/kr.otf")));
+        install(
+            &ctx,
+            Some(include_bytes!("../desktop_locale/fonts/kr.otf")),
+            &[],
+        );
         assert_eq!(has(&ctx, SANS), installed);
         #[cfg(windows)]
         assert!(installed);
