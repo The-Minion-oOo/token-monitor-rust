@@ -1185,22 +1185,47 @@ fn thread_title(title: &str) -> Option<String> {
 
 /// Codex writes an attached file into the name of a thread as `[@name](file://…)`.
 fn without_file_links(title: &str) -> String {
-    let mut text = String::new();
-    let mut rest = title;
-    while let Some(start) = rest.find("[@") {
-        let link = &rest[start..];
-        let end = link
-            .find("](file://")
-            .filter(|&name| !link[..name].contains(']'))
-            .and_then(|name| Some(name + link[name..].find(')')? + 1));
-        let (kept, next) = match end {
+    without(title, "[@", |link| {
+        let name = link.find(']')?;
+        let end = link[name..]
+            .starts_with("](file://")
+            .then(|| link[name..].find(')'))??;
+        Some(name + end + 1)
+    })
+}
+
+/// Leaves out what begins with `mark`, up to the end that `end` finds in it.
+fn without(text: &str, mark: &str, end: impl Fn(&str) -> Option<usize>) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(mark) {
+        let (own, next) = match end(&rest[start..]) {
             Some(end) => (start, start + end),
-            None => (start + 2, start + 2),
+            None => (start + mark.len(), start + mark.len()),
         };
-        text.push_str(&rest[..kept]);
+        kept.push_str(&rest[..own]);
         rest = &rest[next..];
     }
-    text + rest
+    kept + rest
+}
+
+/// The text after the closed `<tag>` blocks that a tool put before it.
+fn after_blocks<'a>(mut text: &'a str, tags: &[&str]) -> &'a str {
+    loop {
+        text = text.trim_start();
+        let rest = tags.iter().find_map(|tag| {
+            let start = text.strip_prefix('<')?.get(..=tag.len())?;
+            let (name, end) = start.split_at(tag.len());
+            if !name.eq_ignore_ascii_case(tag) || !end.starts_with(['>', ' ', '\n', '\t']) {
+                return None;
+            }
+            let close = format!("</{tag}>");
+            let at = text.to_ascii_lowercase().find(&close)?;
+            Some(&text[at + close.len()..])
+        });
+        let Some(rest) = rest else { return text };
+        text = rest;
+    }
 }
 
 /// The start of a prompt, from all its text. A prompt can hold a whole transcript.
@@ -1448,12 +1473,10 @@ struct CodexPrompt {
 }
 
 /// What Codex itself writes in the name of the user.
-const CODEX_CONTEXT: [&str; 10] = [
+const CODEX_CONTEXT: [&str; 8] = [
     "# agents.md instructions",
     "<environment_context>",
     "<hook_prompt",
-    "<image",
-    "</image>",
     "<skill>",
     "<subagent_notification>",
     "<turn_aborted>",
@@ -1478,25 +1501,47 @@ fn codex_prompt(value: &Value) -> Option<(bool, String)> {
     };
     match (value["type"].as_str()?, payload["type"].as_str()?) {
         ("event_msg", "user_message") => {
-            let text = payload["message"].as_str().filter(|text| !injected(text))?;
-            Some((true, preview([codex_request(text)])?))
+            let text = payload["message"].as_str().unwrap_or_default();
+            if injected(text) {
+                return None;
+            }
+            let images = ["images", "local_images"].iter();
+            let images = images.filter_map(|key| Some(payload[key].as_array()?.len()));
+            let marker = image_marker(images.sum());
+            let text = marker.as_deref().into_iter().chain([codex_request(text)]);
+            Some((true, preview(text)?))
         }
         ("response_item", "message") if payload["role"] == "user" => {
             // Newer versions name what each part is.
             let kinds = &payload["internal_chat_message_metadata_passthrough"];
             let kinds = kinds["content_item_kinds"].as_array();
-            let written = |index: usize, text: &str| match kinds {
+            let written = |index: usize, text: Option<&str>| match kinds {
                 Some(kinds) => kinds
                     .get(index)
                     .and_then(Value::as_str)
                     .is_some_and(|kind| kind.starts_with("user.")),
-                None => !injected(text),
+                None => !text.is_some_and(injected),
             };
             let parts = payload["content"].as_array()?.iter().enumerate();
-            let parts = parts.filter(|(_, part)| part["type"] == "input_text");
-            let texts = parts.filter_map(|(index, part)| Some((index, part["text"].as_str()?)));
-            let texts = texts.filter(|(index, text)| written(*index, text));
-            Some((false, preview(texts.map(|(_, text)| codex_request(text)))?))
+            let parts: Vec<_> = parts
+                .filter(|(index, part)| written(*index, part["text"].as_str()))
+                .map(|(_, part)| part)
+                .collect();
+            let images = parts.iter().filter(|part| part["type"] == "input_image");
+            let marker = image_marker(images.count());
+            let texts = parts.iter().filter(|part| part["type"] == "input_text");
+            let texts = texts.filter_map(|part| part["text"].as_str());
+            // Codex puts an image between two tags of its own.
+            let texts = texts.filter(|text| {
+                let tag = text.trim();
+                tag != "</image>"
+                    && !(tag.starts_with("<image") && tag.find('>') == Some(tag.len() - 1))
+            });
+            let texts = marker
+                .as_deref()
+                .into_iter()
+                .chain(texts.map(codex_request));
+            Some((false, preview(texts)?))
         }
         _ => None,
     }
@@ -1519,51 +1564,55 @@ fn codex_tool(value: &Value) -> Option<String> {
     clean_title(name.or(unnamed.then_some(call))?)
 }
 
-fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
-    if tool.uses_pi_transcript() {
-        return pi::prompt(value);
-    }
-    let text = match tool {
-        Tool::Claude => {
-            if value["type"] != "user"
-                || value["isMeta"] == true
-                || value["isSidechain"] == true
-                || value["isSynthetic"] == true
-            {
-                return None;
-            }
-            let content = &value["message"]["content"];
-            if let Some(parts) = content.as_array() {
-                if parts.iter().any(|part| part["type"] == "tool_result") {
-                    return None;
-                }
-                parts.iter().find_map(|part| {
-                    (part["type"] == "text")
-                        .then(|| part["text"].as_str())
-                        .flatten()
-                })?
-            } else {
-                content.as_str()?
-            }
-        }
-        _ => return None,
-    }
-    .trim_start();
-    if [
-        "[Image: source:",
-        "[Request interrupted",
-        "Base directory for this skill:",
-        "<command-",
-        "<local-command-",
-        "<bash-",
-        "<system-reminder>",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
+/// What Claude Code writes as the user around commands, interruptions and skills.
+const CLAUDE_NOTICES: [&str; 6] = [
+    "[Request interrupted",
+    "Base directory for this skill:",
+    "<command-",
+    "<local-command-",
+    "<bash-",
+    "<system-reminder>",
+];
+
+/// A prompt in a Claude Code log, from all the text that was typed.
+fn claude_prompt(value: &Value) -> Option<String> {
+    if value["type"] != "user"
+        || value["isMeta"] == true
+        || value["isSidechain"] == true
+        || value["isSynthetic"] == true
     {
         return None;
     }
-    preview([text])
+    let content = &value["message"]["content"];
+    let parts = content.as_array();
+    let parts = parts.map_or(std::slice::from_ref(content), Vec::as_slice);
+    let count = |kind: &str| parts.iter().filter(|part| part["type"] == kind).count();
+    if count("tool_result") != 0 {
+        return None;
+    }
+    let texts = parts.iter().filter_map(|part| match &part["type"] {
+        kind if kind == "text" => part["text"].as_str(),
+        _ => part.as_str(),
+    });
+    let mut typed = Vec::new();
+    for text in texts {
+        let context = ["system-reminder", "ide_opened_file", "ide_selection"];
+        let text = after_blocks(text, &context);
+        if CLAUDE_NOTICES.iter().any(|start| text.starts_with(start)) {
+            return None;
+        }
+        // The path of an image that is a part of its own.
+        typed.push(without(text, "[Image:", |link| Some(link.find(']')? + 1)));
+    }
+    preview(typed.iter().map(String::as_str)).or_else(|| image_marker(count("image")))
+}
+
+fn image_marker(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("[image]".to_owned()),
+        _ => Some(format!("[{count} images]")),
+    }
 }
 
 fn model_name(value: &Value) -> Option<String> {
@@ -1762,8 +1811,13 @@ impl TurnParser {
             }
             add_tool(&mut self.tools, codex_tool(value));
         }
-        if let Some(title) = prompt_title(tool, value) {
-            self.next_prompt = Some(title);
+        let prompt = match tool {
+            Tool::Claude => claude_prompt(value),
+            tool if tool.uses_pi_transcript() => pi::prompt(value),
+            _ => None,
+        };
+        if prompt.is_some() {
+            self.next_prompt = prompt;
             return;
         }
         let turn = match tool {
@@ -2226,6 +2280,66 @@ mod tests {
         named["payload"]["internal_chat_message_metadata_passthrough"] =
             json!({"content_item_kinds":["context.new","user.text"]});
         assert_eq!(titles(&[named, codex_reply(10)]), ["<skill> is a tag"]);
+    }
+
+    #[test]
+    fn claude_prompts_keep_all_typed_text_and_name_images() {
+        let prompt =
+            |content: Value| claude_prompt(&json!({"type":"user","message":{"content":content}}));
+        let text = |text: &str| json!({"type":"text","text":text});
+        let image = || json!({"type":"image","source":{}});
+        for (content, title) in [
+            (
+                json!([text("Sort"), text("the shelves")]),
+                Some("Sort the shelves"),
+            ),
+            (
+                json!([
+                    text("<ide_opened_file>The user opened a.rs</ide_opened_file>"),
+                    text("<system-reminder>Be brief</system-reminder>\nSort the shelves"),
+                    image(),
+                    text("[Image: source: C:/shop/a.png]")
+                ]),
+                Some("Sort the shelves"),
+            ),
+            (
+                "See [Image: source: C:/a.png] and [1]".into(),
+                Some("See and [1]"),
+            ),
+            (json!([image()]), Some("[image]")),
+            (json!([text(" "), image(), image()]), Some("[2 images]")),
+            // These come from Claude Code itself.
+            (json!([text("[Image: source: C:/shop/a.png]")]), None),
+            (json!([text("[Request interrupted by user]")]), None),
+            (
+                json!([text("Sort"), text("<command-name>/clear</command-name>")]),
+                None,
+            ),
+            ("<system-reminder>Be brief</system-reminder>".into(), None),
+            (json!([{"type":"tool_result"}, image()]), None),
+        ] {
+            assert_eq!(prompt(content.clone()).as_deref(), title, "{content}");
+        }
+        assert_eq!(claude_prompt(&json!({"type":"user"})), None);
+    }
+
+    #[test]
+    fn codex_names_the_images_of_a_prompt_in_both_records() {
+        let event = |text: &str| {
+            let mut event = codex_event(text);
+            event["payload"]["images"] = json!([]);
+            event["payload"]["local_images"] = json!(["C:/shop/a.png"]);
+            event
+        };
+        let item = |text: &str| {
+            let mut item = codex_item(&["<image name=[Image #1]>", "", "</image>", text]);
+            item["payload"]["content"][1] = json!({"type":"input_image","image_url":"data:"});
+            item
+        };
+        for (text, title) in [("", "[image]"), ("Sort this", "[image] Sort this")] {
+            assert_eq!(codex_prompt(&event(text)), Some((true, title.to_owned())));
+            assert_eq!(codex_prompt(&item(text)), Some((false, title.to_owned())));
+        }
     }
 
     #[test]

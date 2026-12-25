@@ -1,4 +1,4 @@
-use super::{Operation, Turn, clean_title, model_name, preview};
+use super::{Operation, Turn, clean_title, image_marker, model_name, preview};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -13,11 +13,7 @@ pub(super) fn prompt(entry: &Value) -> Option<String> {
     let parts = message["content"].as_array()?;
     let images = parts.iter().filter(|part| part["type"] == "image").count();
     let texts = parts.iter().filter(|part| part["type"] == "text");
-    preview(texts.filter_map(|part| part["text"].as_str())).or_else(|| match images {
-        0 => None,
-        1 => Some("[image]".to_owned()),
-        _ => Some(format!("[{images} images]")),
-    })
+    preview(texts.filter_map(|part| part["text"].as_str())).or_else(|| image_marker(images))
 }
 
 pub(super) fn turn(entry: &Value) -> Option<Turn> {
