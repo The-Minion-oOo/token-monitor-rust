@@ -245,6 +245,7 @@ impl Film {
             compact: self.compact,
             currency: self.frame.currency,
             hide_names,
+            shared: self.frame.data.shared,
         }
     }
 

@@ -25,7 +25,8 @@ import windows_regional_sources as regional
 from windows_cli_sources import amp_thread
 
 EARLIER = 'an_archive_of_the_earlier_scanner_counts_each_session_once'
-TESTS = ('copied_homes_match_the_pinned_scanner', 'a_windows_session_counts_once_after_opencode_claims_it')
+TESTS = ('copied_homes_match_the_pinned_scanner', 'a_windows_session_counts_once_after_opencode_claims_it',
+         'the_shared_days_are_the_history_with_prices_and_projects')
 OPEN = []
 
 

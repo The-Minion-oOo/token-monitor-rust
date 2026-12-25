@@ -1,9 +1,13 @@
-use super::{PAGE_BYTES, schema};
+use super::{MAX_DAILY_PAGES, Observation, PAGE_BYTES, Snapshot, daily, schema};
+use crate::hub::projects::ProjectReport;
 use crate::hub::{devices, titles};
 use chrono::{DateTime, NaiveDate, Utc};
+use schema::Key;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 pub(crate) use schema::Range as NamedRange;
 pub(crate) use schema::valid_revision;
@@ -65,6 +69,101 @@ impl Manifest {
             title_generation: titles::claimed_generation(&self.title_generation)
                 .filter(|&generation| generation != 0),
         })
+    }
+}
+
+/// Some days of a device, put together by session and by project.
+pub(crate) struct Window {
+    snapshot: Snapshot,
+    keys: RangeInclusive<Key>,
+}
+
+impl Manifest {
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// The pages from `first` to `last`. A device can send named ranges instead of days, which
+    /// only fit while they end on the `last` day.
+    pub(crate) fn window(
+        self,
+        producer_day: NaiveDate,
+        projects: bool,
+        (first, last): (NaiveDate, NaiveDate),
+        named: Option<NamedRange>,
+    ) -> Option<Window> {
+        if first > last || !valid_revision(&self.revision) {
+            return None;
+        }
+        let days = schema::is_daily(&self.ranges);
+        let page_count = self
+            .ranges
+            .values()
+            .try_fold(0_usize, |count, entry| count.checked_add(entry.page_count))?;
+        let limit = if days {
+            MAX_DAILY_PAGES
+        } else {
+            MAX_INDEX_PAGES
+        };
+        let index =
+            schema::check_index(self.ranges, page_count, producer_day, projects, limit).ok()?;
+        let keys = if days {
+            Key::Date(first)..=Key::Date(last)
+        } else {
+            let key = Key::Named(named?);
+            let entry = index.get(&key)?;
+            if entry.end != last.to_string() || entry.page_count > MAX_RANGE_PAGES {
+                return None;
+            }
+            key..=key
+        };
+        Some(Window {
+            snapshot: Snapshot {
+                observed: Observation {
+                    stamp: String::new(),
+                    instant: self.observed_at,
+                    day: producer_day,
+                    projects,
+                },
+                revision: self.revision,
+                index: Arc::new(index),
+                pages: vec![Arc::default(); page_count],
+                total_pages: page_count,
+                title_generation: None,
+                bytes: 0,
+                legacy: None,
+            },
+            keys,
+        })
+    }
+}
+
+impl Window {
+    /// The pages to read.
+    pub(crate) fn pages(&self) -> Vec<usize> {
+        let entries = self.snapshot.index.range(self.keys.clone());
+        entries
+            .flat_map(|(_, entry)| entry.first_page..entry.first_page + entry.page_count)
+            .collect()
+    }
+
+    /// Adds a page without the titles in it.
+    pub(crate) fn include(&mut self, number: usize, page: Page) -> Option<()> {
+        let key = self.snapshot.range_for_page(number);
+        let projects = self.snapshot.observed.projects;
+        let (rows, _) = schema::admit_rows(page.rows, key, projects, false).ok()?;
+        *self.snapshot.pages.get_mut(number)? = rows.into();
+        Some(())
+    }
+
+    /// The sessions, the projects and the tokens of the days.
+    pub(crate) fn finish(self) -> Option<(BTreeMap<String, Value>, ProjectReport, u64)> {
+        for (_, entry) in self.snapshot.index.range(self.keys.clone()) {
+            self.snapshot.check_entry(entry).ok()?;
+        }
+        let (totals, sessions, projects) = daily::merge_range(&self.snapshot, self.keys).ok()?;
+        let tokens = totals.get("totalTokens").map_or(Some(0), devices::count)?;
+        Some((sessions, projects, tokens))
     }
 }
 

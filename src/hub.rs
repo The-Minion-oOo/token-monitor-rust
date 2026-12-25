@@ -881,6 +881,17 @@ impl Hub {
         self.latest.borrow().removing()
     }
 
+    /// How this computer reads from the Hub as another device does.
+    pub(crate) fn endpoint(&self) -> Option<crate::hub_endpoint::Endpoint> {
+        let mut address = self.address;
+        if address.ip().is_unspecified() {
+            address.set_ip(Ipv4Addr::LOCALHOST.into());
+        }
+        let secret = Arc::clone(&self.latest.borrow().secret);
+        let secret = std::str::from_utf8(&secret).ok()?;
+        crate::hub_endpoint::Endpoint::new(&format!("http://{address}"), secret).ok()
+    }
+
     pub(crate) fn dashboard_inventory(&self) -> Option<Arc<Published>> {
         // Keep the last publication through local midnight. The Dashboard
         // checks each producer's accounting window independently.

@@ -142,6 +142,15 @@ pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
     })
 }
 
+/// The dates of the sessions and projects in the Dashboard.
+pub(super) fn work_range(period: Period) -> ProjectRange {
+    match period {
+        Period::Yesterday => ProjectRange::Yesterday,
+        Period::Week => ProjectRange::Week,
+        period => project_range(period).expect("dashboard range"),
+    }
+}
+
 pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -622,6 +631,7 @@ impl OverviewFrame {
                 .filter(|_| flow_is_current)
                 .map(|(usage, _)| RateUnit::TokensPerSecond.of(usage)),
             aliases: &self.aliases,
+            devices: None,
             display: self.currency,
             now,
         };
@@ -1041,6 +1051,8 @@ pub(super) fn draw_device_usage(
     usage: super::dashboard_window::DeviceUsage,
     currency: currency::Display,
     grouping: RibbonGrouping,
+    work: Option<&super::device_work::Frame>,
+    overview: &mut Overview,
 ) {
     let language = desktop_locale::language(ui);
     let cost = hero_cost(language, currency, usage.price);
@@ -1053,6 +1065,15 @@ pub(super) fn draw_device_usage(
         ui.small(language.text(Text::DashboardPartialDevices));
     } else if usage.tokens.is_none() {
         ui.small(language.text(Text::UsageUnavailable));
+    }
+    if let Some(work) = work {
+        let Overview {
+            work: list,
+            details,
+            ..
+        } = overview;
+        ui.add_space(12.0);
+        work.draw(ui, &usage, currency, list, details);
     }
 }
 

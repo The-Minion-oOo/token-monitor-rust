@@ -13,6 +13,7 @@ use std::fmt::Display;
 const STREAK_MIN: usize = 3;
 /// Said where the figures of other computers are missing.
 const LOCAL_SESSIONS: &str = "Sessions and projects here come from this computer.";
+const MONTH_SESSIONS: &str = "Other devices only share the sessions of this month.";
 
 pub(super) const fn chapter_name(chapter: Chapter) -> Name {
     match chapter {
@@ -127,6 +128,8 @@ pub(super) struct Story<'a> {
     pub compact: Compact,
     pub currency: currency::Display,
     pub hide_names: bool,
+    /// Whether another device shares its sessions.
+    pub shared: bool,
 }
 
 impl Story<'_> {
@@ -253,7 +256,9 @@ impl Story<'_> {
             Chapter::Finale => self.snap.session_count > 0,
             _ => false,
         };
-        if local && self.snap.devices.len() > 1 {
+        if local && self.shared {
+            told.notes.push(self.say(MONTH_SESSIONS));
+        } else if local && self.snap.devices.len() > 1 {
             told.notes.push(self.say(LOCAL_SESSIONS));
         }
         told.headline = end_once(&told.headline);
@@ -831,6 +836,7 @@ mod tests {
                     },
                     currency: currency::Display::usd(),
                     hide_names: told["hide"] == true,
+                    shared: false,
                 };
                 let labels = |labels: Vec<(Mark, Label)>| {
                     let labels = labels.into_iter().map(|(mark, label)| {

@@ -14,6 +14,7 @@ use crate::hub::subscriptions::Exchange;
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
 };
+use crate::usage::SessionSharing;
 use account_sync::AccountSync;
 pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
 use chrono::NaiveDate;
@@ -55,6 +56,9 @@ pub(super) enum Command {
         enabled: bool,
     },
     ShareSessions {
+        enabled: bool,
+    },
+    ShareProjects {
         enabled: bool,
     },
     ShareTitles {
@@ -105,7 +109,7 @@ pub(super) struct Receiver {
     title_sharing: Sharing,
     /// Titles are off on this computer, so none are sent or shown.
     titles_hidden: bool,
-    outbound: Option<(u64, u64, [bool; 2])>,
+    outbound: Option<(u64, u64, [bool; 3])>,
     uploaded: Option<Uploaded>,
     /// How long the Hub can keep its totals while the scans for new ones are missing.
     totals_due: Option<Instant>,
@@ -141,7 +145,7 @@ impl Summary {
 struct Uploaded {
     at: Instant,
     epoch: u64,
-    choices: [bool; 2],
+    choices: [bool; 3],
     complete: bool,
 }
 
@@ -313,6 +317,10 @@ impl Receiver {
         cache.ready.clone()
     }
 
+    pub(super) fn endpoint(&self) -> Option<Endpoint> {
+        self.endpoint.clone()
+    }
+
     /// Whether the first answer about the history of the devices is still on its way.
     pub(super) fn reads_dashboard_history(&self) -> bool {
         self.dashboard_history.requested && self.dashboard_history.retry.is_none()
@@ -346,6 +354,19 @@ impl Receiver {
             if !enabled {
                 self.title_sharing.change(&mut self.profiles, id, false);
             }
+        }
+        if !enabled {
+            self.cancel_upload();
+        }
+    }
+
+    fn share_projects(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_projects(id, enabled) {
+            self.error = Some(error);
         }
         if !enabled {
             self.cancel_upload();
@@ -396,6 +417,18 @@ impl Receiver {
             })
     }
 
+    /// What the Hub gets about sessions.
+    pub(super) fn session_sharing(&self, own_hub: Option<SocketAddr>) -> SessionSharing {
+        let projects = self
+            .active
+            .is_some_and(|id| self.profiles.shares_projects(id));
+        match (self.shares_sessions(own_hub), projects) {
+            (false, _) => SessionSharing::Off,
+            (true, false) => SessionSharing::Usage,
+            (true, true) => SessionSharing::Projects,
+        }
+    }
+
     pub(super) fn hide_titles(&mut self, hidden: bool) {
         self.titles_hidden = hidden;
     }
@@ -412,11 +445,12 @@ impl Receiver {
         version: Option<u64>,
         summary: Summary,
         own_hub: Option<SocketAddr>,
-        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Offer>,
+        build: impl FnOnce(&str, SessionSharing, uuid::Uuid) -> Option<Offer>,
     ) {
         self.own_hub = own_hub;
         let complete = summary == Summary::Complete;
         let titled = self.title_owner(own_hub).is_some();
+        let sharing = self.session_sharing(own_hub);
         let due = self.upload_due();
         let Some(connection) = &self.connection else {
             return;
@@ -428,7 +462,11 @@ impl Receiver {
             let epoch = self.state.snapshot.as_ref()?.connection_epoch;
             let active = self.active?;
             let id = self.profiles.usage_device(active)?;
-            let choices = [self.profiles.shares_sessions(active), titled];
+            let choices = [
+                sharing != SessionSharing::Off,
+                sharing == SessionSharing::Projects,
+                titled,
+            ];
             Some(((version?, epoch, choices), id))
         };
         let scope = eligible();
@@ -463,8 +501,7 @@ impl Receiver {
                 return;
             }
         }
-        let offer = scope
-            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection));
+        let offer = scope.and_then(|(_, id)| build(id, sharing, self.outbound_connection));
         // A pause in local readings keeps the slot unless the Hub never got the
         // summary.
         let undelivered = connection.upload_waits();
@@ -719,6 +756,7 @@ impl Receiver {
             Command::Remove { id } => self.remove(id),
             Command::ShareUsage { enabled } => self.share_usage(enabled),
             Command::ShareSessions { enabled } => self.share_sessions(enabled),
+            Command::ShareProjects { enabled } => self.share_projects(enabled),
             Command::ShareTitles { enabled } => self.share_titles(enabled),
             Command::UploadInterval { minutes } => self.set_upload_minutes(minutes),
             Command::Edit { id } => self.edit(id),

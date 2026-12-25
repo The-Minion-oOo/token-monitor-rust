@@ -14,7 +14,9 @@ Connect to a saved Hub and turn on **Share local usage with this Hub**. The opti
 
 Disable the option to stop uploads. Usage already shared stays on the Hub until it removes the device. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
 
-With local usage sharing on, open **Additional sync** and turn on **Session usage** to send session token counts. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+With local usage sharing on, open **Additional sync** and turn on **Session usage** to send the time, models, tokens and cost of each session. A subagent names its parent by the same kind of opaque identifier. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+
+**Project names** is off by default and needs **Session usage**. It adds the name of the project to each session, and the tokens and cost of each project for All Time. Folder paths are never sent. The project list is limited to 192 KiB, the most used projects first, and is marked as incomplete when some are left out. Turning the switch off takes the names back with the next upload, so turn it off while the Hub is connected and usage sharing is still on.
 
 **Session titles** is off by default. Turn it on for a saved Hub that allows title sharing, then confirm, to send names from the local Codex session index. Prompts, previews and transcripts stay on this computer. Titles are available for the native Codex index when collection uses a single Codex source. If the Hub turns titles off later, it keeps getting the summary without them at the chosen frequency, and the panel says so.
 

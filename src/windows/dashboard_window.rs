@@ -168,7 +168,11 @@ impl Pane {
 
 enum Frame {
     Overview(Box<OverviewFrame>),
-    DeviceUsage(Box<DeviceUsage>, super::currency::Display),
+    DeviceUsage(
+        Box<DeviceUsage>,
+        super::currency::Display,
+        Option<Box<super::device_work::Frame>>,
+    ),
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(Box<billing::Frame>),
@@ -630,14 +634,21 @@ impl Window {
                         Pane::Overview => {
                             if scoped {
                                 if period == *previous_period
-                                    && let Some(Frame::DeviceUsage(usage, currency)) = frame
+                                    && let Some(Frame::DeviceUsage(usage, currency, work)) = frame
                                 {
-                                    super::dashboard::draw_device_usage(
-                                        ui,
-                                        **usage,
-                                        *currency,
-                                        preferences.ribbon_grouping,
-                                    );
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("dashboard-devices")
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            super::dashboard::draw_device_usage(
+                                                ui,
+                                                **usage,
+                                                *currency,
+                                                preferences.ribbon_grouping,
+                                                work.as_deref(),
+                                                overview,
+                                            );
+                                        });
                                 } else {
                                     ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                                 }
@@ -1343,7 +1354,7 @@ impl Window {
         ctx: &Context,
         scope: &devices::State,
         period: Period,
-        usage: DeviceUsage,
+        (usage, work): (DeviceUsage, Option<super::device_work::Frame>),
         currency: super::currency::Display,
         benchmark: bool,
     ) {
@@ -1357,9 +1368,14 @@ impl Window {
         let evidence = scope.evidence(period, &usage);
         if !matches!(
             &content.frame,
-            Some(Frame::DeviceUsage(stored, display)) if **stored == usage && *display == currency
+            Some(Frame::DeviceUsage(stored, display, shown))
+                if **stored == usage && *display == currency && shown.as_deref() == work.as_ref()
         ) {
-            content.frame = Some(Frame::DeviceUsage(Box::new(usage), currency));
+            content.frame = Some(Frame::DeviceUsage(
+                Box::new(usage),
+                currency,
+                work.map(Box::new),
+            ));
             ctx.request_repaint_of(id());
         }
         if benchmark && content.reported_scope != Some(evidence) {
@@ -1794,20 +1810,14 @@ impl Window {
     }
 
     pub(super) fn watch(&mut self, collector: &Collector, primary: Option<DetailView>) {
-        let scoped = self
-            .content
-            .lock()
-            .expect("Dashboard content")
-            .devices
-            .scoped();
+        let (scoped, here) = {
+            let content = self.content.lock().expect("Dashboard content");
+            (content.devices.scoped(), content.devices.local_usage())
+        };
         let work = self
             .overview_period()
-            .filter(|_| !scoped)
-            .map(|period| match period {
-                Period::Yesterday => crate::projects::ProjectRange::Yesterday,
-                Period::Week => crate::projects::ProjectRange::Week,
-                period => dashboard::project_range(period).expect("dashboard range"),
-            });
+            .filter(|_| here)
+            .map(dashboard::work_range);
         if work != self.work_demand {
             self.work_demand = work;
             self.work = None;
@@ -2060,7 +2070,10 @@ mod tests {
                     ctx,
                     &scope,
                     window.period,
-                    DeviceUsage::from_local(Some(tokens), None, None, None),
+                    (
+                        DeviceUsage::from_local(Some(tokens), None, None, None),
+                        None
+                    ),
                     currency,
                     false,
                 )),

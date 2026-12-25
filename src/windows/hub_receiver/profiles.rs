@@ -26,6 +26,8 @@ pub(super) struct HubProfile {
     share_usage: bool,
     #[serde(default)]
     share_sessions: bool,
+    #[serde(default)]
+    share_projects: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title_grant: Option<TitleGrant>,
 }
@@ -151,6 +153,7 @@ impl ProfileFile {
                 && !hub.protected_secret.is_empty()
                 && (!hub.share_usage || self.producer_id.is_some())
                 && (!hub.share_sessions || hub.share_usage)
+                && (!hub.share_projects || hub.share_sessions)
                 && hub.title_grant.as_ref().is_none_or(|grant| {
                     hub.share_sessions
                         && (!grant.ready || grant.armed)
@@ -274,6 +277,7 @@ impl Profiles {
                 .get_or_insert_with(|| self.computer.clone());
         } else {
             profile.share_sessions = false;
+            profile.share_projects = false;
             next.archive_titles(index);
         }
         self.install(next)
@@ -295,8 +299,29 @@ impl Profiles {
         if profile.share_sessions != enabled {
             profile.share_sessions = enabled;
             if !enabled {
+                profile.share_projects = false;
                 next.archive_titles(index);
             }
+            self.install(next)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn shares_projects(&self, id: u64) -> bool {
+        self.hubs()
+            .iter()
+            .any(|profile| profile.id == id && profile.share_projects)
+    }
+
+    pub(super) fn share_projects(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
+        if enabled && !profile.share_sessions {
+            return Err("Turn on session usage sharing for this Hub first.");
+        }
+        if profile.share_projects != enabled {
+            profile.share_projects = enabled;
             self.install(next)?;
         }
         Ok(())
@@ -479,6 +504,7 @@ impl Profiles {
             protected_secret: Vec::new(),
             share_usage: false,
             share_sessions: false,
+            share_projects: false,
             title_grant: None,
         };
         let previous = match editing {
@@ -498,6 +524,7 @@ impl Profiles {
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
             record.share_sessions = saved.share_sessions;
+            record.share_projects = saved.share_projects;
             record.title_grant.clone_from(&saved.title_grant);
             record.endpoint()?
         } else {
@@ -651,10 +678,14 @@ mod tests {
         assert!(profiles.share_sessions(id, true).is_err());
         profiles.share_usage(id, true).unwrap();
         assert!(!profiles.shares_sessions(id));
+        assert!(profiles.share_projects(id, true).is_err());
         profiles.share_sessions(id, true).unwrap();
+        assert!(!profiles.shares_projects(id));
+        profiles.share_projects(id, true).unwrap();
         let identity = profiles.usage_device(id).unwrap().to_owned();
         profiles.save(Some(id), "Renamed", FIRST, "").unwrap();
         assert!(Profiles::open(&root.0).shares_sessions(id));
+        assert!(Profiles::open(&root.0).shares_projects(id));
         assert_eq!(
             Profiles::open(&root.0).usage_device(id),
             Some(identity.as_str())
@@ -665,10 +696,16 @@ mod tests {
             .unwrap();
         assert!(Profiles::open(&root.0).usage_device(id).is_none());
         assert!(!Profiles::open(&root.0).shares_sessions(id));
+        assert!(!Profiles::open(&root.0).shares_projects(id));
         profiles.share_usage(id, true).unwrap();
         assert_eq!(profiles.usage_device(id), Some(identity.as_str()));
-        profiles.share_sessions(id, true).unwrap();
-        profiles.share_usage(id, false).unwrap();
+        for stop in [Profiles::share_sessions, Profiles::share_usage] {
+            profiles.share_usage(id, true).unwrap();
+            profiles.share_sessions(id, true).unwrap();
+            profiles.share_projects(id, true).unwrap();
+            stop(&mut profiles, id, false).unwrap();
+            assert!(!Profiles::open(&root.0).shares_projects(id));
+        }
         assert!(Profiles::open(&root.0).usage_device(id).is_none());
         assert!(!Profiles::open(&root.0).shares_sessions(id));
     }

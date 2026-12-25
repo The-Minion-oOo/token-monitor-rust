@@ -40,6 +40,7 @@ pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
 mod subscriptions;
 pub(crate) mod titles;
+pub(crate) mod work;
 pub(crate) use shared_settings::{SettingsOutcome, SettingsReply, SettingsRequest};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

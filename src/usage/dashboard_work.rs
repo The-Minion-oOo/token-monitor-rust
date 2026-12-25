@@ -40,12 +40,13 @@ impl Row {
 }
 
 /// One session, or the sessions that share a row.
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) kind: Option<GroupKind>,
     /// Positions in `sessions`, the one that started the others first.
     pub(crate) members: Vec<usize>,
     /// What a group used together.
-    usage: Option<Session>,
+    pub(super) usage: Option<Session>,
 }
 
 impl WorkReport {

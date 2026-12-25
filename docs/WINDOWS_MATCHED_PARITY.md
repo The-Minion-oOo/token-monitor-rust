@@ -1911,8 +1911,8 @@ These parts are still different:
 - Words fade in without the short blur that Javis gives them.
 - Digits made of particles use Segoe UI Semibold, where Javis uses the bold face. Chinese, Japanese and Korean headings are in regular weight.
 - If the graphics card can’t draw the particles, Javis shows a plainer picture with fewer marks. The Rust page shows the words alone.
-- Sessions and projects come from this computer only, and the page says so. Javis also has them from other devices.
-- Hourly use, projects and sessions of this computer aren’t sent to a Hub, so a recap on another device doesn’t include them.
+- Titles of sessions from other devices aren’t shown. Javis shows them when the Hub shares titles.
+- Project names are only sent after a separate choice. Javis sends them by default.
 
 ## Terminal dashboard and setup
 

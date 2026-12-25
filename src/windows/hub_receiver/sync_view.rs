@@ -444,10 +444,11 @@ impl Receiver {
             .active
             .filter(|id| self.profiles.usage_device(*id).is_some());
         let sessions = shares.is_some_and(|id| self.profiles.shares_sessions(id));
+        let projects = shares.is_some_and(|id| self.profiles.shares_projects(id));
         let titles = shares.is_some_and(|id| self.title_sharing.enabled(&self.profiles, id));
         let mut switches: Vec<bool> = host.into_iter().collect();
         if self.active.is_some() {
-            switches.extend([sessions, titles]);
+            switches.extend([sessions, projects, titles]);
         }
         let on = switches.iter().filter(|on| **on).count();
         let detail = if switches.is_empty() {
@@ -469,7 +470,7 @@ impl Receiver {
             if self.active.is_none() {
                 self.shared_titles_ui(ui);
             } else {
-                self.content_ui(ui, shares.is_some(), sessions, titles);
+                self.content_ui(ui, shares.is_some(), [sessions, projects, titles]);
                 if on == 0 {
                     note(ui, "Additional sync is off for this Hub on this device.");
                 }
@@ -510,13 +511,30 @@ impl Receiver {
         }
     }
 
-    fn content_ui(&mut self, ui: &mut Ui, shares: bool, mut sessions: bool, mut titles: bool) {
+    fn content_ui(
+        &mut self,
+        ui: &mut Ui,
+        shares: bool,
+        [mut sessions, mut projects, mut titles]: [bool; 3],
+    ) {
         ui.add_enabled_ui(shares, |ui| {
             if switch_row(ui, "Session usage", &mut sessions) {
                 self.share_sessions(sessions);
             }
         });
-        note(ui, "Send token counts for each session without its name.");
+        note(
+            ui,
+            "Send the time, models, tokens and cost of each session without its name.",
+        );
+        ui.add_enabled_ui(shares && sessions, |ui| {
+            if switch_row(ui, "Project names", &mut projects) {
+                self.share_projects(projects);
+            }
+        });
+        note(
+            ui,
+            "Let other devices show usage by project. Folders are never sent.",
+        );
         ui.add_enabled_ui(shares && sessions, |ui| {
             if switch_row(ui, "Session titles", &mut titles) {
                 self.confirm_titles = titles;
@@ -863,17 +881,18 @@ mod tests {
         );
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
         assert_eq!(receiver.upload_label(), "Live");
-        let labels = drawn(|ui| receiver.content_ui(ui, false, false, false));
+        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 3]));
         assert!(!labels["Session usage"] && !labels["Session titles"]);
         receiver.share_usage(true);
-        let labels = drawn(|ui| receiver.content_ui(ui, true, false, false));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 3]));
         assert!(labels["Session usage"] && !labels["Session titles"]);
+        assert!(!labels["Project names"]);
         receiver.confirm_titles = true;
-        let labels = drawn(|ui| receiver.content_ui(ui, true, true, true));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 3]));
         assert!(labels["Session titles"] && labels["Enable title sync"]);
         assert!(!receiver.title_sharing.enabled(&receiver.profiles, 1));
         // The question goes away with Session usage and doesn't come back.
-        let labels = drawn(|ui| receiver.content_ui(ui, true, false, false));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 3]));
         assert!(!labels.contains_key("Enable title sync") && !receiver.confirm_titles);
 
         let offer = |receiver: &mut Receiver, version| offer(receiver, version, true);
