@@ -6,11 +6,14 @@ use super::appearance::Palette;
 use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
 use super::{limit_providers, limit_settings, tool_limits};
-use crate::desktop_locale::Language;
+use crate::desktop_locale::{Language, fill};
+#[cfg(windows)]
+use crate::desktop_look::rows::{choices, menu};
 use crate::hub::shared_settings::has_address;
 use crate::tray_quota::{self, Observation, duration_label};
 use crate::usage::Tool;
 use chrono::{DateTime, Datelike, Local, TimeDelta, Utc};
+use eframe::egui::Ui;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -450,6 +453,70 @@ pub(super) struct Quota {
     pub(super) stale: bool,
     /// Earlier readings of the same account, the newest first.
     pub(super) history: Arc<[Sample]>,
+    /// Tells the account from the others of the tool on the surfaces outside the window.
+    pub(super) owner: Owner,
+}
+
+/// Whose reading it is, once the app has named the accounts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Owner {
+    /// The same after a restart. It says nothing about the account itself.
+    pub(super) id: u64,
+    pub(super) name: Option<String>,
+    /// The tool is signed in to another account now.
+    pub(super) away: bool,
+}
+
+/// Which account of a tool an item outside the window reads.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum AccountChoice {
+    Current,
+    One(u64),
+    #[default]
+    #[serde(other)]
+    Lowest,
+}
+
+impl AccountChoice {
+    pub(super) fn picks(self, quota: &Quota) -> bool {
+        match self {
+            Self::Lowest => true,
+            Self::Current => !quota.owner.away,
+            Self::One(id) => quota.owner.id == id,
+        }
+    }
+
+    /// The choice in the settings of an item. A tool with one account has none.
+    pub(super) fn options(&mut self, ui: &mut Ui, provider: Provider, quotas: &[Quota]) {
+        let own = quotas.iter().filter(|quota| quota.provider == provider);
+        let accounts: Vec<_> = own.map(|quota| &quota.owner).collect();
+        if accounts.len() < 2 && *self == Self::Lowest {
+            return;
+        }
+        let one = match (*self, accounts.first()) {
+            (Self::One(id), _) => id,
+            (_, first) => first.map_or(0, |owner| owner.id),
+        };
+        let modes = [
+            (Self::Lowest, "Lowest remaining"),
+            (Self::Current, "Current account"),
+            (Self::One(one), "Specific account"),
+        ];
+        choices(ui, "Account", self, &modes);
+        let Self::One(id) = self else { return };
+        let name = |(index, owner): (usize, &&Owner)| match &owner.name {
+            Some(name) => limit_settings::account_label(ui.ctx(), name).into_owned(),
+            None => fill(ui, "Account {number}", &[("number", &(index + 1))]),
+        };
+        let names: Vec<_> = accounts.iter().enumerate().map(name).collect();
+        let shown = accounts.iter().position(|owner| owner.id == *id);
+        let shown = shown.map_or("No matching account", |index| &names[index]);
+        let names = names.iter().map(String::as_str);
+        if let Some(index) = menu(ui, "Choose account", shown, names) {
+            *id = accounts[index].id;
+        }
+    }
 }
 
 impl Quota {
@@ -481,6 +548,7 @@ impl Quota {
             until: expires,
             stale: false,
             history: Arc::default(),
+            owner: Owner::default(),
         }
     }
 
@@ -708,7 +776,11 @@ fn once(states: Vec<State>) -> Vec<State> {
 /// provider without any.
 pub(super) fn current(states: Vec<State>, now: DateTime<Utc>) -> Vec<Quota> {
     let quotas = states.iter().filter_map(|state| state.quota.as_ref());
-    let accounts = quotas.flat_map(Quota::by_account);
+    running(quotas.flat_map(Quota::by_account), now)
+}
+
+/// The same for readings of one account each.
+pub(super) fn running(accounts: impl Iterator<Item = Quota>, now: DateTime<Utc>) -> Vec<Quota> {
     let read = accounts.filter_map(|quota| quota.current(now).or_else(|| quota.last(now)));
     let mut read: Vec<_> = read.collect();
     let id = |quota: &Quota| quota.provider.entry().id;
@@ -719,14 +791,14 @@ pub(super) fn current(states: Vec<State>, now: DateTime<Utc>) -> Vec<Quota> {
 
 /// The account with the least left in the chosen window, as in the desktop app. One that
 /// only has an amount comes after those with a percentage, and an old reading after all others.
-pub(super) fn lowest_account(
-    quotas: &[Quota],
+pub(super) fn lowest_account<'a>(
+    quotas: impl IntoIterator<Item = &'a Quota>,
     provider: Option<Provider>,
     choice: Choice,
-) -> Option<(&Quota, &Window)> {
+) -> Option<(&'a Quota, &'a Window)> {
     let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
     quotas
-        .iter()
+        .into_iter()
         .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
         .filter_map(|quota| Some((quota, quota.headline(choice)?)))
         .min_by(|a, b| (a.0.stale.cmp(&b.0.stale)).then(left(a.1).total_cmp(&left(b.1))))

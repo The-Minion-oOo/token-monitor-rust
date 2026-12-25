@@ -330,7 +330,7 @@ fn wrap(parts: &[Picture], height: i32, limit: i32) -> Vec<Vec<&Picture>> {
 pub(in crate::windows) fn fit(parts: &[Part], size: i32, look: Look) -> Option<Picture> {
     let size = size.max(1);
     // A logo without anything beside it is as large as the icons of other apps.
-    if let [Part::Icon(mark @ Mark::Tool(_))] = parts {
+    if let [Part::Icon(mark @ (Mark::Tool(_) | Mark::Usage(_)))] = parts {
         return Some(icon(*mark, size, 1.0, look));
     }
     let at = |height| -> Vec<_> { parts.iter().map(|part| draw(part, height, look)).collect() };
@@ -445,7 +445,7 @@ const BESIDE: f32 = 0.78;
 
 /// The mark of the app or a provider, whose logo takes up `share` of the square.
 fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
-    let provider = match mark {
+    let (tray, color) = match mark {
         Mark::App => {
             // It looks the same on every taskbar.
             let own = Look {
@@ -458,15 +458,18 @@ fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
                 .halo
                 .map_or_else(|| (*app).clone(), |halo| app.with_halo(halo));
         }
-        Mark::Tool(provider) => provider,
+        Mark::Tool(provider) => (
+            marks::Mark::Tray(provider.entry().id),
+            provider.color(look.palette),
+        ),
+        Mark::Usage(tool) => (marks::Mark::Tool(tool), look.palette.vendor(tool.id())),
     };
-    let id = provider.entry().id;
-    let logo = match marks::Mark::Tray(id).logo() {
+    let logo = match tray.logo() {
         Ok(logo) => logo,
-        Err(first) => return letter(first, height, provider.color(look.palette), look),
+        Err(first) => return letter(first, height, color, look),
     };
     // Claude Code's wide one has the room it needs.
-    let share = if id == "claude" { 1.0 } else { share };
+    let share = if logo.0 == "tray-claude" { 1.0 } else { share };
     let logo = shape(logo, scaled(height, share * side(logo, look)).max(1), look);
     let [left, top, right, bottom] = logo.bounds();
     let mut picture = Picture::new(height, height);

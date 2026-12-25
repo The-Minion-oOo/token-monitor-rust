@@ -2892,7 +2892,7 @@ impl TrayApp {
         let connected = states.iter().filter(|state| state.quota.is_some());
         self.edge_dock
             .connect(connected.map(|state| state.provider));
-        limit_readings::current(states, Utc::now())
+        limit_readings::running(limits_view::owned(&self.limit_accounts), Utc::now())
     }
 
     fn usage_freshness(&self) -> export::Freshness {

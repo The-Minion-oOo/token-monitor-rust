@@ -12,10 +12,11 @@ use super::{
     appearance::Palette,
     bubble::TokenPeriod,
     currency,
-    limit_readings::{self, Choice, Provider, Quota, Window},
+    limit_readings::{self, AccountChoice, Choice, Provider, Quota, Window},
     limit_settings, ordered_rows,
     surface_facts::{self, Facts, period_name},
 };
+use crate::usage::Tool;
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,9 @@ impl Drawn {
         match self {
             Self::LiveRate => [false, false, true],
             Self::Custom => items.iter().fold([false; 3], |mut wanted, item| {
+                if item.follows_usage() {
+                    return wanted;
+                }
                 for row in item.shown_rows() {
                     let limits = |provider| {
                         row.metric.is_limit() && row.provider.is_none_or(|own| own == provider)
@@ -214,6 +218,18 @@ impl Metric {
     }
 }
 
+/// Which tool an icon without a fixed one shows.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Rule {
+    Recent,
+    Tokens,
+    Cost,
+    #[default]
+    #[serde(other)]
+    LowestLimit,
+}
+
 /// Which row names the icon beside bars and two-line text.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,9 +290,12 @@ struct Row {
     metric: Metric,
     /// `None` follows the provider with the least left.
     provider: Option<Provider>,
+    account: AccountChoice,
     window: Choice,
     value: Value,
     period: TokenPeriod,
+    /// Only the usage of the tool that was active last.
+    recent: bool,
     full_cost: bool,
     decimals: Option<u8>,
     per_minute: bool,
@@ -289,6 +308,8 @@ pub(super) struct Item {
     style: Style,
     #[serde(default)]
     icon: RowIcon,
+    #[serde(default)]
+    rule: Rule,
     #[serde(default)]
     typeface: Typeface,
     #[serde(default)]
@@ -312,6 +333,7 @@ impl Item {
         let mut item = Self {
             style,
             icon: RowIcon::default(),
+            rule: Rule::default(),
             typeface: Typeface::default(),
             align: Align::default(),
             size: Size::default(),
@@ -335,11 +357,18 @@ impl Item {
         };
         for row in &mut self.rows {
             row.metric = metric.unwrap_or(row.metric);
-            row.decimals = row.decimals.map(|digits| digits.min(2));
+            row.decimals = row.decimals.map(|digits| digits.min(4));
             if row.text.chars().any(char::is_control) || row.text.chars().count() > MAX_TEXT {
                 row.text = clean(&row.text);
             }
         }
+    }
+
+    /// An icon that shows the tool of some usage, not of a limit.
+    fn follows_usage(&self) -> bool {
+        self.style == Style::ToolIcon
+            && self.rows[0].provider.is_none()
+            && self.rule != Rule::LowestLimit
     }
 
     /// The rows that read something.
@@ -379,7 +408,8 @@ impl Item {
                         };
                         note(ui, fill(ui, title, &[("number", &(index + 1))]));
                     }
-                    ui.push_id(index, |ui| row.options(ui, style, quotas));
+                    let rule = (style == Style::ToolIcon).then_some(&mut self.rule);
+                    ui.push_id(index, |ui| row.options(ui, style, rule, quotas));
                 }
             }
         }
@@ -437,7 +467,8 @@ pub(super) fn pick<T: Copy + PartialEq>(
 }
 
 impl Row {
-    fn options(&mut self, ui: &mut Ui, style: Style, quotas: &[Quota]) {
+    /// `rule` is the one of an icon.
+    fn options(&mut self, ui: &mut Ui, style: Style, rule: Option<&mut Rule>, quotas: &[Quota]) {
         if style == Style::DoubleInfo {
             pick(ui, "Format", &mut self.metric, &Metric::ALL);
         }
@@ -458,9 +489,9 @@ impl Row {
                 choices(ui, "Rate", &mut self.per_minute, &units);
             }
             Metric::Tokens | Metric::Cost => {
-                let periods =
-                    TokenPeriod::CHOICES.map(|period| (period, period_name(period.usage_period())));
-                choices(ui, "Period", &mut self.period, &periods);
+                let tools = [(false, "All AI tools"), (true, "Most recently active tool")];
+                choices(ui, "Usage source", &mut self.recent, &tools);
+                self.period_options(ui);
                 if self.metric == Metric::Cost {
                     let formats = [(false, "Compact"), (true, "Full number")];
                     choices(ui, "Cost format", &mut self.full_cost, &formats);
@@ -469,18 +500,47 @@ impl Row {
                         (Some(0), "0"),
                         (Some(1), "1"),
                         (Some(2), "2"),
+                        (Some(3), "3"),
+                        (Some(4), "4"),
                     ];
                     choices(ui, "Decimal places", &mut self.decimals, &digits);
                 }
             }
             Metric::Percent | Metric::PercentReset | Metric::Reset => {
-                let mut tools = vec![(None, "Lowest remaining")];
+                let any = if rule.is_some() {
+                    "Automatic"
+                } else {
+                    "Lowest remaining"
+                };
+                let before = self.provider;
+                let mut tools = vec![(None, any)];
                 tools.extend(
                     limit_readings::offered(quotas, self.provider)
                         .into_iter()
                         .map(|provider| (Some(provider), provider.label())),
                 );
                 pick(ui, "AI tool", &mut self.provider, &tools);
+                if self.provider != before {
+                    self.account = AccountChoice::default();
+                }
+                match (rule, self.provider) {
+                    (Some(rule), None) => {
+                        let rules = [
+                            (Rule::LowestLimit, "Lowest remaining quota"),
+                            (Rule::Recent, "Most recently active tool"),
+                            (Rule::Tokens, "Highest Tokens"),
+                            (Rule::Cost, "Highest cost"),
+                        ];
+                        pick(ui, "Automatic condition", rule, &rules);
+                        match rule {
+                            Rule::LowestLimit => (),
+                            Rule::Recent => return,
+                            Rule::Tokens | Rule::Cost => return self.period_options(ui),
+                        }
+                    }
+                    (None, Some(provider)) => self.account.options(ui, provider, quotas),
+                    _ => (),
+                }
                 if style != Style::ToolIcon || self.provider.is_none() {
                     pick(ui, "Quota window", &mut self.window, &Choice::ALL);
                 }
@@ -494,6 +554,14 @@ impl Row {
                 }
             }
         }
+    }
+}
+
+impl Row {
+    fn period_options(&mut self, ui: &mut Ui) {
+        let name = |period: TokenPeriod| (period, period_name(period.usage_period()));
+        let periods = TokenPeriod::CHOICES.map(name);
+        choices(ui, "Period", &mut self.period, &periods);
     }
 }
 
@@ -572,10 +640,11 @@ pub(super) fn editor(
         limit: MAX_ITEMS,
         marks: marks.collect(),
     };
-    composer.show(
+    composer.show_with(
         ui,
         &mut next,
         |item| item.style.label(),
+        Some(Item::clone),
         |ui, item| item.options(ui, quotas),
         |ui| {
             let hint = "Choose an appearance first. You can set its data after it is added.";
@@ -686,6 +755,14 @@ pub(super) enum Part {
 pub(super) enum Mark {
     App,
     Tool(Provider),
+    /// A tool whose limits the app doesn't read.
+    Usage(Tool),
+}
+
+impl Mark {
+    fn of(tool: Tool) -> Self {
+        Provider::find(tool.id()).map_or(Self::Usage(tool), Self::Tool)
+    }
 }
 
 /// Text without a reading is drawn faintly.
@@ -902,16 +979,41 @@ impl Reader<'_> {
         limit_readings::lowest_account(self.facts.quotas, provider, choice)
     }
 
+    /// The tool with the most usage in a period.
+    fn busiest(&self, period: TokenPeriod, by_cost: bool) -> Option<Tool> {
+        let usage = self.facts.range(period.usage_period());
+        let costs = usage.pricing.filter(|_| by_cost).map(|report| {
+            let costs = report.tools.iter().map(|(tool, row)| (*tool, row.cost_usd));
+            costs.filter(|(_, cost)| *cost > 0.0)
+        });
+        let costly = costs.and_then(|costs| costs.max_by(|a, b| a.1.total_cmp(&b.1)));
+        costly.map(|(tool, _)| tool).or_else(|| {
+            let totals = usage.totals?;
+            let used = Tool::ALL
+                .into_iter()
+                .filter(|tool| totals[tool.index()] > 0);
+            used.max_by_key(|tool| totals[tool.index()])
+        })
+    }
+
     fn part(&self, item: &Item, waits: &mut Vec<Duration>) -> Part {
         let reading = |row: &Row| {
-            let limit = row.metric.is_limit();
-            limit.then(|| self.lowest(row.provider, row.window))?
+            let quotas = self.facts.quotas.iter();
+            let quotas = quotas.filter(|quota| row.account.picks(quota));
+            let lowest = || limit_readings::lowest_account(quotas, row.provider, row.window);
+            row.metric.is_limit().then(lowest)?
         };
         let rows = item.shown_rows();
         let icon = || {
-            let tool = |row: &Row| {
-                let read = reading(row).map(|(quota, _)| quota.provider);
-                read.or(row.provider.filter(|_| row.metric.is_limit()))
+            let tool = |row: &Row| match row.metric {
+                Metric::Tokens | Metric::Cost if row.recent => {
+                    self.facts.recent_tool().map(Mark::of)
+                }
+                metric if metric.is_limit() => {
+                    let read = reading(row).map(|(quota, _)| quota.provider);
+                    read.or(row.provider).map(Mark::Tool)
+                }
+                _ => None,
             };
             match item.icon {
                 RowIcon::None => None,
@@ -919,7 +1021,7 @@ impl Reader<'_> {
                 RowIcon::First | RowIcon::Second => {
                     let preferred = &rows[usize::from(item.icon == RowIcon::Second) % rows.len()];
                     let tool = tool(preferred).or_else(|| rows.iter().find_map(tool));
-                    Some(tool.map_or(Mark::App, Mark::Tool))
+                    tool.or(Some(Mark::App))
                 }
             }
         };
@@ -930,8 +1032,17 @@ impl Reader<'_> {
             Style::Dot => Part::Dot(item.size),
             Style::ToolIcon => {
                 let row = &rows[0];
-                let tool = row.provider.or_else(|| Some(reading(row)?.0.provider));
-                Part::Icon(tool.map_or(Mark::App, Mark::Tool))
+                let tool = match (row.provider, item.rule) {
+                    (Some(provider), _) => Some(Mark::Tool(provider)),
+                    (_, Rule::Recent) => self.facts.recent_tool().map(Mark::of),
+                    (_, rule @ (Rule::Tokens | Rule::Cost)) => {
+                        self.busiest(row.period, rule == Rule::Cost).map(Mark::of)
+                    }
+                    (_, Rule::LowestLimit) => {
+                        reading(row).map(|(quota, _)| Mark::Tool(quota.provider))
+                    }
+                };
+                Part::Icon(tool.unwrap_or(Mark::App))
             }
             Style::SingleBar | Style::DoubleBar => Part::Bars {
                 icon: icon(),
@@ -971,13 +1082,28 @@ impl Reader<'_> {
             Metric::Tokens | Metric::Cost => {
                 let usage = self.facts.range(row.period.usage_period());
                 let compact = self.facts.compact;
+                // `None` counts every tool.
+                let only = match (row.recent, self.facts.recent_tool()) {
+                    (false, _) => None,
+                    (true, None) => return Text::missing(),
+                    (true, tool) => tool,
+                };
                 let text = if row.metric == Metric::Tokens {
                     usage
                         .totals
-                        .map(|totals| compact.tray_count(totals.into_iter().sum::<u128>()))
+                        .map(|totals| match only {
+                            Some(tool) => totals[tool.index()],
+                            None => totals.into_iter().sum(),
+                        })
+                        .map(|total| compact.tray_count(total))
                 } else {
                     // There is no room to mark a partial cost.
-                    let price = usage.pricing.map(|report| report.pricing_totals());
+                    let price = usage.pricing.map(|report| match only {
+                        Some(tool) => report.tools.get(&tool).map_or((0.0, 0), |row| {
+                            (row.cost_usd, u128::from(row.unpriced_tokens))
+                        }),
+                        None => report.pricing_totals(),
+                    });
                     price
                         .filter(|(_, unpriced)| *unpriced == 0)
                         .map(|(usd, _)| {
