@@ -1,6 +1,8 @@
 use crate::hub::{DEFAULT_BIND, HubSettings, SECRET_ENV, Server};
+use crate::output::say;
 use crate::profile_json;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
@@ -46,45 +48,125 @@ impl Options {
     }
 }
 
+/// A Hub that is ready to open.
+pub(crate) struct Start {
+    pub(crate) settings: HubSettings,
+    pub(crate) state: PathBuf,
+}
+
+impl Start {
+    /// Keep this while the runtime finishes pending state writes.
+    pub(crate) fn lock(&self) -> io::Result<File> {
+        profile_json::lock_directory(&self.state, ".hub.lock")
+    }
+
+    pub(crate) fn open(self) -> io::Result<Server> {
+        Server::open(self.settings, true)
+    }
+}
+
 fn usage_error(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n{HELP}"))
 }
 
 pub(crate) fn run() -> io::Result<()> {
     let Some(options) = Options::parse(std::env::args_os().skip(1))? else {
-        println!("{HELP}\nDefault bind {DEFAULT_BIND}. Set {SECRET_ENV} before starting.");
-        return Ok(());
+        return say(format_args!(
+            "{HELP}\nDefault bind {DEFAULT_BIND}. Set {SECRET_ENV} before starting."
+        ));
     };
     let secret = std::env::var(SECRET_ENV).unwrap_or_default();
     let settings = HubSettings::new(&options.bind, secret)?
         .with_session_titles(options.session_titles)
         .in_profile(&options.state);
-    let _lock = profile_json::lock_directory(&options.state, ".hub.lock")?;
-    // Keep the directory locked while the runtime finishes pending state writes.
+    let start = Start {
+        settings,
+        state: options.state,
+    };
+    let _lock = start.lock()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let server = Server::open(settings, true)?;
-        println!("Token Monitor Hub listening on {}", server.address()?);
-        server.serve(shutdown()).await
+        let shutdown = Shutdown::new(false)?;
+        let server = start.open()?;
+        say(format_args!(
+            "Token Monitor Hub listening on {}",
+            server.address()?
+        ))?;
+        server.serve(shutdown.requested()).await
     })
 }
 
+/// Every way the system asks a console program to end. It listens from the moment it is made.
 #[cfg(windows)]
-pub(crate) async fn shutdown() -> io::Result<()> {
-    let mut breaking = tokio::signal::windows::ctrl_break()?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = breaking.recv() => Ok(()),
+pub(crate) struct Shutdown {
+    interrupt: windows::CtrlC,
+    breaking: windows::CtrlBreak,
+    closing: windows::CtrlClose,
+    off: windows::CtrlShutdown,
+}
+
+#[cfg(windows)]
+use tokio::signal::windows;
+
+#[cfg(windows)]
+impl Shutdown {
+    /// Windows ends the program by itself after a sign-out, as every program of that user.
+    pub(crate) fn new(_terminal: bool) -> io::Result<Self> {
+        Ok(Self {
+            interrupt: windows::ctrl_c()?,
+            breaking: windows::ctrl_break()?,
+            closing: windows::ctrl_close()?,
+            off: windows::ctrl_shutdown()?,
+        })
+    }
+
+    pub(crate) async fn requested(mut self) -> io::Result<()> {
+        tokio::select! {
+            _ = self.interrupt.recv() => (),
+            _ = self.breaking.recv() => (),
+            _ = self.closing.recv() => (),
+            _ = self.off.recv() => (),
+        }
+        Ok(())
     }
 }
 
 #[cfg(unix)]
-pub(crate) async fn shutdown() -> io::Result<()> {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
+pub(crate) struct Shutdown {
+    interrupt: unix::Signal,
+    terminate: unix::Signal,
+    hangup: Option<unix::Signal>,
+}
+
+#[cfg(unix)]
+use tokio::signal::unix;
+
+#[cfg(unix)]
+impl Shutdown {
+    /// Only what holds a terminal ends with it. Otherwise `nohup` would do nothing.
+    pub(crate) fn new(terminal: bool) -> io::Result<Self> {
+        use unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            hangup: terminal.then(|| signal(SignalKind::hangup())).transpose()?,
+        })
+    }
+
+    pub(crate) async fn requested(mut self) -> io::Result<()> {
+        let hangup = async {
+            match &mut self.hangup {
+                Some(hangup) => hangup.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = self.interrupt.recv() => (),
+            _ = self.terminate.recv() => (),
+            _ = hangup => (),
+        }
+        Ok(())
     }
 }

@@ -7,6 +7,7 @@
 
 use crate::hub::subscriptions::{VERSION, normalize, stamp};
 use crate::profile_json;
+use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -23,6 +24,8 @@ const MAX_DOCUMENTS: usize = 256;
 pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// The largest number JavaScript also reads exactly.
 const MAX_COUNTER: u64 = (1 << 53) - 1;
+/// Nobody changes a list this often, so a higher counter is damaged.
+const MAX_CHANGES: u64 = 1 << 40;
 
 pub(crate) const CHANGED: &str =
     "The shared subscriptions changed on another Mac. Check the list and try again.";
@@ -39,7 +42,7 @@ pub(crate) trait Folder {
     fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Revision {
     counter: u64,
@@ -83,14 +86,21 @@ impl Document {
         Some(document)
     }
 
-    fn rank(&self) -> (u64, &Revision) {
-        (self.schema_version, &self.revision)
+    fn rank(&self) -> (u64, u64, &str) {
+        let Revision { counter, writer_id } = &self.revision;
+        (self.schema_version, counted(*counter), writer_id)
     }
 
     fn token(&self) -> String {
         let Revision { counter, writer_id } = &self.revision;
         format!("{counter}:{writer_id}")
     }
+}
+
+/// A damaged counter says nothing about the order. Its document counts after all others, and the
+/// next change goes on from theirs.
+fn counted(counter: u64) -> u64 {
+    if counter > MAX_CHANGES { 0 } else { counter }
 }
 
 fn file_name(writer: &str) -> String {
@@ -205,8 +215,8 @@ fn missing(records: &[Value], list: &[Value]) -> Vec<Value> {
     records.iter().filter(differs).cloned().collect()
 }
 
-fn updated(record: &Value) -> &str {
-    record["updatedAt"].as_str().unwrap_or_default()
+fn updated(record: &Value) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(record["updatedAt"].as_str()?).ok()
 }
 
 /// Whether another Mac knew this version of a record, or a later one.
@@ -311,7 +321,7 @@ impl Subscriptions {
                 put(folder, &own, &pending)?;
                 self.documents.insert(own.clone(), pending.clone());
             }
-            ledger.published = ledger.published.max(pending.revision.counter);
+            ledger.published = counted(ledger.published).max(pending.revision.counter);
             ledger.pending = None;
             self.save_ledger(&ledger)?;
         }
@@ -320,13 +330,12 @@ impl Subscriptions {
             .values()
             .max_by_key(|document| document.rank());
         // This Mac wrote a list that iCloud Drive doesn't show now. An older one isn't the newest.
-        let mine = self.documents.get(&own).map(|mine| mine.revision.counter);
-        if mine.unwrap_or_default() < ledger.published {
-            let lost = Revision {
-                counter: ledger.published,
-                writer_id: self.writer.clone(),
-            };
-            if newest.is_none_or(|newest| newest.rank() < (*VERSIONS.end(), &lost)) {
+        let mine = self.documents.get(&own);
+        let mine = mine.map_or(0, |mine| counted(mine.revision.counter));
+        let published = counted(ledger.published);
+        if mine < published {
+            let lost = (*VERSIONS.end(), published, self.writer.as_str());
+            if newest.is_none_or(|newest| newest.rank() < lost) {
                 return Err(UNAVAILABLE);
             }
         }
@@ -344,8 +353,9 @@ impl Subscriptions {
         list: Vec<Value>,
     ) -> Result<Document, &'static str> {
         let known = self.documents.values().map(|known| known.revision.counter);
-        let counter = known.fold(ledger.counter.max(ledger.published), u64::max) + 1;
-        if counter > MAX_COUNTER {
+        let known = known.chain([ledger.counter, ledger.published]);
+        let counter = known.map(counted).max().unwrap_or_default() + 1;
+        if counter > MAX_CHANGES {
             return Err(UNAVAILABLE);
         }
         let document = Document {
@@ -820,5 +830,49 @@ mod tests {
         let bytes = drive.read(&name).unwrap();
         assert!(Document::parse(&bytes, &name).is_some());
         assert!(Document::parse(&bytes, &file_name("mac-2")).is_none());
+    }
+
+    #[test]
+    fn a_damaged_counter_stops_no_mac_and_loses_no_record() {
+        for counter in [MAX_COUNTER, MAX_COUNTER - 1] {
+            let drive = Drive::default();
+            write_as(
+                &drive,
+                "mac-1",
+                counter,
+                2,
+                &[plan("sub_1", "Shared", LATE)],
+            );
+            let mut mac = Mac::new("mac-2", &[plan("sub_2", "Mine", EARLY)]);
+            assert_eq!(mac.sync(&drive).names, ["Shared"]);
+            let added = mac.app.sync(&drive, Some(Choice::Add));
+            assert_eq!((added.names.len(), added.notice), (2, None), "{counter}");
+            // The Mac with the damaged counter follows, and can write again too.
+            let mut first = Mac::new("mac-1", &[plan("sub_3", "Third", EARLY)]);
+            let ledger = json!({"counter": counter, "published": counter, "pending": null});
+            profile_json::write(&first.app.ledger_path, &ledger).unwrap();
+            assert_eq!(first.sync(&drive).names, ["Shared", "Mine"]);
+            let added = first.app.sync(&drive, Some(Choice::Add));
+            assert_eq!((added.names.len(), added.notice), (3, None));
+            assert_eq!(mac.sync(&drive).names.len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_record_is_seen_by_its_time_and_not_by_its_text() {
+        let known = |time: &str| {
+            let mut other = plan("sub_1", "Other", LATE);
+            other["updatedAt"] = time.into();
+            [other]
+        };
+        let record = plan("sub_1", "Mine", LATE);
+        for (time, later) in [
+            // Half an hour earlier, the same moment, and half an hour later.
+            ("2026-02-05T01:30:00+02:00", false),
+            ("2026-02-05T00:00:00Z", false),
+            ("2026-02-04T22:30:00-02:00", true),
+        ] {
+            assert_eq!(seen(&record, &known(time)), later, "{time}");
+        }
     }
 }

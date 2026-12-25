@@ -314,6 +314,10 @@ fn balance(input: &Value) -> Option<Value> {
     let status = first(input, &["planStatus", "plan_status"]);
     let status = known(status, &["active", "expired"]);
     let since = first(input, &["monthSinceTracking", "month_since_tracking"]);
+    // The app takes any value for an answer. Even an empty one under the old name says something.
+    let since = (!since.is_null() || input.get("month_since_tracking").is_some()).then(|| {
+        !(since.is_null() || *since == false || *since == "" || since.as_f64() == Some(0.0))
+    });
     let mut grants: Vec<_> = input["tranches"].as_array().map_or(Vec::new(), |grants| {
         let grants = grants.iter().take(MAX_WINDOWS).filter_map(|grant| {
             Some(json!({
@@ -355,10 +359,7 @@ fn balance(input: &Value) -> Option<Value> {
             "trackingSince",
             stamp(first(input, &["trackingSince", "tracking_since"])),
         ),
-        (
-            "monthSinceTracking",
-            since.as_bool().map_or(Value::Null, Value::from),
-        ),
+        ("monthSinceTracking", since.map_or(Value::Null, Value::from)),
         ("giftBalance", number("giftBalance", "gift_balance")),
         ("cashBalance", number("cashBalance", "cash_balance")),
         ("planUsed", number("planUsed", "plan_used")),
@@ -1568,5 +1569,29 @@ mod tests {
             "notConfigured"
         );
         assert_eq!(after([None, Some("headless-agent")]), "notConfigured");
+    }
+
+    #[test]
+    fn a_month_since_tracking_began_is_read_as_the_app_reads_it() {
+        let read =
+            |input: Value| balance(&input).map(|balance| balance["monthSinceTracking"].clone());
+        for (value, since) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(1), true),
+            (json!("false"), true),
+            (json!({}), true),
+            (json!(0), false),
+            (json!(0.0), false),
+            (json!(""), false),
+        ] {
+            let old = json!({"month_since_tracking": value});
+            assert_eq!(read(old), Some(since.into()), "{value}");
+            let both = json!({"monthSinceTracking": value, "month_since_tracking": !since});
+            assert_eq!(read(both), Some(since.into()), "{value}");
+        }
+        assert_eq!(read(json!({"monthSinceTracking": null})), None);
+        let null = json!({"monthSinceTracking": null, "month_since_tracking": null});
+        assert_eq!(read(null), Some(false.into()));
     }
 }

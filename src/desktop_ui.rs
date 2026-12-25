@@ -1,5 +1,6 @@
 use crate::desktop_locale::{self, Language, Text, group_digits};
 use crate::desktop_look::display;
+use crate::language::fixed;
 use eframe::egui::ThemePreference;
 use eframe::egui::{self, Color32, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -182,20 +183,6 @@ impl Compact {
             }
             index += 1;
         }
-    }
-}
-
-// Round the binary value, rather than the result of another floating point
-// multiplication. Exact halfway values round up, as in Number.toFixed.
-fn fixed(scaled: f64, power: u128) -> u128 {
-    let bits = scaled.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 - 52;
-    let significand = u128::from((bits & ((1 << 52) - 1)) | (1 << 52)) * power;
-    if exponent >= 0 {
-        significand << exponent
-    } else {
-        let divisor = 1_u128 << -exponent;
-        (significand + divisor / 2) / divisor
     }
 }
 

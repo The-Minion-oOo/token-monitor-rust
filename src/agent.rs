@@ -1,7 +1,21 @@
+mod agent_view;
+mod dashboard;
+mod draw;
+mod hub_view;
 pub(crate) mod scan;
+mod screen;
+mod settings;
+mod setup;
+mod status;
+mod summary;
+mod term;
+mod texts;
+mod words;
 
-use crate::hub::{DEFAULT_BIND, SECRET_ENV};
+use crate::hub::{self, DEFAULT_BIND, SECRET_ENV};
 use crate::hub_endpoint::{Endpoint, read_json};
+use crate::language::Language;
+use crate::output::{say, warn};
 use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
@@ -10,16 +24,33 @@ use chrono::{Local, NaiveDate};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use settings::{Role, Settings, environment_secret};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use texts::Text;
+use tokio::sync::oneshot;
 
-const HELP: &str = "Usage: token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
+const HELP: &str = "Usage: token-monitor-agent [command]
+
+Without a command, the agent starts what setup saved.
+
+  setup                  Choose what this computer does: agent, Hub or both
+  status                 Check the saved setup, the scanner and the Hub
+  run                    Start with plain output, as for a service
+  agent | hub | both     Start another role this time
+  once                   Send the usage one time
+  preview                Print what would be sent
+
+With options, the agent uses only these and nothing from setup:
+
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
 
 struct Options {
     hub: String,
+    secret: String,
     scanner: PathBuf,
     state: PathBuf,
     clients: Vec<ScannerClient>,
@@ -33,6 +64,7 @@ impl Options {
     fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Option<Self>> {
         let mut options = Self {
             hub: format!("http://{DEFAULT_BIND}"),
+            secret: environment_secret().unwrap_or_default(),
             scanner: PathBuf::from("tokscale"),
             state: PathBuf::from("agent-data"),
             clients: parse_clients("codex,claude")?,
@@ -55,16 +87,7 @@ impl Options {
                 Some("--scanner") => options.scanner = next()?.into(),
                 Some("--state-dir") => options.state = next()?.into(),
                 Some("--clients") => options.clients = parse_clients(&text(next()?)?)?,
-                Some("--name") => {
-                    let value = text(next()?)?;
-                    if value.trim().is_empty()
-                        || value.chars().count() > 120
-                        || value.chars().any(char::is_control)
-                    {
-                        return Err(invalid("Choose a device name from 1 to 120 characters."));
-                    }
-                    options.name = value.trim().to_owned();
-                }
+                Some("--name") => options.name = valid_name(&text(next()?)?)?,
                 Some("--interval") => {
                     let seconds = text(next()?)?
                         .parse()
@@ -101,6 +124,14 @@ fn parse_clients(value: &str) -> io::Result<Vec<ScannerClient>> {
         }
     }
     Ok(clients)
+}
+
+fn valid_name(name: &str) -> io::Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err(invalid("Choose a device name from 1 to 120 characters."));
+    }
+    Ok(name.to_owned())
 }
 
 fn text(value: OsString) -> io::Result<String> {
@@ -147,88 +178,507 @@ fn claim_usage(folder: Option<&Path>) -> io::Result<Option<File>> {
             "Token Monitor already sends the usage of this computer. Quit the app or the other agent first.",
         )),
         Err(_) => {
-            eprintln!("Could not check whether another program sends the usage of this computer.");
+            warn("Could not check whether another program sends the usage of this computer.");
             Ok(None)
         }
         claimed => claimed,
     }
 }
 
-pub(crate) fn run() -> io::Result<()> {
-    let Some(options) = Options::parse(std::env::args_os().skip(1))? else {
-        println!("{HELP}\nSet {SECRET_ENV} before uploading usage.");
-        return Ok(());
-    };
-    let endpoint = if options.dry_run {
-        None
-    } else {
-        let secret = std::env::var(SECRET_ENV).unwrap_or_default();
-        Some(Endpoint::new(&options.hub, &secret).map_err(invalid)?)
-    };
-    let temporary;
-    let _locks;
-    let (device, cache) = if options.dry_run {
-        temporary = tempfile::tempdir()?;
-        let cache = temporary.path().join("tokscale");
-        if options
-            .clients
-            .iter()
-            .any(|client| client.tool == Tool::Cursor)
-        {
-            scan::stage_cursor_cache(&options.state.join("tokscale"), &cache)?;
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Command {
+    /// The role that setup saved, or another one this time.
+    Start {
+        role: Option<Role>,
+        plain: bool,
+    },
+    Setup,
+    Status,
+    Once,
+    Preview,
+    /// Options alone say everything, and nothing saved counts.
+    Options,
+}
+
+impl Command {
+    fn parse(args: &[OsString]) -> io::Result<Self> {
+        let unknown = || invalid("Unknown agent command. Use --help for the supported ones.");
+        let Some(first) = args.first() else {
+            return Ok(Self::Start {
+                role: None,
+                plain: false,
+            });
+        };
+        let first = first.to_str().ok_or_else(unknown)?;
+        if first.starts_with('-') {
+            return Ok(Self::Options);
         }
-        ("dry-run".to_owned(), cache)
-    } else {
-        let folder = this_computer::folder();
-        _locks = (
-            profile_json::lock_directory(&options.state, ".agent.lock")?,
-            claim_usage(folder.as_deref())?,
-        );
-        (
-            Identity::open(&options.state, folder.as_deref())?,
-            options.state.join("tokscale"),
-        )
+        let second = args.get(1).map(|role| {
+            let role = role.to_str().and_then(Role::named);
+            role.filter(|_| first == "run" && args.len() == 2)
+                .ok_or_else(unknown)
+        });
+        let second = second.transpose()?;
+        Ok(match first {
+            "run" => Self::Start {
+                role: second,
+                plain: true,
+            },
+            "setup" => Self::Setup,
+            "status" => Self::Status,
+            "once" => Self::Once,
+            "preview" => Self::Preview,
+            role => Self::Start {
+                role: Some(Role::named(role).ok_or_else(unknown)?),
+                plain: false,
+            },
+        })
+    }
+}
+
+impl Command {
+    /// Before there was a setup, a service started without arguments and with the secret in its
+    /// environment. It goes on in the same way, whatever setup saved.
+    fn is_older_service(&self, secret: bool, interactive: bool) -> bool {
+        let bare = Self::Start {
+            role: None,
+            plain: false,
+        };
+        *self == bare && secret && !interactive
+    }
+}
+
+pub(crate) fn run() -> io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let command = Command::parse(&args)?;
+    let environment = environment_secret();
+    if command.is_older_service(environment.is_some(), term::interactive()) {
+        return start_with(args.into_iter());
+    }
+    let (role, plain) = match command {
+        Command::Options => return start_with(args.into_iter()),
+        Command::Setup => return set_up(&settings::folder()?).map(|_| ()),
+        Command::Status => return status::run(&settings::folder()?),
+        Command::Once => return start_once(false),
+        Command::Preview => return start_once(true),
+        Command::Start { role, plain } => (role, plain),
     };
-    std::fs::create_dir_all(&cache)?;
-    let scanner = scan::Scanner::new(&options.scanner, options.clients, cache)?;
+    let folder = settings::folder()?;
+    let mut saved = Settings::open(&folder)?;
+    if role.is_none() && saved.newer_role {
+        saved.chosen()?;
+    }
+    if saved.role.is_none() && role.is_none() {
+        // This is how an agent started before there was a setup.
+        if environment.is_some() && !plain {
+            return start_with(args.into_iter());
+        }
+        if plain || !term::interactive() {
+            return Err(invalid(
+                "Choose a role first with token-monitor-agent setup, or use the options of --help.",
+            ));
+        }
+        if !set_up(&folder)? {
+            return Ok(());
+        }
+        saved = Settings::open(&folder)?;
+    }
+    let role = role.or(saved.role).unwrap_or(Role::Agent);
+    note_environment(&saved, role, environment.as_deref());
+    let environment = environment.as_deref();
+    let server = role
+        .serves()
+        .then(|| saved.server(&folder, environment))
+        .transpose()?;
+    let sender = role
+        .sends()
+        .then(|| saved.sender(&folder, role, environment))
+        .transpose()?;
+    let dashboard = (!plain && term::interactive()).then_some(saved.language);
+    start(sender, server, dashboard)
+}
+
+fn note_environment(saved: &Settings, role: Role, environment: Option<&str>) {
+    let own = if role.serves() {
+        &saved.own_secret
+    } else {
+        &saved.secret
+    };
+    if environment.is_some() && own.is_some() {
+        warn(format_args!(
+            "The secret in {SECRET_ENV} is used instead of the saved one."
+        ));
+    }
+}
+
+fn set_up(folder: &Path) -> io::Result<bool> {
+    if !term::interactive() {
+        let settings = Settings::default();
+        return Err(settings.problem(Text::NeedsTerminal));
+    }
+    let check = |hub: &str, secret: &str| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime
+            .map_err(|_| Text::HubFailed)?
+            .block_on(status::reach(hub, secret))
+    };
+    let computer = setup::Computer {
+        name: setup::computer_name(),
+        scanner: beside_this_program().unwrap_or_else(|| PathBuf::from("tokscale")),
+        address: setup::private_address(),
+        sent_elsewhere: status::sent_now(),
+        check: &check,
+    };
+    let _ending = restore_when_ended();
+    setup::run(&mut setup::Terminal, folder, &computer)
+}
+
+/// While a secret is typed the terminal shows nothing. Gives it back also when the system ends
+/// setup. Dropping the result stops this.
+fn restore_when_ended() -> oneshot::Sender<()> {
+    let (setup, done) = oneshot::channel();
+    // Without the thread, setup works all the same.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let ended = runtime.block_on(async {
+            let shutdown = standalone::Shutdown::new(true)?;
+            tokio::select! {
+                result = shutdown.requested() => result.map(|()| true),
+                _ = done => Ok(false),
+            }
+        })?;
+        if ended {
+            term::leave();
+            std::process::exit(1);
+        }
+        Ok::<_, io::Error>(())
+    });
+    setup
+}
+
+fn beside_this_program() -> Option<PathBuf> {
+    let name = format!("tokscale{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::current_exe().ok()?.with_file_name(name);
+    path.is_file().then_some(path)
+}
+
+/// Sends the usage once with the saved setup, or only prints it.
+fn start_once(preview: bool) -> io::Result<()> {
+    let folder = settings::folder()?;
+    let saved = Settings::open(&folder)?;
+    let options = match saved.chosen()? {
+        Role::Hub => {
+            return Err(invalid(
+                "This computer is a Hub and reads no usage itself. Setup can change that.",
+            ));
+        }
+        _ if preview => saved.collector(&folder)?,
+        Role::Both => {
+            return Err(invalid(
+                "This computer sends its usage to its own Hub, which only runs with token-monitor-agent run.",
+            ));
+        }
+        Role::Agent => {
+            let environment = environment_secret();
+            note_environment(&saved, Role::Agent, environment.as_deref());
+            saved.sender(&folder, Role::Agent, environment.as_deref())?
+        }
+    };
+    let options = Options {
+        once: true,
+        dry_run: preview,
+        ..options
+    };
+    start(Some(options), None, None)
+}
+
+fn start_with(args: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let Some(options) = Options::parse(args)? else {
+        return say(format_args!(
+            "{HELP}\nSet {SECRET_ENV} before uploading usage."
+        ));
+    };
+    start(Some(options), None, None)
+}
+
+/// `dashboard` is the language for one, or nothing for plain lines.
+fn start(
+    sender: Option<Options>,
+    server: Option<standalone::Start>,
+    dashboard: Option<Language>,
+) -> io::Result<()> {
+    let _hub_lock = server.as_ref().map(standalone::Start::lock).transpose()?;
+    let sender = sender
+        .map(|options| Sender::open(options, server.is_some()))
+        .transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        // Before the terminal changes, so that nothing can end the program in between.
+        let shutdown = standalone::Shutdown::new(dashboard.is_some())?;
+        // The Hub listens before the agent has anything to send to it.
+        let server = server.map(standalone::Start::open).transpose()?;
+        let address = server.as_ref().map(hub::Server::address).transpose()?;
+        // An old console without escape sequences gets lines too.
+        let raw = dashboard.and_then(|language| Some((language, term::Raw::screen().ok()?)));
+        let (dashboard, raw) = match raw {
+            Some((language, raw)) => {
+                let local = sender.as_ref().map(|sender| sender.device.clone());
+                let own = address.map(|address| (address.to_string(), local));
+                let agent = sender.as_ref().map(Sender::names);
+                let interval = sender.as_ref().map(|sender| sender.options.interval);
+                let prompt = interval.is_some_and(|time| time <= Duration::from_secs(300));
+                let dashboard = dashboard::Dashboard::new(language, agent, own, prompt);
+                (Some(dashboard), Some(raw))
+            }
+            None => (None, None),
+        };
+        if let (None, Some(address)) = (&dashboard, address) {
+            say(format_args!("Token Monitor Hub listening on {address}"))?;
+        }
+        let watch = server.as_ref().map(hub::Server::watch);
+        let serve = async {
+            match server {
+                Some(server) => server.serve(std::future::pending()).await,
+                None => std::future::pending().await,
+            }
+        };
+        let send = async {
+            match (&sender, &dashboard) {
+                (Some(sender), Some(dashboard)) => sender.run(dashboard).await,
+                (Some(sender), None) => sender.run(&Lines).await,
+                (None, _) => std::future::pending().await,
+            }
+        };
+        let show = async {
+            match (&dashboard, raw) {
+                (Some(dashboard), Some(raw)) => dashboard.run(raw, watch).await,
+                _ => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            result = run_agent(&scanner, endpoint, &device, &options.name, options.once, options.interval) => result,
-            result = standalone::shutdown() => result,
+            result = serve => result,
+            result = send => result,
+            result = show => result,
+            result = shutdown.requested() => result,
         }
     })
 }
 
-async fn run_agent(
-    scanner: &scan::Scanner<'_>,
+/// Something that happens while usage is sent.
+enum Note<'a> {
+    /// Another program sends the usage of this computer.
+    Waiting,
+    /// That program has stopped, and this one goes on in its place.
+    Turn,
+    Sending,
+    Shared(&'a Value),
+    Failed {
+        error: &'a io::Error,
+        /// The logs were read, so only the way to the Hub failed.
+        scanned: bool,
+    },
+}
+
+/// Tells the user what the agent does, and says when it goes on.
+trait Report {
+    /// Before the logs are read.
+    async fn scan(&self) {}
+
+    fn scanned(&self, _overview: scan::Overview, _took: Duration) {}
+
+    fn wants_sessions(&self) -> bool {
+        false
+    }
+
+    /// An error means that nobody can see it any more, and ends the agent.
+    fn note(&self, note: Note) -> io::Result<()>;
+
+    /// Waits for the next turn. `sent` says that the last one went well.
+    async fn wait(&self, delay: Duration, _sent: bool) {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// Plain lines, as for a log.
+struct Lines;
+
+impl Report for Lines {
+    fn note(&self, note: Note) -> io::Result<()> {
+        match note {
+            Note::Waiting => say(
+                "Another program sends the usage of this computer. This one waits until it stops.",
+            )?,
+            Note::Turn => say("The other program has stopped sending.")?,
+            Note::Sending => (),
+            Note::Shared(body) => say(format_args!(
+                "Shared {} Today tokens.",
+                body["periods"]["today"]["totalTokens"]
+            ))?,
+            Note::Failed { error, .. } => warn(format_args!("{error} Retrying.")),
+        }
+        Ok(())
+    }
+}
+
+/// How long the agent waits before it asks again whether another program still sends.
+const TURN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
+
+/// The right to send the usage of this computer.
+enum Turn {
+    Now {
+        _claim: Option<File>,
+    },
+    /// Another program has it, and this is the folder it is taken in.
+    Later(PathBuf),
+}
+
+impl Turn {
+    /// `waits` is for an agent that has something else to do in the meantime.
+    fn take(folder: Option<&Path>, waits: bool) -> io::Result<Self> {
+        match (claim_usage(folder), folder) {
+            (Err(error), Some(folder)) if waits && error.kind() == io::ErrorKind::WouldBlock => {
+                Ok(Self::Later(folder.to_owned()))
+            }
+            (claim, _) => Ok(Self::Now { _claim: claim? }),
+        }
+    }
+
+    /// Waits for it. The result keeps it.
+    async fn wait(&self, report: &impl Report) -> io::Result<Option<File>> {
+        let Self::Later(folder) = self else {
+            return Ok(None);
+        };
+        report.note(Note::Waiting)?;
+        loop {
+            tokio::time::sleep(TURN).await;
+            // The folder could be used before, so any other error passes too.
+            if let Ok(claim) = this_computer::claim(folder) {
+                report.note(Note::Turn)?;
+                return Ok(Some(claim));
+            }
+        }
+    }
+}
+
+/// Reads the usage of this computer and sends it when it is its turn.
+struct Sender {
+    options: Options,
+    /// Nothing is sent without one.
     endpoint: Option<Endpoint>,
-    device: &str,
-    name: &str,
-    once: bool,
-    interval: Duration,
-) -> io::Result<()> {
-    let Some(endpoint) = endpoint else {
-        let body = scanner.collect(device, name, interval).await?;
-        println!("{}", serde_json::to_string_pretty(&body)?);
-        return Ok(());
-    };
-    let client = reqwest::Client::builder()
+    device: String,
+    cache: PathBuf,
+    _lock: Option<File>,
+    turn: Turn,
+    _temporary: Option<tempfile::TempDir>,
+}
+
+impl Sender {
+    /// `waits` lets the agent start while another program sends the usage of this computer.
+    fn open(options: Options, waits: bool) -> io::Result<Self> {
+        let mut sender = if options.dry_run {
+            let temporary = tempfile::tempdir()?;
+            let cache = temporary.path().join("tokscale");
+            if options
+                .clients
+                .iter()
+                .any(|client| client.tool == Tool::Cursor)
+            {
+                scan::stage_cursor_cache(&options.state.join("tokscale"), &cache)?;
+            }
+            Self {
+                endpoint: None,
+                device: "dry-run".to_owned(),
+                cache,
+                _lock: None,
+                turn: Turn::Now { _claim: None },
+                _temporary: Some(temporary),
+                options,
+            }
+        } else {
+            let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
+            let folder = this_computer::folder();
+            let lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
+            let turn = Turn::take(folder.as_deref(), waits)?;
+            Self {
+                endpoint: Some(endpoint),
+                device: Identity::open(&options.state, folder.as_deref())?,
+                cache: options.state.join("tokscale"),
+                _lock: Some(lock),
+                turn,
+                _temporary: None,
+                options,
+            }
+        };
+        sender.options.secret.clear();
+        std::fs::create_dir_all(&sender.cache)?;
+        Ok(sender)
+    }
+
+    fn scanner(&self) -> io::Result<scan::Scanner<'_>> {
+        scan::Scanner::new(
+            &self.options.scanner,
+            self.options.clients.clone(),
+            self.cache.clone(),
+        )
+    }
+
+    /// This computer and the Hub, as a dashboard names them.
+    fn names(&self) -> (String, String) {
+        let hub = self.endpoint.as_ref().map(|endpoint| {
+            let host = endpoint.stream.host_str().unwrap_or_default();
+            let port = endpoint.stream.port();
+            port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+        });
+        (self.options.name.clone(), hub.unwrap_or_default())
+    }
+
+    async fn run(&self, report: &impl Report) -> io::Result<()> {
+        let Options {
+            name,
+            interval,
+            once,
+            ..
+        } = &self.options;
+        let scanner = self.scanner()?;
+        let collect = async || {
+            report.scan().await;
+            let started = Instant::now();
+            let overview = scanner.overview(report.wants_sessions()).await?;
+            let body = scanner.update(&overview.reports, &self.device, name, *interval)?;
+            report.scanned(overview, started.elapsed());
+            Ok(body)
+        };
+        let Some(endpoint) = &self.endpoint else {
+            return say(serde_json::to_string_pretty(&collect().await?)?);
+        };
+        let client = client()?;
+        let _claim = self.turn.wait(report).await?;
+        share(
+            collect,
+            async |body| upload(&client, endpoint, &self.device, body).await,
+            report,
+            *once,
+            *interval,
+        )
+        .await
+    }
+}
+
+fn client() -> io::Result<reqwest::Client> {
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
         .build()
-        .map_err(|_| io::Error::other("Could not start the Hub client."))?;
-    share(
-        async || scanner.collect(device, name, interval).await,
-        async |body| upload(&client, &endpoint, device, body).await,
-        once,
-        interval,
-    )
-    .await
+        .map_err(|_| io::Error::other("Could not start the Hub client."))
 }
 
 /// A finished scan, kept so a retry can send it without reading the logs again.
@@ -259,6 +709,7 @@ const FIRST_RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 
 async fn share(
     mut collect: impl AsyncFnMut() -> io::Result<Value>,
     mut send: impl AsyncFnMut(&Value) -> io::Result<()>,
+    report: &impl Report,
     once: bool,
     interval: Duration,
 ) -> io::Result<()> {
@@ -280,6 +731,8 @@ async fn share(
                     Scan { body, day, at }
                 }
             };
+            // Only a finished turn can end the agent.
+            let _ = report.note(Note::Sending);
             match send(&scan.body).await {
                 Ok(()) => Ok(scan),
                 Err(error) => {
@@ -289,12 +742,10 @@ async fn share(
             }
         }
         .await;
+        let sent = result.is_ok();
         let delay = match result {
             Ok(scan) => {
-                println!(
-                    "Shared {} Today tokens.",
-                    scan.body["periods"]["today"]["totalTokens"]
-                );
+                report.note(Note::Shared(&scan.body))?;
                 if once {
                     return Ok(());
                 }
@@ -305,13 +756,16 @@ async fn share(
                 return Err(error);
             }
             Err(error) => {
-                eprintln!("{error} Retrying.");
+                report.note(Note::Failed {
+                    error: &error,
+                    scanned: waiting.is_some(),
+                })?;
                 let delay = retry;
                 retry = next_retry(retry, waiting.is_some(), interval);
                 delay.min(interval)
             }
         };
-        tokio::time::sleep(delay).await;
+        report.wait(delay, sent).await;
     }
 }
 
@@ -362,6 +816,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_service_from_before_setup_needs_no_saved_role() {
+        let command = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            Command::parse(&args).unwrap()
+        };
+        assert!(command(&[]).is_older_service(true, false));
+        assert!(!command(&[]).is_older_service(true, true));
+        assert!(!command(&[]).is_older_service(false, false));
+        for named in [&["run"][..], &["run", "agent"], &["agent"], &["status"]] {
+            assert!(!command(named).is_older_service(true, false), "{named:?}");
+        }
+    }
+
+    #[test]
+    fn an_agent_with_a_hub_waits_until_the_other_program_stops() {
+        struct Told(std::cell::RefCell<Vec<&'static str>>);
+        impl Report for Told {
+            fn note(&self, note: Note) -> io::Result<()> {
+                self.0.borrow_mut().push(match note {
+                    Note::Waiting => "waiting",
+                    Note::Turn => "turn",
+                    _ => "other",
+                });
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let folder = Some(root.path());
+        let app = this_computer::claim(root.path()).unwrap();
+        assert!(Turn::take(folder, false).is_err());
+        let turn = Turn::take(folder, true).unwrap();
+        let told = Told(Default::default());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut wait = std::pin::pin!(turn.wait(&told));
+            let early = tokio::time::timeout(TURN * 5, &mut wait).await;
+            assert!(early.is_err());
+            assert_eq!(*told.0.borrow(), ["waiting"]);
+            drop(app);
+            let claim = wait.await.unwrap();
+            assert!(claim.is_some() && this_computer::claim(root.path()).is_err());
+            assert_eq!(*told.0.borrow(), ["waiting", "turn"]);
+            drop(claim);
+        });
+        // Nothing to wait for.
+        let turn = Turn::take(folder, true).unwrap();
+        assert!(matches!(turn, Turn::Now { _claim: Some(_) }));
+        assert!(runtime.block_on(turn.wait(&told)).unwrap().is_none());
+        assert_eq!(told.0.borrow().len(), 2);
+    }
+
+    #[test]
     fn a_missing_option_value_cannot_consume_dry_run() {
         for option in [
             "--name",
@@ -379,6 +888,36 @@ mod tests {
                 .unwrap()
                 .dry_run
         );
+    }
+
+    #[test]
+    fn commands_are_told_from_options_and_a_role_can_follow_run() {
+        let parse =
+            |args: &[&str]| Command::parse(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        let start = |role, plain| Command::Start { role, plain };
+        for (args, command) in [
+            (&[][..], start(None, false)),
+            (&["both"], start(Some(Role::Both), false)),
+            (&["run"], start(None, true)),
+            (&["run", "hub"], start(Some(Role::Hub), true)),
+            (&["setup"], Command::Setup),
+            (&["status"], Command::Status),
+            (&["once"], Command::Once),
+            (&["preview"], Command::Preview),
+            (&["--hub", "https://hub.example"], Command::Options),
+            (&["-h"], Command::Options),
+        ] {
+            assert_eq!(parse(args).unwrap(), command, "{args:?}");
+        }
+        for args in [
+            &["start"][..],
+            &["run", "setup"],
+            &["run", "agent", "hub"],
+            &["setup", "--hub"],
+            &["agent", "hub"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
@@ -429,6 +968,7 @@ mod tests {
                     }
                     .into())
                 },
+                &Lines,
                 false,
                 Duration::from_millis(interval),
             ));
@@ -499,6 +1039,7 @@ mod tests {
                     _ => io::ErrorKind::PermissionDenied.into(),
                 })
             },
+            &Lines,
             false,
             Duration::from_secs(60),
         )

@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
 /// A scan is due after this long, in case a source outside the known folders changed.
-const LONGEST_SKIP: Duration = Duration::from_secs(30 * 60);
+pub(crate) const LONGEST_SKIP: Duration = Duration::from_secs(30 * 60);
 
 /// The folders the scanner reads for Codex and Claude.
 #[derive(Clone, Default)]

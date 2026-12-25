@@ -1,7 +1,7 @@
 """Check the headless agent with pinned Tokscale and generated local logs."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import json
 import os
@@ -10,6 +10,7 @@ import secrets
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -169,6 +170,138 @@ def check(root, agent, hub, scanner, hermes):
         # Another state directory on this computer is still the same device.
         subprocess.run([*other, '--once'], env=env, check=True, timeout=30)
         assert check_tokens(3) == device
+    check_saved_setup(home, agent, scanner, clients, env, port, lambda: check_tokens(3) == device)
+
+
+def saved_setup(home):
+    if os.name == 'nt':
+        folder = home / 'AppData/Local/TokenMonitorRust'
+    elif sys.platform == 'darwin':
+        folder = home / 'Library/Application Support/Token Monitor Rust'
+    else:
+        folder = home / '.local/state/token-monitor-rust'
+    return folder / 'agent' / 'agent.json'
+
+
+def check_saved_setup(home, agent, scanner, clients, env, port, counted):
+    def command(*words):
+        return subprocess.run([str(agent), *words], env=env, capture_output=True, timeout=60,
+                              stdin=subprocess.DEVNULL, text=True, encoding='utf-8')
+
+    # Without a terminal nothing asks questions, and without a role nothing starts.
+    for words in (['setup'], ['run'], ['status'], ['once']):
+        refused = command(*words)
+        assert refused.returncode != 0 and not refused.stdout, refused
+    path = saved_setup(home)
+    assert not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        'role': 'both', 'bind': f'{HOST}:{port}', 'name': 'Generated agent', 'clients': clients,
+        'scanner': str(scanner), 'interval': 2, 'language': 'en',
+    }), encoding='utf-8')
+    preview = command('preview')
+    assert json.loads(preview.stdout)['hostname'] == 'Generated agent'
+    assert command('once').returncode != 0
+    log = home / 'both.log'
+    secret = env['TOKEN_MONITOR_RUST_HUB_SECRET']
+    with daemon([str(agent), 'run'], env, log) as both:
+        # One program is the Hub and the sender, and this computer is still one device.
+        assert wait_for(both, counted)
+        status = command('status')
+        assert status.returncode == 0, status.stdout + status.stderr
+        assert 'answers and accepts the secret' in status.stdout
+        assert 'sends the usage of this computer now' in status.stdout
+        assert 'Codex 420 today' in status.stdout
+        refused = command('run', 'agent')
+        assert refused.returncode != 0
+    assert secret not in status.stdout + status.stderr + preview.stdout + log.read_text()
+    check_turns(home, agent, scanner, clients, env, port, counted)
+    check_closed_pipe(home, agent, env)
+    if os.name != 'nt':
+        check_terminal(agent, env)
+    check_other_versions(path, command)
+
+
+def check_turns(home, agent, scanner, clients, env, port, counted):
+    argv = [str(agent), '--hub', f'http://{HOST}:{port}', '--scanner', str(scanner),
+            '--state-dir', str(home / 'first-agent'), '--interval', '2', '--clients', clients]
+    first, second = home / 'first.log', home / 'second.log'
+    with ExitStack() as stack:
+        sending = stack.enter_context(daemon(argv, env, first))
+        # It has the right to send, although there is no Hub yet.
+        wait_for(sending, lambda: b'Retrying.' in first.read_bytes())
+        with daemon([str(agent), 'run'], env, second) as both:
+            wait_for(both, lambda: b'waits until it stops' in second.read_bytes())
+            # The Hub runs all the same and takes the usage of the first one.
+            assert wait_for(both, counted)
+            assert b'Shared' not in second.read_bytes()
+            stack.close()
+            wait_for(both, lambda: b'Shared' in second.read_bytes())
+            assert counted()
+
+
+def check_closed_pipe(home, agent, env):
+    for words in (['status'], ['run'], ['--help']):
+        log = home / 'closed.log'
+        with log.open('wb') as errors, subprocess.Popen([str(agent), *words], env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors) as process:
+            process.stdout.close()
+            try:
+                assert process.wait(timeout=30) == 0, words
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        assert b'panicked' not in log.read_bytes()
+
+
+def check_terminal(agent, env):
+    import select
+    import termios
+
+    env = dict(env, TERM='xterm-256color', CI='')
+    for end in (signal.SIGTERM, signal.SIGHUP):
+        master, terminal = os.openpty()
+        try:
+            termios.tcsetwinsize(terminal, (24, 80))
+            before = termios.tcgetattr(terminal)
+            shown = b''
+
+            def read(until):
+                nonlocal shown
+                deadline = time.monotonic() + 20
+                while until not in shown and time.monotonic() < deadline:
+                    if select.select([master], [], [], .2)[0]:
+                        shown += os.read(master, 65536)
+                assert until in shown, (end, until)
+
+            with subprocess.Popen([str(agent)], env=env, stdin=terminal, stdout=terminal,
+                                  stderr=terminal) as process:
+                try:
+                    read(b'Token Monitor')
+                    assert termios.tcgetattr(terminal) != before
+                    process.send_signal(end)
+                    read(b'\x1b[?1049l')
+                    assert process.wait(timeout=8) == 0, end
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+            assert termios.tcgetattr(terminal) == before, end
+        finally:
+            os.close(master)
+            os.close(terminal)
+
+
+def check_other_versions(path, command):
+    saved = json.loads(path.read_text(encoding='utf-8'))
+    path.write_text(json.dumps(dict(saved, language='generated')), encoding='utf-8')
+    assert json.loads(command('preview').stdout)['hostname'] == 'Generated agent'
+    for text in (json.dumps(dict(saved, role='generated')), '{'):
+        path.write_text(text, encoding='utf-8')
+        for words in (['run'], ['status'], ['once'], ['preview']):
+            refused = command(*words)
+            assert refused.returncode == 1 and not refused.stdout, refused
+            assert 'token-monitor-agent setup' in refused.stderr, refused
+        assert path.read_text(encoding='utf-8') == text
 
 
 def main():

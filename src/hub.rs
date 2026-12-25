@@ -447,6 +447,23 @@ impl ServerState {
     }
 }
 
+/// What a Hub of this process serves, for its own dashboard.
+pub(crate) struct Watch(watch::Receiver<LatestSnapshot>);
+
+impl Watch {
+    /// Returns at once if `latest` has not seen the last change.
+    pub(crate) async fn changed(&mut self) {
+        if self.0.changed().await.is_err() {
+            std::future::pending().await
+        }
+    }
+
+    pub(crate) fn latest(&mut self) -> Option<Arc<Published>> {
+        let latest = self.0.borrow_and_update();
+        latest.current().map(|frame| frame.published.clone())
+    }
+}
+
 pub(crate) struct Server {
     listener: listener::Bounded,
     state: ServerState,
@@ -495,6 +512,10 @@ impl Server {
 
     pub(crate) fn address(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
+    }
+
+    pub(crate) fn watch(&self) -> Watch {
+        Watch(self.state.latest.subscribe())
     }
 
     pub(crate) async fn serve(

@@ -5,11 +5,15 @@ mod hub_endpoint;
 mod hub_stream;
 mod hub_wire;
 mod js_json;
+mod language;
+mod output;
 pub mod plugin_package;
 mod profile_json;
 mod scanner_report;
 mod standalone;
 mod this_computer;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod vendors;
 
 #[cfg(any(
     windows,
@@ -80,11 +84,14 @@ mod outbound;
 mod screen_geometry;
 #[cfg(any(windows, target_os = "macos", test))]
 mod session_activity;
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop"),
-    test
-))]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-desktop"),
+        test
+    )),
+    allow(dead_code)
+)]
 mod source_stamp;
 
 #[cfg(windows)]
@@ -131,10 +138,12 @@ pub fn run_desktop() -> eframe::Result {
     result
 }
 
+pub use output::warn;
+
 pub fn run_hub() -> std::io::Result<()> {
-    standalone::run()
+    output::finish(standalone::run())
 }
 
 pub fn run_agent() -> std::io::Result<()> {
-    agent::run()
+    output::finish(agent::run())
 }
