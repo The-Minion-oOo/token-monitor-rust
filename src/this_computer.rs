@@ -37,6 +37,12 @@ pub(crate) fn folder() -> Option<PathBuf> {
     }
 }
 
+/// Whether the agent can have made this file in the app's folder.
+#[cfg(windows)]
+pub(crate) fn is_shared_file(name: &str) -> bool {
+    [FILE, LOCK].contains(&name)
+}
+
 /// Takes the right to send this computer's usage. The error is `WouldBlock` while another program
 /// has it. It is free again when that program ends, also after a crash.
 pub(crate) fn claim(folder: &Path) -> io::Result<File> {

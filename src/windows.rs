@@ -474,8 +474,7 @@ pub fn run() -> eframe::Result {
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
     let state_dir = options.config.state_root();
-    options.new_profile =
-        std::fs::read_dir(&state_dir).map_or(true, |mut files| files.next().is_none());
+    options.new_profile = is_new_profile(&state_dir);
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let instance = std::fs::File::options()
@@ -1532,6 +1531,17 @@ impl<'a> UsageView<'a> {
         };
         RangeUsage { totals, pricing }
     }
+}
+
+/// Whether the app has never run with this folder. An agent can have left its files there.
+fn is_new_profile(folder: &std::path::Path) -> bool {
+    std::fs::read_dir(folder).map_or(true, |files| {
+        let mut names = files.flatten().map(|file| file.file_name());
+        names.all(|name| {
+            name.to_str()
+                .is_some_and(crate::this_computer::is_shared_file)
+        })
+    })
 }
 
 struct RangeUsage<'a> {
@@ -5935,6 +5945,19 @@ mod tests {
         )));
         assert_eq!(view.selected, None);
         assert!(view.home_target_missing);
+    }
+
+    #[test]
+    fn an_agent_that_ran_first_leaves_the_profile_new() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("usage");
+        assert!(is_new_profile(&folder));
+        let lock = crate::this_computer::claim(&folder).unwrap();
+        crate::this_computer::set_device(&folder, uuid::Uuid::new_v4()).unwrap();
+        assert!(is_new_profile(&folder));
+        std::fs::write(folder.join("app.lock"), "").unwrap();
+        assert!(!is_new_profile(&folder));
+        drop(lock);
     }
 
     #[test]
