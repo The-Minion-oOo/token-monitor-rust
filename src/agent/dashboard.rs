@@ -89,15 +89,15 @@ impl Dashboard {
         let writer = Writer::start()?;
         // Dropped before the terminal is restored.
         let (writer, _raw) = (writer, raw);
+        let look = self.board.borrow().look;
+        // A Linux console would show the question instead.
+        let asks = look.colors != Colors::None
+            && std::env::var_os("TERM").is_none_or(|term| term != "linux");
         let (send, mut keys) = mpsc::channel(64);
         thread::Builder::new()
             .name("terminal keys".into())
-            .spawn(move || term::read(|input| send.blocking_send(input).is_ok()))?;
-        let look = self.board.borrow().look;
-        // A Linux console would show the question instead.
-        if look.colors != Colors::None
-            && std::env::var_os("TERM").is_none_or(|term| term != "linux")
-        {
+            .spawn(move || term::read(asks, |input| send.blocking_send(input).is_ok()))?;
+        if asks {
             term::ask_background()?;
         }
         let mut minute = tokio::time::interval(Duration::from_secs(60));
