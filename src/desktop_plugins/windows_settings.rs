@@ -21,6 +21,7 @@ const TYPES: [&str; 6] = [
     "Limits",
 ];
 const UPDATES: &str = "Look for newer model scores online";
+const QUESTION: &str = "What may Model Intelligence do?";
 const USAGE: &str = "Use my totals by model";
 const PAGES: usize = 2;
 const AUTOMATION: usize = 4;
@@ -322,9 +323,9 @@ impl Plugins {
         }
     }
 
-    /// Whether enabling a plugin needs an answer about its requests first.
+    /// Whether enabling a plugin needs an answer about what it may do first.
     fn asks(&self, plugin: Plugin, enable: bool) -> bool {
-        enable && plugin == Plugin::ModelIntelligence && !self.saved.model_updates
+        enable && plugin == Plugin::ModelIntelligence && !self.saved.model_asked
     }
 
     fn ask(&mut self, consent: Consent) {
@@ -562,7 +563,9 @@ fn consent_ui(ui: &mut Ui, usage: &mut bool) -> Option<Answer> {
         .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong(phrase(ui, "Look for newer model scores online?"));
+            ui.strong(phrase(ui, QUESTION));
+            ui.add_space(4.0);
+            ui.label(phrase(ui, UPDATES));
             updates_note(ui);
             ui.add_space(6.0);
             usage_switch(ui, usage);
@@ -970,7 +973,6 @@ mod tests {
                 plugins.windows_settings(ui);
             })
         };
-        let question = "Look for newer model scores online?";
         let running = |plugins: &Plugins| {
             let updates = plugins.saved.model_updates;
             (plugins.running(Plugin::ModelIntelligence), updates)
@@ -980,7 +982,7 @@ mod tests {
         // Nothing happens before the answer, which names the whole address.
         assert!(!plugins.has(Plugin::ModelIntelligence));
         let asked = labels(&mut plugins);
-        assert!(asked.contains_key(question));
+        assert!(asked.contains_key(QUESTION) && asked.contains_key(UPDATES));
         assert!(asked.keys().any(|label| label.contains(ADDRESS)));
         click(&mut plugins, "Cancel");
         assert!(plugins.preview.is_some() && !plugins.has(Plugin::ModelIntelligence));
@@ -993,8 +995,18 @@ mod tests {
         let switch = "Enable Model Intelligence";
         click(&mut plugins, switch);
         assert_eq!(running(&plugins), (false, false));
+        // The answer was no, so nobody asks again.
         click(&mut plugins, switch);
-        assert!(labels(&mut plugins).contains_key(question));
+        assert!(!labels(&mut plugins).contains_key(QUESTION));
+        assert_eq!(running(&plugins), (true, false));
+
+        // After a new installation the question comes back.
+        plugins.uninstall(Plugin::ModelIntelligence, true);
+        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        click(&mut plugins, "Install only");
+        assert_eq!(running(&plugins), (false, false));
+        click(&mut plugins, switch);
+        assert!(labels(&mut plugins).contains_key(QUESTION));
         assert_eq!(running(&plugins), (false, false));
         click(&mut plugins, USAGE);
         assert!(!plugins.saved.model_usage);
@@ -1002,7 +1014,7 @@ mod tests {
         assert_eq!(running(&plugins), (true, true));
         assert!(plugins.reads_models(Plugin::ModelIntelligence));
         assert!(!plugins.reads_models(Plugin::QuotaAlerts));
-        assert!(!labels(&mut plugins).contains_key(question));
+        assert!(!labels(&mut plugins).contains_key(QUESTION));
         // The answer stays until it is changed in the settings of the plugin.
         click(&mut plugins, switch);
         assert!(!plugins.reads_models(Plugin::ModelIntelligence));

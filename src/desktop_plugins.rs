@@ -147,6 +147,9 @@ struct Saved {
     /// Whether Model Intelligence may read what each model used.
     #[serde(default)]
     model_usage: bool,
+    /// Whether the question about these two was answered, with any answer.
+    #[serde(default)]
+    model_asked: bool,
 }
 
 impl Saved {
@@ -185,6 +188,7 @@ impl Default for Saved {
             quota_revision: None,
             model_updates: false,
             model_usage: false,
+            model_asked: false,
         }
     }
 }
@@ -583,6 +587,7 @@ impl Plugins {
                     Plugin::ModelIntelligence => {
                         saved.model_updates = false;
                         saved.model_usage = false;
+                        saved.model_asked = false;
                     }
                     Plugin::QuotaAlerts => saved.windows_quota_delivery = false,
                 }
@@ -668,6 +673,7 @@ impl Plugins {
                 installed.enabled = true;
                 saved.model_updates = updates;
                 saved.model_usage = usage;
+                saved.model_asked = true;
             }
         });
     }
