@@ -185,16 +185,29 @@ pub(super) fn interactive() -> bool {
         && system::modes().is_ok()
 }
 
-/// What to undo. It is kept here so that a panic on any thread can do it too.
-static OPEN: Mutex<Option<(system::Modes, bool)>> = Mutex::new(None);
+/// Whether a screen reader is running, as far as the system tells.
+pub(super) fn is_read_aloud() -> bool {
+    #[cfg(windows)]
+    return system::has_screen_reader();
+    #[cfg(unix)]
+    false
+}
 
-fn opened() -> MutexGuard<'static, Option<(system::Modes, bool)>> {
+/// What to undo, and what to print for it. It is kept here so that a panic on any thread can do it
+/// too.
+static OPEN: Mutex<Option<(system::Modes, &str)>> = Mutex::new(None);
+
+fn opened() -> MutexGuard<'static, Option<(system::Modes, &'static str)>> {
     OPEN.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 // Lines never wrap, and nothing is left in the scrollback.
 const ENTER: &str = "\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[2J";
 const LEAVE: &str = "\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1049l";
+
+// The same for a few lines below the others.
+const ENTER_LINES: &str = "\x1b[?7l\x1b[?25l";
+const LEAVE_LINES: &str = "\x1b[0m\x1b[?7h\x1b[?25h";
 
 /// Sends each key at once and shows none of them until this is dropped.
 pub(super) struct Raw;
@@ -207,16 +220,25 @@ impl Raw {
 
     /// The whole terminal, with what was in it before kept aside.
     pub(super) fn screen() -> io::Result<Self> {
+        Self::draw(ENTER, LEAVE)
+    }
+
+    /// Lines that are drawn again, below what is there.
+    pub(super) fn lines() -> io::Result<Self> {
+        Self::draw(ENTER_LINES, LEAVE_LINES)
+    }
+
+    fn draw(enter: &str, leave: &'static str) -> io::Result<Self> {
         let raw = Self::enter(true)?;
         // Only now is there something to leave. A console without escape sequences never gets one.
-        if let Some((_, screen)) = &mut *opened() {
-            *screen = true;
+        if let Some((_, print)) = &mut *opened() {
+            *print = leave;
         }
-        print(ENTER)?;
+        print(enter)?;
         Ok(raw)
     }
 
-    fn enter(screen: bool) -> io::Result<Self> {
+    fn enter(draws: bool) -> io::Result<Self> {
         static HOOK: Once = Once::new();
         HOOK.call_once(|| {
             let report = std::panic::take_hook();
@@ -227,9 +249,9 @@ impl Raw {
             }));
         });
         let modes = system::modes()?;
-        *opened() = Some((modes, false));
+        *opened() = Some((modes, ""));
         let raw = Self;
-        system::raw(screen)?;
+        system::raw(draws)?;
         Ok(raw)
     }
 }
@@ -248,9 +270,9 @@ pub(super) fn open() -> bool {
 
 pub(super) fn leave() {
     let open = opened().take();
-    if let Some((modes, screen)) = open {
-        if screen {
-            let _ = print(LEAVE);
+    if let Some((modes, leave)) = open {
+        if !leave.is_empty() {
+            let _ = print(leave);
         }
         system::restore(&modes);
     }
@@ -396,6 +418,7 @@ mod system {
         GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
         STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETSCREENREADER, SystemParametersInfoW};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(super) struct Modes {
@@ -454,6 +477,14 @@ mod system {
             SetConsoleMode(input(), modes.input);
             SetConsoleMode(output(), modes.output);
         }
+    }
+
+    pub(super) fn has_screen_reader() -> bool {
+        let mut runs = 0_i32;
+        // The call writes one BOOL to the given place.
+        let read =
+            unsafe { SystemParametersInfoW(SPI_GETSCREENREADER, 0, (&raw mut runs).cast(), 0) };
+        read != 0 && runs != 0
     }
 
     pub(super) fn background() -> Option<[f64; 3]> {
@@ -655,16 +686,18 @@ mod tests {
 
     #[test]
     fn leaving_undoes_all_that_entering_changed() {
-        for mode in ENTER
-            .split('\x1b')
-            .filter_map(|code| code.strip_prefix("[?"))
-        {
-            let undone = if mode.ends_with('h') {
-                mode.replace('h', "l")
-            } else {
-                mode.replace('l', "h")
-            };
-            assert!(LEAVE.contains(&format!("\x1b[?{undone}")), "{mode}");
+        for (enter, leave) in [(ENTER, LEAVE), (ENTER_LINES, LEAVE_LINES)] {
+            for mode in enter
+                .split('\x1b')
+                .filter_map(|code| code.strip_prefix("[?"))
+            {
+                let undone = if mode.ends_with('h') {
+                    mode.replace('h', "l")
+                } else {
+                    mode.replace('l', "h")
+                };
+                assert!(leave.contains(&format!("\x1b[?{undone}")), "{mode}");
+            }
         }
         // Without an open terminal there is nothing to undo.
         leave();
@@ -691,6 +724,12 @@ mod tests {
         }
         let modes = || system::modes().unwrap();
         let before = modes();
+        if end == "pick" {
+            let choice = super::super::picker::pick(&["one", "two", "three"], 0);
+            assert_eq!(modes(), before);
+            println!("generated choice {choice:?}");
+            return;
+        }
         let raw = Raw::screen().unwrap();
         assert!(open() && modes() != before);
         print("generated screen").unwrap();
@@ -745,6 +784,16 @@ mod tests {
                 assert!(at("generated crash") > at("\x1b[?1049l"), "{shown:?}");
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_choice_with_the_arrow_keys_gives_the_terminal_back() {
+        let (code, shown) = in_a_hidden_console("pick");
+        assert_eq!(code, 0, "{shown:?}");
+        assert!(shown.contains("generated choice Ok(Some(1))"), "{shown:?}");
+        assert!(shown.contains("> 1  one"), "{shown:?}");
+        assert!(!shown.contains("\x1b[?1049h"), "{shown:?}");
     }
 
     /// Runs the test above in a pseudo console, which has no window. Returns how it ended and all
@@ -853,14 +902,22 @@ mod tests {
             );
             assert_ne!(started, 0, "{}", io::Error::last_os_error());
             let text = || String::from_utf8_lossy(&shown.lock().unwrap()).into_owned();
-            if end == "close" {
-                for _ in 0..600 {
-                    if text().contains("generated wait") {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+            let ready = match end {
+                "close" => "generated wait",
+                "pick" => "Enter",
+                _ => "",
+            };
+            for _ in 0..600 {
+                if text().contains(ready) {
+                    break;
                 }
-            } else {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if end == "pick" {
+                let mut keys = std::mem::ManuallyDrop::new(std::fs::File::from_raw_handle(keys));
+                keys.write_all(b"\x1b[B\r").unwrap();
+            }
+            if end != "close" {
                 WaitForSingleObject(process.hProcess, 30_000);
             }
             // This tells whatever is left in the console to end.
