@@ -18,8 +18,10 @@ const OUTDATED: &str =
     "This subscription update requires a newer Hub. Update the Hub and try saving again.";
 const HUB_CHANGED: &str =
     "The hub changed. Check the subscription list on the previous hub before trying again.";
-/// How long the same version waits after a failed read.
+/// How long the same version waits after a failed read. Every further failure doubles it, up to an
+/// hour.
 const RETRY: Duration = Duration::from_secs(60);
+const LONGEST: Duration = Duration::from_secs(60 * 60);
 
 /// The Hub that holds the list, as it is now.
 #[derive(Default)]
@@ -84,6 +86,8 @@ pub(super) struct Shared {
     first: bool,
     /// The last version that was asked for.
     asked: Option<(Option<Arc<str>>, Instant)>,
+    /// How often that was in vain.
+    failures: u32,
     /// The Hub can't share a list, so it isn't asked again until it reconnects.
     outdated: bool,
     change: Option<Change>,
@@ -224,6 +228,7 @@ impl Billing {
         let earlier = &self.shared.link;
         if link.online && (!earlier.online || link.epoch != earlier.epoch) {
             self.shared.asked = None;
+            self.shared.failures = 0;
             self.shared.outdated = false;
         }
         self.shared.link = link;
@@ -253,7 +258,9 @@ impl Billing {
         }
         if let Some((version, at)) = &self.shared.asked
             && *version == link.version
-            && let Some(wait) = RETRY.checked_sub(at.elapsed())
+            && let Some(wait) = (RETRY * (1 << self.shared.failures.saturating_sub(1).min(6)))
+                .min(LONGEST)
+                .checked_sub(at.elapsed())
         {
             return ctx.request_repaint_after(wait);
         }
@@ -343,7 +350,7 @@ impl Billing {
                     Err(Refused::Stale(Some(list))) => self.install(list, None),
                     Err(Refused::Outdated) => self.shared.outdated = true,
                     // Until the Hub confirms a list, the records here stay as they are.
-                    Err(_) => (),
+                    Err(_) => self.shared.failures += 1,
                 }
                 return;
             }
@@ -406,6 +413,7 @@ impl Billing {
         let Some(records) = received(&list, here) else {
             return;
         };
+        self.shared.failures = 0;
         let first = std::mem::take(&mut self.shared.first);
         let known = !first && self.shared.version() == list.updated_at;
         self.shared.held = Some(list.updated_at.clone());
