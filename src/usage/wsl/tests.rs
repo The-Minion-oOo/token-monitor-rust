@@ -739,31 +739,79 @@ fn a_file_that_changes_during_its_copy_is_copied_again() {
 }
 
 #[test]
+fn a_copy_whose_original_goes_away_is_not_left_behind() {
+    let fixture = Fixture::new();
+    let path = ".cline/data/sessions/one.json";
+    fixture.write(".zcode/cli/db/db.sqlite", &database(b"rows"));
+    let staging = fixture.config.cache.join(STAGING);
+    let copies = || -> Vec<_> {
+        let folders = staging.read_dir().into_iter().flatten().flatten();
+        folders
+            .map(|folder| folder.path().join(path))
+            .filter(|copy| copy.exists())
+            .collect()
+    };
+    // Something else can also have the copy open, such as a virus scanner.
+    for held in [false, true] {
+        let mut home = Home::new(fixture.home());
+        let source = fixture.write(path, b"{}");
+        let open = std::cell::RefCell::new(None);
+        let delete = || {
+            if let [copy] = &copies()[..]
+                && source.exists()
+            {
+                fs::remove_file(&source).unwrap();
+                let file = fs::OpenOptions::new().read(true).share_mode(3).open(copy);
+                open.replace(held.then(|| file.unwrap()));
+            }
+        };
+        assert!(fixture.copy(&mut home, &LIMITS, &delete));
+        assert!(!source.exists());
+        let current = home.current.as_ref().unwrap();
+        assert!(!current.path().join(path).exists());
+        drop(open);
+
+        // The same folder can copy the file later.
+        fixture.write(path, b"{\"new\":1}");
+        assert!(fixture.copy(&mut home, &LIMITS, &|| ()));
+        assert!(home.unread.is_empty());
+        let copy = home.current.as_ref().unwrap().path().join(path);
+        assert_eq!(fs::read(copy).unwrap(), b"{\"new\":1}");
+    }
+}
+
+#[test]
 fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
     let fixture = Fixture::new();
     let database = database(b"rows");
     let kept = [
-        (".hermes/profiles/work/state.db", ".hermes/profiles"),
         (
+            Tool::Hermes,
+            ".hermes/profiles/work/state.db",
+            ".hermes/profiles",
+        ),
+        (
+            Tool::OpenClaw,
             ".openclaw/agents/one/sessions/a.jsonl",
             ".openclaw/agents/one",
         ),
         (
+            Tool::Amp,
             ".config/tokscale/amp-cache/threads/one.json",
             ".config/tokscale/amp-cache/threads",
         ),
-        (".local/share/kilo/kilo.db", ".."),
+        (Tool::Kilo, ".local/share/kilo/kilo.db", ".."),
     ];
     let target = |path: &str| {
         let amp = "AppData/Roaming/tokscale/amp-cache";
         path.replace(".config/tokscale/amp-cache", amp)
     };
-    for (path, _) in kept {
+    for (_, path, _) in kept {
         fixture.write(path, &database);
     }
     fixture.write(".zcode/cli/db/db.sqlite", &database);
     fixture.read();
-    for (path, folder) in kept {
+    for (tool, path, folder) in kept {
         // A folder that something opened for itself can't be listed.
         let folder = fixture.home().join(folder);
         let locked = fs::OpenOptions::new()
@@ -776,13 +824,20 @@ fn a_folder_that_cannot_be_listed_keeps_its_last_good_copies() {
         fixture.write(".zcode/cli/db/db.sqlite", &database);
         let roots = fixture.refresh();
         assert_eq!(copied(&roots, &target(path)).unwrap(), database, "{path}");
-        assert_eq!(fixture.config.wsl_sources.notice(), None);
+        // The home itself can still be read when the folder above it can't.
+        let named = (folder != fixture.home().join("..")).then(|| {
+            let tool = tool.name();
+            format!("Could not copy every file from WSL, so totals may be low: {tool}.")
+        });
+        assert_eq!(fixture.config.wsl_sources.notice(), named);
         drop(locked);
+        fixture.refresh();
+        assert_eq!(fixture.config.wsl_sources.notice(), None);
     }
     // A folder that is gone takes its files with it.
     fs::remove_dir_all(fixture.home().join(".openclaw")).unwrap();
     let roots = fixture.refresh();
-    assert!(copied(&roots, kept[1].0).is_none() && copied(&roots, kept[0].0).is_some());
+    assert!(copied(&roots, kept[1].1).is_none() && copied(&roots, kept[0].1).is_some());
 }
 
 #[test]
@@ -1682,6 +1737,11 @@ fn a_session_claimed_on_this_computer_is_looked_up_once() {
     assert_eq!(record(claims("two"), &|| ()), [130, 250, 250]);
     // "two" ran in another OpenCode session, which has no usage on these days.
     assert_eq!(record(claims("one two"), &|| ()), [130, 150, 150]);
+    // Its distribution stopped after the scan, and is asked again once it runs.
+    let mut stopped = claims("one");
+    let without = RunningDistributions::without(folder.path());
+    assert!(stopped.find_in(&["one"], &["o"], &without).is_empty());
+    assert_eq!(stopped.find(&["one"], &["o"]).len(), 1);
     // The second day uses the first answer.
     let empty = || {
         source.run("DELETE FROM session_message");

@@ -246,11 +246,15 @@ pub(super) fn identify(mut rows: Vec<Reading>, account: Option<AccountIdentity>)
 
 /// An amount as Javis writes it, with two decimals at most. Sums of fractions have more.
 pub(super) fn shown(amount: f64) -> f64 {
-    (amount * 100.0).round() / 100.0
+    // Adding zero takes the sign from a negative one.
+    (amount * 100.0).round() / 100.0 + 0.0
 }
 
 pub(super) fn money(dollars: f64) -> String {
     let shown = format!("{dollars:.8}");
+    if !shown.contains(|digit| matches!(digit, '1'..='9')) {
+        return "0.00".into();
+    }
     let trimmed = shown.trim_end_matches('0');
     let fraction = trimmed.split_once('.').map_or("", |(_, fraction)| fraction);
     if fraction.len() < 2 {

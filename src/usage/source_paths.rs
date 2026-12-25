@@ -496,17 +496,98 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     same(a, b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if same(&a, &b))
 }
 
-/// Whether one of these is a folder of the signed-in Windows user, whatever the environment
-/// says: the home folders, those of Codex and Claude Code, and the local app data.
-pub(crate) fn personal(homes: [&Path; 2], tools: [&Path; 2], app_data: Option<&Path>) -> bool {
-    let Some(own) = known_folder(&FOLDERID_Profile) else {
+/// The variables that say where a tool keeps its data.
+const DATA_VARIABLES: [&str; 40] = [
+    "APPDATA",
+    "BB_DATA_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "CLINE_DATA_DIR",
+    "CLINE_DIR",
+    "CLINE_SESSION_DATA_DIR",
+    "CODEBUFF_DATA_DIR",
+    "CODEX_HOME",
+    "COPILOT_OTEL_FILE_EXPORTER_PATH",
+    "DSH_HOME",
+    "FREEBUFF_DATA_DIR",
+    "GEMINI_CLI_HOME",
+    "GJC_CODING_AGENT_DIR",
+    "GOOSE_PATH_ROOT",
+    "GROK_HOME",
+    "HERMES_HOME",
+    "HINDSIGHT_HOME",
+    "JCODE_HOME",
+    "KIMCHI_CODING_AGENT_DIR",
+    "KIMI_CODE_HOME",
+    "LM_STUDIO_HOME",
+    "LOCALAPPDATA",
+    "MAVIS_DATA_DIR",
+    "MINIMAX_DATA_DIR",
+    "OPENCODE_DB",
+    "PRIME_AGENT_CODING_AGENT_DIR",
+    "PRIME_AGENT_SESSION_DIR",
+    "QODERCN_CONFIG_DIR",
+    "QODER_CONFIG_DIR",
+    "RAVEN_HOME",
+    "REASONIX_HOME",
+    "REASONIX_STATE_HOME",
+    "SENPI_CODING_AGENT_DIR",
+    "SENPI_CODING_AGENT_SESSION_DIR",
+    "TOKSCALE_CONFIG_DIR",
+    "TOKSCALE_HEADLESS_DIR",
+    "UNSLOTH_STUDIO_HOME",
+    "VIBE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+];
+
+/// Whether the environment or one of these paths leads to where the signed-in Windows user
+/// keeps data, whatever USERPROFILE says.
+pub(crate) fn personal<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
+    let set = DATA_VARIABLES.into_iter().filter_map(nonblank_path);
+    paths.into_iter().any(|path| own_data(path)) || set.into_iter().any(|path| own_data(&path))
+}
+
+/// The home folder itself, its folders with a dot, and the app data without its Temp folder.
+fn own_data(path: &Path) -> bool {
+    let Some(home) = known_folder(&FOLDERID_Profile).map(|home| resolved(&home)) else {
         return true;
     };
-    let own_tools = [".codex", ".claude"].map(|name| own.join(name));
-    let own_data = known_folder(&FOLDERID_LocalAppData).unwrap_or(own.join("AppData/Local"));
-    homes.iter().any(|home| same_folder(home, &own))
-        || (tools.iter().zip(&own_tools)).any(|(tool, own)| same_folder(tool, own))
-        || app_data.is_some_and(|data| same_folder(data, &own_data))
+    let path = resolved(path);
+    // Windows looks for the app data below USERPROFILE, which can be a generated profile.
+    let generated = nonblank_path("USERPROFILE")
+        .map(|profile| resolved(&profile))
+        .filter(|profile| *profile != home);
+    let app_data = [
+        (&FOLDERID_LocalAppData, "appdata/local"),
+        (&FOLDERID_RoamingAppData, "appdata/roaming"),
+    ]
+    .map(|(id, usual)| {
+        let moved = known_folder(id).map(|own| resolved(&own));
+        let real = |own: &PathBuf| !generated.as_ref().is_some_and(|root| own.starts_with(root));
+        moved.filter(real).unwrap_or_else(|| home.join(usual))
+    });
+    if path.starts_with(app_data[0].join("temp")) {
+        return false;
+    }
+    let hidden = path.strip_prefix(&home).is_ok_and(|rest| {
+        let first = rest.components().next();
+        first.is_none_or(|name| name.as_os_str().as_encoded_bytes().starts_with(b"."))
+    });
+    hidden || app_data.iter().any(|own| path.starts_with(own))
+}
+
+/// The path as Windows knows it, in lower case. Its last folders may not exist yet.
+fn resolved(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let known = path.ancestors().find_map(|known| {
+        let rest = path.strip_prefix(known).ok()?;
+        Some(known.canonicalize().ok()?.join(rest))
+    });
+    known
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_lowercase()
+        .into()
 }
 
 fn scanner_app_data(home: &Path) -> PathBuf {
@@ -867,22 +948,28 @@ mod tests {
     }
 
     #[test]
-    fn only_the_folders_of_the_windows_user_are_personal() {
-        let folder = tempfile::tempdir().unwrap();
-        let made = folder.path();
+    fn only_the_data_of_the_windows_user_is_personal() {
+        let made = tempfile::tempdir().unwrap();
         let own = known_folder(&FOLDERID_Profile).unwrap();
-        let (codex, claude) = (own.join(".codex"), own.join(".claude"));
-        let data = own.join("AppData/Local");
-        assert!(!personal([made; 2], [made; 2], Some(made)));
-        assert!(!personal([made; 2], [made; 2], None));
-        assert!(personal([&own, made], [made; 2], Some(made)));
-        assert!(personal([made, &own], [made; 2], None));
-        assert!(personal([made; 2], [&codex, made], None));
-        assert!(personal([made; 2], [made, &claude], None));
-        let other_case = own.to_string_lossy().to_uppercase();
-        assert!(personal([Path::new(&other_case); 2], [made; 2], None));
-        if known_folder(&FOLDERID_LocalAppData).is_none_or(|known| known == data) {
-            assert!(personal([made; 2], [made; 2], Some(&data)));
+        let local = own.join("AppData/Local");
+        for path in [
+            own.clone(),
+            own.to_string_lossy().to_uppercase().into(),
+            own.join(".codex"),
+            own.join(".local/share/opencode/opencode.db"),
+            own.join("missing/../.claude"),
+            local.join("TokenMonitorRust/tokscale"),
+            own.join("AppData/Roaming"),
+        ] {
+            assert!(own_data(&path), "{path:?}");
+        }
+        for path in [
+            made.path().join("home/.codex"),
+            local.join("Temp/generated/local"),
+            own.join("Projects/target/.codex"),
+            r"C:\generated\AppData\Local".into(),
+        ] {
+            assert!(!own_data(&path), "{path:?}");
         }
     }
 

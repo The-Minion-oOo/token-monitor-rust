@@ -1,8 +1,10 @@
 use super::super::{BenchmarkEvent, emit_benchmark, format_tokens, session_settings};
+use crate::desktop_locale::{Text, fill, phrase, text, tokens_label};
 use crate::desktop_look::marks::{self, Mark};
 use crate::hub_client::{Connection, NamedRange, SessionReport, SessionRequest, State, Status};
 use crate::usage::Tool;
 use eframe::egui::{ComboBox, ScrollArea, Ui};
+use std::fmt::Display;
 
 #[derive(Clone, Default, PartialEq)]
 enum Source {
@@ -91,17 +93,18 @@ impl SessionsView {
         }
         let previous = self.source.clone();
         let label = match &self.source {
-            Source::Local => "This computer",
-            Source::Hub(None) => "Choose a device",
-            Source::Hub(Some(id)) => devices
-                .iter()
-                .find(|device| device.id == *id)
-                .map_or("Hub device unavailable", |device| device.name.as_str()),
+            Source::Local => phrase(ui, "This computer"),
+            Source::Hub(None) => phrase(ui, "Choose a device"),
+            Source::Hub(Some(id)) => devices.iter().find(|device| device.id == *id).map_or_else(
+                || phrase(ui, "Hub device unavailable"),
+                |device| device.name.as_str(),
+            ),
         };
-        ComboBox::from_label("Session source")
+        ComboBox::from_label(phrase(ui, "Session source"))
             .selected_text(label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.source, Source::Local, "This computer");
+                let here = phrase(ui, "This computer");
+                ui.selectable_value(&mut self.source, Source::Local, here);
                 for device in devices {
                     ui.selectable_value(
                         &mut self.source,
@@ -120,11 +123,12 @@ impl SessionsView {
         let before = (self.range, self.titles);
         let generation = self.current_title_generation();
         ui.horizontal_wrapped(|ui| {
-            ComboBox::from_label("Session date range")
-                .selected_text(self.range.label())
+            ComboBox::from_label(phrase(ui, "Session date range"))
+                .selected_text(text(ui, name(self.range)))
                 .show_ui(ui, |ui| {
                     for range in NamedRange::ALL {
-                        ui.selectable_value(&mut self.range, range, range.label());
+                        let name = text(ui, name(range));
+                        ui.selectable_value(&mut self.range, range, name);
                     }
                 });
             let hidden = session_settings::titles_hidden(ui);
@@ -132,10 +136,11 @@ impl SessionsView {
                 self.titles = None;
             }
             let mut show_titles = self.titles.is_some();
+            let show = phrase(ui, "Show shared titles");
             if ui
                 .add_enabled(
                     !hidden && (generation.is_some() || show_titles),
-                    eframe::egui::Checkbox::new(&mut show_titles, "Show shared titles"),
+                    eframe::egui::Checkbox::new(&mut show_titles, show),
                 )
                 .changed()
             {
@@ -147,18 +152,19 @@ impl SessionsView {
         }
 
         if state.status != Status::Connected {
-            ui.label("Connect to the Hub to view shared sessions.");
+            ui.label(phrase(ui, "Connect to the Hub to view shared sessions."));
         } else if let Some(report) = self.report.as_ref() {
             match report {
                 Ok(report) => show(ui, report),
                 Err(error) => {
-                    ui.label(*error);
+                    ui.label(phrase(ui, error));
                 }
             }
         } else if self.request.is_some() {
-            ui.label("Reading shared sessions…");
+            ui.label(phrase(ui, "Reading shared sessions…"));
         } else {
-            ui.label("No shared sessions are available for this selection.");
+            let none = "No shared sessions are available for this selection.";
+            ui.label(phrase(ui, none));
         }
     }
 
@@ -253,11 +259,21 @@ impl SessionsView {
     }
 }
 
+fn name(range: NamedRange) -> Text {
+    match range {
+        NamedRange::Yesterday => Text::Yesterday,
+        NamedRange::Week => Text::ThisWeek,
+        NamedRange::Last7 => Text::Last7Days,
+        NamedRange::Last30 => Text::Last30Days,
+    }
+}
+
 fn show(ui: &mut Ui, report: &SessionReport) {
-    ui.heading(format!("{} tokens", format_tokens(report.total)));
-    ui.small(format!("{} through {}", report.start, report.end));
+    ui.heading(tokens_label(ui, format_tokens(report.total)));
+    let dates: [(&str, &dyn Display); 2] = [("first", &report.start), ("last", &report.end)];
+    ui.small(fill(ui, "{first} through {last}", &dates));
     if report.rows.is_empty() {
-        ui.label("No shared sessions in this range.");
+        ui.label(phrase(ui, "No shared sessions in this range."));
         return;
     }
     let line = ui.text_style_height(&eframe::egui::TextStyle::Body);
@@ -282,7 +298,7 @@ fn show(ui: &mut Ui, report: &SessionReport) {
                         if let Some(model) = &row.model {
                             ui.small(model);
                         }
-                        ui.small(format!("{} tokens", format_tokens(row.tokens)));
+                        ui.small(tokens_label(ui, format_tokens(row.tokens)));
                     });
                 });
             }
@@ -336,6 +352,85 @@ mod tests {
         assert!((names[2] - names[0] - 2.0 * step).abs() < 1.5, "{names:?}");
         for (name, logo) in names.iter().zip(logos) {
             assert!((name - logo).abs() < 2.0, "{name} {logo}");
+        }
+    }
+
+    #[test]
+    fn every_state_is_translated() {
+        let profile = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let language = crate::desktop_locale::Language::Spanish;
+        crate::desktop_locale::Settings::open(profile.path(), &ctx, true).choose(language, &ctx);
+        let texts = |view: &mut SessionsView, state: &State| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                view.select_ui(ui, state);
+                view.ui(ui, state);
+            });
+            output.textures_delta.clear();
+            let texts = output.shapes.iter().filter_map(|draw| match &draw.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let report = |rows: Vec<SessionRow>| SessionReport {
+            start: "2026-12-01".into(),
+            end: "2026-12-02".into(),
+            total: 210,
+            rows,
+            title_generation: None,
+        };
+        let row = SessionRow {
+            tool: "codex".into(),
+            model: None,
+            title: None,
+            last_used: None,
+            tokens: 70,
+        };
+        let connected = State {
+            status: Status::Connected,
+            ..State::default()
+        };
+        let away = "Conéctate al Hub para ver las sesiones compartidas.";
+        let none = "No hay sesiones compartidas para esta selección.";
+        let late = "La solicitud de sesiones al Hub agotó el tiempo de espera.";
+        for (state, reply, wanted) in [
+            (&State::default(), None, vec![away]),
+            (&connected, None, vec![none]),
+            (
+                &connected,
+                Some(Err("The Hub session request timed out.")),
+                vec![late],
+            ),
+            (
+                &connected,
+                Some(Ok(report(Vec::new()))),
+                vec![
+                    "Del 2026-12-01 al 2026-12-02",
+                    "No hay sesiones compartidas en este periodo.",
+                ],
+            ),
+            (
+                &connected,
+                Some(Ok(report(vec![row]))),
+                vec!["210 tokens", "70 tokens"],
+            ),
+        ] {
+            let mut view = SessionsView {
+                source: Source::Hub(None),
+                report: reply,
+                ..SessionsView::default()
+            };
+            let shown = texts(&mut view, state);
+            let controls = [
+                "Elige un dispositivo",
+                "Origen de las sesiones",
+                "Periodo de las sesiones",
+                "Mostrar títulos compartidos",
+            ];
+            for text in controls.into_iter().chain(wanted) {
+                assert!(shown.iter().any(|shown| shown == text), "{text}: {shown:?}");
+            }
         }
     }
 

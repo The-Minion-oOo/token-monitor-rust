@@ -101,7 +101,7 @@ pub(crate) struct Compact {
 impl Compact {
     pub(crate) fn count(self, tokens: impl Into<u128>) -> String {
         let tokens = tokens.into();
-        self.short(tokens as f64, false)
+        self.short(tokens as f64, false, None)
             .unwrap_or_else(|| tokens.to_string())
     }
 
@@ -110,7 +110,7 @@ impl Compact {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn tray_count(self, tokens: impl Into<u128>) -> String {
         let tokens = tokens.into();
-        self.short(tokens as f64, true)
+        self.short(tokens as f64, true, None)
             .unwrap_or_else(|| tokens.to_string())
     }
 
@@ -133,10 +133,16 @@ impl Compact {
     /// `None` for an amount that is too small for a unit.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn amount(self, amount: f64) -> Option<String> {
-        self.short(amount, false)
+        self.short(amount, false, None)
     }
 
-    fn short(self, amount: f64, tray: bool) -> Option<String> {
+    /// Like `amount`, with exactly this many decimals.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn amount_to(self, amount: f64, decimals: u8) -> Option<String> {
+        self.short(amount, false, Some(decimals))
+    }
+
+    fn short(self, amount: f64, tray: bool, decimals: Option<u8>) -> Option<String> {
         if !amount.is_finite() {
             return None;
         }
@@ -155,21 +161,19 @@ impl Compact {
         loop {
             let (divisor, suffix) = table[index];
             let scaled = amount / divisor as f64;
-            let digits = if localized.is_some() && scaled < 10.0 || tray && suffix == "B" {
-                2
-            } else {
-                1
-            };
+            let two = localized.is_some() && scaled < 10.0 || tray && suffix == "B";
+            let digits = decimals.map_or(if two { 2 } else { 1 }, u32::from);
             let power = 10_u128.pow(digits);
             let rounded = fixed(scaled, power);
             if rounded < promotion * power || index + 1 == table.len() {
                 let whole = rounded / power;
                 let fraction = rounded % power;
-                if fraction == 0 && !tray {
+                let exact = tray || decimals.is_some();
+                if digits == 0 || fraction == 0 && !exact {
                     return Some(format!("{whole}{suffix}"));
                 }
                 let fraction = format!("{fraction:0width$}", width = digits as usize);
-                let shown = if tray {
+                let shown = if exact {
                     &fraction
                 } else {
                     fraction.trim_end_matches('0')

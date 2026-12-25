@@ -119,8 +119,8 @@ pub(in crate::windows) fn show(
             let line = Line {
                 name: model_label(aliases, row.model),
                 badge: None,
-                tokens: row.tokens,
-                share: Some(row.share),
+                tokens: Some(row.tokens),
+                share: Some(Some(row.share)),
                 quiet: false,
             };
             let mark = model_mark(row.model, row.codex_only);

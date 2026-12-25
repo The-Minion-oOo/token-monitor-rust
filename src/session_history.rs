@@ -530,16 +530,23 @@ impl SessionIndex {
                 continue;
             };
             let key = (record.tool, record.id);
-            let title = titles
-                .remove(&key)
-                .and_then(|source| source.title)
-                .unwrap_or_else(|| format!("Retained {} session", key.0.name()));
-            let haystack = format!(
-                "{title}\n{}\n{}\nretained usage\narchived",
-                key.0.name(),
-                key.1
-            )
-            .to_lowercase();
+            let title = titles.remove(&key).and_then(|source| source.title);
+            let tool = key.0.name();
+            let mut haystack = format!("{tool}\n{}\n", key.1);
+            if let Some(title) = &title {
+                let _ = writeln!(haystack, "{title}");
+            }
+            for language in Language::CHOICES {
+                for kind in ["Retained usage", "Archived"] {
+                    let _ = writeln!(haystack, "{}", language.phrase(kind));
+                }
+                if title.is_none() {
+                    let name = language.fill("Retained {tool} session", &[("tool", &tool)]);
+                    let _ = writeln!(haystack, "{name}");
+                }
+            }
+            let haystack = haystack.to_lowercase();
+            let title = title.unwrap_or_else(|| format!("Retained {tool} session"));
             self.rows.push(IndexedSession {
                 session: Session {
                     tool: key.0,

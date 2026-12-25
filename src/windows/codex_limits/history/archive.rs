@@ -1,7 +1,7 @@
 //! The history of the background checks. Its keys can't be guessed without a secret that
 //! only this Windows user can open.
 
-use super::{Accounts, FILE_LIMIT, Sample, VISIBLE, add, clock, drop_oldest, expire, hash};
+use super::{Accounts, FILE_LIMIT, SEEN, Sample, VISIBLE, add, drop_oldest, expire, hash};
 use crate::dpapi;
 use crate::windows::codex_limits::rpc;
 use crate::windows::limit_checks::{Job, Origin};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -32,6 +32,8 @@ pub(in crate::windows) struct Archive {
     path: PathBuf,
     /// Held while the file is read and written.
     file: Mutex<()>,
+    /// Windows couldn't open the secret the last time, so nothing is saved.
+    closed: AtomicBool,
     /// The saved accounts there are, or `None` when their file couldn't be read.
     saved: Mutex<Option<Vec<u64>>>,
 }
@@ -42,10 +44,15 @@ impl Archive {
         let archive = Arc::new(Self {
             path,
             file: Mutex::default(),
+            closed: AtomicBool::default(),
             saved: Mutex::new(saved),
         });
         archive.prune_later();
         archive
+    }
+
+    pub(in crate::windows) fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     /// Forgets the accounts that aren't in `saved` any more.
@@ -77,8 +84,6 @@ impl Archive {
             return Ok(());
         };
         let before = file.accounts.len();
-        let clock = clock(&file.accounts, now);
-        let mut changed = expire(&mut file.accounts, clock);
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(saved) = saved.as_ref() {
             let owners = saved.iter().map(|id| owner(&secret, *id));
@@ -86,11 +91,12 @@ impl Archive {
             let owners = owners.ok_or(io::ErrorKind::Other)?;
             file.accounts.retain(|key, _| {
                 let owner = key.split_once('/').map(|(owner, _)| owner);
-                owner.is_some_and(|owner| owners.iter().any(|known| known == owner))
+                key == SEEN || owner.is_some_and(|owner| owners.iter().any(|known| known == owner))
             });
         }
         drop(saved);
-        changed |= file.accounts.len() != before;
+        let removed = file.accounts.len() != before;
+        let changed = expire(&mut file.accounts, now).1 || removed;
         if file.accounts.is_empty() {
             return std::fs::remove_file(&self.path);
         }
@@ -111,10 +117,17 @@ impl Archive {
                     } else {
                         error
                     }
-                })?;
+                });
+                let later = |error: &io::Error| error.kind() != io::ErrorKind::InvalidData;
+                let closed = secret.as_ref().is_err_and(later);
+                self.closed.store(closed, Ordering::Relaxed);
+                let secret = secret?;
                 Ok(Some((secret, file)))
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.closed.store(false, Ordering::Relaxed);
+                Ok(None)
+            }
             // From before the file had a secret. Its keys could be guessed, so it goes.
             Err(_) if profile_json::read_limited::<Accounts>(&self.path, FILE_LIMIT).is_ok() => {
                 std::fs::remove_file(&self.path).map(|()| None)

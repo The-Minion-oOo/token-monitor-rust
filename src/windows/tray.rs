@@ -1,5 +1,5 @@
 use super::{
-    Action, Period, ProjectRange, READINGS_AGE, RangeUsage, TITLE,
+    Action, Period, ProjectRange, RangeUsage, TITLE,
     appearance::Palette,
     chrome::{Chrome, WindowMode},
     composition::{self, Drawn, Look, Mark, Part, Reader, Typing},
@@ -706,8 +706,8 @@ pub(super) struct Surface {
     /// What the preview in Settings shows.
     parts: Vec<Part>,
     last_style: Option<Style>,
-    /// The colours for a drawn icon, and when they were read from Windows.
-    drawing: Option<(Instant, Palette, (Look, i32))>,
+    /// The colours for a drawn icon, as Windows had them the last time.
+    drawing: Option<(Palette, (Look, i32))>,
     expiry: Option<Instant>,
     tooltip_retry: Option<Instant>,
     dirty: bool,
@@ -895,6 +895,7 @@ impl Surface {
         &mut self,
         ctx: &Context,
         currency: currency::Display,
+        due: bool,
         facts: impl FnOnce() -> Facts<'a>,
     ) -> bool {
         if self.settings.typing.due(ctx) {
@@ -915,7 +916,7 @@ impl Surface {
         let style = Style {
             currency,
             show_used: limit_settings::show_used(ctx),
-            drawing: layout.drawn.map(|_| self.drawing(ctx, now)),
+            drawing: layout.drawn.map(|_| self.drawing(ctx, due)),
         };
         if !self.dirty
             && self.last_style == Some(style)
@@ -969,13 +970,13 @@ impl Surface {
     }
 
     /// The frames of an animation use the last colours.
-    fn drawing(&mut self, ctx: &Context, now: Instant) -> (Look, i32) {
+    fn drawing(&mut self, ctx: &Context, due: bool) -> (Look, i32) {
         let palette = Palette::active(ctx);
         match self.drawing {
-            Some((at, last, drawing)) if last == palette && now - at < READINGS_AGE => drawing,
+            Some((last, drawing)) if last == palette && !due => drawing,
             _ => {
                 let drawing = taskbar(palette);
-                self.drawing = Some((now, palette, drawing));
+                self.drawing = Some((palette, drawing));
                 drawing
             }
         }
@@ -1412,21 +1413,17 @@ mod tests {
         let mut tray = Surface::new(&ctx, &std::sync::mpsc::channel().0, root.path()).unwrap();
         tray.settings.saved = Layout::drawing(Drawn::Limits);
         let currency = currency::Settings::open(root.path()).display();
-        let update = |tray: &mut Surface| {
+        let update = |tray: &mut Surface, due| {
             with_facts(None, |facts| {
-                tray.update(&ctx, currency, || Facts { ..*facts });
+                tray.update(&ctx, currency, due, || Facts { ..*facts });
             });
-            tray.drawing.as_ref().unwrap().0
+            tray.drawing.unwrap().1.1
         };
-        let first = update(&mut tray);
-        let later = Instant::now() + Duration::from_secs(600);
-        assert!(first < later);
-        tray.drawing.as_mut().unwrap().0 = later;
-        assert_eq!(update(&mut tray), later);
-        // Windows can have another theme since.
-        let before = Instant::now().checked_sub(READINGS_AGE).unwrap();
-        tray.drawing.as_mut().unwrap().0 = before;
-        assert_ne!(update(&mut tray), before);
+        // Windows has no such size.
+        assert_ne!(update(&mut tray, false), 7);
+        tray.drawing.as_mut().unwrap().1.1 = 7;
+        assert_eq!(update(&mut tray, false), 7);
+        assert_ne!(update(&mut tray, true), 7);
     }
 
     #[test]

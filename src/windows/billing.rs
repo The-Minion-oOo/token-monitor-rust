@@ -427,6 +427,10 @@ impl Billing {
         self.overview = Some(held);
     }
 
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.records().is_empty()
     }

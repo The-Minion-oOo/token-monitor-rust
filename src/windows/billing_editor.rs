@@ -722,12 +722,14 @@ impl Editor {
                 let since = first.map(|day| {
                     language.fill("Since {date}", &[("date", &language.numeric_date(day))])
                 });
-                let text = if record.kind == Kind::TopUp {
-                    "Topped up {total}"
+                let (text, paid) = if record.kind == Kind::TopUp {
+                    // As on the card, a top-up dated ahead counts.
+                    let code = &record.terms.currency;
+                    let paid = currency::spoken_price(language, code, record.topped_up());
+                    ("Topped up {total}", paid)
                 } else {
-                    "Paid {total}"
+                    ("Paid {total}", paid_to_date(ui, record, data))
                 };
-                let paid = paid_to_date(ui, record, data);
                 let paid = language.fill(text, &[("total", &paid)]);
                 since
                     .into_iter()

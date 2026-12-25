@@ -88,11 +88,14 @@ impl Record {
         }
     }
 
-    /// The credential, if it was saved here by this Windows user for the host it goes to.
-    pub(super) fn open(&self) -> Option<Credential> {
-        let credential = self.unseal().ok()?;
-        let host = tool_limits::destination(&self.check, &credential)?;
-        (host == self.host).then_some(credential)
+    /// The credential, if it was saved here for the host it goes to. Only `InvalidData` is
+    /// final. After any other error it may open later.
+    pub(super) fn open(&self) -> io::Result<Credential> {
+        let credential = self.unseal()?;
+        let host = tool_limits::destination(&self.check, &credential);
+        (host == Some(self.host.as_str()))
+            .then_some(credential)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 }
 

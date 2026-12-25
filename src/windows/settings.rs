@@ -424,6 +424,7 @@ impl TrayApp {
                     reports: &mut self.limit_reports,
                     hub: &mut self.hub_receiver,
                     accounts: &self.limit_accounts,
+                    history_closed: self.limit_history.closed(),
                 };
                 let listed = self
                     .limit_list

@@ -39,8 +39,8 @@ pub(in crate::windows) fn show(
             let line = Line {
                 name: tool.name(),
                 badge: None,
-                tokens,
-                share: Some(percent(tokens, total)),
+                tokens: Some(tokens),
+                share: Some(Some(percent(tokens, total))),
                 quiet: false,
             };
             line.show(ui, |ui, center, color| tool_mark(ui, center, tool, color));

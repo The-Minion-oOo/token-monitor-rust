@@ -164,7 +164,10 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
         Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
         Origin::Cli => read(&Credential::default())?,
         Origin::Saved(record) => {
-            let credential = record.open().ok_or(Status::Rejected)?;
+            let credential = record.open().map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidData => Status::Rejected,
+                _ => Status::Unavailable,
+            })?;
             read(&credential).map_err(|error| saved_failure(source, error))?
         }
         Origin::SignIn => check_sign_in(&sign_in::read(source)?, job.refused, read)?,

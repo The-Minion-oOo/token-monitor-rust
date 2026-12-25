@@ -140,6 +140,27 @@ fn counts_and_costs_follow_the_chosen_units() {
 }
 
 #[test]
+fn a_short_cost_keeps_the_chosen_decimals() {
+    let root = tempfile::tempdir().unwrap();
+    let currency = currency::Settings::open(root.path()).display();
+    let cost = |usd, digits, units| {
+        let language = Language::Japanese;
+        currency.layout_cost(usd, false, Some(digits), Compact { units, language })
+    };
+    for (usd, digits, western, localized) in [
+        (999.996, 2, "$1000.00", "$1000.00"),
+        (1_234.5, 0, "$1K", "$1235"),
+        (1_234.5, 2, "$1.23K", "$1234.50"),
+        (12_000.0, 3, "$12.000K", "$1.200万"),
+        (999_600.0, 0, "$1M", "$100万"),
+        (2_500_000_000.0, 1, "$2.5B", "$25.0億"),
+    ] {
+        assert_eq!(cost(usd, digits, Units::Western), western);
+        assert_eq!(cost(usd, digits, Units::Localized), localized);
+    }
+}
+
+#[test]
 fn every_item_reads_its_own_metric() {
     for (style, expected) in [
         (Style::Percent, "64%"),

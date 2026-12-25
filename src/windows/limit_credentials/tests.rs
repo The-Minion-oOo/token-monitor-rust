@@ -15,7 +15,8 @@ fn files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn opened(credentials: &Credentials, check: &str) -> Vec<Option<Credential>> {
-    credentials.accounts(check).map(Record::open).collect()
+    let accounts = credentials.accounts(check);
+    accounts.map(|account| account.open().ok()).collect()
 }
 
 /// Changes the saved file as another program could.
@@ -106,7 +107,7 @@ fn a_value_copied_to_another_slot_check_or_host_does_not_open() {
         let copied = Credentials::open(root.path());
         let accounts = copied.saved.value.accounts.iter();
         accounts
-            .map(|account| account.open().is_some())
+            .map(|account| account.open().is_ok())
             .collect::<Vec<_>>()
     };
     assert_eq!(copy(&|_| ()), [true, true]);
@@ -131,7 +132,7 @@ fn a_value_copied_to_another_slot_check_or_host_does_not_open() {
         protected: seal(&scope(1, "zai", "example.test"), &key("fixture")).unwrap(),
         name: None,
     };
-    assert!(moved.unseal().is_ok() && moved.open().is_none());
+    assert!(moved.unseal().is_ok() && moved.open().is_err());
 }
 
 #[test]
@@ -203,7 +204,7 @@ fn a_value_that_does_not_open_now_stays_where_it_is() {
             .unseal()
             .is_err_and(|error| error.kind() != io::ErrorKind::InvalidData)
     );
-    assert!(closed.open().is_none());
+    assert!(closed.open().is_err());
     let other = credentials.save(None, "zai", &key("fixture-two")).unwrap();
     credentials
         .save(Some(other), "zai", &key("fixture-three"))
@@ -311,7 +312,7 @@ fn a_check_from_a_newer_version_is_kept_and_ignored() {
     };
     profile_json::write(&root.path().join("limit-credentials.json"), &saved).unwrap();
     let mut credentials = Credentials::open(root.path());
-    assert!(later.open().is_none());
+    assert!(later.open().is_err());
     credentials.save(None, "zai", &key("fixture")).unwrap();
     assert!(
         Credentials::open(root.path())
@@ -485,9 +486,9 @@ fn a_saved_credential_opens_after_fields_were_added() {
         ),
         name: None,
     };
-    assert!(sealed(json!({"key": "fixture"})).open() == Some(key("fixture")));
+    assert!(sealed(json!({"key": "fixture"})).open().ok() == Some(key("fixture")));
     let newer = json!({"key": "fixture", "team": {}, "third_party": {}, "later": [1]});
-    assert!(sealed(newer).open() == Some(key("fixture")));
+    assert!(sealed(newer).open().ok() == Some(key("fixture")));
 }
 
 #[test]

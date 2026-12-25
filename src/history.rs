@@ -29,9 +29,11 @@ const RETAIN_DAYS: u64 = 400;
 const RETAINED_SESSIONS_LIMIT: usize = 50_000;
 const RETAINED_SAMPLES_LIMIT: usize = 250_000;
 const RETAINED_READ_LIMIT: u64 = 256 * 1024 * 1024;
+/// The first day of the recent history. It holds the last 30 days and the day before them, which
+/// the oldest one is compared with.
 pub fn window_start(through: NaiveDate) -> NaiveDate {
     let rolling = through
-        .checked_sub_days(Days::new(29))
+        .checked_sub_days(Days::new(30))
         .unwrap_or(NaiveDate::MIN);
     rolling.min(through.with_day(1).unwrap_or(through))
 }
@@ -879,24 +881,6 @@ impl Store {
         SessionDay::from_scan(snapshot, totals, room, |tool| self.sources.tracks(tool))
     }
 
-    pub(crate) fn extra_session_day(
-        &self,
-        snapshot: &Snapshot,
-        room: &mut usize,
-    ) -> Option<SessionDay> {
-        let totals = DailyTotal::new(
-            snapshot.day,
-            Tool::ALL.map(|tool| {
-                snapshot
-                    .tools
-                    .get(&tool)
-                    .filter(|_| self.sources.tracks(tool))
-                    .map_or(0, |tokens| tokens.total())
-            }),
-        );
-        self.session_day(snapshot, totals, room)
-    }
-
     pub(crate) fn activity(&mut self, through: NaiveDate) -> ActivityArchive {
         let first = through
             .checked_sub_days(Days::new(RETAIN_DAYS - 1))
@@ -1261,33 +1245,41 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let key = (Tool::Codex, "fixture".to_owned());
         let mut index = crate::session_history::SessionIndex::new(Vec::new(), Default::default());
+        let row = |id: &str| RetainedSession {
+            tool: key.0,
+            id: id.to_owned(),
+            samples: vec![(day, 140)],
+        };
         index.add_retained(
             RetainedSessions {
-                rows: vec![RetainedSession {
-                    tool: key.0,
-                    id: key.1.clone(),
-                    samples: vec![(day, 140)],
-                }],
+                rows: vec![row(&key.1), row("untitled")],
                 limited: false,
             },
             BTreeMap::from([(
-                key,
+                key.clone(),
                 crate::transcripts::SessionSource {
                     title: Some("Warehouse count audit".to_owned()),
                     ..Default::default()
                 },
             )]),
         );
-        assert_eq!(
-            index.search(
-                "codex warehouse archived",
-                None,
-                crate::session_history::SessionRange::AllDates,
-                day,
-                &BTreeMap::new(),
-            ),
-            [0]
-        );
+        let find = |words: &str| {
+            let range = crate::session_history::SessionRange::AllDates;
+            index.search(words, None, range, day, &BTreeMap::new())
+        };
+        assert_eq!(find("codex warehouse archived"), [0]);
+        // The words for both are found in every language, and the name that stands in for a title.
+        for archived in [
+            "archived",
+            "archivada",
+            "已归档",
+            "보관됨",
+            "アーカイブ済み",
+        ] {
+            assert_eq!(find(archived), [0, 1], "{archived}");
+        }
+        assert_eq!(find("retained codex session"), [1]);
+        assert_eq!(find("Sesión conservada de Codex"), [1]);
     }
 
     fn snapshot(day: &str, rows: &[(Tool, Option<&str>, u64)]) -> Snapshot {
@@ -1600,10 +1592,11 @@ mod tests {
     }
 
     #[test]
-    fn retains_month_start_or_last_thirty_and_distinguishes_known_empty_days() {
+    fn retains_the_day_before_the_last_thirty_and_distinguishes_known_empty_days() {
         let temp = Fixture::new();
         let mut store = temp.store();
         for day in [
+            "2026-10-31",
             "2026-11-01",
             "2026-11-02",
             "2026-11-30",
@@ -1621,7 +1614,7 @@ mod tests {
         };
         assert_eq!(
             days(store.history("2026-12-01".parse().unwrap())),
-            ["2026-11-02", "2026-11-30", "2026-12-01"]
+            ["2026-11-01", "2026-11-02", "2026-11-30", "2026-12-01"]
         );
         let month = store.history("2026-12-31".parse().unwrap());
         assert_eq!(month.through, "2026-12-31".parse::<NaiveDate>().unwrap());

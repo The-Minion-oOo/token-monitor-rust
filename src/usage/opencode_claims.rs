@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::Config;
+use super::wsl::RunningDistributions;
 use crate::history::Claim;
 use crate::transcripts::{ClaudeSession, claude_sessions_of};
 
@@ -50,6 +51,16 @@ impl OpenCodeClaims {
     /// Pairs Claude Code sessions that the scan left out with OpenCode's. Only the
     /// messages of these OpenCode sessions are read, once, and only for a listed session.
     pub(crate) fn find(&mut self, claude: &[&str], opencode: &[&str]) -> Vec<Claim> {
+        // A distribution can have stopped since the databases were listed.
+        self.find_in(claude, opencode, &RunningDistributions::default())
+    }
+
+    pub(super) fn find_in(
+        &mut self,
+        claude: &[&str],
+        opencode: &[&str],
+        running: &RunningDistributions,
+    ) -> Vec<Claim> {
         let claimed: Vec<_> = claude
             .iter()
             .filter(|id| self.lists.iter().any(|list| list.contains(**id)))
@@ -72,6 +83,10 @@ impl OpenCodeClaims {
             let mut found = BTreeSet::new();
             let mut complete = true;
             for path in &self.databases {
+                if late() || !running.reaches(path) {
+                    complete = false;
+                    continue;
+                }
                 let (sessions, read) = claude_sessions_of(path, &unknown, late);
                 found.extend(sessions);
                 complete &= read;

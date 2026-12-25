@@ -17,11 +17,11 @@ use crate::hub::history::dashboard::DeviceHistories;
 use crate::hub::{DeviceSummary, DeviceTool};
 use crate::usage::{ModelReport, Tool};
 use crate::windows::appearance::Palette;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{
     self, Align, Color32, Context, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{
@@ -34,7 +34,45 @@ const STALE: Color32 = Color32::from_rgb(140, 151, 167);
 #[derive(Default)]
 pub(super) struct View {
     rows: Vec<Device>,
+    /// What the rows were read from.
+    read: Option<Inputs>,
     opened: Option<String>,
+}
+
+/// Everything the rows depend on, to read them again only after a change.
+struct Inputs {
+    /// Moves on with this computer's usage.
+    usage: u64,
+    day: NaiveDate,
+    period: Period,
+    feed: Option<(DeviceSource, bool, Weak<[DeviceSummary]>)>,
+    /// The device in the feed that is this computer.
+    local_id: Option<Arc<str>>,
+    history: Option<Weak<DeviceHistories>>,
+    /// What a device reported expires with time, so the rows are never older than its refresh.
+    until: DateTime<Utc>,
+}
+
+impl Inputs {
+    fn hold(&self, next: &Self) -> bool {
+        let same_feed = match (&self.feed, &next.feed) {
+            (Some((source, ready, devices)), Some((next_source, next_ready, next))) => {
+                source == next_source && ready == next_ready && devices.ptr_eq(next)
+            }
+            (held, next) => held.is_none() && next.is_none(),
+        };
+        let same_history = match (&self.history, &next.history) {
+            (Some(held), Some(next)) => held.ptr_eq(next),
+            (held, next) => held.is_none() && next.is_none(),
+        };
+        let now = next.until - AGE_REFRESH;
+        same_feed
+            && same_history
+            && self.local_id == next.local_id
+            && (self.usage, self.day, self.period) == (next.usage, next.day, next.period)
+            && now < self.until
+            && self.until <= next.until
+    }
 }
 
 struct Device {
@@ -45,12 +83,19 @@ struct Device {
     synced: Option<DateTime<Utc>>,
     stale: bool,
     usage: DeviceUsage,
+    /// Its Hub hasn't said yet what it used, for example while it reconnects.
+    waiting: bool,
     tools: Vec<DeviceTool>,
 }
 
 impl Device {
     fn local(&self) -> bool {
         self.id.is_empty()
+    }
+
+    /// Whether Home lists it. A device that used nothing takes no room there.
+    fn on_home(&self) -> bool {
+        self.waiting || self.tokens() > 0
     }
 
     fn icon(&self) -> icons::Icon {
@@ -87,26 +132,41 @@ impl TrayApp {
             (None, Some(hub)) => Some(self.dashboard_window.hub_devices(hub)),
             (feed, _) => feed,
         };
-        let history = feed.as_ref().filter(|_| range.is_some()).and_then(|feed| {
-            let history = match feed.source {
-                DeviceSource::Hosted => self.dashboard_window.dashboard_hosted_history(),
-                DeviceSource::Connected(_) => self.hub_receiver.dashboard_history(true, ctx),
-            };
-            history.filter(|history| history.matches(&feed.devices))
-        });
-        let mut rows = vec![self.this_computer()];
-        if let Some(feed) = &feed {
-            let history = history.as_deref();
-            let peers = feed.peers();
-            rows.extend(peers.map(|device| peer(feed, device, history, self.period, now)));
+        let history =
+            feed.as_ref()
+                .filter(|_| range.is_some())
+                .and_then(|feed| match feed.source {
+                    DeviceSource::Hosted => self.dashboard_window.dashboard_hosted_history(),
+                    DeviceSource::Connected(_) => self.hub_receiver.dashboard_history(true, ctx),
+                });
+        let inputs = Inputs {
+            usage: self.usage_revision,
+            day: Local::now().date_naive(),
+            period: self.period,
+            feed: feed
+                .as_ref()
+                .map(|feed| (feed.source, feed.ready, Arc::downgrade(&feed.devices))),
+            local_id: feed.as_ref().and_then(|feed| feed.local_id.clone()),
+            history: history.as_ref().map(Arc::downgrade),
+            until: now + AGE_REFRESH,
+        };
+        if !matches!(&self.devices.read, Some(read) if read.hold(&inputs)) {
+            let mut rows = vec![self.this_computer()];
+            if let Some(feed) = &feed {
+                let history = history.filter(|history| history.matches(&feed.devices));
+                let history = history.as_deref();
+                let peers = feed.peers();
+                rows.extend(peers.map(|device| peer(feed, device, history, self.period, now)));
+            }
+            self.devices.set(rows);
+            self.devices.read = Some(inputs);
         }
         // Home shows no ages. A connected Hub reports its changes, but this one is only read
         // again with a frame, which matters while it has other devices.
         let hosted = matches!(&feed, Some(feed) if feed.source == DeviceSource::Hosted);
-        if self.page == Page::Devices || (hosted && rows.len() > 1) {
+        if self.page == Page::Devices || (hosted && self.devices.rows.len() > 1) {
             ctx.request_repaint_after(AGE_REFRESH);
         }
-        self.devices.set(rows);
     }
 
     /// This computer reads its own usage, so its row matches the other views.
@@ -135,6 +195,7 @@ impl TrayApp {
                 None,
                 usage.totals,
             ),
+            waiting: false,
             tools: used(Tool::ALL.into_iter().zip(counts), usage.pricing),
         }
     }
@@ -181,6 +242,7 @@ fn peer(
         system: device.system.clone(),
         synced: device.received_at,
         stale: device.stale,
+        waiting: !feed.ready || (period.derived().is_some() && history.is_none()),
         usage,
         tools,
     }
@@ -208,7 +270,8 @@ fn used(
 }
 
 impl View {
-    /// The largest total comes first. Tokens without a tool form their own part.
+    /// The largest total comes first. Equal ones put this computer first and offline ones last.
+    /// Tokens without a tool form their own part.
     fn set(&mut self, mut rows: Vec<Device>) {
         for device in &mut rows {
             let known = device.tools.iter().map(|tool| tool.tokens).sum();
@@ -228,7 +291,10 @@ impl View {
                 .tools
                 .sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.id.cmp(&b.id)));
         }
-        rows.sort_by_key(|device| std::cmp::Reverse(device.tokens()));
+        rows.sort_by_key(|device| {
+            let tokens = std::cmp::Reverse(device.tokens());
+            (tokens, !device.local(), device.stale)
+        });
         self.rows = rows;
     }
 
@@ -259,8 +325,9 @@ impl View {
         let panel = ui.vertical(|ui| {
             let title = desktop_locale::text(ui, Text::DashboardDevices);
             heading(ui, title, None, icons::DEVICES);
-            let used = self.used();
-            if used.is_empty() {
+            let listed = || self.rows.iter().filter(|device| device.on_home());
+            let count = listed().count();
+            if count == 0 {
                 // This computer has no reading yet, or nothing was used.
                 let read = self.rows.iter().any(|device| device.usage.tokens.is_some());
                 return empty(
@@ -271,15 +338,16 @@ impl View {
                     },
                 );
             }
-            let total = used.iter().map(|device| u128::from(device.tokens())).sum();
-            for device in used.iter().take(limit) {
+            let total = listed().map(|device| u128::from(device.tokens())).sum();
+            let partial = listed().any(|device| device.waiting);
+            for device in listed().take(limit) {
                 let tokens = device.tokens().into();
                 let line = Line {
                     name: &device.name,
                     badge: device.local().then_some("you"),
-                    tokens,
+                    tokens: (!device.waiting).then_some(tokens),
                     // One device always has all of it.
-                    share: (used.len() > 1).then(|| percent(tokens, total)),
+                    share: (count > 1).then(|| (!partial).then(|| percent(tokens, total))),
                     quiet: device.stale,
                 };
                 let icon = device.icon();
@@ -298,16 +366,6 @@ impl View {
         });
         let label = phrase(ui, "Open devices");
         section_open(ui, panel.response.rect, "home-device-rows", label)
-    }
-
-    /// The devices with usage. Equal ones put this computer first and offline ones last.
-    fn used(&self) -> Vec<&Device> {
-        let mut used: Vec<_> = self.rows.iter().filter(|row| row.tokens() > 0).collect();
-        used.sort_by_key(|device| {
-            let tokens = std::cmp::Reverse(device.tokens());
-            (tokens, !device.local(), device.stale)
-        });
-        used
     }
 
     fn show(&mut self, ui: &mut Ui, aliases: &super::Aliases, currency: super::currency::Display) {
@@ -567,6 +625,7 @@ mod tests {
                 synced: summary.received_at,
                 stale: summary.stale,
                 usage,
+                waiting: false,
                 tools: summary.tools("today").to_vec(),
             }
         };
@@ -578,6 +637,7 @@ mod tests {
             synced: Some(now),
             stale: false,
             usage: DeviceUsage::from_local(Some(290), Some((0.25, 290, 0)), None, None),
+            waiting: false,
             tools: used([(Tool::Claude, 290)].into_iter(), None),
         };
         let mut view = View::default();
@@ -605,6 +665,91 @@ mod tests {
         assert_eq!(shown(&feed), (Some(900), 1));
         feed.ready = false;
         assert_eq!(shown(&feed), (None, 0));
+
+        // Home keeps its row, also until the Hub sent the days of a longer range.
+        let row = |feed: &DeviceFeed, history: Option<&DeviceHistories>, period| {
+            let device = peer(feed, &feed.devices[0], history, period, now);
+            (device.on_home(), device.usage.tokens)
+        };
+        let history = DeviceHistories::read(&json!({"devices": []})).unwrap();
+        for period in [Period::Today, Period::Week, Period::Month] {
+            assert_eq!(row(&feed, None, period), (true, None), "{period:?}");
+        }
+        feed.ready = true;
+        assert_eq!(row(&feed, None, Period::Week), (true, None));
+        // A connected Hub without a reading for the range leaves nothing to wait for.
+        assert_eq!(row(&feed, Some(&history), Period::Week), (false, None));
+        assert_eq!(row(&feed, None, Period::Month), (false, None));
+    }
+
+    #[test]
+    fn rows_are_read_again_only_after_a_change() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::usage::Config::fixture(root.path());
+        std::fs::create_dir_all(config.state_root()).unwrap();
+        let options = crate::windows::Options {
+            config,
+            benchmark: true,
+            claude_statusline: false,
+            claude_history_profile: None,
+            tray_start: false,
+            hub: None,
+            isolated_profile: true,
+            new_profile: true,
+            scanner_override: None,
+        };
+        let ctx = Context::default();
+        let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+        let read = |app: &mut TrayApp| {
+            // A row that was kept still has this name.
+            let kept = app
+                .devices
+                .rows
+                .first()
+                .is_some_and(|row| row.name == "kept");
+            app.read_devices(&ctx);
+            let again = app.devices.rows[0].name != "kept";
+            app.devices.rows[0].name = "kept".into();
+            again || !kept
+        };
+        assert!(read(&mut app) && !read(&mut app));
+        app.usage_revision += 1;
+        assert!(read(&mut app) && !read(&mut app));
+        app.period = Period::Week;
+        assert!(read(&mut app) && !read(&mut app));
+        app.reset_collection();
+        assert!(read(&mut app) && !read(&mut app));
+        app.devices.read.as_mut().unwrap().until = Utc::now();
+        assert!(read(&mut app) && !read(&mut app));
+
+        let devices: Arc<[DeviceSummary]> = Arc::default();
+        let none = json!({"devices": []});
+        let histories = || Arc::new(DeviceHistories::read(&none).unwrap());
+        let history = histories();
+        let source = DeviceSource::Hosted;
+        let feed = |ready, devices: &Arc<_>| Some((source, ready, Arc::downgrade(devices)));
+        let until = Utc::now() + AGE_REFRESH;
+        let inputs = |feed, history: Option<&Arc<_>>| Inputs {
+            usage: 0,
+            day: Local::now().date_naive(),
+            period: Period::Week,
+            feed,
+            local_id: None,
+            history: history.map(Arc::downgrade),
+            until,
+        };
+        let held = inputs(feed(true, &devices), Some(&history));
+        assert!(held.hold(&inputs(feed(true, &devices), Some(&history))));
+        let other = DeviceSummary::read(&json!([{"deviceId": "studio"}]), Utc::now()).into();
+        for next in [
+            inputs(feed(false, &devices), Some(&history)),
+            inputs(feed(true, &other), Some(&history)),
+            inputs(feed(true, &devices), None),
+            inputs(feed(true, &devices), Some(&histories())),
+            inputs(None, Some(&history)),
+        ] {
+            assert!(!held.hold(&next));
+        }
     }
 
     #[test]
@@ -675,8 +820,34 @@ mod tests {
         // Equal devices put this computer first and offline ones last.
         view.rows[2].usage = DeviceUsage::from_local(Some(1_200), None, None, None);
         view.rows[1].usage = DeviceUsage::from_local(Some(1_200), None, None, None);
-        let order: Vec<_> = view.used().iter().map(|row| row.name.clone()).collect();
+        let rows = std::mem::take(&mut view.rows);
+        view.set(rows);
+        let order: Vec<_> = view.rows.iter().map(|row| row.name.clone()).collect();
         assert_eq!(order, ["This one", "Studio", "Travel laptop"]);
+        // While the Hub reconnects, its devices stay with a dash, and no share is known.
+        let mut waiting = self::view();
+        for peer in waiting.rows.iter_mut().filter(|row| !row.local()) {
+            peer.usage = DeviceUsage::default();
+            peer.waiting = true;
+        }
+        let rows = std::mem::take(&mut waiting.rows);
+        waiting.set(rows);
+        let mut shown = texts(&waiting, 4);
+        shown.sort();
+        let wanted = [
+            "290",
+            "DEVICES",
+            "Studio",
+            "This one",
+            "Travel laptop",
+            "YOU",
+            "—",
+            "—",
+            "—",
+            "—",
+            "—",
+        ];
+        assert_eq!(shown, wanted);
         // A share says nothing about one device.
         view.rows.retain(Device::local);
         let alone = texts(&view, 4);

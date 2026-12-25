@@ -162,7 +162,7 @@ pub(super) enum Status {
     Pending,
     Ready,
     SignedOut,
-    /// The provider refused the saved credential, or this Windows user can't open it.
+    /// The provider refused the saved credential, or it is damaged.
     Rejected,
     /// Its CLI, its local source or its credential is missing, or the CLI is too old.
     NotSetUp,

@@ -1,7 +1,7 @@
 use super::super::{
     appearance::Palette,
     limit_checks::{Checks, Wanted},
-    limit_credentials::Credentials,
+    limit_credentials::{Credentials, Record, tests::close},
     limit_readings,
 };
 use super::readings::{Amount, Reading};
@@ -585,6 +585,17 @@ fn a_reading_keeps_its_accounts_details_balances_and_age() {
 }
 
 #[test]
+fn an_amount_of_nothing_has_no_sign() {
+    for nothing in [-0.0, -0.000_000_001, 0.0] {
+        assert_eq!(readings::shown(nothing).to_string(), "0");
+        assert_eq!(readings::money(nothing), "0.00");
+    }
+    assert_eq!(readings::shown(-0.006).to_string(), "-0.01");
+    let shown = [-0.5, 0.000_1, 12.0].map(readings::money);
+    assert_eq!(shown, ["-0.50", "0.0001", "12.00"]);
+}
+
+#[test]
 fn only_a_signed_in_cli_is_checked_without_a_credential() {
     let check = |id| {
         check_in_background(&Job {
@@ -632,10 +643,10 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
     let key = Credential::new("fixture-key".into(), String::new());
     credentials.save(None, "deepseek", &key).unwrap();
     let record = credentials.accounts("deepseek").next().unwrap();
-    let check = |check| {
+    let check = |record: &Record| {
         let wanted = Wanted {
             tool: "deepseek",
-            check,
+            check: "deepseek",
             origin: Origin::Saved(record.clone()),
         };
         check_in_background(&Job {
@@ -647,11 +658,18 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
         .map_err(|failure| failure.status)
     };
     // It opens and then stops, because the check is already cancelled.
-    assert_eq!(check("deepseek"), Err(Status::Unavailable));
-    let mut foreign = serde_json::to_value(record).unwrap();
-    foreign["id"] = json!(2);
-    let foreign: super::super::limit_credentials::Record = serde_json::from_value(foreign).unwrap();
-    assert!(foreign.open().is_none());
+    assert_eq!(check(record), Err(Status::Unavailable));
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut record = serde_json::to_value(record).unwrap();
+        change(&mut record);
+        serde_json::from_value::<Record>(record).unwrap()
+    };
+    let damaged = changed(&|record| record["id"] = json!(2));
+    assert_eq!(check(&damaged), Err(Status::Rejected));
+    // A good key that Windows can't open now is tried again, and nobody is asked for it.
+    let closed = changed(&|record| close(&mut record["protected"]));
+    assert!(closed.open().is_err());
+    assert_eq!(check(&closed), Err(Status::Unavailable));
 
     let status = |source, error| saved_failure(source, error).status;
     let console = Source::Web(web::Provider::OpenCodeConsole);
