@@ -340,7 +340,7 @@ impl HomeSessions {
             .iter()
             .enumerate()
             .filter(|(index, row)| {
-                row.key.0.records_activity()
+                (row.key.0.records_activity() || row.key.0 == Tool::Dsh)
                     && (*index < limit || (today_keys.contains(&row.key) && row.readable(now)))
             })
             .map(|(_, row)| row.key.clone())

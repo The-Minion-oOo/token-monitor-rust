@@ -132,6 +132,15 @@ fn preview(content: &Value) -> Option<String> {
     clean_title(&text)
 }
 
+/// The name of a conversation, which the index of its workspace keeps.
+fn conversation_name(directory: &Path, root: &Path) -> Option<String> {
+    let index = read_json(&directory.parent()?.join("index.json"), root)?;
+    let id = directory.file_name()?.to_str()?;
+    let list = index["conversations"].as_array()?;
+    let own = list.iter().find(|entry| entry["id"] == id)?;
+    own["name"].as_str().and_then(clean_title)
+}
+
 fn requests(index: &Value) -> impl Iterator<Item = &Value> {
     index["requests"].as_array().into_iter().flatten()
 }
@@ -213,6 +222,7 @@ pub(super) fn add_sources(
                 continue;
             };
             let messages = messages(&directory, &root, cancelled);
+            let mut name = None;
             for request in requests(&index) {
                 for id in message_ids(request) {
                     let Some(message) = messages.get(id) else {
@@ -222,9 +232,10 @@ pub(super) fn add_sources(
                     if let Some(session) = wanted.remove(trace)
                         && let Some(source) = sources.get_mut(&(Tool::CodeBuddy, trace.to_owned()))
                     {
-                        source.title = message_ids(request)
-                            .filter_map(|id| messages.get(id)?.prompt.clone())
-                            .next();
+                        let name = name.get_or_insert_with(|| conversation_name(&directory, &root));
+                        source.title = name.clone().or_else(|| {
+                            message_ids(request).find_map(|id| messages.get(id)?.prompt.clone())
+                        });
                         source.transcript = Some(Transcript {
                             tool: Tool::CodeBuddy,
                             path: path.clone(),
@@ -282,4 +293,59 @@ pub(super) fn read_turns(
     turn.time = time;
     parser.push_reply(turn, &mut rows);
     Ok(finish_turns(rows, parser.prompts, !cancelled(), false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcripts::SessionSource;
+    use crate::usage::Tokens;
+    use serde_json::json;
+
+    #[test]
+    fn a_request_is_named_after_its_conversation_or_its_prompt() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = Config::fixture(folder.path());
+        let workspace = config
+            .home
+            .join("AppData/Local/CodeBuddyExtension/Data/one/VSCode/two/history/shop");
+        let write = |path: &str, value: Value| {
+            let path = workspace.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, value.to_string()).unwrap();
+        };
+        write(
+            "index.json",
+            json!({"conversations":[{"id":"named","name":" Sort  shelves "},{"id":"unnamed","name":""}]}),
+        );
+        let ids = ["named", "unnamed"];
+        for id in ids {
+            write(
+                &format!("{id}/index.json"),
+                json!({"requests":[{"messages":[id]}]}),
+            );
+            let message = json!({"content":"First request"}).to_string();
+            write(
+                &format!("{id}/messages/{id}.json"),
+                json!({"id":id,"role":"user","message":message}),
+            );
+        }
+        let sessions = ids.map(|id| Session {
+            tool: Tool::CodeBuddy,
+            id: id.to_owned(),
+            last_active_ms: None,
+            tokens: Tokens::default(),
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+            metadata: Default::default(),
+        });
+        let key = |id: &str| (Tool::CodeBuddy, id.to_owned());
+        let mut sources: Sources = ids.map(|id| (key(id), SessionSource::default())).into();
+        add_sources(&config, &sessions, &mut sources, &|| false);
+        let titles = ids.map(|id| sources[&key(id)].title.as_deref());
+        assert_eq!(titles, [Some("Sort shelves"), Some("First request")]);
+    }
 }

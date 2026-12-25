@@ -1,6 +1,7 @@
 use super::{
     Backing, FILE_LIMIT, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns, add_tool,
-    clean_title, finish_turns, for_reader, model_name, open_local, ordinary, timestamp,
+    after_blocks, clean_title, finish_turns, for_reader, model_name, open_local, ordinary, preview,
+    timestamp,
 };
 use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Session, SessionCost, Tokens, Tool, reasonix_state};
@@ -313,28 +314,75 @@ pub(crate) fn append_sessions(
     }
 }
 
-fn prompt(value: &Value) -> Option<String> {
-    let text = value.as_str().map(str::to_owned).or_else(|| {
-        Some(
-            value
-                .as_array()?
-                .iter()
-                .filter_map(|part| {
-                    part.as_str()
-                        .or_else(|| string(&[part], &["text", "content", "value"]))
-                })
-                .take(32)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    })?;
-    let text = text.trim();
+/// What Reasonix itself puts before a prompt.
+const CONTEXT: [&str; 9] = [
+    "response-language",
+    "reasoning-language",
+    "memory-update",
+    "background-jobs",
+    "active-goal",
+    "autoresearch-runtime",
+    "hook-context",
+    "capability-route",
+    "interrupted-turn-recovery",
+];
+
+/// What was typed, without the blocks that Reasonix wraps around it.
+fn typed(text: &str) -> String {
+    const PLAN: [&str; 2] = [
+        "<memory-compiler-execution>",
+        "</memory-compiler-execution>",
+    ];
+    let mut text = text.to_owned();
+    while let Some(start) = text.find(PLAN[0]) {
+        let plan = &text[start + PLAN[0].len()..];
+        let Some(end) = plan.find(PLAN[1]) else {
+            text.truncate(start);
+            break;
+        };
+        let plan_end = start + PLAN[0].len() + end + PLAN[1].len();
+        let plan: Value = serde_json::from_str(&plan[..end]).unwrap_or_default();
+        let event = string(&[&plan["planner_ir"], &plan], &["source_event"]);
+        // One inside the event itself isn't opened again.
+        let event = event.unwrap_or_default().replace(PLAN[0], "");
+        text.replace_range(start..plan_end, &event);
+    }
+    let mut text = after_blocks(&text, &CONTEXT).trim();
+    while let Some(start) = ["delivery-runtime", "memory-recall"]
+        .iter()
+        .find_map(|tag| {
+            let closed = text.ends_with(&format!("</{tag}>"));
+            closed.then(|| text.rfind(&format!("<{tag}>"))).flatten()
+        })
+    {
+        text = text[..start].trim_end();
+    }
+    text.to_owned()
+}
+
+fn prompt(sources: &[&Value], keys: &[&str]) -> Option<String> {
+    let fields = sources
+        .iter()
+        .flat_map(|source| keys.iter().map(|&key| &source[key]));
+    let mut texts = fields.map(|value| match value {
+        Value::Array(parts) => {
+            let texts = parts.iter().filter_map(|part| {
+                part.as_str()
+                    .or_else(|| string(&[part], &["text", "content", "value"]))
+            });
+            typed(&texts.take(32).map(typed).collect::<Vec<_>>().join(" "))
+        }
+        value => typed(value.as_str().unwrap_or_default()),
+    });
+    // The first field is what was typed. The others can be all there is.
+    let text = texts.find(|text| !text.is_empty())?;
     if [
         "<reasoning-language>",
         "<compaction-summary>",
         "Plan approved —",
         "You are already in the executor phase",
         "The previous assistant response",
+        "Summary of earlier conversation",
         "Summary of the earlier conversation",
         "Summary of the later conversation",
         "Continue pursuing the active goal",
@@ -346,7 +394,7 @@ fn prompt(value: &Value) -> Option<String> {
     {
         return None;
     }
-    clean_title(&text[..text.floor_char_boundary(text.len().min(512))])
+    preview([text.as_str()])
 }
 
 enum Message {
@@ -374,8 +422,7 @@ fn tools(target: &mut Vec<String>, source: &Value) {
 fn snapshot_message(record: &Value, fallback: Option<DateTime<Utc>>) -> Message {
     match string(&[record], &["role", "kind"]) {
         Some("user") if record["internal"] != true && record["synthetic"] != true => {
-            first(&[record], &["raw_content", "rawContent", "content", "text"])
-                .and_then(prompt)
+            prompt(&[record], &["raw_content", "rawContent", "content", "text"])
                 .map_or(Message::Ignored, Message::Prompt)
         }
         Some("assistant" | "model")
@@ -411,11 +458,10 @@ impl Legacy {
         if matches!(kind, "user.message" | "user_message") {
             if payload["internal"] != true
                 && payload["synthetic"] != true
-                && let Some(title) = first(
+                && let Some(title) = prompt(
                     &scope,
                     &["raw_content", "rawContent", "content", "text", "message"],
                 )
-                .and_then(prompt)
             {
                 self.messages.push(Message::Prompt(title));
             }
@@ -576,6 +622,65 @@ pub(super) fn read_turns(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_prompt_loses_what_reasonix_put_around_it() {
+        let plan =
+            |body: &str| format!("<memory-compiler-execution>{body}</memory-compiler-execution>");
+        for (record, title) in [
+            (
+                json!({"content":"<active-goal id=\"1\">Ship</active-goal>\n<Hook-Context>x</Hook-Context> Sort shelves\n<delivery-runtime>y</delivery-runtime>\n<memory-recall>z</memory-recall>"}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":["<memory-update>x</memory-update>", {"text":"Sort"}, {"text":"shelves"}]}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":plan("{\"planner_ir\":{\"source_event\":\"Sort shelves\"}}")}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":format!("Sort {} shelves", plan("damaged"))}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":"Sort shelves <memory-compiler-execution>{"}),
+                Some("Sort shelves"),
+            ),
+            // What was typed can be missing from its own field.
+            (
+                json!({"raw_content":"", "content":"Sort shelves"}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"rawContent":"Sort shelves", "content":"Other"}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":"What does <active-goal>x</active-goal> do?"}),
+                Some("What does <active-goal>x</active-goal> do?"),
+            ),
+            (json!({"content":"<hook-context>x</hook-context>"}), None),
+            (
+                json!({"content":"<active-goal>x</active-goal>Continue pursuing the active goal"}),
+                None,
+            ),
+            (
+                json!({"content":"Summary of earlier conversation (compacted up to here): x"}),
+                None,
+            ),
+        ] {
+            let mut record = record;
+            record["role"] = "user".into();
+            let found = match snapshot_message(&record, None) {
+                Message::Prompt(title) => Some(title),
+                _ => None,
+            };
+            assert_eq!(found.as_deref(), title, "{record}");
+        }
+    }
 
     #[test]
     fn untracked_reasonix_sessions_are_left_out() {

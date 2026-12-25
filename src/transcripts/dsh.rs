@@ -6,7 +6,7 @@ use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
 use chrono::DateTime;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -57,13 +57,44 @@ fn parse_line(line: &[u8]) -> Option<Value> {
     serde_json::from_slice(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)).ok()
 }
 
+/// The folders in a session folder, and its newest log.
+fn session_log(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, fs::Metadata)>) {
+    let mut folders = Vec::new();
+    let mut preferred: Option<(u64, PathBuf, fs::Metadata)> = None;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !ordinary(&meta) {
+            continue;
+        }
+        let path = entry.path();
+        if meta.is_dir() {
+            folders.push(path);
+        } else if meta.is_file()
+            && let Some(rank) = entry.file_name().to_str().and_then(log_rank)
+            && preferred.as_ref().is_none_or(|(best, existing, _)| {
+                rank > *best || (rank == *best && path < *existing)
+            })
+        {
+            preferred = Some((rank, path, meta));
+        }
+    }
+    (folders, preferred.map(|(_, path, meta)| (path, meta)))
+}
+
+/// Finds the log of each session, first in the folder where it was found before.
 pub(super) fn add_sources(
     config: &Config,
     sources: &mut Sources,
+    known: &mut BTreeMap<String, PathBuf>,
     running: &RunningDistributions,
     cancelled: &impl Fn() -> bool,
 ) {
-    if !sources.keys().any(|(tool, _)| *tool == Tool::Dsh) {
+    let mut wanted: BTreeSet<_> = sources
+        .iter()
+        .filter(|((tool, _), source)| *tool == Tool::Dsh && source.transcript.is_none())
+        .map(|((_, id), _)| id.clone())
+        .collect();
+    if wanted.is_empty() {
         return;
     }
     let root = dsh_sessions(&config.scanner_home);
@@ -76,38 +107,24 @@ pub(super) fn add_sources(
         return;
     };
     let mut folders = vec![root.clone()];
-    while let Some(folder) = folders.pop() {
+    folders.extend(wanted.iter().filter_map(|id| known.get(id).cloned()));
+    while !wanted.is_empty()
+        && let Some(folder) = folders.pop()
+    {
         if cancelled() {
             return;
         }
-        let mut preferred: Option<(u64, PathBuf, fs::Metadata)> = None;
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if !ordinary(&meta) {
-                continue;
-            }
-            let path = entry.path();
-            if meta.is_dir() {
-                folders.push(path);
-            } else if meta.is_file()
-                && let Some(rank) = entry.file_name().to_str().and_then(log_rank)
-                && preferred.as_ref().is_none_or(|(best, existing, _)| {
-                    rank > *best || (rank == *best && path < *existing)
-                })
-            {
-                preferred = Some((rank, path, meta));
-            }
-        }
-        let Some((_, path, meta)) = preferred else {
-            continue;
-        };
+        let (inner, log) = session_log(&folder);
+        folders.extend(inner);
+        let Some((path, meta)) = log else { continue };
         let Some(id) = header_id(&path).or_else(|| folder.file_name()?.to_str().map(str::to_owned))
         else {
             continue;
         };
-        if let Some(source) = sources.get_mut(&(Tool::Dsh, id))
-            && source.transcript.is_none()
+        if wanted.remove(&id)
+            && let Some(source) = sources.get_mut(&(Tool::Dsh, id.clone()))
         {
+            known.insert(id, folder);
             source.transcript = Some(Transcript {
                 tool: Tool::Dsh,
                 path,
