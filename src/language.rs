@@ -160,7 +160,7 @@ impl Language {
             ][date.month0() as usize]
                 .into(),
             Self::Spanish => [
-                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
             ][date.month0() as usize]
                 .into(),
             _ => date.format("%b").to_string(),

@@ -97,7 +97,7 @@ pub(super) fn plan_date(
         Status::Cancelling => ("ends {date}", record.covered_until(today)),
         Status::Ended => ("Ended {date}", record.ends()),
     };
-    Some(language.fill(text, &[("date", &language.numeric_date(day?))]))
+    Some(language.fill(text, &[("date", &language.named_date(day?, today))]))
 }
 
 /// The unit a price is quoted for, such as "mo" or "3 mo".
@@ -763,7 +763,7 @@ fn row_text(ui: &Ui, data: Data<'_>, group: &Group, index: usize, status: Status
     let mut days = None;
     let code = &record.terms.currency;
     let on = |text: &str, day: Option<_>| {
-        day.map(|day| language.fill(text, &[("date", &language.numeric_date(day))]))
+        day.map(|day| language.fill(text, &[("date", &language.named_date(day, today))]))
     };
     match status {
         Status::TopUp => {

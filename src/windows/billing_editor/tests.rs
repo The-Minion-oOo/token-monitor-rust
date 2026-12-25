@@ -315,7 +315,7 @@ fn the_total_of_a_ledger_counts_entries_dated_ahead() {
     let facts = facts.filter(|text| text.contains("Topped up"));
     assert_eq!(
         facts.collect::<Vec<_>>(),
-        ["Since 1/1/26 · Topped up $17.50"]
+        ["Since Jan 1 · Topped up $17.50"]
     );
 }
 
