@@ -2,11 +2,12 @@ use crate::calendar::activity_start;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::devices::{add_value, cost, count};
+use super::projects::normalized_client;
 
 #[cfg(windows)]
 pub(crate) mod dashboard;
@@ -28,6 +29,8 @@ const TIME_METRICS: &[&str] = &[
     "sessionCount",
 ];
 const BREAKDOWNS: &[&str] = &["perClient", "perModel"];
+/// A history that would grow over this with the kept days stays as it came.
+const MAX_KEPT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Default)]
 enum HistoryChange {
@@ -98,6 +101,35 @@ impl HistoryUpdate {
             *history = Arc::new(HistoryDocument::new(wire));
         }
         retained
+    }
+
+    /// Adds the days that `previous` has of the tools this sender doesn't track. Another program on
+    /// the same computer sent them.
+    pub(super) fn keep_untracked(
+        &mut self,
+        previous: &Self,
+        tracked: &BTreeSet<String>,
+        today: NaiveDate,
+    ) {
+        if let (HistoryChange::Available(current), HistoryChange::Available(previous)) =
+            (&mut self.change, &previous.change)
+            && let Some(kept) = current.with_untracked(previous, tracked, today)
+        {
+            *current = Arc::new(kept);
+        }
+    }
+
+    pub(super) fn complete(
+        &self,
+        history: HistoryDocument,
+        tracked: &BTreeSet<String>,
+        today: NaiveDate,
+    ) -> HistoryDocument {
+        let HistoryChange::Available(previous) = &self.change else {
+            return history;
+        };
+        let kept = history.with_untracked(previous, tracked, today);
+        kept.unwrap_or(history)
     }
 
     pub(super) fn available(&self) -> bool {
@@ -189,6 +221,78 @@ impl HistoryDocument {
             wire["dailyTotalsRevision"] = revision.into();
         }
         Some(Self::new(wire))
+    }
+
+    /// The same history with the untracked tools of `previous`, or nothing without any.
+    fn with_untracked(
+        &self,
+        previous: &Self,
+        tracked: &BTreeSet<String>,
+        today: NaiveDate,
+    ) -> Option<Self> {
+        let window = activity_start(today)..=today;
+        let days: Vec<_> = rows(&previous.wire["daily"])
+            .filter(|row| {
+                let day = row_key(row, "date").and_then(parse_date);
+                day.is_some_and(|day| window.contains(&day))
+            })
+            .collect();
+        let mut months = months(days.iter().copied());
+        // A month in the history can have more than its days.
+        for row in rows(&previous.wire["monthly"]) {
+            if let Some((month, row)) = row_key(row, "month").zip(row.as_object()) {
+                months.insert(month.into(), (row.clone(), 0));
+            }
+        }
+        let through = today.to_string();
+        let months: Vec<Value> = months
+            .into_iter()
+            .filter(|(month, _)| month.as_str() <= &through[..7])
+            .map(|(_, (row, _))| row.into())
+            .collect();
+
+        let mut wire = self.wire.clone();
+        let kept = add_untracked(&mut wire["daily"], days.into_iter(), "date", tracked);
+        let more = add_untracked(&mut wire["monthly"], months.iter(), "month", tracked);
+        if kept.is_empty() && more.is_empty() {
+            return None;
+        }
+        let sum = |parts: &[Value]| {
+            parts
+                .iter()
+                .filter_map(|row| count(&row["tokens"]))
+                .sum::<u64>()
+        };
+        if let Some(total) = count(&wire["summary"]["totalTokens"]) {
+            wire["summary"]["totalTokens"] = total.checked_add(sum(&more))?.into();
+        }
+        if let Some(active) = count(&wire["summary"]["activeDays"]) {
+            let was_quiet = |part: &&Value| {
+                rows(&self.wire["daily"])
+                    .all(|row| row["date"] != part["date"] || count(&row["tokens"]) == Some(0))
+            };
+            wire["summary"]["activeDays"] =
+                (active + kept.iter().filter(was_quiet).count() as u64).into();
+        }
+        // The next history that leaves the totals out means those without the kept days.
+        wire.as_object_mut()?.remove("dailyTotalsRevision");
+        if wire["dailyTotals"].is_array() {
+            let known: BTreeSet<_> = rows(&previous.wire["daily"])
+                .map(|row| row["date"].as_str())
+                .collect();
+            let complete = wire["summary"]["activeDaysComplete"] == true
+                && previous.wire["summary"]["activeDaysComplete"] == true
+                && rows(&previous.wire["dailyTotals"])
+                    .all(|row| known.contains(&row["date"].as_str()));
+            wire["summary"]["activeDaysComplete"] = complete.into();
+            let totals = normalize_rows(&kept.into(), "date", false);
+            let both = [
+                &json!({"rows": wire["dailyTotals"]}),
+                &json!({"rows": totals}),
+            ];
+            wire["dailyTotals"] = merge_rows(&both, "rows", "date", None).0.into();
+        }
+        Some(Self::new(wire)).filter(|kept| kept.bytes <= MAX_KEPT_BYTES)
     }
 
     pub(super) fn recovery(raw: &Value) -> Option<Self> {
@@ -374,6 +478,79 @@ fn add_fields(current: &mut Map<String, Value>, additions: &Map<String, Value>) 
     Some(())
 }
 
+/// The usage in `row` of the tools that are neither tracked nor in `target`.
+fn untracked_part(
+    row: &Value,
+    key: &str,
+    tracked: &BTreeSet<String>,
+    target: Option<&Value>,
+) -> Option<Value> {
+    let mut part = Map::from_iter([
+        (key.to_owned(), row[key].clone()),
+        ("tokens".into(), 0.into()),
+    ]);
+    if key == "date" {
+        part.insert("tokenComponentsAvailable".into(), true.into());
+    }
+    for (client, fields) in row["perClient"].as_object()? {
+        let name = normalized_client(client);
+        let tokens = count(&fields["tokens"]).unwrap_or(0);
+        let reported = target
+            .and_then(|target| target["perClient"].as_object())
+            .into_iter()
+            .flatten()
+            .any(|(other, fields)| {
+                normalized_client(other) == name && count(&fields["tokens"]).unwrap_or(0) > 0
+            });
+        if tokens == 0 || reported || name.is_none_or(|name| tracked.contains(&name)) {
+            continue;
+        }
+        let mut added = fields.as_object()?.clone();
+        if fields["tokenComponentsAvailable"] != true {
+            let known = ["cacheReadTokens", "cacheWriteTokens", "outputTokens"];
+            let known = known.iter().filter_map(|part| count(&fields[*part])).sum();
+            added
+                .entry("unclassifiedTokens")
+                .or_insert(tokens.saturating_sub(known).into());
+        }
+        added.insert("perClient".into(), json!({ client: fields }));
+        add_fields(&mut part, &added)?;
+    }
+    (part["tokens"] != 0).then(|| part.into())
+}
+
+/// Adds those parts of `source` to the rows and returns them.
+fn add_untracked<'a>(
+    target: &mut Value,
+    source: impl Iterator<Item = &'a Value>,
+    key: &str,
+    tracked: &BTreeSet<String>,
+) -> Vec<Value> {
+    let mut merged: BTreeMap<String, Value> = rows(target)
+        .filter_map(|row| Some((row_key(row, key)?.to_owned(), row.clone())))
+        .collect();
+    let mut kept = Vec::new();
+    for row in source {
+        let Some(label) = row_key(row, key) else {
+            continue;
+        };
+        let current = merged.get(label);
+        let Some(part) = untracked_part(row, key, tracked, current) else {
+            continue;
+        };
+        let mut sum = current.unwrap_or(&part).clone();
+        if current.is_some()
+            && add_fields(sum.as_object_mut().unwrap(), part.as_object().unwrap()).is_none()
+        {
+            continue;
+        }
+        merged.insert(label.into(), sum);
+        kept.push(part);
+    }
+    *target = merged.into_values().collect();
+    kept
+}
+
 fn merge_rows(
     sources: &[&Value],
     field: &str,
@@ -554,8 +731,10 @@ pub(crate) fn keep_local_preview_attribution(stats: &mut Value, history: &Value)
     }
 }
 
-/// The daily rows of one device with the months that they cover completely.
-pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
+/// The sum of the days in each month, and how many there are.
+fn months<'a>(
+    daily: impl Iterator<Item = &'a Value>,
+) -> BTreeMap<String, (Map<String, Value>, usize)> {
     let mut months = BTreeMap::<String, (Map<String, Value>, usize)>::new();
     for row in daily {
         let Some(day) = row_key(row, "date") else {
@@ -570,6 +749,12 @@ pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
         }
         *observed += 1;
     }
+    months
+}
+
+/// The daily rows of one device with the months that they cover completely.
+pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
+    let months = months(daily.iter());
     // The local collector may have only part of the first or newest month.
     let through = today.to_string();
     let monthly = months

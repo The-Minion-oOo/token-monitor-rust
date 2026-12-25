@@ -1697,6 +1697,87 @@ mod tests {
     }
 
     #[test]
+    fn the_days_of_a_tool_that_only_the_app_tracks_stay_while_the_agent_sends() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let today = Local::now().date_naive();
+        let [yesterday, tomorrow] = [today.pred_opt().unwrap(), today.succ_opt().unwrap()];
+        let row = |day: NaiveDate, codex: u64, cursor: u64| {
+            let mut row = json!({
+                "date": day, "tokens": codex + cursor, "unpricedTokens": codex, "cost": 0.5,
+                "perClient": {"codex": {"tokens": codex, "unpricedTokens": codex}},
+            });
+            if cursor > 0 {
+                row["perClient"]["cursor"] =
+                    json!({"tokens": cursor, "unpricedTokens": 0, "cost": 0.5});
+            } else {
+                row.as_object_mut().unwrap().remove("cost");
+            }
+            row
+        };
+        let body = |day: NaiveDate, tracked: &[&str], rows: &[Value]| {
+            let last = rows.last().unwrap();
+            let clients = last["perClient"].as_object().unwrap().iter();
+            let clients: Value = clients
+                .map(|(id, fields)| (id.clone(), fields["tokens"].clone()))
+                .collect();
+            json!({
+                "deviceId": "this-computer", "trackedClients": tracked, "historyAvailable": true,
+                "today": {"totalTokens": last["tokens"], "clients": clients},
+                "periodWindows": hub_wire::period_windows(day),
+                "history": {"daily": rows, "monthly": []},
+            })
+        };
+        let app = body(
+            today,
+            &["codex", "cursor"],
+            &[row(yesterday, 5, 100), row(today, 17, 200)],
+        );
+        let agent = body(
+            today,
+            &["codex"],
+            &[row(yesterday, 5, 0), row(today, 17, 0)],
+        );
+        let read = || json_reply(&response(&hub, "GET", "/api/history", &auth)).1;
+        let days = |history: &Value| {
+            let rows = history["daily"].as_array().unwrap().iter();
+            rows.map(|row| {
+                (
+                    row["tokens"].as_u64().unwrap(),
+                    row["unpricedTokens"].as_u64().unwrap(),
+                    row["cost"].as_f64(),
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        for sent in [&app, &agent, &agent, &app, &agent] {
+            assert!(send(&hub, "POST", "/api/ingest", &auth, sent).contains(" 200 "));
+            let history = read();
+            assert_eq!(days(&history), [(105, 5, Some(0.5)), (217, 17, Some(0.5))]);
+            assert_eq!(history["coverage"]["through"], json!(today));
+            let cursor = &history["daily"][0]["perClient"]["cursor"];
+            assert_eq!(
+                cursor,
+                &json!({"tokens": 100, "unpricedTokens": 0, "cost": 0.5})
+            );
+        }
+        // After midnight, the agent knows nothing of the other tool on the new day.
+        let rows = [row(yesterday, 5, 0), row(today, 17, 0), row(tomorrow, 3, 0)];
+        let next = body(tomorrow, &["codex"], &rows);
+        for _ in 0..2 {
+            assert!(send(&hub, "POST", "/api/ingest", &auth, &next).contains(" 200 "));
+            let devices = json_reply(&response(&hub, "GET", "/api/devices", &auth)).1;
+            let device = &devices["devices"][0];
+            assert_eq!(
+                days(&device["history"]),
+                [(105, 5, Some(0.5)), (217, 17, Some(0.5)), (3, 3, None)]
+            );
+            // Its own day has the same total in both places.
+            assert!(device["historyThrough"].is_null());
+        }
+    }
+
+    #[test]
     fn the_limits_of_every_device_reach_the_readers() {
         let auth = format!("Authorization: Bearer {SECRET}\r\n");
         let v4 = format!("{auth}X-Token-Monitor-Stream: 4\r\n");

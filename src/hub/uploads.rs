@@ -286,6 +286,7 @@ impl Uploads {
         let Some(history) = compact.history else {
             return Ok((ack, false));
         };
+        let history = entry.device.complete_history(history);
         let Some(projected) = entry.device.recovery_projection_size(&history) else {
             return Ok((ack, false));
         };
