@@ -79,13 +79,36 @@ fn the_first_hub_gets_the_records_made_here() {
     let mut other = Billing::open(root.path());
     other.sync(link("b", ""), &Context::default(), |_| true);
     assert!(other.records().is_empty() && other.set_aside().is_empty());
-    let sent = talk(
-        &mut Billing::open(root.path()),
-        "b",
-        "",
-        &[Ok(list("", &[]))],
-    );
-    assert!(sent.is_empty());
+    let mut other = Billing::open(root.path());
+    let sent = talk(&mut other, "b", "", &[Ok(list("", &[]))]);
+    assert!(sent.is_empty() && other.records().is_empty());
+    assert_eq!(ids(other.set_aside()), ["mine"]);
+}
+
+#[test]
+fn a_list_of_another_hub_is_set_aside_before_a_new_one_replaces_it() {
+    let start = || {
+        let (root, mut billing) = local(&[]);
+        let theirs = list("v1", &[plan("one", 1), plan("both", 2)]);
+        talk(&mut billing, "a", "v1", &[Ok(theirs)]);
+        (root, billing)
+    };
+    let other = [plan("other", 3), plan("both", 2)];
+    let (root, mut billing) = start();
+    talk(&mut billing, "b", "v7", &[Ok(list("v7", &other))]);
+    for billing in [&mut billing, &mut Billing::open(root.path())] {
+        billing.sync(link("b", "v7"), &Context::default(), |_| true);
+        assert_eq!(ids(billing.records()), ["other", "both"]);
+        assert_eq!(ids(billing.set_aside()), ["one"]);
+    }
+    // Also when the first thing that reaches the new Hub is a record from here.
+    let (_root, mut billing) = start();
+    billing.sync(link("b", ""), &Context::default(), |_| false);
+    billing.put(None, record(plan("new", 1)), false).unwrap();
+    let stored = Ok(list("v1", &[plan("new", 1)]));
+    talk(&mut billing, "b", "", &[stored]);
+    assert_eq!(ids(billing.records()), ["new"]);
+    assert_eq!(ids(billing.set_aside()), ["one", "both"]);
 }
 
 #[test]
@@ -167,8 +190,20 @@ fn an_answer_that_confirms_nothing_changes_nothing() {
         &[Ok(list("v1", &[plan("theirs", 1)]))],
     );
     talk(&mut billing, "a", "", &[Ok(list("", &[]))]);
-    assert!(billing.records().is_empty());
-    assert_eq!(ids(Billing::open(root.path()).records()), ["theirs"]);
+    for billing in [&mut billing, &mut Billing::open(root.path())] {
+        billing.sync(link("a", ""), &Context::default(), |_| true);
+        assert!(billing.records().is_empty());
+        assert_eq!(ids(billing.set_aside()), ["theirs"]);
+    }
+    // Another device starts a new list, and later the earlier one is back.
+    let mut billing = Billing::open(root.path());
+    let new = Ok(list("v2", &[plan("new", 1)]));
+    talk(&mut billing, "a", "v2", &[new]);
+    assert_eq!(ids(billing.set_aside()), ["theirs"]);
+    let back = Ok(list("v1", &[plan("theirs", 1)]));
+    talk(&mut billing, "a", "v1", &[back]);
+    assert_eq!(ids(billing.records()), ["theirs"]);
+    assert!(billing.set_aside().is_empty());
 }
 
 #[test]
