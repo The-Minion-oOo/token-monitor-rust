@@ -326,7 +326,18 @@ pub(crate) fn sender_device(
     observed: DateTime<Utc>,
     interval: std::time::Duration,
 ) -> Value {
-    let mut device = local_report(id, snapshot, history, lifetime, recent, observed).device;
+    let LocalReport { mut device, days } =
+        local_report(id, snapshot, history, lifetime, recent, observed);
+    // A Hub keeps the last history when an update has none, so nothing is sent until it is known.
+    let known = history.is_some_and(|history| history.through == snapshot.day);
+    let daily = days
+        .iter()
+        .filter_map(|(&day, d)| d.history_point(day))
+        .collect();
+    if let Some(history) = known.then(|| upload_history(daily, snapshot.day)).flatten() {
+        device["history"] = history;
+        device["historyAvailable"] = true.into();
+    }
     device["syncUploadIntervalMs"] = json!(match interval.as_secs() {
         0..=300 => 0,
         301..=600 => 600_000,
@@ -659,6 +670,61 @@ mod tests {
         assert!(wire["history"].is_null());
         assert!(wire["receivedAt"].is_null());
         assert!(!wire.to_string().contains("private-"));
+    }
+
+    #[test]
+    fn the_history_that_the_app_sends_ends_with_the_today_of_the_same_upload() {
+        let today = sample();
+        let before = today.day.pred_opt().unwrap();
+        let send = |through: NaiveDate| {
+            let history = History {
+                through,
+                days: [DailyTotal::new(before, crate::usage::core_counts(5, 6))].into(),
+            };
+            let observed = "2026-12-03T22:10:00Z".parse().unwrap();
+            let interval = std::time::Duration::from_secs(300);
+            sender_device(
+                "generated-sender",
+                &today,
+                Some(&history),
+                None,
+                None,
+                observed,
+                interval,
+            )
+        };
+        let wire = send(today.day);
+        assert_eq!(wire["historyAvailable"], true);
+        let daily = wire["history"]["daily"].as_array().unwrap();
+        assert_eq!(daily.len(), 2);
+        assert_eq!(daily[0]["perClient"]["claude"]["tokens"], 6);
+        assert_eq!(daily[1]["tokens"], wire["periods"]["today"]["totalTokens"]);
+        assert!(!wire.to_string().contains("private-"));
+        // The history of yesterday isn't sent as the one of today.
+        assert!(send(before)["history"].is_null());
+    }
+
+    #[test]
+    fn a_very_large_history_starts_later_and_still_reaches_today() {
+        let day: NaiveDate = "2026-12-03".parse().unwrap();
+        let daily: Vec<_> = activity_start(day)
+            .iter_days()
+            .take_while(|date| *date <= day)
+            .map(|date| {
+                Breakdown {
+                    totals: Tool::ALL.map(|_| 100_000_000_000_000),
+                    components: Some(Tool::ALL.map(|_| Tokens::default())),
+                }
+                .history_point(date)
+                .unwrap()
+            })
+            .collect();
+        assert!(serde_json::to_vec(&daily).unwrap().len() > MAX_HISTORY_BYTES);
+        let history = upload_history(daily, day).unwrap();
+        assert!(serde_json::to_vec(&history).unwrap().len() <= MAX_HISTORY_BYTES);
+        let daily = history["daily"].as_array().unwrap();
+        assert!(daily.len() > 30);
+        assert_eq!(daily.last().unwrap()["date"], json!(day));
     }
 
     #[test]
