@@ -229,6 +229,7 @@ pub(super) fn status_text(status: Status) -> &'static str {
         Status::SignedOut | Status::Rejected => "Sign in again",
         Status::RateLimited => "Limited",
         Status::Unavailable => "Unavailable",
+        Status::Locked => "Keyring locked",
     }
 }
 

@@ -2803,6 +2803,7 @@ impl TrayApp {
 
     /// Reads the limits again for every view and surface.
     fn read_limits(&mut self) -> Vec<Quota> {
+        self.limit_credentials.open_names();
         let states = self.limit_states();
         let computer = self.hub_receiver.computer();
         let interval = self.limit_settings.saved().interval();

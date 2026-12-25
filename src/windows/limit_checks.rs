@@ -1,7 +1,7 @@
 //! Checks the enabled limits away from the UI thread: signed-in CLIs, saved credentials and
 //! sign-ins that are already on this computer.
 
-use super::limit_credentials::Record;
+use super::limit_credentials::{Record, vault};
 use super::limit_readings::{Provider, Quota, State, Status};
 use super::limit_settings::Saved;
 use burn_rate::BurnRate;
@@ -484,6 +484,7 @@ impl Checks {
     /// Checks one tool or all of them again now.
     pub(super) fn refresh(&mut self, tool: Option<&'static str>) {
         self.asked += 1;
+        vault::ask_again();
         self.send(Message::Refresh(tool, self.asked));
     }
 
@@ -864,6 +865,12 @@ pub(super) mod tests {
             check(&mut lanes, Err(Status::Unavailable.into())),
             (Status::Unavailable, true)
         );
+        // A locked keyring is looked at again after the interval, without quick retries.
+        assert_eq!(
+            check(&mut lanes, Err(Status::Locked.into())),
+            (Status::Locked, true)
+        );
+        assert_eq!(lanes.wake(now), Some(now + Saved::default().interval()));
         assert_eq!(
             check(&mut lanes, Err(Status::SignedOut.into())),
             (Status::SignedOut, false)
