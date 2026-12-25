@@ -1,3 +1,4 @@
+mod antigravity;
 mod buddy;
 mod buddy_extension;
 pub(crate) mod claude_desktop;
@@ -55,6 +56,7 @@ enum Backing {
     Dsh,
     Reasonix,
     OpenCode(DatabaseRevision),
+    Antigravity(DatabaseRevision),
     BuddyExtension {
         trace: String,
         tokens: Tokens,
@@ -465,6 +467,13 @@ impl TitleCache {
             opencode::add_sources(config, sessions, sources, &cancelled);
         }
         let running = RunningDistributions::default();
+        let roots: Vec<_> = roots.collect();
+        if sessions.iter().any(|s| s.tool == Tool::Antigravity) {
+            antigravity::add_sources(config, &roots, sessions, sources, &running, &cancelled);
+        }
+        let roots = roots
+            .into_iter()
+            .filter(|(tool, _)| *tool != Tool::Antigravity);
         if !self.scan_roots(roots, &mut catalog, Walk::Details, &running, &cancelled) {
             return catalog;
         }
@@ -1724,6 +1733,7 @@ pub fn read_turns(
         Backing::Dsh => return dsh::read_turns(source, cancelled),
         Backing::Reasonix => return reasonix::read_turns(source, cancelled),
         Backing::OpenCode(db) => return opencode::read_turns(source, db, cancelled),
+        Backing::Antigravity(_) => return antigravity::read_turns(source, cancelled),
         Backing::BuddyExtension { trace, .. } => {
             return buddy_extension::read_turns(source, trace, cancelled);
         }

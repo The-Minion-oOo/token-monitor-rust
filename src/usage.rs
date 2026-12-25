@@ -940,6 +940,13 @@ impl Config {
         source_paths::opencode_databases(&self.scanner_home, &Default::default())
     }
 
+    pub(crate) fn antigravity_conversations(
+        &self,
+        running: &wsl::RunningDistributions,
+    ) -> Vec<PathBuf> {
+        source_paths::antigravity_conversations(&self.scanner_home, running)
+    }
+
     /// Extra folders and `wsl_paths` for the scanner, which would start a stopped distribution.
     fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
         let running = wsl::RunningDistributions::default();
