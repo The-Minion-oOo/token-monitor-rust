@@ -179,6 +179,20 @@ impl Language {
     }
 }
 
+/// `scaled` times `power`, rounded. Rounds the binary value, rather than the result of another
+/// floating point multiplication. Exact halfway values round up, as in Number.toFixed.
+pub(crate) fn fixed(scaled: f64, power: u128) -> u128 {
+    let bits = scaled.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 - 52;
+    let significand = u128::from((bits & ((1 << 52) - 1)) | (1 << 52)) * power;
+    if exponent >= 0 {
+        significand << exponent
+    } else {
+        let divisor = 1_u128 << -exponent;
+        (significand + divisor / 2) / divisor
+    }
+}
+
 pub(crate) fn group_digits(value: &str, separator: char) -> String {
     let digits = value.trim_start_matches('-');
     let mut result = String::with_capacity(value.len() + value.len() / 3);

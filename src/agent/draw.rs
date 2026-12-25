@@ -3,7 +3,7 @@
 use super::screen::{Colors, Line, Style, cells, middle, right};
 use super::summary::{Period, Share, Trend};
 use super::words::Word;
-use crate::language::Language;
+use crate::language::{Language, fixed};
 use chrono::Months;
 
 pub(super) const MINT: u32 = 0xb7ead4;
@@ -147,16 +147,16 @@ impl Look {
 
     /// A count as in 12.5K, with one decimal at most.
     pub(super) fn compact(&self, count: u64) -> String {
+        if count < 1_000 {
+            return count.to_string();
+        }
         let units = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
-        let tenths = |unit: u64| (u128::from(count) * 10 + u128::from(unit) / 2) / u128::from(unit);
+        let tenths = |unit: u64| fixed(count as f64 / unit as f64, 10);
         // What would round to 1000 K is 1 M.
         let unit = units
             .iter()
             .find(|(unit, _)| tenths(*unit) < 10_000)
             .unwrap_or(&units[2]);
-        if count < 1_000 {
-            return count.to_string();
-        }
         let tenths = tenths(unit.0);
         let decimal = match tenths % 10 {
             0 => String::new(),
@@ -773,6 +773,8 @@ mod tests {
             (0, "0"),
             (999, "999"),
             (1_000, "1K"),
+            // As the app does, because 1.15 is a little less than that in a computer.
+            (1_150, "1.1K"),
             (1_250, "1.3K"),
             (999_949, "999.9K"),
             (999_950, "1M"),
@@ -788,6 +790,14 @@ mod tests {
                 };
                 assert_eq!(look.compact(count).replace(',', "."), app.count(count));
             }
+        }
+        #[cfg(windows)]
+        for count in (1_000..1_100_000)
+            .step_by(50)
+            .flat_map(|count| [count, count * 1_000])
+        {
+            let app = crate::desktop_ui::Compact::default();
+            assert_eq!(LOOK.compact(count), app.count(count), "{count}");
         }
         assert_eq!(portuguese.compact(1_250), "1,3K");
         assert_eq!(LOOK.cost(Some(1_234.5), 0), "$1,234.50");
