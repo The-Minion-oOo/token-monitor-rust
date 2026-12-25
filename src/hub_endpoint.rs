@@ -120,6 +120,12 @@ pub(crate) fn network(ip: IpAddr) -> &'static str {
     }
 }
 
+/// Whether a secret can be found by trying. The app makes longer ones, but an older one that a
+/// person typed still works.
+pub(crate) fn is_short_secret(secret: &str) -> bool {
+    secret.len() < 16
+}
+
 fn private_http(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
