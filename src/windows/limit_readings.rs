@@ -385,16 +385,20 @@ impl Window {
     }
 
     /// One card row. The reset is a clock time, so an open card needs no timer.
-    pub(super) fn row(&self, show_used: bool) -> String {
-        let mut row = self.brief(Language::English, show_used);
+    pub(super) fn row(&self, language: Language, show_used: bool) -> String {
+        let mut row = self.brief(language, show_used);
         if let Some(reset) = self.reset {
             let reset = reset.with_timezone(&Local);
-            let format = if reset.num_days_from_ce() == Local::now().num_days_from_ce() {
-                "%H:%M"
-            } else {
-                "%b %-d, %H:%M"
-            };
-            row.push_str(&format!(" · resets {}", reset.format(format)));
+            let mut time = reset.format("%H:%M").to_string();
+            if reset.num_days_from_ce() != Local::now().num_days_from_ce() {
+                let day = match language {
+                    Language::English => reset.format("%b %-d").to_string(),
+                    _ => language.short_date(reset.date_naive()),
+                };
+                time = format!("{day}, {time}");
+            }
+            row.push_str(" · ");
+            row.push_str(&language.fill("resets {time}", &[("time", &time)]));
         }
         row
     }
@@ -762,7 +766,10 @@ pub(super) mod tests {
         let primary = reading.window(Choice::Primary).unwrap();
         assert_eq!(primary.value(true), "36%");
         assert_eq!(
-            (primary.row(false), primary.row(true)),
+            (
+                primary.row(Language::English, false),
+                primary.row(Language::English, true)
+            ),
             ("5h 64% left".into(), "5h 36% used".into())
         );
         let spent = codex(0.0, 100.0);
@@ -942,7 +949,7 @@ pub(super) mod tests {
     fn balances_keep_their_own_text_and_unknown_providers_do_not_parse() {
         let balance = Window::named("Balance".into(), None, None, Some("$12.50".into()), None);
         assert_eq!(balance.value(true), "$12.50");
-        assert_eq!(balance.row(false), "Balance $12.50");
+        assert_eq!(balance.row(Language::English, false), "Balance $12.50");
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {
             let saved = serde_json::to_string(&Provider::find(id).unwrap()).unwrap();
