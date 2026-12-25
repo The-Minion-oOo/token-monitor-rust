@@ -9,7 +9,7 @@ use crate::usage::Tool;
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
-    composition::draw::{Picture, logo},
+    composition::draw::{Picture, logo, refresh},
     emit_benchmark,
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
@@ -1059,6 +1059,18 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(top + side + gap..row.end, 0, &[reading]);
         } else {
+            if cell.button {
+                let size = scale(if compact { 14 } else { 16 });
+                let ink = if focused {
+                    palette.accent
+                } else {
+                    palette.text
+                };
+                let arrow = refresh(size, ink, palette);
+                let left = rail.x + (rail.width - size) / 2;
+                arrow.paint(dc, left, (row.start + row.end - size) / 2, palette.panel);
+                continue;
+            }
             let mut texts = vec![
                 (label.0, &label.1, cell.caption, palette.secondary),
                 reading,

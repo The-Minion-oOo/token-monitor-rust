@@ -213,11 +213,15 @@ pub(super) fn show_source(ctx: &Context) -> bool {
 
 /// An account label, with its email masked when that setting is on.
 pub(super) fn account_label<'a>(ctx: &Context, label: &'a str) -> Cow<'a, str> {
-    if shared(ctx).mask_emails {
+    if masks_emails(ctx) {
         mask_emails(label).into()
     } else {
         label.into()
     }
+}
+
+pub(super) fn masks_emails(ctx: &Context) -> bool {
+    shared(ctx).mask_emails
 }
 
 /// The percentage to show and the word after it.
@@ -231,7 +235,7 @@ pub(super) fn shown(used_percent: f64, show_used: bool) -> (f64, &'static str) {
 
 /// Keeps the first and last character before each @ and leaves other text as it is. Those would
 /// be all of a name with one or two characters.
-fn mask_emails(label: &str) -> String {
+pub(super) fn mask_emails(label: &str) -> String {
     let words: Vec<_> = label.split(' ').map(mask_email).collect();
     words.join(" ")
 }
