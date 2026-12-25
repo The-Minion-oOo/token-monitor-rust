@@ -3495,6 +3495,7 @@ impl TrayApp {
         {
             hub.set_collection_interval(self.collection_settings.interval());
             let usage = crate::hub::LocalUsage::new(
+                self.hub_receiver.computer(),
                 snapshot,
                 self.history.as_ref(),
                 self.lifetime.as_ref(),
