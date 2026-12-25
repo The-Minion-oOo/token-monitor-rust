@@ -331,6 +331,11 @@ impl Bubble {
         }
     }
 
+    /// Whether it is on the desktop, so the window can go back into it.
+    pub(super) fn shown(&self) -> bool {
+        self.window.is_some()
+    }
+
     pub(super) fn enabled(&self) -> bool {
         self.saved.enabled
     }

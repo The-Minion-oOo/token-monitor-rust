@@ -5513,6 +5513,9 @@ impl eframe::App for TrayApp {
                 self.home_ui(ui);
             });
         detail_tokens::finish_frame(ui.ctx());
+        if free_escape(ui.ctx()) && self.bubble.shown() && !self.shortcuts.is_recording() {
+            self.set_visible(ui.ctx(), false);
+        }
         if self.chrome.window_mode() != previous_mode {
             self.tray.sync_window_mode(self.chrome.window_mode());
         }
@@ -5520,6 +5523,17 @@ impl eframe::App for TrayApp {
             self.report_plugins();
         }
     }
+}
+
+/// Whether Escape was pressed without anything open or focused that it closes first.
+fn free_escape(ctx: &Context) -> bool {
+    let open = egui::Popup::is_any_open(ctx)
+        || ctx.memory(|memory| memory.focused().is_some() || memory.top_modal_layer().is_some());
+    let before = ctx.data_mut(|data| {
+        let last = data.get_temp_mut_or(egui::Id::unique("escape"), false);
+        std::mem::replace(last, open)
+    });
+    !before && !open && ctx.input(|input| input.key_pressed(egui::Key::Escape))
 }
 
 fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
@@ -6673,6 +6687,49 @@ mod tests {
         );
         assert!(view.search.open && view.search.query.is_empty());
         assert_eq!(view.matches, [0, 1]);
+    }
+
+    #[test]
+    fn escape_is_free_only_without_anything_to_close() {
+        let ctx = Context::default();
+        let mut text = String::new();
+        let mut frame = |events, focus, used| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut free = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                let field = ui.text_edit_singleline(&mut text);
+                if focus {
+                    field.request_focus();
+                }
+                if used {
+                    ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    });
+                }
+                free = free_escape(ui.ctx());
+            });
+            output.textures_delta.clear();
+            free
+        };
+        let escape = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        assert!(!frame(vec![], false, false));
+        assert!(frame(escape(), false, false));
+        assert!(!frame(escape(), false, true));
+        assert!(!frame(vec![], true, false));
+        // The first one leaves the field.
+        assert!(!frame(escape(), false, false));
+        assert!(frame(escape(), false, false));
     }
 
     #[test]
