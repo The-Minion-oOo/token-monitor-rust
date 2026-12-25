@@ -349,6 +349,10 @@ fn draw_points(
             let mut vendors = models.iter().map(|index| page.rows[*index].model.vendor());
             !vendors.any(|vendor| vendor == provider)
         });
+        let used = models
+            .iter()
+            .any(|index| page.used(page.rows[*index].model).is_some());
+        let dim = elsewhere || page.profile.is_some() && !used;
         let painter = ui.painter();
         if let Some(slot) = slot {
             let ring = Stroke::new(2.0, color);
@@ -359,8 +363,8 @@ fn draw_points(
             }
         }
         let prominent = point.priority > 0 || lit;
-        let strength = if prominent { 1.0 } else { 0.65 };
-        let strength = strength * if elsewhere && !lit { 0.22 } else { 1.0 };
+        let strength = if prominent || used { 1.0 } else { 0.65 };
+        let strength = strength * if dim && !lit { 0.22 } else { 1.0 };
         let radius = if prominent { 5.5 } else { 4.0 };
         painter.circle_filled(center, radius, color.gamma_multiply(strength));
         if lit {

@@ -130,11 +130,11 @@ fn cheaper(ui: &mut Ui, page: &Page<'_>, base: &Ranked<'_>, press: &mut Option<P
     let note = format!(
         "{metric} ≥ {} · {} < {}",
         base.score - tolerance,
-        words.unit,
-        page.money(base.price)
+        page.cost_unit(),
+        page.cost_text(base)
     );
     head(ui, page, base, &note);
-    let found = alternatives(&page.rows, base, tolerance, |row| row.price);
+    let found = alternatives(&page.rows, base, tolerance, |row| page.cost(row));
     if found.is_empty() {
         text(ui, words.no_alternative, 11.0, false, look.readable());
         return;
@@ -150,7 +150,7 @@ fn cheaper(ui: &mut Ui, page: &Page<'_>, base: &Ranked<'_>, press: &mut Option<P
             .size()
             .x;
         let rest = score_width + set_width + 20.0 + 2.0 * 68.0 + 3.0 * 16.0;
-        let share = percentage(page.language, row.price / base.price - 1.0);
+        let share = percentage(page.language, page.cost(&row) / page.cost(base) - 1.0);
         ui.push_id(&row.model.id, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(16.0, 6.0);
@@ -159,7 +159,7 @@ fn cheaper(ui: &mut Ui, page: &Page<'_>, base: &Ranked<'_>, press: &mut Option<P
                 model_name(ui, page, &row, if beside >= 120.0 { beside } else { room });
                 super::rows::push_right(ui, rest);
                 text(ui, score, 12.0, false, look.text);
-                amount(ui, &page.money(row.price), look.text);
+                amount(ui, &page.cost_text(&row), look.text);
                 amount(ui, &share, look.success);
                 let name = format!("{} · {}", words.set_b, row.model.name);
                 if button(ui, words.set_b, &name, None).clicked() {
@@ -228,7 +228,7 @@ fn cards(ui: &mut Ui, page: &Page<'_>, picked: &[usize], pins: &mut Vec<String>)
     let mut removed = None;
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
-        text(ui, words.unit, 11.0, false, muted);
+        text(ui, page.cost_unit(), 11.0, false, muted);
         let others = page.rows.iter().enumerate();
         let others = others.filter(|(index, _)| !picked.contains(index));
         let mut others: Vec<_> = others.map(|(_, row)| row.model).collect();
@@ -263,7 +263,7 @@ fn cards(ui: &mut Ui, page: &Page<'_>, picked: &[usize], pins: &mut Vec<String>)
             }
         });
         ui.add_space(6.0);
-        text(ui, page.money(row.price), 19.0, true, look.text);
+        text(ui, page.cost_text(row), 19.0, true, look.text);
         ui.add_space(10.0);
         for metric in Metric::ALL {
             let score = row.model.score(metric);

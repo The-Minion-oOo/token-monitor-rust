@@ -4,6 +4,7 @@ use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
 use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceSummary};
 use crate::usage::ByTool;
 use crate::windows::appearance::Palette;
+use crate::windows::usage_query::Answer;
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Rect, Ui};
 use serde::Serialize;
@@ -422,6 +423,48 @@ impl State {
         }
     }
 
+    /// The models of the chosen devices. `local` answers for this computer. The other devices
+    /// only report their models for today, the month and all time.
+    pub(in crate::windows) fn model_totals(
+        &self,
+        period: Period,
+        local: impl FnOnce() -> Answer,
+        now: DateTime<Utc>,
+    ) -> Answer {
+        if !self.scoped() {
+            return local();
+        }
+        let feed = self.feed.as_ref().filter(|feed| feed.ready);
+        let Some(feed) = feed.filter(|_| period.derived().is_none()) else {
+            return Answer::Unavailable;
+        };
+        let key = period.hub_key();
+        let all = self.scope == Scope::All;
+        let mut rows = Vec::new();
+        if all {
+            match local() {
+                Answer::Ready(own) => rows = own,
+                answer => return answer,
+            }
+        }
+        for peer in feed.peers() {
+            if matches!(&self.scope, Scope::Peer(id) if *id != peer.id) {
+                continue;
+            }
+            match peer.aggregate_period(key, feed.published_at, now) {
+                AggregatePeriod::Excluded if all => {}
+                AggregatePeriod::Current(Some(_)) => match peer.models(key) {
+                    Some(models) => rows.extend_from_slice(models),
+                    None => return Answer::Unavailable,
+                },
+                _ => return Answer::Unavailable,
+            }
+        }
+        // The order would tell which rows come from the same device.
+        rows.sort_by(|a, b| (&a.name, a.tokens).cmp(&(&b.name, b.tokens)));
+        Answer::Ready(rows)
+    }
+
     pub(super) fn label(&self, language: desktop_locale::Language) -> Option<&str> {
         if !self.available() {
             return None;
@@ -577,6 +620,7 @@ fn row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::ModelTotal;
     use serde_json::json;
 
     fn now() -> DateTime<Utc> {
@@ -680,6 +724,98 @@ mod tests {
         assert_eq!(state.usage(Period::Month, local, now()).tokens, Some(80));
         assert!(state.select(1));
         assert!(!state.scoped());
+    }
+
+    #[test]
+    fn model_totals_cover_the_chosen_devices_or_are_unavailable() {
+        let period = json!({
+            "totalTokens":100, "models":{"opus":60,"gpt":40},
+            "modelOutputs":{"opus":10,"gpt":5}, "modelCacheReads":{"opus":30},
+            "modelUnclassifiedTokens":{"gpt":35},
+        });
+        let state = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut second = period.clone();
+            change(&mut second);
+            let mut feed = fixture(Source::Hosted, true);
+            feed.devices = DeviceSummary::read(
+                &json!([
+                    {"deviceId":"local-copy", "periods":{"today":period}},
+                    {"deviceId":"peer-1", "hostname":"Secret", "periods":{"today":period}},
+                    {"deviceId":"peer-2", "hostname":"Secret", "periods":{"today":second}},
+                ]),
+                now(),
+            )
+            .into();
+            let mut state = State::default();
+            state.sync(Some(feed));
+            state
+        };
+        let own = ModelTotal {
+            name: "opus".into(),
+            tokens: 7,
+            output: Some(1),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            unclassified: None,
+        };
+        let local = || Answer::Ready(vec![own.clone()]);
+        let ask = |state: &State, period| state.model_totals(period, local, now());
+        let mut good = state(&|_| {});
+        let Answer::Ready(rows) = ask(&good, Period::Today) else {
+            panic!("no totals")
+        };
+        let found: Vec<_> = rows.iter().map(|row| (&*row.name, row.tokens)).collect();
+        let expected = [
+            ("gpt", 40),
+            ("gpt", 40),
+            ("opus", 7),
+            ("opus", 60),
+            ("opus", 60),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(rows[0].output, Some(5));
+        assert_eq!((rows[0].cache_read, rows[0].unclassified), (None, Some(35)));
+        assert!(!format!("{rows:?}").contains("Secret"));
+        // The devices have no models for these periods, or did not send any.
+        for period in [
+            Period::Yesterday,
+            Period::Week,
+            Period::Last7,
+            Period::Last30,
+            Period::Month,
+            Period::AllTime,
+        ] {
+            assert_eq!(ask(&good, period), Answer::Unavailable);
+        }
+        let checking = good.model_totals(Period::Today, || Answer::Checking, now());
+        assert_eq!(checking, Answer::Checking);
+        assert!(good.select(3));
+        let one = good.model_totals(Period::Today, || panic!("not chosen"), now());
+        assert!(matches!(one, Answer::Ready(rows) if rows.len() == 2));
+        assert!(good.select(1));
+        assert_eq!(ask(&good, Period::Week), local());
+
+        let wrong: [&dyn Fn(&mut serde_json::Value); 6] = [
+            &|period| period["totalTokens"] = json!(99),
+            &|period| period["models"] = json!(null),
+            &|period| period["models"]["gpt"] = json!("40"),
+            &|period| period["modelOutputs"]["gpt"] = json!(6),
+            &|period| period["modelCacheWrites"] = json!({"opus":-1}),
+            &|period| *period = json!(null),
+        ];
+        for change in wrong {
+            let mut bad = state(change);
+            assert_eq!(ask(&bad, Period::Today), Answer::Unavailable);
+            // The device that reported everything still has its own totals.
+            assert!(bad.select(2));
+            assert!(matches!(ask(&bad, Period::Today), Answer::Ready(_)));
+        }
+        // A device without usage adds nothing.
+        let idle = state(&|period| *period = json!({"totalTokens":0}));
+        assert!(matches!(ask(&idle, Period::Today), Answer::Ready(rows) if rows.len() == 3));
+        let mut lost = state(&|_| {});
+        lost.feed.as_mut().unwrap().ready = false;
+        assert_eq!(ask(&lost, Period::Today), Answer::Unavailable);
     }
 
     #[test]

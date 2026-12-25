@@ -1,6 +1,7 @@
 //! The scores and prices of the Model Intelligence plugin, and how they are ranked.
 
 mod updates;
+mod usage;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::Context;
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 pub(crate) use updates::ADDRESS;
 use updates::{Files, Worker};
+pub(crate) use usage::Profile;
 
 /// Three input tokens for each output token.
 const INPUT_SHARE: f64 = 75.0;

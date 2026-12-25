@@ -77,6 +77,14 @@ words! {
     local_history => ["Local snapshots · UTC", "本機快照 · UTC", "本地快照 · UTC", "로컬 기록 · UTC", "ローカル記録 · UTC", "Registros locais · UTC", "Registros locales · UTC"],
     history_empty => ["Trends appear after two days of data.", "累積兩天的資料後即可查看走勢。", "积累两天的数据后即可查看走势。", "이틀분의 데이터가 쌓이면 추이가 표시됩니다.", "2日分のデータで推移を表示します。", "A tendência requer dois dias de dados.", "La tendencia necesita dos días de datos."],
     read => ["Cache read", "快取讀取", "缓存读取", "캐시 읽기", "キャッシュ読取", "Leitura de cache", "Lectura de caché"],
+    mine => ["My models", "我的模型", "我的模型", "내 모델", "マイモデル", "Meus modelos", "Mis modelos"],
+    unavailable => ["Model usage unavailable", "暫時無法取得模型用量", "暂时无法获取模型用量", "모델 사용량을 가져올 수 없습니다", "モデルの使用量を取得できません", "Uso de modelos indisponível", "Uso de modelos no disponible"],
+    unused => ["No matching models with recorded usage", "沒有符合條件且有使用紀錄的模型", "没有符合条件且有使用记录的模型", "사용 기록이 있는 일치하는 모델이 없습니다", "使用履歴のある該当モデルはありません", "Nenhum modelo correspondente com uso registrado", "No hay modelos coincidentes con uso registrado"],
+    tokens => ["tokens", "tokens", "tokens", "토큰", "トークン", "tokens", "tokens"],
+    estimate => ["Estimated API cost", "API 費用試算", "API 费用估算", "예상 API 요금", "API 料金の試算", "Custo estimado da API", "Coste estimado de API"],
+    write => ["Cache write", "快取寫入", "缓存写入", "캐시 쓰기", "キャッシュ書込", "Gravação em cache", "Escritura en caché"],
+    unknown => ["Estimated mix", "比例估算", "比例估算", "비율 추정", "比率で推定", "Proporção estimada", "Proporción estimada"],
+    cost_note => ["API estimate only. Unclassified tokens use a 3:1 input/output blend. Missing cache rates use the input price.", "僅為 API 費用試算。未分類用量按 3:1 輸入/輸出比例估算，缺少快取價格時按輸入價計算。", "仅为 API 费用估算。未分类用量按 3:1 输入/输出比例估算，缺少缓存价格时按输入价计算。", "API 예상 요금입니다. 미분류 토큰은 3:1 입출력 비율로, 캐시 요금이 없으면 입력 요금으로 계산합니다.", "API 料金の概算です。未分類分は入力3:出力1の比率、キャッシュ単価がない場合は入力単価を使います。", "Estimativa da API. Tokens não classificados usam proporção 3:1 de entrada/saída. Sem tarifa de cache, usa-se a de entrada.", "Estimación de API. Los tokens sin clasificar usan una mezcla 3:1 de entrada/salida. Sin tarifa de caché se usa la de entrada."],
 }
 
 #[cfg(test)]

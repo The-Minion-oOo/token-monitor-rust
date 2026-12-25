@@ -1,16 +1,18 @@
 //! The page that the Model Intelligence plugin adds to the Dashboard window.
 
 mod chart;
+mod estimate;
 mod explorer;
 mod ranking;
 mod words;
 
 use super::appearance::Palette;
-use super::theme;
+use super::usage_query::{Answer, Reply};
+use super::{Period, theme};
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::{self, Look, bold_font, font, marks, rows};
 use crate::desktop_plugins::model_intelligence::{
-    Metric, Model, Ranked, Reading, Status, pair, rank,
+    Metric, Model, Profile, Ranked, Reading, Status, pair, rank,
 };
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use eframe::egui::{
@@ -26,15 +28,18 @@ const NARROW: f32 = 860.0;
 
 pub(super) struct Frame {
     pub(super) reading: Reading,
+    /// What the user's models used, while the page shows them.
+    pub(super) usage: Option<Reply>,
 }
 
 impl PartialEq for Frame {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.reading, &other.reading) {
+        let same = match (&self.reading, &other.reading) {
             (Reading::Ready(status), Reading::Ready(other)) => Arc::ptr_eq(status, other),
             (Reading::Unreadable, Reading::Unreadable) => true,
             _ => false,
-        }
+        };
+        same && self.usage == other.usage
     }
 }
 
@@ -49,6 +54,8 @@ pub(super) struct View {
     search: String,
     provider: Option<String>,
     efficient: bool,
+    /// Only the models that the user used.
+    mine: bool,
     heatmap: bool,
     explorer: explorer::View,
     /// How much shorter each card at the top is than the other.
@@ -66,6 +73,7 @@ impl Default for View {
             search: String::new(),
             provider: None,
             efficient: false,
+            mine: false,
             heatmap: false,
             explorer: explorer::View::default(),
             spare: [0.0; 2],
@@ -86,6 +94,11 @@ enum Press {
 }
 
 impl View {
+    pub(super) fn mine(&self) -> bool {
+        self.mine
+    }
+
+    /// A new category keeps the choice of the user's models.
     fn reset_filters(&mut self) {
         self.search.clear();
         self.efficient = false;
@@ -117,6 +130,7 @@ impl View {
                 self.explorer = explorer::View::default();
                 self.selected = None;
                 self.comparison = None;
+                self.mine = false;
                 self.reset_filters();
             }
         }
@@ -135,9 +149,69 @@ struct Page<'a> {
     /// Where the models A and B are in `rows`.
     active: Option<usize>,
     reference: Option<usize>,
+    /// The answer about the user's models, while the page shows them.
+    usage: Option<&'a Answer>,
+    /// The user's models among those with scores, unless there are none.
+    profile: Option<Profile>,
 }
 
 impl<'a> Page<'a> {
+    /// Whether the table has room for this model: any, or only those the user used.
+    fn listed(&self, model: &Model) -> bool {
+        self.usage.is_none() || self.used(model).is_some()
+    }
+
+    fn used(&self, model: &Model) -> Option<u64> {
+        self.profile.as_ref()?.tokens(model)
+    }
+
+    /// The tokens of a model beside its name.
+    fn usage_text(&self, model: &Model) -> Option<String> {
+        let tokens = self.used(model)?;
+        Some(format!(
+            "{} {}",
+            self.language.count(tokens),
+            self.words.tokens
+        ))
+    }
+
+    /// Why the table is empty.
+    fn empty_text(&self, ui: &Ui) -> &'static str {
+        match self.usage {
+            None => self.words.empty,
+            Some(Answer::Checking) => self.words.checking,
+            Some(Answer::Unavailable) => self.words.unavailable,
+            Some(Answer::Ready(_)) => self.words.unused,
+            Some(Answer::Denied) => phrase(
+                ui,
+                "Allow the plugin to use your totals by model in Settings → Plugins",
+            ),
+        }
+    }
+
+    /// What a model costs: the user's own usage with it, or a million tokens.
+    fn cost(&self, row: &Ranked<'_>) -> f64 {
+        let profile = self.profile.as_ref();
+        profile.map_or(row.price, |profile| profile.cost(row.model))
+    }
+
+    fn cost_text(&self, row: &Ranked<'_>) -> String {
+        let cost = self.cost(row);
+        if self.profile.is_none() {
+            return self.money(cost);
+        }
+        // Five digits are enough for an estimate.
+        self.money(format!("{cost:.4e}").parse().unwrap_or(cost))
+    }
+
+    fn cost_unit(&self) -> &'static str {
+        if self.profile.is_some() {
+            self.words.estimate
+        } else {
+            self.words.unit
+        }
+    }
+
     fn id(&self, row: Option<usize>) -> Option<&'a str> {
         row.map(|row| self.rows[row].model.id.as_str())
     }
@@ -510,8 +584,11 @@ fn card_title(ui: &mut Ui, title: &str) -> Response {
     text(ui, title, 12.0, true, color)
 }
 
-pub(super) fn draw(ui: &mut Ui, frame: Option<&Frame>, view: &mut View) {
+/// `asked` is the period and the generation of the devices in the Dashboard.
+pub(super) fn draw(ui: &mut Ui, frame: Option<&Frame>, view: &mut View, asked: (Period, u64)) {
     let Some(frame) = frame else {
+        // The main window hands over the next one.
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         return;
     };
     let Reading::Ready(status) = &frame.reading else {
@@ -524,15 +601,30 @@ pub(super) fn draw(ui: &mut Ui, frame: Option<&Frame>, view: &mut View) {
         .auto_shrink(false)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            draw_page(ui, status, view);
+            // An answer for another period or other devices is not shown.
+            let reply = frame.usage.as_ref();
+            let reply = reply.filter(|reply| (reply.period, reply.scope) == asked);
+            let answer = reply.map_or(&Answer::Checking, |reply| &reply.answer);
+            let mine = view.mine;
+            draw_page(ui, status, answer, view);
+            if view.mine != mine {
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
         });
 }
 
-fn draw_page(ui: &mut Ui, status: &Status, view: &mut View) {
+fn draw_page(ui: &mut Ui, status: &Status, answer: &Answer, view: &mut View) {
     let language = desktop_locale::language(ui);
     let rows = rank(&status.scores.models, view.metric);
     let (active, reference) = pair(&rows, view.selected.as_deref(), view.comparison.as_deref());
+    let usage = view.mine.then_some(answer);
+    let profile = match usage {
+        Some(Answer::Ready(rows)) => Some(Profile::new(&status.scores.models, rows)),
+        _ => None,
+    };
     let page = Page {
+        usage,
+        profile: profile.filter(|profile| !profile.is_empty()),
         words: words::words(language),
         language,
         look: Look::of(ui),
@@ -1126,6 +1218,7 @@ fn sync_line(ui: &mut Ui, page: &Page<'_>) {
 mod tests {
     use super::*;
     use crate::desktop_plugins::model_intelligence::tests::scores;
+    use crate::usage::ModelTotal;
     use crate::windows::appearance;
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput};
     use serde_json::json;
@@ -1136,6 +1229,7 @@ mod tests {
         pub view: View,
         pub status: Status,
         pub width: f32,
+        pub answer: Answer,
         language: desktop_locale::Settings,
         time: f64,
         profile: tempfile::TempDir,
@@ -1161,6 +1255,7 @@ mod tests {
                     online: true,
                 },
                 width,
+                answer: Answer::Checking,
                 language,
                 time: 0.0,
                 profile,
@@ -1197,7 +1292,7 @@ mod tests {
                         ui.set_min_size(ui.available_size());
                         palette.workspace_style(ui, false);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        draw_page(ui, &self.status, &mut self.view);
+                        draw_page(ui, &self.status, &self.answer, &mut self.view);
                     });
             });
             output.textures_delta.clear();
@@ -1344,6 +1439,110 @@ mod tests {
         // A new category starts without filters.
         window.click("UI Design");
         assert!(window.view.provider.is_none());
+    }
+
+    #[test]
+    fn my_models_show_their_tokens_and_an_estimate() {
+        let mut window = Window::new(1180.0);
+        window.set(Language::English, "dark");
+        let models = ["GPT-6.2", "Claude Opus 7", "Open 1"];
+        let rows = |names: &Names| models.map(|model| names.row(model).is_some());
+        let names = window.click("My models");
+        assert_eq!(rows(&names), [false; 3]);
+        assert!(names.has("Checking…"));
+        for (answer, text) in [
+            (Answer::Unavailable, "Model usage unavailable"),
+            (
+                Answer::Ready(Vec::new()),
+                "No matching models with recorded usage",
+            ),
+            (
+                Answer::Denied,
+                "Allow the plugin to use your totals by model in Settings → Plugins",
+            ),
+        ] {
+            window.answer = answer;
+            let names = window.read(Vec::new());
+            assert!(names.has(text), "{text}");
+            assert!(!names.has("Estimated API cost · 3,000,000 tokens"));
+        }
+
+        let row = |name: &str, tokens, output| ModelTotal {
+            name: name.into(),
+            tokens,
+            output: Some(output),
+            cache_read: None,
+            cache_write: None,
+            unclassified: None,
+        };
+        window.answer = Answer::Ready(vec![
+            row("gpt-6.2", 2_000_000, 1_000_000),
+            row("claude-opus-7", 1_000_000, 0),
+            row("unknown", 5, 0),
+        ]);
+        let names = window.read(Vec::new());
+        assert_eq!(rows(&names), [true, true, false]);
+        assert!(
+            names.has("Estimated API cost · 3,000,000 tokens"),
+            "{names:#?}"
+        );
+        assert!(names.has("Input 2,000,000") && names.has("Output 1,000,000"));
+        let priced = |name: &str| {
+            let mut models = window.status.scores.models.iter();
+            let model = models.find(|model| model.name == name).unwrap();
+            2.0 * model.input + model.output
+        };
+        let (a, b) = (priced("Gemini 4 Pro"), priced("GPT-6.2"));
+        assert!(
+            names.has(&format!("A · Gemini 4 Pro · ${a:.2}")),
+            "{names:#?}"
+        );
+        assert!(names.has(&format!("B · GPT-6.2 · ${b:.2}")));
+        let less = format!("-${:.2}", b - a);
+        assert!(names.0.iter().any(|(name, _)| name.ends_with(&less)));
+
+        // A category keeps the choice, and Reset ends it.
+        window.click("Engineering");
+        assert!(window.view.mine);
+        let names = window.click("Reset");
+        assert!(!window.view.mine && rows(&names) == [true; 3]);
+        assert!(!names.has("Estimated API cost · 3,000,000 tokens"));
+    }
+
+    #[test]
+    fn an_answer_for_another_period_is_not_shown() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let status = Arc::new(Window::new(900.0).status);
+        let frame = Frame {
+            reading: Reading::Ready(status),
+            usage: Some(Reply {
+                period: Period::Today,
+                scope: 3,
+                answer: Answer::Unavailable,
+            }),
+        };
+        let mut view = View {
+            mine: true,
+            ..View::default()
+        };
+        let mut shows = |asked| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180.0, 2400.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| draw(ui, Some(&frame), &mut view, asked));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let mut nodes = tree.nodes.iter();
+            nodes.any(|(_, node)| {
+                let name = node.label().or(node.value());
+                name == Some("Model usage unavailable")
+            })
+        };
+        assert!(shows((Period::Today, 3)));
+        assert!(!shows((Period::Month, 3)));
+        assert!(!shows((Period::Today, 4)));
     }
 
     #[test]

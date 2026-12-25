@@ -1,8 +1,8 @@
 //! The table of the models.
 
 use super::{
-    NARROW, Page, Press, View, card_title, explorer, focus_ring, galley, select, slot_badge, text,
-    toggle, vendor_name,
+    NARROW, Page, Press, View, card_title, estimate, explorer, focus_ring, galley, select,
+    slot_badge, text, toggle, vendor_name,
 };
 use crate::desktop_look::{Look, bold_font, font, rows};
 use crate::desktop_plugins::model_intelligence::{Metric, Places, Ranked};
@@ -87,6 +87,7 @@ fn listed(page: &Page<'_>, view: &View) -> Vec<usize> {
             .as_deref()
             .is_none_or(|provider| provider == model.vendor())
             && (!view.efficient || row.efficient)
+            && page.listed(model)
             && format!("{} {}", model.name, model.id)
                 .to_lowercase()
                 .contains(&query)
@@ -102,13 +103,17 @@ pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Op
     ui.add_space(12.0);
     explorer::draw(ui, page, &mut view.explorer, press);
     ui.add_space(8.0);
+    if let Some(profile) = &page.profile {
+        estimate::draw(ui, page, profile);
+    }
     if list.is_empty() {
         header(ui, page, view, &widths(ui, page, &[], ui.available_width()));
         ui.add_space(20.0);
         ui.vertical_centered(|ui| {
-            text(ui, words.empty, 12.0, false, page.look.readable());
+            text(ui, page.empty_text(ui), 12.0, false, page.look.readable());
             ui.add_space(6.0);
             if super::button(ui, words.reset, words.reset, None).clicked() {
+                view.mine = false;
                 view.reset_filters();
             }
         });
@@ -155,8 +160,8 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
     } else {
         180.0
     };
-    let toggles = toggle_width(words.efficient) + toggle_width(words.heatmap);
-    let filters = toggles + 155.0 + search + 18.0;
+    let toggles = [words.efficient, words.mine, words.heatmap].map(toggle_width);
+    let filters = toggles.iter().sum::<f32>() + 155.0 + search + 24.0;
     ui.horizontal_wrapped(|ui| {
         ui.set_min_height(28.0);
         ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
@@ -164,6 +169,7 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
         text(ui, count.to_string(), 11.0, false, muted);
         rows::push_right(ui, filters);
         toggle(ui, words.efficient, &mut view.efficient);
+        toggle(ui, words.mine, &mut view.mine);
         toggle(ui, words.heatmap, &mut view.heatmap);
         let mut providers: Vec<_> = page.rows.iter().map(|row| row.model.vendor()).collect();
         providers.sort_unstable();
@@ -218,7 +224,20 @@ fn widths(ui: &Ui, page: &Page<'_>, list: &[usize], room: f32) -> [f32; 8] {
             + match column {
                 Column::Position => return 40.0,
                 Column::Name => {
-                    let names = widest(&mut rows.map(|row| row.model.name.clone()));
+                    let name = |row: &Ranked<'_>| {
+                        let name = widest(&mut [row.model.name.clone()].into_iter());
+                        let usage = page.usage_text(row.model).map_or(0.0, |usage| {
+                            let usage =
+                                galley(ui, usage, 11.0, false, Color32::WHITE, f32::INFINITY);
+                            usage.size().x
+                        });
+                        if narrow {
+                            name.max(usage)
+                        } else {
+                            name + usage + 10.0
+                        }
+                    };
+                    let names = rows.map(name).fold(0.0, f32::max);
                     title.max(names + 21.0 + 14.0 + 48.0)
                 }
                 Column::Score(_) => title.max(widest(&mut ["00000".to_owned()].into_iter())),
@@ -341,7 +360,11 @@ fn row(
     let row = &page.rows[index];
     let model = row.model;
     let slot = page.slot(index);
-    let size = vec2(widths.iter().sum::<f32>(), ROW);
+    let usage = page.usage_text(model);
+    // Without the columns of the prices the tokens go below the name.
+    let below = usage.is_some() && widths[5] == 0.0;
+    let height = if below { ROW + 16.0 } else { ROW };
+    let size = vec2(widths.iter().sum::<f32>(), height);
     let (_, rect) = ui.allocate_space(size);
     let id = ui.make_persistent_id(("model-intelligence-row", &model.id));
     let button = ui.interact(rect, id, Sense::click());
@@ -356,6 +379,9 @@ fn row(
         let mut label = format!("{} · {score} · {price}", model.name);
         if row.efficient {
             label = format!("{label} · {}", page.words.frontier);
+        }
+        if let Some(usage) = &usage {
+            label = format!("{label} · {usage}");
         }
         WidgetInfo::selected(Role::Button, true, slot == Some("A"), label)
     });
@@ -416,6 +442,7 @@ fn row(
     }
 
     let left = start(cells[1], Column::Name, 0.0);
+    let middle = if below { middle - 8.0 } else { middle };
     page.mark(ui, model, pos2(left + 6.5, middle), 13.0, look.text);
     let color = if button.hovered() {
         look.accent
@@ -443,6 +470,18 @@ fn row(
         let at = pos2(left + 6.0, middle - badge.size().y / 2.0);
         left += 6.0 + badge.size().x;
         painter.galley(at, badge, look.text);
+    }
+    if let Some(usage) = usage {
+        let muted = look.readable();
+        let usage = galley(ui, usage, 11.0, false, muted, f32::INFINITY);
+        let size = usage.size();
+        let at = if below {
+            pos2(cells[1].left() + 29.0, middle + 16.0)
+        } else {
+            left += 10.0 + size.x;
+            pos2(left - size.x, middle)
+        };
+        painter.galley(at - vec2(0.0, size.y / 2.0), usage, muted);
     }
     if slot.is_none() {
         let pin = pin(

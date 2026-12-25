@@ -589,6 +589,7 @@ impl Window {
                         billing_view,
                         model_intelligence: models,
                         period: previous_period,
+                        devices,
                         ..
                     } = &mut *content;
                     match pane {
@@ -645,7 +646,8 @@ impl Window {
                                 Some(Frame::ModelIntelligence(frame)) => Some(&*frame),
                                 _ => None,
                             };
-                            model_intelligence::draw(ui, frame, models);
+                            let asked = (period, devices.generation());
+                            model_intelligence::draw(ui, frame, models, asked);
                         }
                     }
                 });
@@ -1356,6 +1358,17 @@ impl Window {
             Pane::Plugin(page) if self.reading() => Some(page),
             _ => None,
         }
+    }
+
+    /// The period and the generation of the devices that the page of Model Intelligence shows
+    /// the user's models for.
+    pub(super) fn models_request(&self) -> Option<(Period, u64)> {
+        self.plugin_page()
+            .filter(|page| *page == DashboardPage::ModelIntelligence)?;
+        let content = self.content.lock().expect("Dashboard content");
+        let generation = content.devices.generation();
+        let mine = content.model_intelligence.mine();
+        mine.then_some((self.period, generation))
     }
 
     pub(super) fn publish_model_intelligence(

@@ -21,6 +21,7 @@ const TYPES: [&str; 6] = [
     "Limits",
 ];
 const UPDATES: &str = "Look for newer model scores online";
+const USAGE: &str = "Use my totals by model";
 const PAGES: usize = 2;
 const AUTOMATION: usize = 4;
 
@@ -62,9 +63,11 @@ pub(super) struct View {
     /// The open Uninstall panel, and whether it keeps the preferences.
     uninstall: Option<bool>,
     consent: Option<Consent>,
+    /// The switch for the usage beside that question.
+    usage: bool,
 }
 
-/// Where Model Intelligence asks whether it may look for newer scores.
+/// Where Model Intelligence asks what it may do.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Consent {
     /// At its switch.
@@ -73,7 +76,7 @@ enum Consent {
     Install,
 }
 
-/// The answer to that question.
+/// The answer about the updates.
 enum Answer {
     Cancel,
     /// Enables the plugin with or without the updates.
@@ -283,7 +286,7 @@ impl Plugins {
                         if rows::switch(ui, &label, &mut enabled) {
                             self.view.consent = None;
                             if self.asks(plugin, enabled) {
-                                self.view.consent = Some(Consent::Enable);
+                                self.ask(Consent::Enable);
                             } else {
                                 self.enable(plugin, enabled);
                             }
@@ -303,9 +306,9 @@ impl Plugins {
         });
         if plugin == Plugin::ModelIntelligence && self.view.consent == Some(Consent::Enable) {
             ui.add_space(6.0);
-            let answer = consent_ui(ui);
+            let answer = consent_ui(ui, &mut self.view.usage);
             if let Some(Answer::Enable(updates)) = answer {
-                self.enable_models(updates);
+                self.enable_models(updates, self.view.usage);
             }
             if answer.is_some() {
                 self.view.consent = None;
@@ -316,6 +319,11 @@ impl Plugins {
     /// Whether enabling a plugin needs an answer about its requests first.
     fn asks(&self, plugin: Plugin, enable: bool) -> bool {
         enable && plugin == Plugin::ModelIntelligence && !self.saved.model_updates
+    }
+
+    fn ask(&mut self, consent: Consent) {
+        self.view.consent = Some(consent);
+        self.view.usage = self.saved.model_usage;
     }
 
     pub(super) fn close_consent(&mut self) {
@@ -338,7 +346,7 @@ impl Plugins {
             return;
         }
         let mut install = None;
-        let mut updates = false;
+        let mut updates = None;
         let mut update = false;
         let mut close = false;
         card(ui, "Review package", |ui| {
@@ -361,11 +369,11 @@ impl Plugins {
                 );
             }
             if self.view.consent == Some(Consent::Install) {
-                match consent_ui(ui) {
+                match consent_ui(ui, &mut self.view.usage) {
                     Some(Answer::Cancel) => self.view.consent = None,
                     Some(Answer::Enable(allowed)) => {
                         install = Some(true);
-                        updates = allowed;
+                        updates = Some(allowed);
                     }
                     None => {}
                 }
@@ -388,14 +396,15 @@ impl Plugins {
             });
             let plugin = self.reviewed().map(|(plugin, _)| plugin);
             if install == Some(true) && plugin.is_some_and(|plugin| self.asks(plugin, true)) {
-                self.view.consent = Some(Consent::Install);
+                self.ask(Consent::Install);
                 install = None;
             }
         });
         if let Some(enabled) = install {
+            let usage = self.view.usage;
             self.add(enabled);
-            if updates {
-                self.allow_model_updates(true);
+            if let Some(updates) = updates.filter(|_| self.has(Plugin::ModelIntelligence)) {
+                self.enable_models(updates, usage);
             }
             close = self.reviewed_installed();
         }
@@ -416,7 +425,7 @@ impl Plugins {
         self.identity_ui(ui, plugin);
         ui.add_space(6.0);
         card(ui, "Plugin settings", |ui| match plugin {
-            Plugin::ModelIntelligence => self.updates_ui(ui),
+            Plugin::ModelIntelligence => self.models_ui(ui),
             Plugin::QuotaAlerts => self.preferences_ui(ui),
         });
         self.uninstall_ui(ui, plugin);
@@ -489,12 +498,17 @@ impl Plugins {
         }
     }
 
-    fn updates_ui(&mut self, ui: &mut Ui) {
-        let mut allowed = self.saved.model_updates;
-        if switch_row(ui, UPDATES, &mut allowed) {
-            self.allow_model_updates(allowed);
+    fn models_ui(&mut self, ui: &mut Ui) {
+        let mut updates = self.saved.model_updates;
+        if switch_row(ui, UPDATES, &mut updates) {
+            self.edit(|saved| saved.model_updates = updates);
         }
         updates_note(ui);
+        rule(ui);
+        let mut usage = self.saved.model_usage;
+        if usage_switch(ui, &mut usage) {
+            self.edit(|saved| saved.model_usage = usage);
+        }
     }
 
     fn uninstall_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
@@ -524,8 +538,16 @@ fn updates_note(ui: &mut Ui) {
     note(ui, fill(ui, terms, &[("address", &ADDRESS)]));
 }
 
-/// Asks about the updates before Model Intelligence is enabled.
-fn consent_ui(ui: &mut Ui) -> Option<Answer> {
+/// The switch for the user's own usage and what it allows.
+fn usage_switch(ui: &mut Ui, allowed: &mut bool) -> bool {
+    let changed = switch_row(ui, USAGE, allowed);
+    let terms = "For My models and the cost estimate, the plugin reads how many tokens each model used in the chosen period. It never gets sessions, projects, prompts or device names, and the totals stay on this computer.";
+    note(ui, phrase(ui, terms));
+    changed
+}
+
+/// Asks about the updates and the usage before Model Intelligence is enabled.
+fn consent_ui(ui: &mut Ui, usage: &mut bool) -> Option<Answer> {
     let mut answer = None;
     let look = Look::of(ui);
     egui::Frame::new()
@@ -536,6 +558,8 @@ fn consent_ui(ui: &mut Ui) -> Option<Answer> {
             ui.set_width(ui.available_width());
             ui.strong(phrase(ui, "Look for newer model scores online?"));
             updates_note(ui);
+            ui.add_space(6.0);
+            usage_switch(ui, usage);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for (label, value) in [
@@ -917,6 +941,7 @@ mod tests {
         click(&mut plugins, "Install and enable");
         click(&mut plugins, "Enable without updates");
         assert_eq!(running(&plugins), (true, false));
+        assert!(!plugins.reads_models(Plugin::ModelIntelligence));
         assert!(plugins.preview.is_none());
 
         let switch = "Enable Model Intelligence";
@@ -925,22 +950,29 @@ mod tests {
         click(&mut plugins, switch);
         assert!(labels(&mut plugins).contains_key(question));
         assert_eq!(running(&plugins), (false, false));
+        click(&mut plugins, USAGE);
+        assert!(!plugins.saved.model_usage);
         click(&mut plugins, "Allow and enable");
         assert_eq!(running(&plugins), (true, true));
+        assert!(plugins.reads_models(Plugin::ModelIntelligence));
+        assert!(!plugins.reads_models(Plugin::QuotaAlerts));
         assert!(!labels(&mut plugins).contains_key(question));
         // The answer stays until it is changed in the settings of the plugin.
         click(&mut plugins, switch);
+        assert!(!plugins.reads_models(Plugin::ModelIntelligence));
         click(&mut plugins, switch);
         assert_eq!(running(&plugins), (true, true));
         plugins.view.detail = Some(Plugin::ModelIntelligence);
         click(&mut plugins, UPDATES);
         assert_eq!(running(&plugins), (true, false));
+        click(&mut plugins, USAGE);
+        assert!(!plugins.reads_models(Plugin::ModelIntelligence));
 
-        plugins.allow_model_updates(true);
+        plugins.enable_models(true, true);
         plugins.uninstall(Plugin::ModelIntelligence, true);
         assert_eq!(running(&plugins), (false, false));
         let saved = Plugins::open(profile.path(), false);
-        assert!(saved.valid_settings && !saved.saved.model_updates);
+        assert!(saved.valid_settings && !saved.saved.model_updates && !saved.saved.model_usage);
     }
 
     #[test]

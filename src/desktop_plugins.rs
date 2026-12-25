@@ -26,7 +26,7 @@ const CONFIG_LIMIT: u64 = 16 * 1024;
 
 /// A plugin with its own version in the app. The code of a package never runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Plugin {
+pub(crate) enum Plugin {
     ModelIntelligence,
     QuotaAlerts,
 }
@@ -135,6 +135,9 @@ struct Saved {
     /// Whether Model Intelligence may ask its address for newer scores.
     #[serde(default)]
     model_updates: bool,
+    /// Whether Model Intelligence may read what each model used.
+    #[serde(default)]
+    model_usage: bool,
 }
 
 impl Saved {
@@ -172,6 +175,7 @@ impl Default for Saved {
             model_intelligence: None,
             quota_revision: None,
             model_updates: false,
+            model_usage: false,
         }
     }
 }
@@ -185,7 +189,7 @@ fn load(path: &Path) -> io::Result<Saved> {
     if saved.version != 1
         || !(1..=99).contains(&saved.preferences.threshold)
         || saved.windows_quota_delivery && saved.quota_alerts.is_none()
-        || saved.model_updates && saved.model_intelligence.is_none()
+        || (saved.model_updates || saved.model_usage) && saved.model_intelligence.is_none()
         || Plugin::ALL.iter().any(|plugin| {
             saved.installation(*plugin).is_some_and(|installed| {
                 plugin.revision(&installed.digest).is_none()
@@ -571,7 +575,10 @@ impl Plugins {
             && self.edit(|saved| {
                 *saved.installation_mut(plugin) = None;
                 match plugin {
-                    Plugin::ModelIntelligence => saved.model_updates = false,
+                    Plugin::ModelIntelligence => {
+                        saved.model_updates = false;
+                        saved.model_usage = false;
+                    }
                     Plugin::QuotaAlerts => saved.windows_quota_delivery = false,
                 }
             })
@@ -632,22 +639,26 @@ impl Plugins {
         }
     }
 
-    /// Starts Model Intelligence with the answer to its question about the updates.
+    /// Whether a plugin may read the tokens of each model now.
     #[cfg(windows)]
-    fn enable_models(&mut self, updates: bool) {
+    pub(crate) fn reads_models(&self, plugin: Plugin) -> bool {
+        let allowed = match plugin {
+            Plugin::ModelIntelligence => self.saved.model_usage,
+            Plugin::QuotaAlerts => false,
+        };
+        allowed && self.running(plugin)
+    }
+
+    /// Starts Model Intelligence with the answers to its questions.
+    #[cfg(windows)]
+    fn enable_models(&mut self, updates: bool, usage: bool) {
         self.edit(|saved| {
             if let Some(installed) = &mut saved.model_intelligence {
                 installed.enabled = true;
                 saved.model_updates = updates;
+                saved.model_usage = usage;
             }
         });
-    }
-
-    #[cfg(windows)]
-    fn allow_model_updates(&mut self, allowed: bool) {
-        if self.has(Plugin::ModelIntelligence) {
-            self.edit(|saved| saved.model_updates = allowed);
-        }
     }
 
     #[cfg(windows)]
