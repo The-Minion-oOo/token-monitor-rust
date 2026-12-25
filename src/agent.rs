@@ -2,6 +2,7 @@ mod agent_view;
 mod dashboard;
 mod draw;
 mod hub_view;
+pub(crate) mod limits;
 mod picker;
 mod prices;
 pub(crate) mod scan;
@@ -24,10 +25,12 @@ use crate::standalone;
 use crate::this_computer;
 use axum::body::Bytes;
 use chrono::{Local, NaiveDate};
+use limits::Limits;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::{Role, Settings, environment_secret};
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -59,6 +62,8 @@ struct Options {
     scanner: PathBuf,
     state: PathBuf,
     clients: Vec<ScannerClient>,
+    /// The tools whose limits go along.
+    limits: Vec<&'static str>,
     name: String,
     interval: Duration,
     once: bool,
@@ -73,6 +78,7 @@ impl Options {
             scanner: PathBuf::from("tokscale"),
             state: PathBuf::from("agent-data"),
             clients: parse_clients("codex,claude")?,
+            limits: Vec::new(),
             name: "Token Monitor Agent".to_owned(),
             interval: Duration::from_secs(300),
             once: false,
@@ -423,6 +429,7 @@ fn set_up(folder: &Path, plain: bool) -> io::Result<bool> {
     let computer = setup::Computer {
         name: setup::computer_name(),
         scanner: beside_this_program().unwrap_or_else(|| PathBuf::from("tokscale")),
+        limits: limits::offered(),
         address: setup::private_address(),
         sent_elsewhere: &status::sent_now,
         check: &check,
@@ -593,6 +600,9 @@ trait Report {
         false
     }
 
+    /// What the tools said last.
+    fn limits(&self, _limits: &Limits) {}
+
     /// An error ends the agent.
     fn note(&self, note: Note) -> io::Result<()>;
 
@@ -750,6 +760,9 @@ impl Sender {
             ..
         } = &self.options;
         let scanner = self.scanner()?;
+        // Another program asks the tools until it is the turn of this one.
+        let _claim = self.turn.wait(report).await?;
+        let limits = self.limits()?;
         let collect = async || {
             report.scan().await;
             let started = Instant::now();
@@ -759,7 +772,7 @@ impl Sender {
             let overview = scanner.overview(report.wants_sessions()).await?;
             // A Mac takes seconds to say this, while the Hub and the dashboard go on here.
             let _ = tokio::task::spawn_blocking(crate::device_kind::host).await;
-            let body = scanner.update(
+            let mut body = scanner.update(
                 &overview.reports,
                 overview.graph.as_ref(),
                 &self.device,
@@ -767,15 +780,18 @@ impl Sender {
                 *interval,
             )?;
             report.scanned(overview, started.elapsed());
+            if let Some(limits) = &limits {
+                add_limits(&mut body, limits).await;
+            }
             Ok(body)
         };
         let Some(endpoint) = &self.endpoint else {
-            return say(serde_json::to_string_pretty(&collect().await?)?);
+            let body = beside(limits.as_ref(), report, collect()).await?;
+            return say(serde_json::to_string_pretty(&body)?);
         };
         let client = client()?;
-        let _claim = self.turn.wait(report).await?;
         let mut identity = self.identity.clone();
-        share(
+        let sharing = share(
             collect,
             async |body| {
                 upload(&client, endpoint, &self.device, body).await?;
@@ -787,8 +803,54 @@ impl Sender {
             report,
             *once,
             *interval,
-        )
-        .await
+        );
+        beside(limits.as_ref(), report, sharing).await
+    }
+
+    /// Asks the chosen tools for their limits from now on.
+    fn limits(&self) -> io::Result<Option<RefCell<Limits>>> {
+        let chosen = &self.options.limits;
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let folder = self.cache.with_file_name("limits");
+        let limits = Limits::open(&folder, chosen, &self.device, self.options.interval);
+        limits.map(|limits| Some(RefCell::new(limits)))
+    }
+}
+
+/// How long an upload waits for the first answers. Later ones take what is there.
+const FIRST_ANSWERS: Duration = Duration::from_secs(30);
+
+async fn add_limits(body: &mut Value, limits: &RefCell<Limits>) {
+    let start = Instant::now();
+    while limits.borrow().waits() && start.elapsed() < FIRST_ANSWERS {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Some(limits) = limits.borrow().upload() {
+        body["limits"] = limits;
+    }
+}
+
+/// Goes on asking for the limits while `work` runs.
+async fn beside<T>(
+    limits: Option<&RefCell<Limits>>,
+    report: &impl Report,
+    work: impl Future<Output = T>,
+) -> T {
+    let ask = async {
+        let Some(limits) = limits else {
+            return std::future::pending().await;
+        };
+        loop {
+            limits.borrow_mut().poll();
+            report.limits(&limits.borrow());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        done = work => done,
+        done = ask => done,
     }
 }
 
@@ -1006,6 +1068,34 @@ mod tests {
         let turn = Turn::Later(root.path().join("missing"), "one".into());
         assert!(runtime.block_on(turn.wait(&told)).unwrap().is_none());
         assert_eq!(told.0.borrow()[2..], ["waiting"]);
+    }
+
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn an_upload_has_the_limits_once_the_tools_have_answered() {
+        struct Shown(RefCell<Vec<limits::Row>>);
+        impl Report for Shown {
+            fn limits(&self, limits: &Limits) {
+                *self.0.borrow_mut() = limits.rows(Language::English);
+            }
+
+            fn note(&self, _: Note) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let limits = crate::windows::agent_limits::tests::stand_in(root.path());
+        let limits = RefCell::new(limits);
+        let shown = Shown(RefCell::default());
+        let mut body = serde_json::json!({"deviceId": "generated"});
+        assert!(limits.borrow().upload().is_none());
+        beside(Some(&limits), &shown, add_limits(&mut body, &limits)).await;
+        assert_eq!(body["limits"]["providers"][0]["provider"], "kiro");
+        assert_eq!(body["limits"]["providers"][0]["status"], "ok");
+        // The dashboard gets them with the next look.
+        let next = tokio::time::sleep(Duration::from_millis(1_100));
+        beside(Some(&limits), &shown, next).await;
+        assert_eq!(shown.0.borrow()[0].left, 25.0);
     }
 
     #[test]

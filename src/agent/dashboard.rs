@@ -3,6 +3,7 @@
 use super::agent_view::{self, AgentState};
 use super::draw::{DANGER, Event, Look, MINT, WARNING, on_light};
 use super::hub_view::{self, HubState, Shown};
+use super::limits::Limits;
 use super::scan::Overview;
 use super::screen::{Colors, Line, Screen};
 use super::summary::{Change, Fleet, News, Usage};
@@ -172,6 +173,18 @@ impl Report for Dashboard {
 
     fn wants_sessions(&self) -> bool {
         true
+    }
+
+    fn limits(&self, limits: &Limits) {
+        let rows = limits.rows(self.language());
+        let same = |agent: &AgentState| agent.limits == rows;
+        if !self.board.borrow().agent.as_ref().is_none_or(same) {
+            self.update(|board| {
+                if let Some(agent) = &mut board.agent {
+                    agent.limits = rows;
+                }
+            });
+        }
     }
 
     fn note(&self, note: Note) -> io::Result<()> {

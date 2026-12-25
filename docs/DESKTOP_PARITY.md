@@ -58,7 +58,8 @@ My tests check that every step fits the window in every language, that a finishe
 - `status` takes the place of `doctor`. To change a choice, I run `setup` again.
 - The colors get darker on a light background.
 - The secret is encrypted on Windows, and a Hub listens on one address that I choose instead of all of them.
-- It has no limits, no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
+- Limits are off until I turn them on in setup, where Javis has them on. The agent uses only the sign-ins and keys that are already on the computer, and the small Linux build has no limits.
+- It has no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
 - It counts a computer once. If the app or another agent already sends the usage of this computer to the same Hub, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
 My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md)
