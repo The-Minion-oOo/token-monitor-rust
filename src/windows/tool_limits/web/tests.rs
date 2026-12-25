@@ -520,6 +520,8 @@ fn a_header_with_a_session_is_written_once_into_a_wiped_copy() {
             3,
         ),
         (Provider::Manus, format!("session_id={token}"), 0),
+        (Provider::Kimi, format!("a=b; kimi-auth={token}"), 0),
+        (Provider::DeepSeek, format!("Bearer {long}"), 0),
         (Provider::Notion, format!("token_v2={long}"), 1),
         (Provider::Qoder, format!("one={long}; two={long}"), 2),
         (Provider::Ollama, format!("other={long}; session={long}"), 1),
@@ -1589,6 +1591,153 @@ fn mimo_console_shows_the_plan_and_balance_of_one_session() {
         assert_eq!((result, asked.len()), (Err(Error::Unauthorized), 1));
     }
     assert!(!Provider::MimoConsole.configured("userId=fixture-user", ""));
+}
+
+#[test]
+fn kimi_shows_the_console_windows_and_the_shared_month() {
+    // {"device_id":"device-1","ssid":"session-1","sub":"user 1"}, the last of which isn't an ID.
+    let token =
+        "e30.eyJkZXZpY2VfaWQiOiJkZXZpY2UtMSIsInNzaWQiOiJzZXNzaW9uLTEiLCJzdWIiOiJ1c2VyIDEifQ.c2ln";
+    let (usage, plan) = (
+        format!("POST {KIMI_USAGE_ROUTE}"),
+        format!("POST {KIMI_PLAN_ROUTE}"),
+    );
+    let read = |raw: &str, answers: &[(&str, Result<Value, u32>)]| {
+        served(Provider::Kimi, raw, "", answers, |host, headers| {
+            assert_eq!(host, "www.kimi.com");
+            let sent = |name| headers.iter().find(|own| own.0 == name).map(|own| own.1);
+            assert_eq!(sent("Authorization"), Some(&*format!("Bearer {token}")));
+            assert_eq!(sent("Cookie"), Some(&*format!("kimi-auth={token}")));
+            assert_eq!(sent("x-msh-device-id"), Some("device-1"));
+            assert_eq!(sent("x-msh-session-id"), Some("session-1"));
+            assert_eq!(sent("x-traffic-id"), None);
+        })
+    };
+    let coding = || {
+        Ok(json!({"usages": [
+            {"scope": "FEATURE_OTHER", "detail": {"limit": "10", "used": "9"}},
+            {"scope": "FEATURE_CODING",
+             "detail": {"limit": "2048", "used": "512", "resetTime": "2026-07-24T00:00:00Z"},
+             "limits": [{"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+                         "detail": {"limit": "200", "remaining": "150"}}]},
+        ]}))
+    };
+    let stats = || {
+        Ok(json!({
+            "ratelimitCode5h": {"ratio": 0.9, "enabled": true},
+            "ratelimitCode7d": {"ratio": 0.4, "enabled": true},
+            "subscriptionBalance": {"feature": "FEATURE_OMNI", "type": "SUBSCRIPTION",
+                "amountUsedRatio": 1.5, "kimiCodeUsedRatio": 1.2,
+                "expireTime": "2026-08-01T00:00:00Z"},
+        }))
+    };
+    let cookie = format!("Cookie: other=1; kimi-auth={token}");
+    let (result, asked) = read(&cookie, &[(&usage, coding()), (&plan, stats())]);
+    assert_eq!(asked, [&*usage, &*plan]);
+    let month = "Monthly 100% (Kimi 30% · Code 120%)";
+    assert_eq!(shown(&result), ["5-hour 25%", "Weekly 25%", month]);
+    let rows = result.unwrap().rows;
+    assert_eq!(
+        rows[1].resets_at,
+        Some("2026-07-24T00:00:00Z".parse().unwrap())
+    );
+    assert_eq!(
+        rows[2].resets_at,
+        Some("2026-08-01T00:00:00Z".parse().unwrap())
+    );
+
+    // The plan fills in what the console left out, unless it is switched off there.
+    let none = || Ok(json!({"usages": []}));
+    let (result, _) = read(token, &[(&usage, none()), (&plan, stats())]);
+    assert_eq!(shown(&result), ["5-hour 90%", "Weekly 40%", month]);
+    let other = Ok(json!({
+        "ratelimitCode5h": {"ratio": 0.9, "enabled": false},
+        "subscriptionBalance": {"feature": "FEATURE_OTHER", "amountUsedRatio": 0.5},
+    }));
+    let (result, _) = read(token, &[(&usage, none()), (&plan, other)]);
+    assert_eq!(result, Err(Error::Unavailable));
+    // Without the plan the windows stand.
+    let bearer = format!("Authorization: Bearer {token}");
+    let (result, _) = read(&bearer, &[(&usage, coding()), (&plan, Err(500))]);
+    assert_eq!(shown(&result), ["5-hour 25%", "Weekly 25%"]);
+    let stored = format!("access_token={token}");
+    let (result, asked) = read(&stored, &[(&usage, Err(401))]);
+    assert_eq!((result, asked.len()), (Err(Error::Unauthorized), 1));
+    for raw in [
+        "Cookie: other=x",
+        "a=b; c=d",
+        "curl https://www.kimi.com",
+        "",
+    ] {
+        assert!(!Provider::Kimi.configured(raw, ""), "{raw}");
+    }
+}
+
+#[test]
+fn deepseek_adds_up_what_the_web_tools_cost_this_month() {
+    let now = DateTime::parse_from_rfc3339("2026-03-29T12:00:00+02:00").unwrap();
+    let ([start, end], tz) = month_so_far(now);
+    let at = |text: &str| DateTime::parse_from_rfc3339(text).unwrap().timestamp();
+    assert_eq!(start, at("2026-03-01T00:00:00+02:00"));
+    assert_eq!((end, tz), (at("2026-03-30T00:00:00+02:00"), 7200));
+
+    let read = |code: i64, data: Value| {
+        let mut sent = String::new();
+        let result = Provider::DeepSeek.check_with(
+            "Authorization: Bearer fixture/token==",
+            "",
+            &AtomicBool::new(false),
+            |host, route, _, headers| {
+                assert_eq!(host, "platform.deepseek.com");
+                assert_eq!(headers[0], ("Authorization", "Bearer fixture/token=="));
+                sent = route.into();
+                // The answer names the days that were asked for.
+                let (_, query) = route.split_once("?start=").unwrap();
+                let (start, query) = query.split_once("&end=").unwrap();
+                let (end, _) = query.split_once("&tz=").unwrap();
+                let days = [start, end].map(|day| day.parse::<i64>().unwrap());
+                let body = json!({"code": code, "data": {"biz_code": 0, "biz_data": {
+                    "start": days[0], "end": days[1], "data": data.clone(),
+                }}});
+                Ok(body.to_string().into_bytes())
+            },
+        );
+        assert!(sent.starts_with(DEEPSEEK_COST_ROUTE));
+        let amounts = |snapshot: Snapshot| -> Vec<_> {
+            let rows = snapshot.rows.into_iter();
+            rows.map(|row| match row.amount {
+                Amount::QuotaUnits(cost) => format!("{} {cost}", row.label),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+        };
+        result.map(amounts)
+    };
+    let series = |model: &str, costs: Value| {
+        let buckets = costs.as_array().unwrap().iter();
+        let buckets: Vec<_> = buckets.map(|cost| json!({"cost": cost})).collect();
+        json!({"model": model, "buckets": buckets})
+    };
+    let usd = json!({"currency": "USD", "series": []});
+    let cny = json!({"currency": "CNY",
+        "series": [series("deepseek-chat", json!([90])),
+                   series("server-tool-search", json!(["0.25", 1]))],
+        "function_series": [series("tool-search", json!([0.5])),
+                            series("tool-fetch", json!(["0.1"]))]});
+    assert_eq!(
+        read(0, json!([usd, cny])).unwrap(),
+        ["Search this month ¥1.75", "Fetch this month ¥0.10"]
+    );
+    assert_eq!(
+        read(0, json!([usd])).unwrap(),
+        ["Search this month $0.00", "Fetch this month $0.00"]
+    );
+    assert_eq!(read(1, json!([usd])), Err(Error::Unavailable));
+    assert_eq!(read(0, json!([])), Err(Error::Unavailable));
+    let unknown = json!([{"currency": "USD", "series": [series("tool-fetch", json!([null]))]}]);
+    assert_eq!(read(0, unknown), Err(Error::Invalid));
+    // An API key isn't a session of the platform.
+    assert!(!Provider::DeepSeek.configured("sk-fixture", ""));
 }
 
 #[test]

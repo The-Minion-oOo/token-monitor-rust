@@ -12,6 +12,8 @@ Turn on a provider under **Settings → AI Tool Limits** and add an account with
 | Notion AI | `token_v2` and the intended workspace ID | Personal allowance for the workspace verified by the session |
 | OpenDesign | Cookie for the OpenDesign API host | Quota for the current workspace returned by that session |
 | Gemini app | Cookie from gemini.google.com/usage, and the N of `/u/N` for one of several Google accounts | Five-hour and weekly limits |
+| Kimi web | Access token or `kimi-auth` Cookie from the Kimi Code console | Five-hour and weekly usage, and the shared month with its split between Kimi and Code |
+| DeepSeek web tools | Authorization value from the DeepSeek platform | What web search and fetch cost this month |
 | Ollama web | Ollama session Cookie | Legacy meters or monthly included usage, plus the separate credit wallet |
 | Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan usage from the active CLI profile, China or International, plus a separate Coding Plan check |
 | Alibaba Team | Active profile in native Bailian CLI 2.22.0 or later | Combined credits across current Token Plan seats |
@@ -20,6 +22,10 @@ Turn on a provider under **Settings → AI Tool Limits** and add an account with
 The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The China and International entries send the site and region for the selected console. Sign in with a matching Bailian console profile. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 For the Gemini app, open [gemini.google.com/usage](https://gemini.google.com/usage), reload it with the browser’s Network panel open, and copy the Cookie from the `usage` request. Without an account number, the check starts with the browser’s default Google account and tries the next three until one can see its limits. That Cookie signs in to the whole Google account, so save it only on a computer you trust. The Rust test uses generated replies. I haven’t checked it with a real account.
+
+For Kimi, open the [Kimi Code console](https://www.kimi.com/code/console) with the browser’s Network panel open and copy the `kimi-auth` Cookie or the Authorization value from a request to `www.kimi.com`. For DeepSeek, copy the Authorization value from a request on the [usage page](https://platform.deepseek.com/usage). A DeepSeek API key doesn’t work there. In Javis’s app these sessions add to the account of the API key. Here each one is an account of its own beside the key, so its limits stay visible when the key has none.
+
+I tested both with generated answers in the shape Javis v0.114.0 reads. The Kimi check gives 25% for five hours and for the week, and fills a window from the plan when the console leaves it out. Neither check has run against the real sites. Javis’s app names itself Chrome in the Kimi request because it found that the console refuses other programs. Token Monitor says who it is, so Kimi may refuse it.
 
 ## Fixture replay
 

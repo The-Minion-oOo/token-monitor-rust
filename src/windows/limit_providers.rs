@@ -67,7 +67,7 @@ pub(super) const CATALOG: [Entry; 37] = [
         color: "droid",
         ..entry("factory", "Factory Droid", &["factory"])
     },
-    entry("kimi", "Kimi", &["kimi"]),
+    entry("kimi", "Kimi", &["kimi", "kimi-web"]),
     cli("grok", "Grok", &["grok-cli", "grok"]),
     entry("copilot", "GitHub Copilot", &["copilot"]),
     entry("zed", "Zed", &["zed"]),
@@ -90,7 +90,7 @@ pub(super) const CATALOG: [Entry; 37] = [
         &["workbuddy", "workbuddy-international"],
     ),
     entry("qoder", "Qoder", &["qoder"]),
-    entry("deepseek", "DeepSeek", &["deepseek"]),
+    entry("deepseek", "DeepSeek", &["deepseek", "deepseek-web"]),
     entry("devin", "Devin", &["devin"]),
     entry(
         "minimax",
