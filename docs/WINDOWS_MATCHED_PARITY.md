@@ -1896,6 +1896,26 @@ These parts are still different:
 - Sessions and projects come from this computer only, and the page says so. Javis also has them from other devices.
 - Hourly use, projects and sessions of this computer aren’t sent to a Hub, so a recap on another device doesn’t include them.
 
+## Terminal dashboard and setup
+
+I ran `token-monitor-agent` and the `tm` command of Javis v0.114.0 in a console of 104 columns, each as a Hub that also adds the usage of its own computer. Both read the same generated usage. The pictures are drawn from the characters and colors that each program wrote. [Headless agent](HEADLESS_AGENT.md)
+
+![Rust and Javis v0.114.0 side by side: the terminal dashboard of the Hub and of this device.](assets/windows-matched/terminal-dashboard.jpg)
+
+These parts of the dashboard are still different:
+
+- The Rust agent sends no history to a Hub, so its Hub has the 30-day chart only when a device with the app sends one. The page of this device always has it.
+- The Rust Hub does not keep the build, processor and app version of a device. Javis shows them in its details.
+- The Hub in Javis also counts all devices beside the ones that are live.
+
+Both setups ask for the role, who can connect, the port, the secret and the name of the device. I left both without saving.
+
+![Rust and Javis v0.114.0 side by side: the questions of the terminal setup.](assets/windows-matched/terminal-setup.jpg)
+
+- Javis lets you choose with the arrow keys and marks each step in color. Rust asks for a number or a word, in the seven languages of the app.
+- A Hub in Rust always has a secret. In Javis it is optional when only this computer can connect.
+- Rust asks for the Tokscale program and the time between updates. Javis brings its own scanner and has a choice for the default tools.
+
 ## Windows Settings look
 
 I compared Settings and the main window with the Javis v0.108.0 styles and with captures of Javis v0.109.0. Both apps used the same generated usage in isolated profiles, at 480 × 900 with the text at the same size. The Rust window had **Glass** at 100, so the background was opaque.
