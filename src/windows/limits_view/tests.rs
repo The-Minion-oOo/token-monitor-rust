@@ -635,7 +635,7 @@ fn a_reading_of_another_computer_says_where_it_comes_from() {
         Status::Ready,
         vec![Window::timed(300, 10.0, None)],
     );
-    let accounts = accounts(vec![here, own], |_, _| (None, None));
+    let mut accounts = accounts(vec![here, own], |_, _| (None, None));
     let mut screen = Screen::new(420.0);
     screen.frame(vec![], |ui| _ = page(ui, &accounts));
     assert!(
@@ -651,6 +651,11 @@ fn a_reading_of_another_computer_says_where_it_comes_from() {
     screen.frame(vec![], |ui| _ = page(ui, &accounts));
     assert!(screen.text.contains(" · Web\n"), "{}", screen.text);
     assert!(screen.text.contains(" · OAuth · Laptop"), "{}", screen.text);
+    // An old reading only names the computer.
+    accounts[1].status = Status::Unavailable;
+    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    assert!(!screen.text.contains("OAuth"), "{}", screen.text);
+    assert!(screen.text.contains(" · Laptop"), "{}", screen.text);
 }
 
 #[test]

@@ -292,9 +292,11 @@ fn ends(ui: &mut Ui, rect: Rect, indent: f32, [left, right]: [(&str, &FontId, Co
         Align::Min,
     );
     if width > 0.0 {
+        // A smaller text beside a name sits at the top of its line.
+        let lift = if right.1.size < left.1.size { 2.0 } else { 0.0 };
         text_column(
             ui,
-            rect,
+            rect.translate(vec2(0.0, -lift)),
             split..rect.right(),
             right.0,
             right.1,
@@ -320,9 +322,9 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
             for (index, own) in accounts.chunk_by(same).enumerate() {
                 let id = own[0].entry().id;
                 let block = ui.push_id(id, |ui| {
-                    ui.add_space(if index == 0 { 0.0 } else { 10.0 });
+                    ui.add_space(if index == 0 { 0.0 } else { 12.0 });
                     let button = provider(ui, own);
-                    ui.add_space(14.0);
+                    ui.add_space(12.5);
                     button
                 });
                 let look = Look::of(ui);
@@ -367,19 +369,24 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     };
     let head = line(ui, 16.0);
     let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(12.0, 12.0), head);
-    let logo = |ui: &Ui, id, rect: Rect| {
-        marks::paint(ui, Mark::Limit(id), rect.center(), 12.0, look.text);
+    let logo = |ui: &Ui, id, rect: Rect, color| {
+        marks::paint(ui, Mark::Limit(id), rect.center(), 12.0, color);
     };
     // Third-party accounts of different services have their own logos below.
     let service = first.provider.logo();
     let mixed = own.iter().any(|account| account.provider.logo() != service);
-    logo(ui, if mixed { entry.id } else { service }, icon);
+    let color = if several {
+        look.text
+    } else {
+        name_color(ui, first)
+    };
+    logo(ui, if mixed { entry.id } else { service }, icon, color);
     let title = if several || !first.goes_by_name() {
         phrase(ui, entry.label).into()
     } else {
         first.title(ui)
     };
-    let title = (title.as_str(), &name, look.text);
+    let title = (title.as_str(), &name, color);
     ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
     if first.status == Status::Pending && first.quota.is_none() {
         ghost(ui);
@@ -388,19 +395,20 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     for (index, account) in own.iter().enumerate() {
         if several {
             if index > 0 {
-                let gap = line(ui, 21.0);
+                let gap = line(ui, 20.0);
                 fading_line(ui, gap.x_range(), gap.center().y);
             } else {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
             }
             let rect = line(ui, 14.0);
             let title = account.title(ui);
             let right = note_of(ui, account);
-            let left = (title.as_str(), &font(ui, 11.0), look.text);
+            let color = name_color(ui, account);
+            let left = (title.as_str(), &font(ui, 11.0), color);
             let mut indent = 0.0;
             if mixed {
                 let icon = Rect::from_min_size(rect.min, vec2(12.0, rect.height()));
-                logo(ui, account.provider.logo(), icon);
+                logo(ui, account.provider.logo(), icon, color);
                 indent = 20.0;
             }
             ends(ui, rect, indent, [left, (&right, &meta, look.muted)]);
@@ -449,11 +457,29 @@ fn note_of(ui: &Ui, account: &Account) -> String {
     }
 }
 
+/// Whether the reading of an account is no longer current.
+fn is_stale(account: &Account) -> bool {
+    account
+        .quota
+        .as_ref()
+        .is_some_and(|quota| account.status != Status::Ready || Utc::now() >= quota.expires())
+}
+
+/// A name steps back with its old reading. The name above several accounts stays.
+fn name_color(ui: &Ui, account: &Account) -> Color32 {
+    let look = Look::of(ui);
+    if is_stale(account) {
+        look.muted
+    } else {
+        look.text
+    }
+}
+
 /// When the reading was taken. Returns the place for the refresh button after it.
 fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect {
     let now = Utc::now();
     let time = language(ui).age(quota.checked, now);
-    let stale = account.status != Status::Ready || now >= quota.expires();
+    let stale = is_stale(account);
     let mut text = if stale {
         format!("{} · {time}", phrase(ui, "Stale"))
     } else {
@@ -463,7 +489,10 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         let origin = account
             .details()
             .and_then(|account| account.origin.as_ref());
-        let source = origin.map_or(Some(account.provider.source()), |origin| origin.source);
+        // An old reading only says which device it is from.
+        let source = origin
+            .map_or(Some(account.provider.source()), |origin| origin.source)
+            .filter(|_| !stale);
         let device = origin.and_then(|origin| origin.device.as_deref());
         for part in source
             .map(|name| phrase(ui, name))
@@ -504,6 +533,7 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let color = account.provider.color(Palette::workspace(ui));
+    let value_color = name_color(ui, account);
     let windows = account.windows();
     let mut rest = windows.as_slice();
     let mut first = true;
@@ -526,7 +556,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             let left = rect.left() + (width + gap) * index as f32;
             let min = egui::pos2(left, rect.top());
             let rect = Rect::from_min_size(min, vec2(width, rect.height()));
-            meter(ui, rect, window, color);
+            meter(ui, rect, window, color, value_color);
             let id = ui.scope_id().with(("window", &window.label, window.owner));
             let response = ui.interact(rect, id, Sense::hover());
             let past = |quota| Chart::new(quota, window, Utc::now());
@@ -544,7 +574,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     }
 }
 
-fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
+fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: Color32) {
     let look = Look::of(ui);
     let now = Utc::now();
     let show_used = limit_settings::show_used(ui.ctx());
@@ -558,7 +588,7 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
         ui,
         top,
         0.0,
-        [(&title, &small, look.muted), (&value, &small, look.text)],
+        [(&title, &small, look.muted), (&value, &small, value_color)],
     );
     let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let painter = ui.painter();
