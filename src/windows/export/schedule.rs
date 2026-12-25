@@ -1,8 +1,7 @@
-use super::period_key;
+use super::{Choice, period_key};
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{menu_with, note, switch_row};
 use crate::windows::{
-    Period,
     appearance::Palette,
     profile_json::{self, Stored},
 };
@@ -73,7 +72,7 @@ impl Interval {
 struct Plan {
     enabled: bool,
     folder: PathBuf,
-    period: Period,
+    period: Choice,
     interval: Interval,
 }
 
@@ -82,7 +81,7 @@ impl Default for Plan {
         Self {
             enabled: false,
             folder: PathBuf::new(),
-            period: Period::Today,
+            period: Choice::default(),
             interval: Interval::default(),
         }
     }
@@ -118,7 +117,7 @@ impl Schedule {
         self.saved.value.enabled && !self.saved.value.folder.as_os_str().is_empty()
     }
 
-    pub(super) fn due(&self, ctx: &Context) -> Option<(Period, &Path)> {
+    pub(super) fn due(&self, ctx: &Context) -> Option<(Choice, &Path)> {
         if !self.enabled() {
             return None;
         }
@@ -190,17 +189,18 @@ impl Schedule {
                     ui.selectable_value(&mut next.interval, interval, phrase(ui, interval.label()));
                 }
             });
-            menu_with(ui, "Auto-export range", next.period.label(), |ui| {
-                for period in Period::HOME {
-                    ui.selectable_value(&mut next.period, period, phrase(ui, period.label()));
+            next.period.menu(ui, "Auto-export range");
+            let files = match next.period {
+                Choice::Everything => {
+                    phrase(ui, "Updates token-monitor-export.json and three CSV files.").to_owned()
                 }
-            });
-            let key = period_key(next.period);
-            let gaps: [(&str, &dyn std::fmt::Display); 1] = [("range", &key)];
-            note(
-                ui,
-                fill(ui, "Updates token-monitor-{range}.csv and .json.", &gaps),
-            );
+                Choice::One(period) => {
+                    let gaps: [(&str, &dyn std::fmt::Display); 1] =
+                        [("range", &period_key(period))];
+                    fill(ui, "Updates token-monitor-{range}.csv and .json.", &gaps)
+                }
+            };
+            note(ui, files);
         }
         self.save(|plan| *plan = next);
         if let Some(message) = self
@@ -258,6 +258,20 @@ pub(super) fn choose_folder(owner: HWND, title: &str) -> Result<Option<PathBuf>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::Period;
+
+    #[test]
+    fn a_schedule_from_before_keeps_its_range() {
+        let plan = |json: &str| serde_json::from_str::<Plan>(json).unwrap().period;
+        assert_eq!(plan("{}"), Choice::Everything);
+        assert_eq!(plan(r#"{"period":"all"}"#), Choice::Everything);
+        for period in Period::HOME {
+            let saved = serde_json::json!({ "period": period }).to_string();
+            assert_eq!(plan(&saved), Choice::One(period));
+            let same = serde_json::json!({ "period": Choice::One(period) });
+            assert_eq!(same.to_string(), saved);
+        }
+    }
 
     #[test]
     fn schedule_waits_for_a_folder_and_each_edit_keeps_the_rest() {
@@ -273,7 +287,7 @@ mod tests {
         let mut schedule = Schedule::open(root.path());
         assert!(schedule.saved.value.enabled && schedule.saved.message.is_none());
         schedule.save(|plan| plan.folder = root.path().to_owned());
-        assert_eq!(schedule.due(&ctx), Some((Period::Today, root.path())));
+        assert_eq!(schedule.due(&ctx), Some((Choice::Everything, root.path())));
         schedule.save(|plan| plan.interval = Interval::ThirtyMinutes);
         schedule.save(|plan| plan.enabled = false);
 
@@ -331,8 +345,11 @@ mod tests {
         schedule.complete("done");
         assert!(schedule.due(&ctx).is_none());
         schedule.started();
-        schedule.save(|plan| plan.period = Period::Month);
+        schedule.save(|plan| plan.period = Choice::One(Period::Month));
         schedule.complete("done");
-        assert_eq!(schedule.due(&ctx), Some((Period::Month, root.path())));
+        assert_eq!(
+            schedule.due(&ctx),
+            Some((Choice::One(Period::Month), root.path()))
+        );
     }
 }

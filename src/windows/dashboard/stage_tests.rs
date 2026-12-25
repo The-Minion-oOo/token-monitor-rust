@@ -126,6 +126,7 @@ fn summary(report: &ModelReport) -> Summary {
         favorite_model: Some("gpt-5.5".to_owned()),
         activity_prices: BTreeMap::new(),
         year: Default::default(),
+        days: None,
         recap_note: None,
     };
     Summary::new(&overview, report, &Default::default())

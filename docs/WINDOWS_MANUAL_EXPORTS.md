@@ -1,10 +1,27 @@
 # Manual usage exports on Windows
 
-Open **Settings → Collection → Sources and export** and go to **Data export**. It defaults to the Home range. Choose a range, click **Manual export…**, and pick a folder. The app writes one CSV and one JSON file there, such as `token-monitor-today.csv` and `token-monitor-today.json`, and replaces earlier files with the same names. The button shows **Exported ✓** or **Export failed** for a moment.
+Open **Settings → Collection → Sources and export** and go to **Data export**. Choose a range, click **Manual export…**, and pick a folder. Files there with the same names are replaced. The button shows **Exported ✓** or **Export failed** for a moment.
 
 ![Current Data export controls showing 290 generated tokens.](assets/windows-settings-export.jpg)
 
 [Original test capture](assets/windows-manual-exports.jpg)
+
+## All ranges
+
+**All ranges** is the default. It writes the same four files as Javis, with the same columns:
+
+| File | Contents |
+| --- | --- |
+| `token-monitor-export.json` | Today, This Month and All Time in full, then each day and month with its tools and models |
+| `token-monitor-snapshot.csv` | One row for each tool and model of the three ranges |
+| `token-monitor-daily.csv` | One row for each day and tool of the last 370 days |
+| `token-monitor-daily-models.csv` | One row for each day and model, with the kinds of tokens |
+
+The button works once all three ranges are known. Model rows need the verified daily prices of the All Time report, so older days whose logs are gone only have their tools. Unlike Javis, a cost that is unknown stays empty, where his files say 0. The files cover this computer and leave out its sessions. I ran a generated export through the Javis v0.114.0 exporter and got the same rows.
+
+## One range
+
+With a single range, the app writes one CSV and one JSON file, such as `token-monitor-today.csv` and `token-monitor-today.json`.
 
 Both formats contain the same usage rows. The total and tool rows summarize the selected range. Model rows appear when the breakdown is available, and day rows show tokens by tool for bounded ranges. Estimated costs always use USD. A blank CSV cost or `null` in JSON means the estimate is unavailable. A zero can represent a free rate. The files use the original model IDs and contain aggregate usage with no session text or local paths.
 
