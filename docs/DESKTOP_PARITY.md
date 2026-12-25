@@ -19,6 +19,13 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes. A scan that keeps failing is repeated less often each time.
 
+I'm moving both apps to the collector of the Windows app, so that every tool counts there too:
+
+- [x] One place for what reading usage needs from the system: child processes that end with the app, the identity of files, the folders of the user, and the processes that run.
+- [ ] The databases, folders and transcripts of every tool, and a watch on them.
+- [ ] The collector with its history, projects, sessions, Hub client, live rate and Recap.
+- [ ] Usage from this collector in both apps, with existing profiles kept.
+
 ## First setup on Windows
 
 The setup follows Javis v0.113.0: the same four steps, choices, wording and first values. These parts differ:

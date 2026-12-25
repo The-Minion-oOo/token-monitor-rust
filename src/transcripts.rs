@@ -8,6 +8,8 @@ mod pi;
 mod reasonix;
 mod sqlite;
 
+pub(crate) use crate::platform::ordinary;
+use crate::platform::{is_at, open_ordinary, same_directory};
 use crate::session_activity::{Reading, Setup, claude_setup, effort};
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tokens, Tool, buddy_roots, codex_work, shared_model_label};
@@ -17,27 +19,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
+use std::fs::{self, File, ReadDir};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::windows::{
-    ffi::OsStrExt,
-    fs::{MetadataExt, OpenOptionsExt},
-    io::AsRawHandle,
-};
-use std::path::{Component, Components, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW,
-};
 
-const REPARSE_POINT: u32 = 0x400;
 const FILE_LIMIT: u64 = 128 * 1024 * 1024;
 const LINE_LIMIT: u64 = 16 * 1024 * 1024;
 const TURN_LIMIT: usize = 10_000;
-
-pub(crate) fn ordinary(meta: &Metadata) -> bool {
-    meta.file_attributes() & REPARSE_POINT == 0
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transcript {
@@ -100,20 +89,7 @@ impl Transcript {
         if !matches!(self.backing, Backing::LiveClaudeJsonl) {
             return Ok(file);
         }
-        let expected: Vec<_> = path.as_os_str().encode_wide().collect();
-        let mut actual = vec![0; expected.len() + 1];
-        let length = unsafe {
-            GetFinalPathNameByHandleW(
-                file.as_raw_handle(),
-                actual.as_mut_ptr(),
-                actual.len() as u32,
-                0,
-            )
-        };
-        if length == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if actual.get(..length as usize) != Some(expected.as_slice()) {
+        if !is_at(&file, &path)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(file)
@@ -162,10 +138,7 @@ impl Transcript {
 }
 
 fn open_local(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    let file = open_ordinary(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || !ordinary(&meta) || meta.len() > FILE_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
@@ -299,7 +272,7 @@ impl ClaudeActivityCatalog {
                 return (&self.sources, false);
             }
             match path.canonicalize() {
-                Ok(root) if same_windows_directory(&path, &root) => canonical_roots.push(root),
+                Ok(root) if same_directory(&path, &root) => canonical_roots.push(root),
                 Ok(_) => readable = false,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => readable = false,
@@ -418,32 +391,6 @@ impl ClaudeActivityCatalog {
             .retain(|path, _| retained.contains(path.as_path()));
         (&self.sources, complete && readable)
     }
-}
-
-fn same_windows_directory(expected: &Path, actual: &Path) -> bool {
-    fn disk_and_parts(path: &Path) -> Option<(u8, Components<'_>)> {
-        if !path.is_absolute() {
-            return None;
-        }
-        let mut parts = path.components();
-        let Component::Prefix(prefix) = parts.next()? else {
-            return None;
-        };
-        let (Prefix::Disk(disk) | Prefix::VerbatimDisk(disk)) = prefix.kind() else {
-            return None;
-        };
-        Some((disk.to_ascii_uppercase(), parts))
-    }
-
-    let (Some((expected_disk, expected)), Some((actual_disk, actual))) =
-        (disk_and_parts(expected), disk_and_parts(actual))
-    else {
-        return false;
-    };
-    expected_disk == actual_disk
-        && expected
-            .map(|part| part.as_os_str().to_ascii_lowercase())
-            .eq(actual.map(|part| part.as_os_str().to_ascii_lowercase()))
 }
 
 impl TitleCache {
@@ -1880,23 +1827,6 @@ mod tests {
     }
 
     #[test]
-    fn configured_registry_root_must_match_the_normalized_windows_directory() {
-        let expected = Path::new(r"C:\Example\Projects");
-        assert!(same_windows_directory(
-            expected,
-            Path::new(r"\\?\c:\example\Projects")
-        ));
-        assert!(!same_windows_directory(
-            expected,
-            Path::new(r"\\?\C:\Example\Other")
-        ));
-        assert!(!same_windows_directory(
-            expected,
-            Path::new(r"\\server\share\Projects")
-        ));
-    }
-
-    #[test]
     fn paused_title_scan_resumes_at_the_first_unprocessed_line() {
         let data = b"prefix\nsaved title\n";
         let paused = for_reader(&data[..], 0, || false, |line| line != b"saved title\n").unwrap();
@@ -2226,7 +2156,7 @@ mod tests {
                 (named, catalog.more_titles)
             };
             let lock = || {
-                let mut options = OpenOptions::new();
+                let mut options = fs::OpenOptions::new();
                 options.read(true).write(true);
                 if !share {
                     options.share_mode(0);
