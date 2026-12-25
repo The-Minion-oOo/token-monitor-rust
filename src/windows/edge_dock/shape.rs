@@ -6,7 +6,7 @@ use crate::windows::surface::{Rect, px};
 use eframe::egui::Color32;
 
 /// Lines sampled in each row of pixels.
-const SAMPLES: i32 = 4;
+const SAMPLES: usize = 16;
 
 /// The middle of a cubic curve at this height. Its points go down.
 fn curve([a, b, c, d]: [[f32; 2]; 4], y: f32) -> f32 {
@@ -82,25 +82,35 @@ pub(super) fn cut(
     let Rect { width, height, .. } = geometry.window;
     let mut cover = vec![0.0_f32; pixels.len()];
     let mut fill = |area: Rect, span: &dyn Fn(f32) -> [f32; 2]| {
-        for y in 0..area.height * SAMPLES {
-            let [start, end] = span((y as f32 + 0.5) / SAMPLES as f32);
-            let top = area.y + y / SAMPLES;
+        for y in 0..area.height {
+            let top = area.y + y;
             if !(0..height).contains(&top) {
                 continue;
             }
-            let (start, end) = (start.max(0.0), end.min(area.width as f32));
-            let [start, end] = match edge {
-                Edge::Right => [start, end],
-                Edge::Left => [area.width as f32 - end, area.width as f32 - start],
-            };
-            let start = (area.x as f32 + start).max(0.0);
-            let end = (area.x as f32 + end).min(width as f32);
+            let spans: [_; SAMPLES] = std::array::from_fn(|sample| {
+                let [start, end] = span(y as f32 + (sample as f32 + 0.5) / SAMPLES as f32);
+                let (start, end) = (start.max(0.0), end.min(area.width as f32));
+                let [start, end] = match edge {
+                    Edge::Right => [start, end],
+                    Edge::Left => [area.width as f32 - end, area.width as f32 - start],
+                };
+                let start = (area.x as f32 + start).max(0.0);
+                [start, (area.x as f32 + end).min(width as f32)]
+            });
             let row = &mut cover[(top * width) as usize..][..width as usize];
-            let first = start as usize;
-            let covered = row.iter_mut().enumerate().take(end.ceil() as usize);
-            for (x, cover) in covered.skip(first) {
-                let part = (x as f32 + 1.0).min(end) - (x as f32).max(start);
-                *cover += part.max(0.0) / SAMPLES as f32;
+            // Only the pixels at the outline differ between the lines.
+            let from = spans.iter().fold(0.0, |from, [start, _]| start.max(from));
+            let to = spans.iter().fold(width as f32, |to, [_, end]| end.min(to));
+            let from = (from.ceil() as usize).min(row.len());
+            let to = (to.max(0.0) as usize).max(from);
+            for cover in row.iter_mut().take(to).skip(from) {
+                *cover += 1.0;
+            }
+            for [start, end] in spans {
+                for x in (start as usize..from).chain(to..end.ceil() as usize) {
+                    let part = (x as f32 + 1.0).min(end) - (x as f32).max(start);
+                    row[x] += part.max(0.0) / SAMPLES as f32;
+                }
             }
         }
     };
@@ -192,5 +202,38 @@ mod tests {
         assert!(span(60.0)[1] > 290.0);
         assert_eq!(span(100.0), [0.0, 280.0]);
         assert!(span(0.0)[0] > 17.0 && span(200.0)[1] < 263.0);
+    }
+
+    #[test]
+    fn the_edge_covers_each_pixel_as_much_as_the_outline_does() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1600,
+            height: 900,
+        };
+        for (edge, dpi) in [(Edge::Right, 96), (Edge::Left, 144)] {
+            let dock = Geometry::new(work, edge, dpi, false, &[false, true], None);
+            let Rect { width, height, .. } = dock.window;
+            let mut pixels = vec![[9; 4]; (width * height) as usize];
+            cut(&mut pixels, dock, edge, None, Color32::TRANSPARENT);
+            let size = [width as f32, height as f32];
+            let (shoulder, radius) = (dock.shoulder as f32, px(20, dpi) as f32);
+            for (index, pixel) in pixels.iter().enumerate() {
+                let (x, y) = (index as i32 % width, index as i32 / width);
+                let x = match edge {
+                    Edge::Right => x,
+                    Edge::Left => width - 1 - x,
+                };
+                let lines = (0..256).map(|line| y as f32 + (line as f32 + 0.5) / 256.0);
+                let parts = lines.map(|y| {
+                    let [start, _] = rail(size, shoulder, radius, y);
+                    (x as f32 + 1.0 - start).clamp(0.0, 1.0)
+                });
+                let covered = parts.sum::<f32>() / 256.0 * 255.0;
+                let off = (f32::from(pixel[3]) - covered).abs();
+                assert!(off <= 6.0, "{edge:?} {x} {y}: {} {covered}", pixel[3]);
+            }
+        }
     }
 }
