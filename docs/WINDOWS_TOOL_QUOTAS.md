@@ -22,9 +22,9 @@ With several WorkBuddy accounts, **Show quota total** in its row adds their cred
 
 GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. Usage past an allowance fills the meter and shows the full percentage, such as 130% used, with the request count. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
 
-Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
+Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. The app reads the pasted report on this computer and displays the billing reset in UTC. While Kiro is on and its CLI is installed, the app runs that command itself. Bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
-Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. The same cookie can sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
+Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Without a saved cookie the app uses the session of the Cursor app while that is plain text. A saved cookie can also sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
 Devin organization uses the web Authorization value with the organization’s ID, its name or the address of one of its pages. It shows the plan, Daily and Weekly quota and extra usage balance where available. Live validation remains open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
 
@@ -49,8 +49,9 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 | Antigravity | Runs the `agy` usage command, and `agy login --status` where the installed version has it, to tell one Google account from another |
 | Grok | Runs the `grok` usage command, unless a credential for Grok Build credits is saved. It reads `auth.json` in Grok’s folder before and after to see that the account didn’t change |
 | Muse Code | Runs the `muse` usage command, also when an account of `muse.ai` is saved |
+| Kiro | Runs `kiro-cli chat --no-interactive /usage`. It always names the engine, because the newest one sends `/usage` to the model as a question, which costs credits. If that engine only gives a summary, the app asks the earlier one. Each run ends after 20 seconds at the latest, with everything it started |
 
-Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Volcengine and Alibaba can also be checked this way but start off.
+Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Kiro, Volcengine and Alibaba can also be checked this way but start off.
 
 The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off.
 
@@ -60,10 +61,21 @@ The other tools need a saved credential or a sign-in that is already on this com
 | Cline | `CLINE_API_KEY`, `CLINEPASS_API_KEY`, or the sign-in in Cline’s `providers.json` |
 | Factory Droid | `FACTORY_API_KEY`, also from `~/.factory/.env` |
 | Hermes | The Nous Portal sign-in in the `auth.json` of Hermes Agent’s folder, or the copy its profiles share. **Run hermes auth add nous** appears when there is none, and **Open Hermes** when Hermes has to renew it |
+| Cursor | The session of the Cursor app in its `state.vscdb`, while Cursor keeps it as plain text |
+| MiniMax Code | The access token in `auth.json` in the folder of MiniMax Code or of one of its profiles, for MiniMax Global and China. It shows the credits and the windows of the plan. **Open MiniMax Code** appears when MiniMax Code has to renew it |
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
 | DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
 
 These files are only read, and only from a drive of this computer without a link on the way. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
+
+I left out some sign-ins that Javis’s app also finds, because the app doesn’t open the protected or cookie store of another program:
+
+| Tool | Where its sign-in is | What to do instead |
+| --- | --- | --- |
+| Cursor, when it encrypts its token | `state.vscdb`, encrypted by Cursor with a key in the Keychain or of the system | Save the Cookie of cursor.com |
+| ZCode | `credentials.json` in ZCode’s folder, encrypted by ZCode. An older plain copy in `config.json` can belong to an account that isn’t signed in any more | Save a GLM API key |
+| Manus | The cookie store of the Manus app | Save the session ID of the website |
+| MiMo | The cookie store of the MiMo app. Its cookies open the whole Xiaomi account, not only MiMo | Save the Cookie of the MiMo console |
 
 A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved. Each account has a random ID that stays when its credential is replaced. Removing an account or replacing its credential also takes the old one out of those files. If one is too damaged to check, the app says so.
 
@@ -98,7 +110,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 
 All provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. The Claude Code row has no plan. Javis’s app reads it from Claude Code’s sign-in, and the status line I use doesn’t have it. Codex names its plan in the same reading as its limits. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-The reference also has the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+The reference also has an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 ## Fixture replay
 
