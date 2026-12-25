@@ -26,7 +26,11 @@ use tray_icon::menu::{
     Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::Shell::{
+    NIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
 use windows_sys::w;
 
@@ -565,7 +569,7 @@ impl MenuCommands {
             labels.push((item.kind(), label));
             item
         };
-        let refresh = item(Phrase("Refresh Now"), || Action::Refresh);
+        let refresh = item(Phrase("Refresh Now"), || Action::RefreshTray);
         let settings = item(Phrase("Settings…"), || Action::Settings);
         let quit = item(Phrase("Quit Token Monitor"), || Action::Quit);
         let pages = [
@@ -646,7 +650,7 @@ impl MenuCommands {
     }
 
     /// Renames the entries in place, so an open menu keeps its commands and checks.
-    fn translate(&self, language: Language) {
+    fn translate(&self, language: Language, refreshing: bool) {
         for (item, label) in &self.labels {
             let text = label.text(language);
             match item {
@@ -656,6 +660,10 @@ impl MenuCommands {
                 MenuItemKind::Predefined(_) | MenuItemKind::Icon(_) => {}
             }
         }
+        if refreshing {
+            self.refresh.set_text(language.phrase("Refreshing…"));
+        }
+        self.refresh.set_enabled(!refreshing);
     }
 
     fn sync_display(&self, layout: Layout) {
@@ -706,6 +714,7 @@ impl MenuCommands {
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
     language: Language,
+    refreshing: bool,
     currency: currency::Display,
     show_used: bool,
     /// The colours and the icon's size, for a drawn icon.
@@ -767,6 +776,8 @@ pub(super) struct Surface {
     icon: Option<TrayIcon>,
     commands: MenuCommands,
     readouts: Vec<MenuItem>,
+    /// The refresh from the menu that still runs, from [`crate::usage::Collector::refresh`].
+    pub(super) refreshing: Option<u64>,
     settings: Settings,
     image: Image,
     /// What the preview in Settings shows.
@@ -829,6 +840,7 @@ impl Surface {
             icon,
             commands,
             readouts: Vec::new(),
+            refreshing: None,
             settings,
             image: Image::default(),
             parts: Vec::new(),
@@ -872,6 +884,23 @@ impl Surface {
             self.invalidate();
         }
         saved
+    }
+
+    /// Reports a scan. A refresh from the menu says in a notification that it failed, because
+    /// no window has to be open. Other refreshes never do.
+    pub(super) fn scanned(&mut self, language: Language, refresh: u64, error: Option<&str>) {
+        if let Some(error) = self.settle(refresh, error)
+            && let Some(icon) = &self.icon
+        {
+            let title = language.phrase("Refresh failed");
+            notify(icon.window_handle(), title, language.phrase(error));
+        }
+    }
+
+    /// Why the refresh from the menu failed, once a scan answers it.
+    fn settle<'a>(&mut self, refresh: u64, error: Option<&'a str>) -> Option<&'a str> {
+        self.refreshing.take_if(|wanted| refresh >= *wanted)?;
+        error
     }
 
     /// Returns whether the tray now needs other readings.
@@ -983,6 +1012,7 @@ impl Surface {
         let language = language_of(ctx);
         let style = Style {
             language,
+            refreshing: self.refreshing.is_some(),
             currency,
             show_used: limit_settings::show_used(ctx),
             drawing: layout.drawn.map(|_| self.drawing(ctx, due)),
@@ -997,8 +1027,9 @@ impl Surface {
             }
             return false;
         }
-        if self.last_style.is_none_or(|last| last.language != language) {
-            self.commands.translate(language);
+        let texts = |style: Style| (style.language, style.refreshing);
+        if self.last_style.map(texts) != Some(texts(style)) {
+            self.commands.translate(language, style.refreshing);
         }
         let facts = facts();
         let resolved = layout.drawn.map(|drawn| {
@@ -1090,6 +1121,41 @@ impl Surface {
         let failed = !icon.is_none_or(shown);
         self.tooltip_retry = failed.then(|| Instant::now() + Duration::from_secs(5));
     }
+}
+
+/// Shows a notification from the tray icon of this window.
+fn notify(window: HWND, title: &str, text: &str) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_WARNING | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    write_text(&mut data.szInfoTitle, title);
+    write_text(&mut data.szInfo, text);
+    // tray-icon counts its icons from 1 and doesn't tell the number. Windows only takes the
+    // one that belongs to this window.
+    for id in 1..=8 {
+        data.uID = id;
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
+            break;
+        }
+    }
+}
+
+/// Writes as many whole characters as fit before the final zero.
+fn write_text(space: &mut [u16], text: &str) {
+    let mut at = 0;
+    for letter in text.chars() {
+        let end = at + letter.len_utf16();
+        if end >= space.len() {
+            break;
+        }
+        letter.encode_utf16(&mut space[at..end]);
+        at = end;
+    }
+    space[at..].fill(0);
 }
 
 fn window_settings(ui: &mut Ui, presence: &mut Presence, chrome: &mut Chrome) {
@@ -1233,6 +1299,65 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_refresh_from_the_menu_shows_there_and_only_its_failure_is_reported() {
+        use tray_icon::menu::ContextMenu;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuState, MF_BYPOSITION, MF_DISABLED,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut tray = Surface::new(&ctx, &sender, root.path(), false).unwrap();
+        let mut language = crate::desktop_locale::Settings::open(root.path(), &ctx, false);
+        let display = currency::Settings::open(root.path()).display();
+        let menu = tray.commands.menu(&[]).unwrap();
+        let mut entry = |tray: &mut Surface, choice| {
+            assert!(language.choose(choice, &ctx));
+            crate::windows::surface_facts::tests::with_facts(None, |facts| {
+                tray.update(&ctx, display, false, || Facts {
+                    compact: crate::windows::detail_tokens::compact(&ctx),
+                    ..*facts
+                });
+            });
+            let state = unsafe { GetMenuState(menu.hpopupmenu() as _, 0, MF_BYPOSITION) };
+            let (name, ..) = entries(menu.hpopupmenu() as _).swap_remove(0);
+            (name, state & MF_DISABLED == 0)
+        };
+        let ready = ("Refresh Now".to_owned(), true);
+        assert_eq!(entry(&mut tray, Language::English), ready);
+        // A refresh that nobody asked for in the menu.
+        assert_eq!(tray.settle(3, Some("Offline")), None);
+
+        tray.refreshing = Some(4);
+        let running = ("Refreshing…".to_owned(), false);
+        assert_eq!(entry(&mut tray, Language::English), running);
+        let running = ("更新中…".to_owned(), false);
+        assert_eq!(entry(&mut tray, Language::Japanese), running);
+        // An earlier scan doesn't answer it.
+        assert_eq!(tray.settle(3, Some("Offline")), None);
+        assert_eq!(entry(&mut tray, Language::Japanese), running);
+        assert_eq!(tray.settle(4, Some("Offline")), Some("Offline"));
+        assert_eq!(entry(&mut tray, Language::English), ready);
+        assert_eq!(tray.settle(4, Some("Offline")), None);
+
+        tray.refreshing = Some(5);
+        assert_eq!(tray.settle(6, None), None);
+        assert_eq!(tray.settle(6, Some("Offline")), None);
+    }
+
+    #[test]
+    fn a_long_notification_ends_with_a_whole_character() {
+        let mut space = [7; 6];
+        write_text(&mut space, "abcd🦀");
+        assert_eq!(String::from_utf16_lossy(&space), "abcd\0\0");
+        write_text(&mut space, "abc🦀d");
+        assert_eq!(String::from_utf16_lossy(&space), "abc🦀\0");
+        write_text(&mut space, "é");
+        assert_eq!(String::from_utf16_lossy(&space), "é\0\0\0\0\0");
     }
 
     #[test]
