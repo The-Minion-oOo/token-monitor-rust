@@ -79,6 +79,7 @@ pub(super) fn get_public(host: &str, route: &str) -> Result<Vec<u8>, Error> {
         headers: &[],
         response_limit: RESPONSE_LIMIT,
         phase_timeout_ms: TIMEOUT_MS,
+        signs: &[],
     };
     call.send(&Policy::default())
 }
@@ -117,7 +118,23 @@ pub(super) fn get_at(
 pub(super) enum Method<'a> {
     Get,
     PostJson(&'a [u8]),
+    PostText(&'a [u8]),
 }
+
+impl<'a> Method<'a> {
+    /// What is sent and its type. A request without a body has neither.
+    const fn body(self) -> Option<(&'static str, &'a [u8])> {
+        match self {
+            Self::Get => None,
+            Self::PostJson(data) => Some(("application/json", data)),
+            Self::PostText(data) => Some(("text/plain;charset=UTF-8", data)),
+        }
+    }
+}
+
+/// Headers of an answer that say more than its status: a name, its value and the status
+/// that counts instead.
+pub(super) type Signs = &'static [(&'static str, &'static str, u32)];
 
 pub(super) fn request(
     host: &str,
@@ -155,9 +172,31 @@ pub(super) fn request_bounded(
         headers,
         response_limit,
         phase_timeout_ms,
+        signs: &[],
     };
-    let server = format!("{}:{port}", host.to_ascii_lowercase());
-    unless_paused(server, Instant::now, || call.send(&super::proxy::policy()))
+    call.unless_paused()
+}
+
+/// Asks a website, which can say in a header that a session ended.
+pub(super) fn request_page(
+    host: &str,
+    route: &str,
+    method: Method<'_>,
+    headers: &[(&str, &str)],
+    response_limit: usize,
+    signs: Signs,
+) -> Result<Vec<u8>, Error> {
+    let call = Call {
+        host,
+        port: 443,
+        route,
+        method,
+        headers,
+        response_limit,
+        phase_timeout_ms: TIMEOUT_MS,
+        signs,
+    };
+    call.unless_paused()
 }
 
 struct Call<'a> {
@@ -168,9 +207,15 @@ struct Call<'a> {
     headers: &'a [(&'a str, &'a str)],
     response_limit: usize,
     phase_timeout_ms: u32,
+    signs: Signs,
 }
 
 impl Call<'_> {
+    fn unless_paused(&self) -> Result<Vec<u8>, Error> {
+        let server = format!("{}:{}", self.host.to_ascii_lowercase(), self.port);
+        unless_paused(server, Instant::now, || self.send(&super::proxy::policy()))
+    }
+
     #[cfg(not(test))]
     const fn secure(&self) -> bool {
         true
@@ -219,11 +264,11 @@ impl Call<'_> {
             .user_agent("Token Monitor Rust")
             .build()
             .map_err(|_| Error::Transport)?;
-        let mut request = match self.method {
-            Method::Get => client.get(url),
-            Method::PostJson(data) => client
+        let mut request = match self.method.body() {
+            None => client.get(url),
+            Some((kind, data)) => client
                 .post(url)
-                .header(CONTENT_TYPE, "application/json")
+                .header(CONTENT_TYPE, kind)
                 .body(data.to_vec()),
         };
         for (name, value) in self.headers {
@@ -238,6 +283,11 @@ impl Call<'_> {
             .map_err(|_| Error::Transport)?
             .block_on(async {
                 let mut response = request.send().await.map_err(|_| Error::Transport)?;
+                for &(name, value, status) in self.signs {
+                    if response.headers().get(name).is_some_and(|own| own == value) {
+                        return Err(Error::Status(status));
+                    }
+                }
                 if response.status() != StatusCode::OK {
                     let after = response.headers().get(RETRY_AFTER);
                     return Err(Error::status(
@@ -272,6 +322,7 @@ mod tests {
             headers: &[("Authorization", "Bearer fixture-secret")],
             response_limit: RESPONSE_LIMIT,
             phase_timeout_ms: 1_000,
+            signs: &[("x-page", "/signed-out", 401)],
         }
     }
 
@@ -347,6 +398,19 @@ mod tests {
         both_ways(
             "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             |result| assert_eq!(result, Err(Error::Status(429))),
+        );
+    }
+
+    #[test]
+    fn a_header_can_say_that_the_session_ended() {
+        both_ways(
+            "HTTP/1.1 200 OK\r\nX-Page: /signed-out\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+            |result| assert_eq!(result, Err(Error::Status(401))),
+        );
+        both_ways(
+            "HTTP/1.1 200 OK\r\nX-Page: /\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            |result| assert_eq!(result, Ok(b"ok".to_vec())),
         );
     }
 

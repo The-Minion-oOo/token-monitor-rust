@@ -302,6 +302,7 @@ const PROVIDERS: &[Provider] = &[
         Source::Web(web::Provider::MistralVibe),
     ),
     Provider::new("muse", "Muse Code", Source::Muse),
+    Provider::new("muse-web", "Muse web", Source::Web(web::Provider::Muse)),
     Provider::new(
         "newapi-account",
         "New API account",
