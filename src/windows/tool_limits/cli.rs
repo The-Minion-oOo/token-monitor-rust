@@ -59,7 +59,7 @@ fn allowed(name: &str, own: &[&str]) -> bool {
 
 /// The CLI with those variables and its own, whose names start with `own`. The others can
 /// hold the keys of other providers.
-fn command(exe: &Path, own: &[&str]) -> Result<Command, Error> {
+pub(in crate::windows) fn command(exe: &Path, own: &[&str]) -> Result<Command, Error> {
     let mut command = Command::new(exe);
     command
         .env_clear()
@@ -146,7 +146,12 @@ pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<AccountIdentity
         command.args(args).env(NO_AGY_UPDATE.0, NO_AGY_UPDATE.1);
         let limit = Duration::from_secs(seconds);
         // It can write its help to either output.
-        let output = run_with_errors(command, limit, cancel, args[0] == "help").ok()?;
+        let run = if args[0] == "help" {
+            Run::WithErrors
+        } else {
+            Run::Plain
+        };
+        let output = run_with(command, limit, cancel, run).ok()?;
         String::from_utf8(output).ok()
     })
 }
@@ -305,21 +310,25 @@ const FOLDERS: &[&str] = if cfg!(windows) {
     ]
 };
 
-pub(in crate::windows) fn executable(name: &str) -> Option<PathBuf> {
+/// The folders of the search path, then the usual ones of the installers.
+pub(in crate::windows) fn folders() -> impl Iterator<Item = PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
-    let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
     let home = env::var_os(HOME_VARIABLE).map(PathBuf::from);
-    env::split_paths(&path)
-        .chain(
-            home.iter()
-                .flat_map(|home| FOLDERS.iter().map(|dir| home.join(dir))),
-        )
+    let usual = home.map(|home| FOLDERS.iter().map(move |dir| home.join(dir)));
+    let path: Vec<_> = env::split_paths(&path).collect();
+    path.into_iter()
+        .chain(usual.into_iter().flatten())
         .filter(|dir| dir.is_absolute())
+}
+
+pub(in crate::windows) fn executable(name: &str) -> Option<PathBuf> {
+    let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
+    folders()
         .map(|dir| dir.join(&filename))
         .find(|path| path.is_file())
 }
 
-pub(super) fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
+pub(in crate::windows) fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
     let text = std::str::from_utf8(bytes).ok()?.trim();
     let text = text
         .strip_prefix(name)
@@ -353,24 +362,36 @@ pub(super) fn run_command(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
-    run_with_errors(command, timeout, cancel, false)
+    run_with(command, timeout, cancel, Run::Plain)
 }
 
-/// With `errors`, what the command writes to its error output is read too.
-fn run_with_errors(
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::windows) enum Run {
+    Plain,
+    /// What the command writes to its error output is read too.
+    WithErrors,
+    /// Nothing that it started stays, also after a success.
+    EndAll,
+}
+
+pub(in crate::windows) fn run_with(
     mut command: Command,
     timeout: Duration,
     cancel: &AtomicBool,
-    errors: bool,
+    run: Run,
 ) -> Result<Vec<u8>, Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Unavailable);
     }
     let (mut stdout, output) = io::pipe().map_err(|_| Error::Unavailable)?;
-    let errors = errors.then(|| output.try_clone()).transpose();
+    let errors = (run == Run::WithErrors)
+        .then(|| output.try_clone())
+        .transpose();
     let errors = errors.map_err(|_| Error::Unavailable)?;
+    if command.get_current_dir().is_none() {
+        command.current_dir(env::temp_dir());
+    }
     let mut child = in_background(&mut command)
-        .current_dir(env::temp_dir())
         .env_remove(crate::hub::SECRET_ENV)
         .stdin(Stdio::null())
         .stderr(errors.map_or_else(Stdio::null, Stdio::from))
@@ -414,7 +435,7 @@ fn run_with_errors(
     })();
     // A timeout or cancel also ends whatever a launcher started.
     match job {
-        Some(job) if result.is_ok() => job.release(),
+        Some(job) if result.is_ok() && run != Run::EndAll => job.release(),
         job => drop(job),
     }
     let _ = child.kill();
@@ -494,17 +515,24 @@ mod tests {
         }
     }
 
+    /// Whether the child of a command ends with it.
+    const ENDINGS: [(&str, &str, Run, bool); 3] = [
+        ("late", "waits", Run::Plain, true),
+        ("done", "leaves", Run::Plain, false),
+        ("alone", "leaves", Run::EndAll, true),
+    ];
+
     #[cfg(unix)]
     #[test]
     fn a_timed_out_command_ends_its_children_and_a_finished_one_leaves_them() {
         use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
         let root = tempfile::tempdir().unwrap();
-        for (role, ended) in [("waits", true), ("leaves", false)] {
-            let file = root.path().join(role);
-            let limit = Duration::from_secs(if ended { 3 } else { 10 });
-            let result = run_command(fixture(role, &file), limit, &AtomicBool::new(false));
-            assert_eq!(result.is_err(), ended);
+        for (name, role, run, ended) in ENDINGS {
+            let file = root.path().join(name);
+            let limit = Duration::from_secs(if role == "waits" { 3 } else { 10 });
+            let result = run_with(fixture(role, &file), limit, &AtomicBool::new(false), run);
+            assert_eq!(result.is_err(), role == "waits");
             let id = std::fs::read_to_string(&file).unwrap().parse().unwrap();
             let sleeper = Pid::from_raw(id).unwrap();
             let start = Instant::now();
@@ -530,8 +558,8 @@ mod tests {
         };
 
         let root = tempfile::tempdir().unwrap();
-        for (role, ended) in [("waits", true), ("leaves", false)] {
-            let file = root.path().join(role);
+        for (name, role, run, ended) in ENDINGS {
+            let file = root.path().join(name);
             let watched = file.clone();
             // Open the grandchild while it is alive, so a reused ID cannot match.
             let watcher = thread::spawn(move || {
@@ -548,9 +576,9 @@ mod tests {
                     thread::sleep(Duration::from_millis(10));
                 }
             });
-            let limit = Duration::from_secs(if ended { 3 } else { 10 });
-            let result = run_command(fixture(role, &file), limit, &AtomicBool::new(false));
-            assert_eq!(result.is_err(), ended);
+            let limit = Duration::from_secs(if role == "waits" { 3 } else { 10 });
+            let result = run_with(fixture(role, &file), limit, &AtomicBool::new(false), run);
+            assert_eq!(result.is_err(), role == "waits");
             let process = watcher.join().unwrap();
             let state = unsafe {
                 let state =
@@ -653,10 +681,10 @@ mod tests {
 
     #[test]
     fn the_error_output_is_read_only_when_it_is_wanted() {
-        for wanted in [true, false] {
+        for (run, wanted) in [(Run::WithErrors, true), (Run::Plain, false)] {
             let command = fixture("complains", Path::new(""));
             let cancel = AtomicBool::new(false);
-            let output = run_with_errors(command, Duration::from_secs(10), &cancel, wanted);
+            let output = run_with(command, Duration::from_secs(10), &cancel, run);
             let output = String::from_utf8(output.unwrap()).unwrap();
             assert!(output.contains("1 passed"), "{output}");
             assert_eq!(output.contains("fixture complaint"), wanted);
