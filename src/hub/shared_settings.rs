@@ -412,6 +412,15 @@ fn account_name(name: &str) -> Option<String> {
     (email && raw.chars().count() <= 64).then_some(raw)
 }
 
+/// Whether text holds an email or web address, also one in full-width letters. It is no name or
+/// plan then, and no device sends it.
+pub(crate) fn has_address(text: &str) -> bool {
+    let folded = text.nfkc().collect::<String>().to_ascii_lowercase();
+    ["@", "http://", "https://"]
+        .iter()
+        .any(|mark| folded.contains(mark))
+}
+
 pub(super) fn account_label(label: &str) -> Option<String> {
     if label.encode_utf16().count() > 256 {
         return None;
@@ -420,8 +429,7 @@ pub(super) fn account_label(label: &str) -> Option<String> {
     if raw.is_empty() {
         return Some(String::new());
     }
-    let filter: String = raw.nfkc().collect::<String>().to_ascii_lowercase();
-    if filter.contains('@') || filter.contains("http://") || filter.contains("https://") {
+    if has_address(raw) {
         return None;
     }
     let cleaned: String = raw

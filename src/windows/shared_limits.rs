@@ -105,7 +105,7 @@ fn stamp(at: DateTime<Utc>) -> String {
 
 /// Text that is safe to share: short and without an address.
 fn plain(text: &str, limit: usize) -> &str {
-    if text.contains('@') || text.chars().count() > limit {
+    if has_address(text) || text.chars().count() > limit {
         return "";
     }
     text

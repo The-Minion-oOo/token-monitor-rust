@@ -2,7 +2,7 @@
 //! all of them. Only known fields are kept, and the choices follow the desktop app's Hub.
 
 use super::devices::DEFAULT_STALE_MS;
-use super::shared_settings::{PROVIDERS, account_label, trim, word};
+use super::shared_settings::{PROVIDERS, account_label, has_address, trim, word};
 use super::{LOCAL_DEVICE_ID, Published};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -165,8 +165,8 @@ fn label(value: &Value) -> String {
 
 fn person(value: &str) -> String {
     let raw: String = trim(value).nfc().collect();
-    let shape = raw.nfkc().collect::<String>().to_ascii_lowercase();
-    if raw.chars().count() > 512 || shape.contains('@') || shape.contains("://") {
+    let link = raw.nfkc().collect::<String>().contains("://");
+    if raw.chars().count() > 512 || link || has_address(&raw) {
         return String::new();
     }
     let clean: String = raw
