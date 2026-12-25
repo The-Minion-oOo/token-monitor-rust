@@ -29,6 +29,7 @@ const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_HISTORY: usize = 24 * 1024 * 1024;
 const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
+pub(crate) mod names;
 mod offer;
 pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions};
 mod projects;

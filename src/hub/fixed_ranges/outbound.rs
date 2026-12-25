@@ -39,14 +39,18 @@ type TitlesByIdentity<'a> = BTreeMap<[u8; 32], &'a str>;
 
 /// What the person chose to send with the usage of each session.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Names<'a> {
+pub(crate) struct Choices<'a> {
     pub titles: Option<&'a SharedCodexTitles>,
+    /// Times, models, costs and the session that started another.
+    pub details: bool,
+    /// Names of projects, with the usage of each.
     pub projects: bool,
 }
 
 struct Encoder<'a> {
     device: &'a str,
     titles: TitlesByIdentity<'a>,
+    details: bool,
     projects: bool,
 }
 
@@ -57,7 +61,7 @@ impl SessionUploads {
         today: &SessionDay,
         prior: &[SessionDay],
         connection: uuid::Uuid,
-        names: Names<'_>,
+        choices: Choices<'_>,
     ) -> Result<Self, BuildError> {
         let date = today.totals.day;
         let mut days = BTreeMap::new();
@@ -66,17 +70,18 @@ impl SessionUploads {
                 return Err(BuildError::Unavailable);
             }
         }
-        let titles = names.titles;
-        let titles = titles
+        let titles = choices
+            .titles
             .map(|titles| titles_for_sessions(titles, days.values().copied()))
             .unwrap_or_default();
-        if names.titles.is_some() && titles.is_empty() {
+        if choices.titles.is_some() && titles.is_empty() {
             return Err(BuildError::Unavailable);
         }
         let encoder = Encoder {
             device,
             titles,
-            projects: names.projects,
+            details: choices.details,
+            projects: choices.projects,
         };
         let named_windows = Range::ALL
             .into_iter()
@@ -323,6 +328,24 @@ impl Encoder<'_> {
         format!("{:x}", digest.finalize())
     }
 
+    fn add_details(&self, row: &mut Value, tool: Tool, session: &SessionTotal<'_>) {
+        row["costUsd"] = json!(session.usd);
+        row["unpricedTokens"] = session.unpriced.into();
+        row["models"] = json!(session.models);
+        for (field, ms) in [
+            ("startedAt", session.started_ms),
+            ("lastUsedAt", session.last.last_active_ms),
+        ] {
+            if let Some(at) = ms.and_then(DateTime::from_timestamp_millis) {
+                row[field] = at.to_rfc3339_opts(SecondsFormat::Millis, true).into();
+            }
+        }
+        if let Some(parent) = &session.last.parent {
+            row["parentClient"] = tool.id().into();
+            row["parentSessionId"] = self.session_id(tool, parent).into();
+        }
+    }
+
     /// The totals of a window and its rows. The last of them are as many projects as returned.
     fn encode<'a>(
         &self,
@@ -364,21 +387,10 @@ impl Encoder<'_> {
             let id = self.session_id(tool, &source_id);
             let mut row = json!({
                 "client": tool.id(), "sessionId": id, "totalTokens": session.tokens,
-                "costUsd": session.usd, "unpricedTokens": session.unpriced,
-                "models": session.models,
+                "unpricedTokens": session.tokens,
             });
-            let time = |ms: Option<i64>| DateTime::from_timestamp_millis(ms?);
-            for (field, at) in [
-                ("startedAt", session.started_ms),
-                ("lastUsedAt", session.last.last_active_ms),
-            ] {
-                if let Some(at) = time(at) {
-                    row[field] = at.to_rfc3339_opts(SecondsFormat::Millis, true).into();
-                }
-            }
-            if let Some(parent) = &session.last.parent {
-                row["parentClient"] = tool.id().into();
-                row["parentSessionId"] = self.session_id(tool, parent).into();
+            if self.details {
+                self.add_details(&mut row, tool, &session);
             }
             if tool == Tool::Codex
                 && let Some(&title) = self.titles.get(&source_id)
@@ -405,6 +417,9 @@ impl Encoder<'_> {
         rows.extend(
             (projects.rows.into_iter()).map(|(id, row)| Row(key, Kind::Projects, id, json!(row))),
         );
+        if !self.details {
+            unpriced = clients;
+        }
         let mut sums = [0; 2];
         for (sum, counts) in sums.iter_mut().zip([&clients, &unpriced]) {
             for tokens in counts {
@@ -422,11 +437,15 @@ impl Encoder<'_> {
             .filter(|(_, usd)| *usd > 0.0)
             .map(|(tool, usd)| (tool.id(), usd))
             .collect();
-        let totals = json!({
+        let mut totals = json!({
             "totalTokens": sums[0], "unpricedTokens": sums[1],
             "clients": used(&clients), "clientUnpricedTokens": used(&unpriced),
-            "costUsd": costs.iter().sum::<f64>(), "clientCosts": priced, "models": models,
         });
+        if self.details {
+            totals["costUsd"] = json!(costs.iter().sum::<f64>());
+            totals["clientCosts"] = json!(priced);
+            totals["models"] = json!(models);
+        }
         Ok((totals, rows, count))
     }
 }
@@ -523,7 +542,7 @@ mod tests {
             &today,
             &prior,
             connection,
-            Names::default(),
+            Choices::default(),
         )
         .unwrap();
         assert!(legacy.daily.is_none());
@@ -534,7 +553,7 @@ mod tests {
             &today,
             &prior,
             connection,
-            Names::default(),
+            Choices::default(),
         )
         .unwrap()
         .named
@@ -563,7 +582,7 @@ mod tests {
                 &today,
                 &prior[1..],
                 connection,
-                Names::default()
+                Choices::default()
             ),
             Err(BuildError::Unavailable)
         ));

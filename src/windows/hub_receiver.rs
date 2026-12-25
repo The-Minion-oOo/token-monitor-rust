@@ -1,5 +1,6 @@
 mod account_sync;
 mod history_view;
+mod name_removal;
 mod profiles;
 mod projects_view;
 mod sessions_view;
@@ -20,6 +21,7 @@ pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountPr
 use chrono::NaiveDate;
 use eframe::egui::{Context, Ui};
 use history_view::HistoryView;
+use name_removal::NameRemoval;
 use profiles::Profiles;
 use projects_view::ProjectsView;
 use serde::Deserialize;
@@ -56,6 +58,9 @@ pub(super) enum Command {
         enabled: bool,
     },
     ShareSessions {
+        enabled: bool,
+    },
+    ShareDetails {
         enabled: bool,
     },
     ShareProjects {
@@ -107,9 +112,10 @@ pub(super) struct Receiver {
     shared: SharedSettingsView,
     accounts: AccountSync,
     title_sharing: Sharing,
+    name_removal: NameRemoval,
     /// Titles are off on this computer, so none are sent or shown.
     titles_hidden: bool,
-    outbound: Option<(u64, u64, [bool; 3])>,
+    outbound: Option<(u64, u64, [bool; 4])>,
     uploaded: Option<Uploaded>,
     /// How long the Hub can keep its totals while the scans for new ones are missing.
     totals_due: Option<Instant>,
@@ -145,7 +151,7 @@ impl Summary {
 struct Uploaded {
     at: Instant,
     epoch: u64,
-    choices: [bool; 3],
+    choices: [bool; 4],
     complete: bool,
 }
 
@@ -186,6 +192,7 @@ impl Receiver {
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
+            name_removal: NameRemoval::default(),
             titles_hidden: false,
             outbound: None,
             uploaded: None,
@@ -360,6 +367,19 @@ impl Receiver {
         }
     }
 
+    fn share_details(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_details(id, enabled) {
+            self.error = Some(error);
+        }
+        if !enabled {
+            self.cancel_upload();
+        }
+    }
+
     fn share_projects(&mut self, enabled: bool) {
         let Some(id) = self.active else { return };
         if enabled && self.sending_to_own_hub() {
@@ -429,6 +449,19 @@ impl Receiver {
         }
     }
 
+    /// Whether the Hub gets the times, models, costs and parents of the sessions.
+    pub(super) fn shares_details(&self) -> bool {
+        self.active
+            .is_some_and(|id| self.profiles.shares_details(id))
+    }
+
+    /// Gives Hubs that must forget the names of projects a last summary without them.
+    pub(super) fn keep_last_summary(&mut self, build: impl Fn(&str) -> Option<serde_json::Value>) {
+        if let Err(error) = self.profiles.keep_last_summary(self.active, build) {
+            self.error = Some(error);
+        }
+    }
+
     pub(super) fn hide_titles(&mut self, hidden: bool) {
         self.titles_hidden = hidden;
     }
@@ -464,6 +497,7 @@ impl Receiver {
             let id = self.profiles.usage_device(active)?;
             let choices = [
                 sharing != SessionSharing::Off,
+                self.shares_details(),
                 sharing == SessionSharing::Projects,
                 titled,
             ];
@@ -564,7 +598,10 @@ impl Receiver {
         }
         let mut lost_title_owner = None;
         if let Some(connection) = &mut self.connection {
-            self.state = connection.state();
+            let was = std::mem::replace(&mut self.state, connection.state()).status;
+            if self.state.status == Status::Connected && was != Status::Connected {
+                self.name_removal.retry();
+            }
             self.history.poll(connection, &self.state, benchmark);
             self.projects.poll(connection, &self.state, benchmark);
             if self.state.status == Status::Reconnecting {
@@ -598,6 +635,7 @@ impl Receiver {
             .flatten();
         self.title_sharing
             .poll(&mut self.profiles, title_profile, ctx);
+        self.name_removal.poll(&mut self.profiles, ctx);
         self.sessions.poll(
             self.connection.as_ref(),
             &self.state,
@@ -756,6 +794,7 @@ impl Receiver {
             Command::Remove { id } => self.remove(id),
             Command::ShareUsage { enabled } => self.share_usage(enabled),
             Command::ShareSessions { enabled } => self.share_sessions(enabled),
+            Command::ShareDetails { enabled } => self.share_details(enabled),
             Command::ShareProjects { enabled } => self.share_projects(enabled),
             Command::ShareTitles { enabled } => self.share_titles(enabled),
             Command::UploadInterval { minutes } => self.set_upload_minutes(minutes),

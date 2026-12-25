@@ -359,7 +359,7 @@ mod tests {
         }
     }
 
-    fn offer(projects: bool, now: DateTime<Utc>) -> Offer {
+    fn offer([details, projects]: [bool; 2], now: DateTime<Utc>) -> Offer {
         let today = Local::now().date_naive();
         let used = |tokens: u64| json!({"totalTokens": tokens, "costUsd": 1, "clients": {"codex": tokens}});
         let end = |days| (now + TimeDelta::days(days)).to_rfc3339();
@@ -391,6 +391,7 @@ mod tests {
             }),
             connection: uuid::Uuid::new_v4(),
             titles: None,
+            details,
             projects,
         };
         let age = Duration::from_secs(600);
@@ -445,9 +446,9 @@ mod tests {
             assert_eq!(works.len(), 1);
             works
         };
-        let share = |projects| {
+        let share = |choices| {
             let now = Utc::now();
-            laptop.offer_usage(Some(offer(projects, now)));
+            laptop.offer_usage(Some(offer(choices, now)));
             until(|| {
                 let published = hub.dashboard_inventory()?;
                 let devices = published.devices["devices"].as_array()?;
@@ -460,7 +461,18 @@ mod tests {
             });
         };
 
-        share(false);
+        // Only the number of tokens of each session.
+        share([false, false]);
+        let works = read(ProjectRange::Yesterday);
+        assert_eq!(works[0].sessions.len(), 2);
+        let before = ["client", "sessionId", "totalTokens", "unpricedTokens"];
+        for row in works[0].sessions.values() {
+            let mut fields: Vec<_> = row.as_object().unwrap().keys().collect();
+            fields.sort();
+            assert_eq!(fields, before);
+        }
+
+        share([true, false]);
         let works = read(ProjectRange::Yesterday);
         assert!(!works[0].incomplete && works[0].projects.incomplete);
         assert!(works[0].projects.rows.is_empty());
@@ -473,7 +485,7 @@ mod tests {
         assert!(shown.partial);
         assert_eq!(shown.report.sessions.len(), 2);
 
-        share(true);
+        share([true, true]);
         for (range, days) in [
             (ProjectRange::Today, 1),
             (ProjectRange::Yesterday, 1),
@@ -513,7 +525,7 @@ mod tests {
         assert!(shown.partial);
 
         // The next summary takes the names back.
-        share(false);
+        share([true, false]);
         let devices = hub.dashboard_inventory().unwrap().devices.to_string();
         assert!(!devices.contains("Shop") && !devices.contains("docs"));
         let works = read(ProjectRange::Last7);
