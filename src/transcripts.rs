@@ -2744,8 +2744,6 @@ mod tests {
         assert_eq!(named, 3);
     }
 
-    // Elsewhere a locked file can still be read.
-    #[cfg(windows)]
     #[test]
     fn buddy_and_dsh_titles_come_from_their_logs() {
         let root = tempfile::tempdir().unwrap();
@@ -2797,6 +2795,8 @@ mod tests {
         assert_eq!(titles(), ["Sort shelves", "My shelves", "Count boxes"]);
     }
 
+    // Elsewhere a locked file can still be read.
+    #[cfg(windows)]
     #[test]
     fn titles_in_a_file_that_is_locked_for_a_moment_are_read_later() {
         use std::os::windows::fs::OpenOptionsExt;
