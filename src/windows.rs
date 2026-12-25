@@ -48,6 +48,7 @@ mod devices;
 mod edge_dock;
 mod export;
 pub(crate) mod file_picker;
+mod font_settings;
 mod footer;
 mod glass;
 mod home;

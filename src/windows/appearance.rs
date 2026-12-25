@@ -449,6 +449,7 @@ const READ_FAILED: &str = "Could not read saved appearance settings.";
 
 pub(super) struct Settings {
     path: PathBuf,
+    fonts: super::font_settings::Settings,
     background_image: BackgroundImage,
     saved: Profile,
     /// What the app shows. It differs from `saved` while a control is being dragged or the
@@ -485,6 +486,7 @@ impl Settings {
         saved.apply(ctx, system);
         Self {
             path,
+            fonts: super::font_settings::Settings::open(root, ctx),
             background_image: BackgroundImage::new(root),
             saved,
             draft: saved,
@@ -689,6 +691,7 @@ impl Settings {
                 5.0,
                 Zoom::default().0,
             );
+            self.fonts.ui(ui);
         });
         card(ui, language.text(Text::AppearanceUsage), |ui| {
             self.usage_ui(ui, language);
