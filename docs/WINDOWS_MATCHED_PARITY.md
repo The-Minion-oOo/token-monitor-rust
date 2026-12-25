@@ -1757,7 +1757,7 @@ Open **Settings → Multi-device Sync**. **Sync method** chooses between **Local
 | Model aliases and custom pricing | Read and published by hand under **Shared settings** | Synced automatically once enabled |
 | iCloud Drive | Unavailable on Windows | Unavailable on Windows |
 
-Javis also has device icons, a custom device ID and Hub version notices. Those are open in Rust. A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
+Javis also has device icons and Hub version notices. Those are open in Rust. A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
 
 ## Windows Plugins settings
 
@@ -1863,7 +1863,7 @@ The device name and the provider statuses in these captures are generated. Each 
 These parts are still different:
 
 - Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
-- A device uses its computer name. Javis can use a saved device ID. Only Windows has its own mark in Rust, and other systems show a monitor.
+- A device uses its computer name, or the **Device ID** chosen in Rust. Only Windows has its own mark in Rust, and other systems show a monitor.
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
 - A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
@@ -1959,7 +1959,7 @@ These parts are still different:
 - Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download or update status, and About has no star button.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
-- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
+- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust.
 - Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
 
 Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. Home, Sessions and the Codex accounts follow the language too. The tray menu, its hover text, and some scan errors are still in English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.

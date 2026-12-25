@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 const RETRY: Duration = Duration::from_secs(15);
 const LONGEST: Duration = Duration::from_secs(60 * 60);
 
-/// Removes the project names that Hubs still have after the sharing ended.
+/// Removes the project names that Hubs still have after the sharing ended, and this computer
+/// where a Hub has it under an earlier ID.
 #[derive(Default)]
 pub(super) struct NameRemoval {
     worker: Option<Worker>,
@@ -40,9 +41,11 @@ impl NameRemoval {
             }
         }
         let (mut kept, mut next) = (BTreeMap::new(), None);
-        for key in profiles.name_jobs() {
+        for (key, removes) in profiles.name_jobs() {
             let saved = self.tries.get(key).copied();
-            let (due, wait) = saved.unwrap_or((now + RETRY, RETRY));
+            // A device that stays would count twice.
+            let first = if removes { now } else { now + RETRY };
+            let (due, wait) = saved.unwrap_or((first, RETRY));
             kept.insert(key.to_owned(), (due, wait));
             if due <= now && next.is_none() {
                 next = Some(key.to_owned());

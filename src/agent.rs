@@ -155,10 +155,10 @@ const RETIRE: Duration = Duration::from_secs(600);
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
-    id: Option<uuid::Uuid>,
+    id: Option<String>,
     /// The ID it had before it took over the one of the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    earlier: Option<uuid::Uuid>,
+    earlier: Option<String>,
     /// The Hub that can still have the usage under the earlier ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hub: Option<String>,
@@ -174,10 +174,10 @@ impl Identity {
         let mut identity = profile_json::read::<Self>(&path)?;
         let id = shared
             .and_then(this_computer::device)
-            .or(identity.id)
-            .unwrap_or_else(uuid::Uuid::new_v4);
-        if identity.id != Some(id) {
-            if let Some(own) = identity.id.replace(id) {
+            .or_else(|| identity.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if identity.id.as_ref() != Some(&id) {
+            if let Some(own) = identity.id.replace(id.clone()) {
                 identity.earlier = Some(own);
                 identity.hub = Some(hub.to_owned());
             }
@@ -185,7 +185,7 @@ impl Identity {
         }
         if let Some(folder) = shared {
             // Without that folder the agent still has its own copy.
-            let _ = this_computer::set_device(folder, id);
+            let _ = this_computer::set_device(folder, &id);
         }
         // The file keeps it until the agent sends to that Hub again.
         identity.earlier = identity
@@ -197,10 +197,10 @@ impl Identity {
     /// Takes the usage under the earlier ID off the Hub once, because it would count twice.
     async fn retire(&mut self, root: &Path, client: &reqwest::Client, endpoint: &Endpoint) {
         let waits = self.failed.is_some_and(|at| at.elapsed() < RETIRE);
-        let Some(earlier) = self.earlier.filter(|_| !waits) else {
+        let Some(earlier) = self.earlier.as_deref().filter(|_| !waits) else {
             return;
         };
-        let device = endpoint.resource(&["devices", &earlier.to_string()]);
+        let device = endpoint.resource(&["devices", earlier]);
         let request = client.delete(device);
         let request = request.header(AUTHORIZATION, endpoint.authorization.clone());
         let status = request.send().await.map(|response| response.status());
@@ -678,7 +678,7 @@ impl Sender {
             let identity = Identity::open(&options.state, folder.as_deref(), &hub)?;
             Self {
                 endpoint: Some(endpoint),
-                device: identity.id.unwrap_or_default().to_string(),
+                device: identity.id.clone().unwrap_or_default(),
                 identity,
                 cache: options.state.join("tokscale"),
                 app_cache,
@@ -726,6 +726,8 @@ impl Sender {
                 prices::update(app, &self.cache);
             }
             let overview = scanner.overview(report.wants_sessions()).await?;
+            // A Mac takes seconds to say this, while the Hub and the dashboard go on here.
+            let _ = tokio::task::spawn_blocking(crate::device_kind::host).await;
             let body = scanner.update(
                 &overview.reports,
                 overview.graph.as_ref(),
@@ -1036,10 +1038,12 @@ mod tests {
         let own = open(None);
         assert_eq!(open(Some(&app)), own);
         assert_eq!(this_computer::device(&app), own);
-        let id = uuid::Uuid::new_v4();
-        this_computer::set_device(&app, id).unwrap();
-        assert_eq!(open(Some(&app)), Some(id));
-        assert_eq!(open(None), Some(id));
+        let id = uuid::Uuid::new_v4().to_string();
+        for id in [&id, "Desk PC"] {
+            this_computer::set_device(&app, id).unwrap();
+            assert_eq!(open(Some(&app)).as_deref(), Some(id));
+            assert_eq!(open(None).as_deref(), Some(id));
+        }
 
         let sending = claim_usage(Some(&app), "one").unwrap();
         assert!(sending.is_some());
@@ -1080,8 +1084,8 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let open = |shared, hub| Identity::open(&state, shared, hub).unwrap();
         let own = open(None, "one").id.unwrap();
-        this_computer::set_device(&app, uuid::Uuid::new_v4()).unwrap();
-        assert_eq!(open(Some(&app), "one").earlier, Some(own));
+        this_computer::set_device(&app, &uuid::Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(open(Some(&app), "one").earlier.as_ref(), Some(&own));
         // Another Hub never had it, and the file keeps it for the one that did.
         assert_eq!(open(Some(&app), "two").earlier, None);
         let mut identity = open(Some(&app), "one");
@@ -1115,7 +1119,7 @@ mod tests {
         };
         // A Hub that fails isn't asked again with every upload.
         for _ in 0..3 {
-            assert_eq!(retire(&mut identity), Some(own));
+            assert_eq!(retire(&mut identity).as_ref(), Some(&own));
         }
         identity.failed = None;
         for _ in 0..2 {

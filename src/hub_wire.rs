@@ -687,9 +687,13 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
         .map(Tool::id)
         .collect();
     let (system, version) = os();
+    // The name of the computer stays here. One chosen in Settings is meant for others.
+    let own = id == LOCAL_DEVICE_ID || crate::this_computer::random_id(id);
+    let name = if own { "Token Monitor Rust" } else { id };
+    let kind = crate::device_kind::host().id();
     let device = json!({
-        "deviceId": id, "hostname": "Token Monitor Rust",
-        "platform": platform(), "osName": system, "osVersion": version, "deviceKind": "desktop",
+        "deviceId": id, "hostname": name,
+        "platform": platform(), "osName": system, "osVersion": version, "deviceKind": kind,
         "agentVersion": env!("CARGO_PKG_VERSION"),
         "trackedClients": tracked, "updatedAt": updated,
         "projectsEnabled": false, "periods": periods,

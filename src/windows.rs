@@ -6267,7 +6267,7 @@ mod tests {
         let folder = root.path().join("usage");
         assert!(is_new_profile(&folder));
         let lock = crate::this_computer::claim(&folder, "hub").unwrap();
-        crate::this_computer::set_device(&folder, uuid::Uuid::new_v4()).unwrap();
+        crate::this_computer::set_device(&folder, &uuid::Uuid::new_v4().to_string()).unwrap();
         assert!(is_new_profile(&folder));
         std::fs::write(folder.join("app.lock"), "").unwrap();
         assert!(!is_new_profile(&folder));
