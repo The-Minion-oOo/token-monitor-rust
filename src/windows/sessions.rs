@@ -1857,7 +1857,8 @@ fn row_text(
             && group.kind == GroupKind::Reviews
         {
             let mode = detail_tokens::Mode::read(ui);
-            let newest = mode.count(newest.min(tokens), desktop_locale::language(ui));
+            let newest =
+                mode.compact_count(newest.min(tokens).into(), desktop_locale::language(ui));
             let _ = write!(latest, " · {newest}");
         }
         let count = group_count(ui, group.kind, group.members.len());
