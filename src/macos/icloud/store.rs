@@ -274,7 +274,8 @@ impl Store {
 
     /// Leaves the ID to the other Mac that writes under it. Its totals stay in the list.
     fn renew(&mut self) -> io::Result<()> {
-        let device = Device::new(self.machine.as_ref());
+        let mut device = Device::new(self.machine.as_ref());
+        device.replaced = self.device.replaced.clone();
         save_new(&self.device_path, &self.ledger_path, &device)?;
         self.device = device;
         self.written = None;
@@ -345,6 +346,9 @@ impl Store {
                             || (old.revision == record.revision && old != &record)
                     });
                     seen.insert(writer);
+                    if self.device.saw(writer, record.revision) {
+                        profile_json::write(&self.device_path, &Some(&self.device))?;
+                    }
                     // Only another Mac can be ahead of what this one wrote since it started.
                     let mine = self.written.as_ref();
                     if writer == self.device.id && mine.is_some_and(|mine| preferred(&record, mine))
@@ -467,7 +471,8 @@ impl Store {
             .cache
             .records
             .values()
-            .filter(|record| local.is_none() || record.writer != self.device.id);
+            .filter(|record| local.is_none() || record.writer != self.device.id)
+            .filter(|record| !self.device.replaces(record.writer, record.revision));
         let mut summary = Summary {
             delayed,
             ..Summary::default()
@@ -794,8 +799,12 @@ mod tests {
         let mut second = open("copy", Some([2; 16]));
         assert_ne!(first.writer(), second.writer());
         assert!(!work.path().join("copy/icloud-subscriptions.json").exists());
-        assert_eq!(sync(&mut second, 2, now), (2, 7));
+        // The history of the first Mac came with the copy, until that Mac has something new.
+        assert_eq!(sync(&mut second, 2, now), (1, 2));
         assert_eq!(sync(&mut first, 5, now), (2, 7));
+        assert_eq!(sync(&mut second, 2, now), (1, 2));
+        let mut second = open("copy", Some([2; 16]));
+        assert_eq!(sync(&mut second, 2, now), (1, 2));
 
         // Two Macs whose copy is from an earlier version notice each other in the folder.
         copy("old");
@@ -811,6 +820,7 @@ mod tests {
         assert_eq!(sync(&mut first, 6, later + WRITE_GAP), (3, 9));
         assert_ne!(first.writer(), third.writer());
         assert_eq!(sync(&mut third, 1, later + WRITE_GAP), (3, 9));
+        assert_eq!(sync(&mut second, 2, later + WRITE_GAP), (3, 9));
         let kept = open("first", Some([1; 16]));
         assert_eq!(kept.writer(), first.writer());
     }
