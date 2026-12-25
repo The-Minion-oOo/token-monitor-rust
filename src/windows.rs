@@ -2465,6 +2465,9 @@ impl TrayApp {
                 .state_root()
                 .join("claude-quota-history.json"),
             limits,
+        )
+        .ask_with(
+            crate::this_computer::claude_probe().map(codex_limits::claude::command::Command::new),
         );
         let mut collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();

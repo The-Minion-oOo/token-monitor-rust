@@ -2,6 +2,23 @@
 
 Open **Limits** from the page menu. The Claude row shows the usage remaining in the five-hour and weekly windows and when each window resets. Hover over a meter to see its history.
 
+The app has two sources for this and shows the newer reading: Claude Code’s own usage command and its status line.
+
+## Ask Claude Code
+
+With **Settings → AI Tool Limits → Claude → Ask Claude Code for its limits** on, the app runs the `/usage` command of the installed Claude Code at the interval under **Refresh**, also while the Limits page is closed. It needs no status line. A new profile with Claude Code starts with it on, and turning Claude on turns it on too. An earlier profile keeps only its status line until then.
+
+- It needs Claude Code 2.1.178 or later, signed in with a subscription. With an older version, only the status line is read.
+- Claude Code uses its own sign-in. The app doesn’t read its credentials file, its Keychain entry or a claude.ai session.
+- The command starts no conversation and saves no session. It runs without tools, hooks, MCP servers and project settings, in an empty folder of the app.
+- While the status line has a reading that is newer than the refresh interval, or than five minutes, Claude Code isn’t started.
+- A check ends after 43 seconds at the latest, together with everything it started.
+- A reading of the command has no plan and isn’t added to the quota history, because it doesn’t say which account it belongs to.
+
+The arguments and the text rules are those of the Claude CLI fallback in Javis v0.114.0. Javis also has a way for older versions, which types into an interactive session. I left that out. [Reference source](https://github.com/Javis603/token-monitor/blob/v0.114.0/src/shared/providers/claude/limits.js)
+
+I tested this with generated usage text and a stand-in program. A check with a real Claude Code sign-in is still open.
+
 ## Set up the Claude Code status line
 
 Use the extracted Windows build. In Claude Code, set the existing `statusLine` setting to run the example command below. Replace the executable path with the location of your copy. If you already use a custom status line, forward the same input to the Token Monitor command from that script to keep your existing display. [Claude Code status line](https://code.claude.com/docs/en/statusline)

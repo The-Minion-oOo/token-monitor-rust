@@ -159,7 +159,7 @@ fn reset_credits(value: &Value) -> Option<NonZeroU64> {
     NonZeroU64::new(count.floor() as u64)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Error {
     Missing,
     Start,

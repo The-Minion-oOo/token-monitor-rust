@@ -73,6 +73,8 @@ pub(super) struct Limits {
     /// How the last check ended, and when.
     outcome: Option<(Status, DateTime<Utc>)>,
     accounts: Option<Profiles>,
+    /// How Claude Code is asked in the background. Without it only its status line is read.
+    command: Option<claude::command::Command>,
     proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
     workers: Vec<thread::JoinHandle<()>>,
@@ -102,7 +104,7 @@ pub(super) enum Source {
     Claude,
 }
 
-/// Keeps the open Limits page current, and Codex behind any other page. Returns whether
+/// Keeps the open Limits page current, and what is asked in the background behind any other page. Returns whether
 /// Codex has something new.
 pub(super) fn refresh_due(
     open: bool,
@@ -160,11 +162,17 @@ impl Limits {
             background: false,
             outcome: None,
             accounts,
+            command: None,
             proxy,
             switching: None,
             workers: Vec::new(),
             reported: None,
         }
+    }
+
+    pub fn ask_with(mut self, command: Option<claude::command::Command>) -> Self {
+        self.command = command;
+        self
     }
 
     pub fn close(&mut self) {
@@ -328,6 +336,11 @@ impl Limits {
         let ctx = ctx.clone();
         let history = Arc::clone(&self.history);
         let source = self.source;
+        let command = self.command.clone().filter(|_| self.background);
+        let recent = self
+            .settings
+            .interval()
+            .min(MAX_AGE.to_std().unwrap_or_default());
         let worker = thread::Builder::new()
             .name("quota-limits".into())
             .spawn(move || {
@@ -338,7 +351,9 @@ impl Limits {
                 };
                 let reading = home.and_then(|home| match source {
                     Source::Codex => rpc::read(&home, &worker_cancelled, route.as_ref()),
-                    Source::Claude => claude::read(&home),
+                    Source::Claude => {
+                        claude::read(&home, command.as_ref(), recent, &worker_cancelled)
+                    }
                 });
                 let reading = reading.and_then(|snapshot| {
                     let binding = snapshot.account.as_ref().map(history::Account::binding);
@@ -741,10 +756,10 @@ impl Limits {
     /// A reading stays on screen until the next timed read has had a minute to finish.
     fn max_age(&self) -> TimeDelta {
         match self.source {
-            Source::Codex => TimeDelta::from_std(self.settings.interval())
+            Source::Claude if !self.background => MAX_AGE,
+            _ => TimeDelta::from_std(self.settings.interval())
                 .map_or(MAX_AGE, |interval| interval + TimeDelta::minutes(1))
                 .max(MAX_AGE),
-            Source::Claude => MAX_AGE,
         }
     }
 
@@ -1080,7 +1095,7 @@ mod tests {
         // follows the Claude Code switch.
         assert_eq!(
             asked(Some(vec!["codex", "claude", "muse"])),
-            (true, [true, false])
+            (true, [true, true])
         );
     }
 

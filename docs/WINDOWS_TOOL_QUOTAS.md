@@ -39,7 +39,7 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 | Tool | What a background check does |
 | --- | --- |
 | Codex | Asks the installed Codex for its account limits, with its own sign-in |
-| Claude Code | Reads the status line file on this computer and sends nothing |
+| Claude Code | Runs the `claude` usage command, unless the status line file on this computer has a recent reading. [How it is asked](WINDOWS_CLAUDE_LIMITS.md#ask-claude-code) |
 | Antigravity | Runs the `agy` usage command, and `agy login --status` where the installed version has it, to tell one Google account from another |
 | Grok | Runs the `grok` usage command, unless a credential for Grok Build credits is saved. It reads `auth.json` in Grok’s folder before and after to see that the account didn’t change |
 | Muse Code | Runs the `muse` usage command |

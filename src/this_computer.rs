@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 const FILE: &str = "hub-device.json";
 const LOCK: &str = "hub-usage-";
+const CLAUDE_PROBE: &str = "claude-probe";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Device {
@@ -42,10 +43,15 @@ pub(crate) fn folder() -> Option<PathBuf> {
     }
 }
 
+/// Where the app and the agent run Claude Code when they ask it for its limits.
+pub(crate) fn claude_probe() -> Option<PathBuf> {
+    Some(folder()?.join(CLAUDE_PROBE))
+}
+
 /// Whether the agent can have made this file in the app's folder.
 #[cfg(windows)]
 pub(crate) fn is_shared_file(name: &str) -> bool {
-    name == FILE || name.starts_with(LOCK)
+    [FILE, CLAUDE_PROBE].contains(&name) || name.starts_with(LOCK)
 }
 
 /// The Hub at a port of this computer, whichever of its addresses is used.
