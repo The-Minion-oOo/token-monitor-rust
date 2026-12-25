@@ -224,7 +224,16 @@ pub(crate) fn sheet_with<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     ui.data_mut(|data| data.insert_temp(sheet_id(), true));
-    let result = frame_with(ui, [10, 3, 4], line, add);
+    let result = frame_with(ui, [10, 3, 4], line, |ui| {
+        // The text of a panel is a little larger than in a card.
+        let body = TextStyle::Body.resolve(ui.style()).size;
+        for style in [TextStyle::Body, TextStyle::Button] {
+            if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
+                font.size = body * 12.0 / 11.0;
+            }
+        }
+        add(ui)
+    });
     ui.data_mut(|data| data.insert_temp(sheet_id(), false));
     result
 }

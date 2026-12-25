@@ -126,18 +126,23 @@ pub(super) fn color(record: &Record, palette: Palette) -> Color32 {
 
 pub(super) fn service_color(id: &str, palette: Palette) -> Color32 {
     match id {
-        "factory" => palette.vendor("droid"),
+        // As in Javis, whose colors don't know it by this name.
+        "factory" => automatic(id),
         _ if index(id).is_some() => palette.vendor(id),
         _ => automatic(id),
     }
 }
 
-/// The colour a service fills shapes with. One as black or white as the text uses softer ink.
+/// The colour a service fills shapes with. A black brand uses soft ink instead.
 pub(super) fn fill(ui: &Ui, color: Color32) -> Color32 {
-    let text = Palette::workspace(ui).text;
-    let gray = color.r().abs_diff(color.b()) < 8 && color.r().abs_diff(color.g()) < 8;
-    if gray && (color.intensity() - text.intensity()).abs() < 0.2 {
-        Look::of(ui).overlay(0.5)
+    ink_or(ui, color, 0.5)
+}
+
+/// `color`, or soft ink instead of one that is nearly black.
+pub(super) fn ink_or(ui: &Ui, color: Color32, ink: f32) -> Color32 {
+    let [red, green, blue, _] = egui::Rgba::from(color).to_array();
+    if 0.2126 * red + 0.7152 * green + 0.0722 * blue < 0.045 {
+        Look::of(ui).overlay(ink)
     } else {
         color
     }
@@ -147,7 +152,7 @@ pub(super) fn fill(ui: &Ui, color: Color32) -> Color32 {
 pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color: Color32) {
     let look = Look::of(ui);
     let size = rect.height();
-    let (color, radius) = (fill(ui, color), size * 0.28);
+    let (color, radius) = (ink_or(ui, color, 0.62), size * 0.28);
     let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
     let painter = ui.painter();
     painter.rect_filled(rect, radius, look.sunken.gamma_multiply(0.42));
