@@ -121,7 +121,7 @@ enum TriggerRange {
 /// How a card opens the history of a quota.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum QuotaHistory {
+pub(super) enum QuotaHistory {
     #[default]
     Hover,
     Click,
@@ -129,7 +129,7 @@ enum QuotaHistory {
 }
 
 impl QuotaHistory {
-    const ALL: [(Self, &str); 3] = [
+    pub(super) const ALL: [(Self, &str); 3] = [
         (Self::Hover, "On hover"),
         (Self::Click, "On click"),
         (Self::Off, "Off"),

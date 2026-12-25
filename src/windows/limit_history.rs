@@ -15,6 +15,10 @@ pub(super) struct Chart {
     pub(super) lines: Vec<Vec<[f32; 2]>>,
     /// The time runs from the start of the window to its reset, so even use is a straight line.
     pub(super) cycle: bool,
+    /// Its first and its last moment.
+    pub(super) span: (DateTime<Utc>, DateTime<Utc>),
+    /// The percentage used between two readings of different days, which belongs to neither.
+    pub(super) skipped: f64,
     /// The percentage each day used, today last. `None` without two readings to compare.
     pub(super) days: [Option<f64>; DAYS],
 }
@@ -45,16 +49,21 @@ impl Chart {
         let span = (end - start).num_seconds().max(1) as f32;
         let mut lines: Vec<Vec<[f32; 2]>> = Vec::new();
         let mut days = [None; DAYS];
+        let mut skipped = 0.0;
         let day = |at: DateTime<Utc>| at.with_timezone(&Local).date_naive();
         let mut before: Option<&Point> = None;
         for point in &points {
             let joined = before.filter(|before| same_cycle(before, point));
             if let Some(joined) = joined
-                && day(joined.0) == day(point.0)
                 && let Ok(ago) = usize::try_from((day(now) - day(point.0)).num_days())
                 && ago < DAYS
             {
-                *days[DAYS - 1 - ago].get_or_insert(0.0) += point.1 - joined.1;
+                let used = point.1 - joined.1;
+                if day(joined.0) == day(point.0) {
+                    *days[DAYS - 1 - ago].get_or_insert(0.0) += used;
+                } else {
+                    skipped += used;
+                }
             }
             if (start..=end).contains(&point.0) {
                 let at = (point.0 - start).num_seconds() as f32 / span;
@@ -69,6 +78,8 @@ impl Chart {
         Some(Self {
             lines,
             cycle: cycle.is_some(),
+            span: (start, end),
+            skipped,
             days,
         })
     }
@@ -160,6 +171,7 @@ pub(super) mod tests {
         // The change over midnight belongs to neither day.
         assert_eq!(chart.days[DAYS - 2..], [Some(12.0), Some(6.0)]);
         assert!(chart.days[..DAYS - 2].iter().all(Option::is_none));
+        assert_eq!(chart.skipped, 3.0);
         assert_eq!(chart.today().as_deref(), Some("6%"));
         assert_eq!(chart.bars()[DAYS - 1], Some(0.3));
         assert!(chart.cycle);

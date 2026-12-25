@@ -8,9 +8,9 @@ pub(super) mod list;
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
+use super::edge_dock::QuotaHistory;
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
-use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Credits, Kind, Provider, Quota, State, Status, Window, reading};
 use super::limit_settings;
@@ -30,6 +30,7 @@ impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
         self.plugins.show_quota_alert(ui);
         self.reset_forecast.follow(ui.ctx());
+        self.limit_settings.keep_history_windows(ui.ctx());
         match page(ui, &self.limit_accounts) {
             Some(CODEX) => {
                 self.codex_limits.refresh(ui.ctx());
@@ -726,6 +727,8 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let color = account.provider.color(Palette::workspace(ui));
     let value_color = name_color(ui, account);
     let windows = account.windows();
+    let top = ui.cursor().min;
+    let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
     let mut rest = windows.as_slice();
     let mut first = true;
     while let [window, after @ ..] = rest {
@@ -748,21 +751,19 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             let min = egui::pos2(left, rect.top());
             let rect = Rect::from_min_size(min, vec2(width, rect.height()));
             meter(ui, rect, window, color, value_color);
-            let id = ui.scope_id().with(("window", &window.label, window.owner));
-            let response = ui.interact(rect, id, Sense::hover());
-            let past = |quota| Chart::new(quota, window, Utc::now());
-            if window.used.is_some() || window.detail.is_some() {
-                response.on_hover_ui(|ui| {
-                    if let Some(detail) = &window.detail {
-                        ui.label(language(ui).refill(&DETAILS, detail));
-                    }
-                    if let Some(chart) = account.quota.as_ref().and_then(past) {
-                        history::show(ui, &chart, color);
-                    }
-                });
+            // The history of the account says it too.
+            let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
+            if let Some(detail) = &window.detail
+                && !(card && window.used.is_some())
+            {
+                let id = ui.scope_id().with(("window", &window.label, window.owner));
+                let response = ui.interact(rect, id, Sense::hover());
+                response.on_hover_text(language(ui).refill(&DETAILS, detail));
             }
         }
     }
+    let area = area.with_max_y(ui.min_rect().bottom());
+    history::attach(ui, area, account, &windows, color);
 }
 
 fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: Color32) {

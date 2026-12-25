@@ -94,6 +94,17 @@ impl Language {
         date.format(format).to_string()
     }
 
+    /// The day and the month of [`Self::numeric_date`].
+    #[cfg(windows)]
+    pub(crate) fn numeric_day(self, date: NaiveDate) -> String {
+        let format = match self {
+            Self::Korean => "%-m. %-d.",
+            Self::Portuguese | Self::Spanish => "%-d/%-m",
+            _ => "%-m/%-d",
+        };
+        date.format(format).to_string()
+    }
+
     /// How a date is typed into a field, as chrono writes it.
     #[cfg(windows)]
     pub(crate) fn typed_date(self) -> &'static str {

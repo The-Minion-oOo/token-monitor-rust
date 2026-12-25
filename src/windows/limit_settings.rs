@@ -1,5 +1,6 @@
 //! Which AI tool limits are read, how often, and how they are shown.
 
+use super::edge_dock::QuotaHistory;
 use super::limit_checks::burn_rate::BASE;
 use super::profile_json::{self, Stored};
 use crate::desktop_locale::{self, Language, phrase};
@@ -7,6 +8,7 @@ use crate::desktop_look::rows::{card, choices, menu_with, note, switch_row};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io;
 use std::path::Path;
@@ -31,6 +33,8 @@ pub(super) struct Saved {
     /// Estimates the limits of OpenCode Go from its messages on this computer.
     pub(super) opencode_local: bool,
     workbuddy_total: bool,
+    /// How the Limits page opens the history of an account.
+    pub(super) history: QuotaHistory,
 }
 
 impl Default for Saved {
@@ -46,6 +50,7 @@ impl Default for Saved {
             reset_forecast: false,
             opencode_local: false,
             workbuddy_total: false,
+            history: QuotaHistory::default(),
         }
     }
 }
@@ -73,8 +78,19 @@ fn minutes_label(language: Language, minutes: u64) -> String {
     language.fill("{minutes} min", &[("minutes", &minutes)])
 }
 
+/// The window each provider's history showed last.
+type Shown = BTreeMap<String, String>;
+
 pub(super) struct Settings {
     saved: Stored<Saved>,
+    shown: Stored<Shown>,
+}
+
+fn load_shown(path: &Path) -> io::Result<Shown> {
+    match profile_json::read_limited(path, FILE_LIMIT) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Shown::new()),
+        result => result,
+    }
 }
 
 fn load(path: &Path) -> io::Result<Saved> {
@@ -92,6 +108,22 @@ impl Settings {
     pub(super) fn open(state_root: &Path) -> Self {
         Self {
             saved: Stored::open(state_root.join("limits.json"), load),
+            shown: Stored::open(state_root.join("limit-history-windows.json"), load_shown),
+        }
+    }
+
+    /// Keeps the windows chosen in the history of the Limits page.
+    pub(super) fn keep_history_windows(&mut self, ctx: &Context) {
+        let chosen = ctx.data(|data| data.get_temp::<Shown>(shared_id()));
+        match chosen {
+            None => {
+                let shown = self.shown.value.clone();
+                _ = ctx.data_mut(|data| data.insert_temp(shared_id(), shown));
+            }
+            Some(chosen) if chosen != self.shown.value && self.shown.message.is_none() => {
+                _ = self.shown.save(chosen, load_shown);
+            }
+            Some(_) => (),
         }
     }
 
@@ -168,6 +200,7 @@ impl Settings {
             switch_row(ui, "Mask account emails", &mut next.mask_emails);
             let bars = [(false, "Remaining"), (true, "Used")];
             choices(ui, "Bars show", &mut next.show_used, &bars);
+            choices(ui, "History card", &mut next.history, &QuotaHistory::ALL);
         });
         let changed = self.saved.save(next, load);
         if let Some(message) = self.saved.message {
@@ -204,6 +237,24 @@ pub(super) fn workbuddy_total(ctx: &Context) -> bool {
 /// Whether the reset forecast for Codex is on.
 pub(super) fn reset_forecast(ctx: &Context) -> bool {
     shared(ctx).reset_forecast
+}
+
+/// How the Limits page opens the history of an account.
+pub(super) fn history_card(ctx: &Context) -> QuotaHistory {
+    shared(ctx).history
+}
+
+/// The window the history of a provider showed last.
+pub(super) fn history_window(ctx: &Context, provider: &str) -> Option<String> {
+    ctx.data(|data| data.get_temp::<Shown>(shared_id()))?
+        .remove(provider)
+}
+
+pub(super) fn set_history_window(ctx: &Context, provider: &str, window: &str) {
+    ctx.data_mut(|data| {
+        let shown = data.get_temp_mut_or_default::<Shown>(shared_id());
+        shown.insert(provider.to_owned(), window.to_owned());
+    });
 }
 
 /// Whether a reading names where it comes from.
@@ -272,6 +323,11 @@ pub(super) mod tests {
         );
     }
 
+    pub(in crate::windows) fn open_history(ctx: &Context, history: QuotaHistory) {
+        let saved = shared(ctx);
+        share(ctx, Saved { history, ..saved });
+    }
+
     /// Also names the source of each reading.
     pub(in crate::windows) fn name_sources(ctx: &Context) {
         let show_source = true;
@@ -328,10 +384,11 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut expected = Saved::default();
         type Edit = fn(&mut Saved);
-        let edits: [(&str, Edit); 3] = [
+        let edits: [(&str, Edit); 4] = [
             ("Show Source", |saved| saved.show_source = true),
             ("Mask account emails", |saved| saved.mask_emails = true),
             ("Used", |saved| saved.show_used = true),
+            ("On click", |saved| saved.history = QuotaHistory::Click),
         ];
         for (control, edit) in edits {
             let mut settings = Settings::open(root.path());
@@ -371,6 +428,23 @@ pub(super) mod tests {
         }
         let mut settings = Settings::open(tempfile::tempdir().unwrap().path());
         assert!(!click_frame(None, |ui| settings.provider_ui(ui, "kimi")));
+    }
+
+    #[test]
+    fn the_window_chosen_in_a_history_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        let ctx = Context::default();
+        settings.keep_history_windows(&ctx);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        set_history_window(&ctx, "claude", "5h");
+        settings.keep_history_windows(&ctx);
+
+        let mut settings = Settings::open(root.path());
+        let ctx = Context::default();
+        settings.keep_history_windows(&ctx);
+        assert_eq!(history_window(&ctx, "claude").as_deref(), Some("5h"));
+        assert_eq!(history_window(&ctx, "codex"), None);
     }
 
     #[test]
