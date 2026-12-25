@@ -1917,9 +1917,7 @@ I ran `token-monitor-agent` and the `tm` command of Javis v0.114.0 in a console 
 
 ![Rust and Javis v0.114.0 side by side: the terminal dashboard of the Hub and of this device.](assets/windows-matched/terminal-dashboard.jpg)
 
-Since then, the agent sends the days to a Hub too, so its Hub has the 30-day chart when only agents report. The Hub also keeps the build, processor and app version of a device, as in Javis. These parts of the dashboard are still different:
-
-- The Hub in Javis also counts all devices beside the ones that are live.
+Since then, the agent sends the days to a Hub too, so its Hub has the 30-day chart when only agents report. The Hub also keeps the build, processor and app version of a device and counts all devices beside the ones that are live, and the average says whether it is of a day or a month, as in Javis. The pictures are from before that.
 
 Both setups ask for the role, who can connect, the port, the secret and the name of the device. I left both without saving.
 
