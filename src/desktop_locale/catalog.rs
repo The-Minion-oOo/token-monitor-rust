@@ -107,7 +107,7 @@ catalog! {
     RibbonCacheHit => ["Cache hit", "快取命中率", "缓存命中率", "캐시 적중률", "キャッシュ率", "Taxa de cache", "Acierto de caché"],
     RibbonInput => ["Input", "輸入", "输入", "입력", "入力", "Entrada", "Entrada"],
     RibbonCacheRead => ["Cache read", "快取讀取", "缓存读取", "캐시 읽기", "キャッシュ読み取り", "Leitura do cache", "Lectura de caché"],
-    RibbonCacheWrite => ["Cache write", "快取寫入", "缓存写入", "캐시 쓰기", "キャッシュ書込", "Escrita em cache", "Escritura de caché"],
+    RibbonCacheWrite => ["Cache write", "快取寫入", "缓存写入", "캐시 쓰기", "キャッシュ書込", "Escrita em cache", "Escritura en caché"],
     RibbonOutput => ["Output", "輸出", "输出", "출력", "出力", "Saída", "Salida"],
     RibbonUnclassified => ["Unclassified", "未分類", "未分类", "미분류", "未分類", "Sem classificação", "Sin clasificar"],
     DashboardActiveCount => ["{count} active", "{count} 個執行中", "{count} 个运行中", "{count}개 활성", "{count} 件稼働中", "{count} ativos", "{count} activos"],
