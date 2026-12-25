@@ -267,6 +267,7 @@ pub(crate) fn draw_glyphs_anew(ctx: &Context) {
 }
 
 /// The bold face that also draws the app's mark.
+#[cfg(windows)]
 pub(crate) fn mark_font(ctx: &Context) -> FontFamily {
     named(ctx, BOLD)
 }

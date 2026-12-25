@@ -1,8 +1,8 @@
 mod catalog;
 
 use crate::desktop_look::rows;
+pub(crate) use crate::language::Language;
 use crate::language::preferred_languages;
-pub(crate) use crate::language::{Language, group_digits};
 use crate::profile_json;
 pub(crate) use catalog::Text;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
