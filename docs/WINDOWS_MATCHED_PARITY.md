@@ -1376,7 +1376,7 @@ I compared every control in the four tabs with the Javis v0.108.0 source. Change
 | Tab | Matches Javis | Still different in Rust |
 | --- | --- | --- |
 | Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. Keep above taskbar is open. Windows-key shortcuts and F12 aren't accepted |
-| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours | No **Show on all displays**, running indicator, or glass style. Low-limit colours apply to the Quota value |
+| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours, a dock on every display | No running indicator or glass style. Low-limit colours apply to the Quota value |
 | Floating bubble | Click or hover, icon, tokens, cost, limits, live rate, or a custom layout, hidden in tray-only and Desktop Pinned | A partial cost shows as **--** |
 | Tray | Show or hide the icon, the display choices, a custom icon, tray-only mode, Hide taskbar icon | No Token Monitor badge on provider icons. The rows of the tooltip and menu have their own choices |
 
@@ -1403,6 +1403,16 @@ These parts are still different:
 - Rust keeps the rows of the tooltip and the menu under **Tooltip and menu**, and notes that one to three items work best in the tray.
 
 The tests cover defaults, reopening, older files, and which rows appear or are disabled. Native captures and pointer checks are still open.
+
+### Edge Dock on two displays
+
+I turned on **Show on all displays** in both apps, with two displays of 2560 × 1440 at 100% scaling and the same generated usage in Dark. Javis ran v0.114.0. Both docks have the same size and sit at the same height on both displays, and the rows show the same values.
+
+![The Edge Dock on two displays, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/edge-dock-displays.jpg)
+
+- The Sessions row names the working tool, where Javis shows its logo.
+- Javis draws a second, thin arc inside the ring while a tool works. Rust has no running indicator.
+- A new dock starts with Today, Sessions and Quota here, and with the connected limits in Javis.
 
 
 ## Windows Main model ranking
