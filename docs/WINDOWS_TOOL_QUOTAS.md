@@ -22,7 +22,7 @@ GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one accou
 
 Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
-Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
+Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. The same cookie can sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
 Devin organization uses the web Authorization value with the organization’s ID, its name or the address of one of its pages. It shows the plan, Daily and Weekly quota and extra usage balance where available. Live validation remains open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
 
