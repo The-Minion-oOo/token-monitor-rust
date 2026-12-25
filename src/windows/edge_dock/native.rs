@@ -5,6 +5,7 @@ use super::places::{Home, Spot, nearest};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
+use crate::usage::Tool;
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -884,6 +885,40 @@ fn paint_history(
     picture.paint(dc, area.left, area.top + line, palette.panel);
 }
 
+/// The logos of the tools at work in the middle of the rail, then how many more there are.
+fn paint_working(
+    dc: HDC,
+    (rail, middle): (Rect, i32),
+    tools: &[Tool],
+    font: &Font,
+    size: i32,
+    gap: i32,
+    palette: Palette,
+) {
+    const MOST: usize = 3;
+    let shown = tools.len().min(MOST);
+    let rest = tools.len() - shown;
+    let rest = (rest > 0).then(|| format!("+{rest}"));
+    let room = rest
+        .as_ref()
+        .map_or(0, |rest| gap + font.measure_width(rest).unwrap_or_default());
+    let mut left = rail.x + (rail.width - (size + gap) * shown as i32 + gap - room) / 2;
+    for &tool in &tools[..shown] {
+        let logo = logo(Mark::Tool(tool), size, palette);
+        logo.paint(dc, left, middle - size / 2, palette.panel);
+        left += size + gap;
+    }
+    if let Some(rest) = rest {
+        let bounds = RECT {
+            left,
+            top: middle - size,
+            right: rail.x + rail.width,
+            bottom: middle + size,
+        };
+        text(dc, font, bounds, &rest, palette.secondary, false);
+    }
+}
+
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let palette = data.palette;
     let warn = state.layout.warn_colors;
@@ -901,6 +936,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let label = font(9.0, 600);
     let value = font(if compact { 11.0 } else { 12.0 }, 600);
     let detail = font(9.5, 400);
+    let more = font(if compact { 8.0 } else { 8.5 }, 600).1;
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
     }
@@ -928,7 +964,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let shown = data.cells.iter().enumerate().skip(state.first);
     for (row_index, (index, cell)) in shown.take(geometry.rows).enumerate() {
         let row = geometry.rail_row(row_index);
-        let known = !matches!(cell.value.as_str(), "—" | "--");
+        let idle = cell.working.as_ref().is_some_and(Vec::is_empty);
+        let known = !idle && !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
         let ink = quota_color(palette, cell.left).filter(|_| warn && !cell.stale);
         let ink = ink.unwrap_or(match (known && !cell.stale, focused) {
@@ -953,9 +990,16 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             if let Some(content) = &cell.detail {
                 texts.push((detail.0, &detail.1, content, palette.secondary));
             }
+            let working = cell.working.as_deref().filter(|tools| !tools.is_empty());
+            let below = working.map_or(0, |_| scale(if compact { 11 } else { 13 }) + gap);
             let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
-            let top = (row.start + row.end - height + gap) / 2;
+            let top = (row.start + row.end - height - below + gap) / 2;
             lines(top..row.end, gap, &texts);
+            if let Some(tools) = working {
+                let middle = top + height + (below - gap) / 2;
+                let size = scale(if compact { 9 } else { 11 });
+                paint_working(dc, (rail, middle), tools, &more, size, scale(3), palette);
+            }
         }
     }
     if data.cells.is_empty() {
