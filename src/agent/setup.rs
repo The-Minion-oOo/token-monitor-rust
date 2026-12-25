@@ -13,6 +13,9 @@ use std::io::{self, BufRead};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 
+/// A typed secret with fewer characters gets a warning.
+const SHORT: usize = 16;
+
 /// Where the questions go and the answers come from.
 pub(super) trait Ask {
     fn say(&mut self, text: &str);
@@ -151,22 +154,22 @@ impl<A: Ask> Questions<'_, A> {
         })
     }
 
-    /// Asks for a secret. Enter alone keeps a saved one, which is never shown.
-    fn secret(&mut self, saved: Option<&Secret>, optional: bool) -> io::Result<Option<Secret>> {
-        let question = self.text(match (saved, optional) {
-            (Some(_), _) => Text::HiddenSecretOrKeep,
-            (None, true) => Text::HiddenSecretOrCreate,
-            (None, false) => Text::HiddenSecret,
+    /// Asks for a secret. Enter alone keeps the saved one, if there is one, and returns nothing.
+    fn secret(&mut self, saved: bool) -> io::Result<Option<String>> {
+        let question = self.text(if saved {
+            Text::HiddenSecretOrKeep
+        } else {
+            Text::HiddenSecret
         });
         loop {
             let answer = self.ask.secret(&format!("{question}: "))?;
             let answer = answer.trim();
-            if answer.is_empty() && (saved.is_some() || optional) {
-                return Ok(saved.cloned());
+            if answer.is_empty() && saved {
+                return Ok(None);
             }
             // Any address will do for a check of the secret alone.
             match Endpoint::new("http://127.0.0.1", answer) {
-                Ok(_) => return Secret::new(answer).map(Some),
+                Ok(_) => return Ok(Some(answer.to_owned())),
                 Err(_) => self.say(Text::BadSecret),
             }
         }
@@ -266,20 +269,50 @@ fn own_hub<A: Ask>(
             .filter(|port| *port > 0)
             .ok_or(Text::BadPort)
     })?;
+    if open {
+        questions.say(Text::HttpWarning);
+    }
     // Nobody else has to know the secret of a Hub that only this agent uses.
     let private = role == Role::Both && !open;
-    let secret = questions.secret(settings.own_secret.as_ref(), private)?;
-    settings.own_secret = Some(match secret {
-        Some(secret) => secret,
-        None => {
-            let id = || uuid::Uuid::new_v4().simple().to_string();
-            Secret::new(&(id() + &id()))?
-        }
-    });
+    if let Some(secret) = own_secret(questions, settings.own_secret.is_some(), private)? {
+        settings.own_secret = Some(Secret::new(&secret)?);
+    }
     settings.bind = SocketAddrV4::new(ip, port).to_string();
     HubSettings::new(&settings.bind, "generated".to_owned())?;
     settings.session_titles = questions.yes(Text::ShareTitles, settings.session_titles)?;
     Ok(())
+}
+
+/// A new secret for the Hub on this computer, or nothing to keep the saved one.
+fn own_secret<A: Ask>(
+    questions: &mut Questions<'_, A>,
+    saved: bool,
+    private: bool,
+) -> io::Result<Option<String>> {
+    let all = [Text::KeepSecret, Text::CreateSecret, Text::TypeSecret];
+    let choices = &all[usize::from(!saved)..];
+    match choices[questions.choice(Text::OwnSecret, choices, 0)?] {
+        Text::KeepSecret => Ok(None),
+        Text::CreateSecret => {
+            let id = || uuid::Uuid::new_v4().simple().to_string();
+            let secret = id() + &id();
+            if !private {
+                let shown = Text::NewSecret.with(questions.language, &secret);
+                questions.ask.say(&shown);
+            }
+            Ok(Some(secret))
+        }
+        _ => loop {
+            let secret = questions.secret(false)?;
+            if secret.as_ref().is_some_and(|secret| secret.len() < SHORT) {
+                questions.say(Text::ShortSecret);
+                if !questions.yes(Text::UseAnyway, false)? {
+                    continue;
+                }
+            }
+            return Ok(secret);
+        },
+    }
 }
 
 fn remote_hub<A: Ask>(
@@ -305,7 +338,10 @@ fn remote_hub<A: Ask>(
         if !local {
             questions.say(Text::HttpWarning);
         }
-        settings.secret = questions.secret(saved, false)?;
+        settings.secret = match questions.secret(saved.is_some())? {
+            Some(secret) => Some(Secret::new(&secret)?),
+            None => saved.cloned(),
+        };
         settings.hub = hub;
         let secret = settings.hub_secret(None)?;
         match (computer.check)(&settings.hub, &secret) {
@@ -556,7 +592,6 @@ mod tests {
         let own = settings.own_secret.unwrap().open().unwrap();
         assert_eq!(own.len(), 64);
 
-        // Other devices have to know the secret, so nothing is made up for them.
         let folder = root.path().join("open");
         let open = [
             "en",
@@ -567,9 +602,11 @@ mod tests {
             "",
             "70000",
             "18000",
+            "2",
             "",
             "a b",
             "generated-own",
+            "y",
             "y",
             "",
         ];
@@ -623,7 +660,7 @@ mod tests {
         let newer = r#"{"role":"mirror","language":"fr","bind":"127.0.0.1:4711","ownSecret":null}"#;
         for (number, old) in ["{", newer].into_iter().enumerate() {
             std::fs::write(path(root.path()), old).unwrap();
-            let start = ["en", "3", "", "", "generated-secret", "", "", "", "", ""];
+            let start = ["en", "3", "", "", "", "", "", "", "", ""];
             // Leaving early changes nothing.
             assert!(answer(root.path(), &start, &never).0.is_err());
             assert_eq!(std::fs::read_to_string(path(root.path())).unwrap(), old);
@@ -639,5 +676,43 @@ mod tests {
             assert_eq!(settings.role, Some(Role::Both));
             assert_eq!(settings.bind.ends_with(":4711"), old == newer);
         }
+    }
+
+    #[test]
+    fn a_hub_in_a_network_warns_about_http_and_a_short_secret_and_offers_one_first() {
+        let root = tempfile::tempdir().unwrap();
+        let never = |_: &str, _: &str| -> Result<(), Text> { panic!("no Hub to check") };
+        // English, a Hub for others, its address and port, then the new secret.
+        let start = ["en", "2", "2", "192.168.1.20", "17324"];
+        let (result, shown) = answer(
+            root.path(),
+            &[&start[..], &["1", "n", "y"]].concat(),
+            &never,
+        );
+        assert!(result.unwrap(), "{shown}");
+        assert!(
+            shown.contains("HTTP shows the secret and the usage"),
+            "{shown}"
+        );
+        let secret = Settings::open(root.path())
+            .unwrap()
+            .own_secret(None)
+            .unwrap();
+        assert!(secret.len() >= 32 && shown.contains(&secret), "{shown}");
+
+        // Keeping it shows it no more.
+        let (result, shown) = answer(root.path(), &[&start[..], &["", "n", "y"]].concat(), &never);
+        assert!(result.unwrap() && !shown.contains(&secret), "{shown}");
+
+        let short = ["3", "generated-1", "n", "generated-1", "y", "n", "y"];
+        let (result, shown) = answer(root.path(), &[&start[..], &short].concat(), &never);
+        assert!(result.unwrap(), "{shown}");
+        assert_eq!(shown.matches("easy to guess").count(), 2, "{shown}");
+        assert!(!shown.contains("generated-1"));
+        let secret = Settings::open(root.path())
+            .unwrap()
+            .own_secret(None)
+            .unwrap();
+        assert_eq!(secret, "generated-1");
     }
 }
