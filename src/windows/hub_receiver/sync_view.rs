@@ -426,7 +426,7 @@ impl Receiver {
             if same_hub {
                 "This app already publishes local usage, plans and limits to its own Hub."
             } else {
-                "Turning this off stops uploads of usage, plans and limits. What is already on the Hub stays there."
+                "Turning this off stops uploads of usage, plans and limits, and removes shared names. The totals on the Hub stay there."
             },
         );
     }
@@ -444,11 +444,12 @@ impl Receiver {
             .active
             .filter(|id| self.profiles.usage_device(*id).is_some());
         let sessions = shares.is_some_and(|id| self.profiles.shares_sessions(id));
+        let details = shares.is_some_and(|id| self.profiles.shares_details(id));
         let projects = shares.is_some_and(|id| self.profiles.shares_projects(id));
         let titles = shares.is_some_and(|id| self.title_sharing.enabled(&self.profiles, id));
         let mut switches: Vec<bool> = host.into_iter().collect();
         if self.active.is_some() {
-            switches.extend([sessions, projects, titles]);
+            switches.extend([sessions, details, projects, titles]);
         }
         let on = switches.iter().filter(|on| **on).count();
         let detail = if switches.is_empty() {
@@ -470,7 +471,7 @@ impl Receiver {
             if self.active.is_none() {
                 self.shared_titles_ui(ui);
             } else {
-                self.content_ui(ui, shares.is_some(), [sessions, projects, titles]);
+                self.content_ui(ui, shares.is_some(), [sessions, details, projects, titles]);
                 if on == 0 {
                     note(ui, "Additional sync is off for this Hub on this device.");
                 }
@@ -484,6 +485,7 @@ impl Receiver {
                     self.title_sharing.retry();
                 }
             }
+            self.pending_names_ui(ui);
             if let Some(error) = self.title_sharing.error() {
                 ui.label(phrase(ui, error));
             }
@@ -496,9 +498,40 @@ impl Receiver {
         change
     }
 
+    fn pending_names_ui(&mut self, ui: &mut Ui) {
+        if self.profiles.name_jobs().next().is_none() {
+            return;
+        }
+        ui.label(phrase(
+            ui,
+            "Removal of previously shared project names is pending.",
+        ));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(phrase(ui, "Retry now")).clicked() {
+                self.name_removal.retry();
+            }
+            if ui.button(phrase(ui, "Stop trying")).clicked()
+                && let Err(error) = self.profiles.abandon_names()
+            {
+                self.error = Some(error);
+            }
+        });
+    }
+
     /// A disconnected Hub keeps the titles it was sent, so they can be removed
     /// without connecting again.
     fn shared_titles_ui(&mut self, ui: &mut Ui) {
+        if self.profiles.shares_any_projects() {
+            ui.label(phrase(
+                ui,
+                "A saved Hub still holds project names from this device.",
+            ));
+            if ui.button(phrase(ui, "Remove project names")).clicked()
+                && let Err(error) = self.profiles.end_projects()
+            {
+                self.error = Some(error);
+            }
+        }
         if !self.profiles.title_grants().any(|(_, grant)| grant.armed) {
             return;
         }
@@ -515,16 +548,22 @@ impl Receiver {
         &mut self,
         ui: &mut Ui,
         shares: bool,
-        [mut sessions, mut projects, mut titles]: [bool; 3],
+        [mut sessions, mut details, mut projects, mut titles]: [bool; 4],
     ) {
         ui.add_enabled_ui(shares, |ui| {
             if switch_row(ui, "Session usage", &mut sessions) {
                 self.share_sessions(sessions);
             }
         });
+        note(ui, "Send token counts for each session without its name.");
+        ui.add_enabled_ui(shares && sessions, |ui| {
+            if switch_row(ui, "Session details", &mut details) {
+                self.share_details(details);
+            }
+        });
         note(
             ui,
-            "Send the time, models, tokens and cost of each session without its name.",
+            "Send the time, models and cost of each session and which one started it.",
         );
         ui.add_enabled_ui(shares && sessions, |ui| {
             if switch_row(ui, "Project names", &mut projects) {
@@ -533,7 +572,7 @@ impl Receiver {
         });
         note(
             ui,
-            "Let other devices show usage by project. Folders are never sent.",
+            "Let other devices show the tokens, models and cost of each project. Folders are never sent.",
         );
         ui.add_enabled_ui(shares && sessions, |ui| {
             if switch_row(ui, "Session titles", &mut titles) {
@@ -881,18 +920,18 @@ mod tests {
         );
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
         assert_eq!(receiver.upload_label(), "Live");
-        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 3]));
+        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 4]));
         assert!(!labels["Session usage"] && !labels["Session titles"]);
         receiver.share_usage(true);
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 3]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 4]));
         assert!(labels["Session usage"] && !labels["Session titles"]);
-        assert!(!labels["Project names"]);
+        assert!(!labels["Project names"] && !labels["Session details"]);
         receiver.confirm_titles = true;
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 3]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 4]));
         assert!(labels["Session titles"] && labels["Enable title sync"]);
         assert!(!receiver.title_sharing.enabled(&receiver.profiles, 1));
         // The question goes away with Session usage and doesn't come back.
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 3]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 4]));
         assert!(!labels.contains_key("Enable title sync") && !receiver.confirm_titles);
 
         let offer = |receiver: &mut Receiver, version| offer(receiver, version, true);
@@ -952,6 +991,90 @@ mod tests {
             r.profiles.cleanup_owners().next().is_none()
         });
         assert!(!receiver.is_client() && receiver.connection.is_none());
+    }
+
+    #[test]
+    fn a_hub_loses_the_project_names_when_the_sharing_ends() {
+        let hub = hub();
+        let root = tempfile::tempdir().unwrap();
+        let (mut receiver, ctx) = open(root.path());
+        let address = format!("http://{}", hub.address);
+        connect(&mut receiver, &address, SECRET, &ctx);
+        wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
+        let empty = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: Vec::new(),
+        };
+        hub.publish_and_wait(&empty, Utc::now(), false);
+        let held = || {
+            let published = hub.dashboard_inventory();
+            published.is_some_and(|all| all.devices.to_string().contains("Shop"))
+        };
+        let summary = |names: bool| {
+            let mut device = json!({
+                "updatedAt": Utc::now(), "projectsEnabled": names,
+                "periods": {"allTime": {"totalTokens": 70, "clients": {"codex": 70}}},
+                "periodWindows": {"today": {
+                    "key": Utc::now().date_naive(), "endsAt": Utc::now() + TimeDelta::days(1),
+                }},
+            });
+            if names {
+                device["periods"]["allTime"]["projects"] =
+                    json!({"shop": {"label": "Shop", "tokens": 70}});
+            }
+            device
+        };
+        for again in [false, true] {
+            receiver.share_usage(true);
+            receiver.share_sessions(true);
+            receiver.share_projects(true);
+            receiver.offer_usage(Some(1), Summary::Complete, None, |id, sharing, _| {
+                assert!(sharing == crate::usage::SessionSharing::Projects);
+                let mut device = summary(true);
+                device["deviceId"] = id.into();
+                Offer::new(
+                    id,
+                    device,
+                    Utc::now(),
+                    Duration::from_secs(600),
+                    Sessions::Disabled,
+                )
+            });
+            wait(&mut receiver, &ctx, |_| held());
+
+            if again {
+                // Not connected any more, and only the saved choice is left.
+                receiver.set_client(false, &ctx);
+                let shown = drawn(|ui| receiver.shared_titles_ui(ui));
+                assert!(shown["Remove project names"]);
+                receiver.profiles.end_projects().unwrap();
+            } else {
+                receiver.share_usage(false);
+            }
+            assert_eq!(receiver.profiles.name_jobs().count(), 1);
+            let shown = drawn(|ui| receiver.pending_names_ui(ui));
+            assert!(shown["Retry now"] && shown["Stop trying"]);
+            receiver.keep_last_summary(|id| {
+                let mut device = summary(false);
+                device["deviceId"] = id.into();
+                Some(device)
+            });
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while receiver.profiles.name_jobs().next().is_some() {
+                assert!(Instant::now() < deadline);
+                receiver.name_removal.retry();
+                receiver.poll(&ctx, false, false);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!held() && drawn(|ui| receiver.pending_names_ui(ui)).is_empty());
+            let devices = hub.dashboard_inventory().unwrap().devices.to_string();
+            assert!(devices.contains("70"));
+            if !again {
+                assert!(receiver.connection.is_some());
+            }
+        }
     }
 
     #[test]

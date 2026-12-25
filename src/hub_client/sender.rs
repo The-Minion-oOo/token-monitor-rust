@@ -349,7 +349,7 @@ fn report(status: &watch::Sender<UploadStatus>, next: UploadStatus, wake: &impl 
     }
 }
 
-async fn deliver(
+pub(super) async fn deliver(
     client: &Client,
     endpoint: &Endpoint,
     upload: &Upload,

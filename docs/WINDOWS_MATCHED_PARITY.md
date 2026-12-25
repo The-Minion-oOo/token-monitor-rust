@@ -1603,7 +1603,7 @@ Rust keeps its extra source folders and a range for each export. These parts of 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
 - The header names what the section holds, where Javis counts healthy tools and tools to review.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
-- **Collect trend data** has no switch in Rust. Javis reads This Month on its own, so only Trends and the longer ranges go away there. Rust adds This Month up from the saved days, and keeps those days when a tool deletes its logs. Without them, This Month, the other ranges, the exports and Hub sync would be empty.
+- **Collect trend data** has no switch in Rust, and I left it out on purpose. Javis reads This Month on its own, so only Trends and the longer ranges go away there. Rust adds This Month up from the saved days, and keeps those days when a tool deletes its logs. Without them, This Month, the other ranges, the exports and Hub sync would be empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
 - An export writes the same four files. Rust can also export one range, leaves out sessions, and keeps an unknown cost empty instead of 0. [Export format](WINDOWS_MANUAL_EXPORTS.md)
 
@@ -1753,7 +1753,7 @@ Open **Settings → Multi-device Sync**. **Sync method** chooses between **Local
 | Default port | 17324 | 17321 |
 | Hub secret | Required, and hidden until you choose **Show** | Optional for a client, shown in the host panel |
 | Local usage | Off for each saved Hub until you turn it on | Sent while connected |
-| Session usage | Off until you turn it on | Sent while connected |
+| Session usage | Off until you turn it on, and its times, models and costs are a second choice | Sent while connected |
 | Model aliases and custom pricing | Read and published by hand under **Shared settings** | Synced automatically once enabled |
 | iCloud Drive | Unavailable on Windows | Unavailable on Windows |
 
@@ -1912,7 +1912,7 @@ These parts are still different:
 - Digits made of particles use Segoe UI Semibold, where Javis uses the bold face. Chinese, Japanese and Korean headings are in regular weight.
 - If the graphics card can’t draw the particles, Javis shows a plainer picture with fewer marks. The Rust page shows the words alone.
 - Titles of sessions from other devices aren’t shown. Javis shows them when the Hub shares titles.
-- Project names are only sent after a separate choice. Javis sends them by default.
+- The times, models and costs of sessions and the names of projects are each only sent after a separate choice. Javis sends them by default.
 
 ## Terminal dashboard and setup
 

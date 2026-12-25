@@ -1,6 +1,6 @@
 use super::sender::{MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload};
 use crate::history::{SessionDay, SessionDayError, SharedDays};
-use crate::hub::fixed_ranges::outbound::{BuildError, Names, SessionUploads};
+use crate::hub::fixed_ranges::outbound::{BuildError, Choices, SessionUploads};
 use crate::transcripts::SharedCodexTitles;
 use axum::body::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -37,6 +37,8 @@ pub(crate) struct SessionSource {
     pub connection: uuid::Uuid,
     /// The owner of the shared titles, and the titles.
     pub titles: Option<(Arc<str>, Arc<SharedCodexTitles>)>,
+    /// Whether times, models and costs go along.
+    pub details: bool,
     /// Whether the names of the projects go along.
     pub projects: bool,
 }
@@ -70,13 +72,17 @@ impl Offer {
     }
 
     /// What the person chose to share. Pages built for another choice are never sent.
-    fn choices(&self) -> (bool, bool, Option<Arc<str>>) {
-        let owner = match &self.sessions {
-            Sessions::Ready(source) => source.titles.as_ref().map(|(owner, _)| owner.clone()),
-            _ => None,
+    fn choices(&self) -> ([bool; 3], Option<Arc<str>>) {
+        let (owner, details) = match &self.sessions {
+            Sessions::Ready(source) => {
+                let titles = source.titles.as_ref();
+                (titles.map(|(owner, _)| owner.clone()), source.details)
+            }
+            _ => (None, false),
         };
         let shares = !matches!(self.sessions, Sessions::Disabled);
-        (shares, self.summary["projectsEnabled"] == true, owner)
+        let projects = self.summary["projectsEnabled"] == true;
+        ([shares, details, projects], owner)
     }
 
     fn build(&self) -> Upload {
@@ -133,8 +139,9 @@ impl SessionSource {
                 &self.today,
                 &self.days.prior,
                 self.connection,
-                Names {
+                Choices {
                     titles,
+                    details: self.details,
                     projects: self.projects,
                 },
             )
@@ -271,6 +278,7 @@ mod tests {
                 prior: prior.collect(),
                 ..SharedDays::default()
             }),
+            details: false,
             projects: false,
             connection: uuid::Uuid::nil(),
             titles: Some((
