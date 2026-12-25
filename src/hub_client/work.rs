@@ -311,7 +311,7 @@ fn untitled(sessions: &Map<String, Value>) -> BTreeMap<String, Value> {
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::history::{DailyTotal, SessionCount, SessionDay, SessionFacts, SharedDays};
     use crate::hub::{Hub, HubSettings};
@@ -359,7 +359,7 @@ mod tests {
         }
     }
 
-    fn offer([details, projects]: [bool; 2], now: DateTime<Utc>) -> Offer {
+    pub(crate) fn offer([details, projects]: [bool; 2], now: DateTime<Utc>) -> Offer {
         let today = Local::now().date_naive();
         let used = |tokens: u64| json!({"totalTokens": tokens, "costUsd": 1, "clients": {"codex": tokens}});
         let end = |days| (now + TimeDelta::days(days)).to_rfc3339();

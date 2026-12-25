@@ -312,7 +312,15 @@ impl Receiver {
         let (devices, local, syncing) = match source {
             Devices::Hosted(hub) => {
                 hosted = hub.devices();
-                (hosted.as_slice(), Some(LOCAL_DEVICE_ID), true)
+                let own = |id| hosted.iter().any(|row| row.id == id);
+                let computer = self.profiles.computer();
+                // The Hub names this computer by its own ID once it gets the sessions too.
+                let local = if own(LOCAL_DEVICE_ID) || !own(computer) {
+                    LOCAL_DEVICE_ID
+                } else {
+                    computer
+                };
+                (hosted.as_slice(), Some(local), true)
             }
             Devices::Connected => (
                 self.devices(),
@@ -431,12 +439,12 @@ impl Receiver {
         );
     }
 
-    /// Optional content. `host` draws the switch of a Hub on this computer.
+    /// Optional content. `host` has the switches of a Hub on this computer, which `host_ui` draws.
     pub(in crate::windows) fn additional_ui(
         &mut self,
         ui: &mut Ui,
         models: &mut model_settings::Settings,
-        host: Option<bool>,
+        host: Option<&[bool]>,
         host_ui: impl FnOnce(&mut Ui),
     ) -> model_settings::Change {
         let mut change = model_settings::Change::None;
@@ -447,7 +455,7 @@ impl Receiver {
         let details = shares.is_some_and(|id| self.profiles.shares_details(id));
         let projects = shares.is_some_and(|id| self.profiles.shares_projects(id));
         let titles = shares.is_some_and(|id| self.title_sharing.enabled(&self.profiles, id));
-        let mut switches: Vec<bool> = host.into_iter().collect();
+        let mut switches = host.unwrap_or_default().to_vec();
         if self.active.is_some() {
             switches.extend([sessions, details, projects, titles]);
         }

@@ -1328,7 +1328,7 @@ fn read_days(
 }
 
 /// What a Hub is sent about sessions.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
 pub(crate) enum SessionSharing {
     #[default]
