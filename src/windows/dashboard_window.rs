@@ -2320,4 +2320,46 @@ mod tests {
         );
         assert!(reopened.saved == Some(bounds));
     }
+
+    #[test]
+    fn a_window_opened_again_and_again_does_not_grow_between_whole_scales() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let load = || {
+            Window::load(
+                directory.path(),
+                directory.path(),
+                std::sync::mpsc::channel().0,
+                Arc::new(Mutex::new(Billing::open(directory.path()))),
+            )
+        };
+        for scale in [1.25_f32, 1.5, 1.75] {
+            // The main display can have another scale than the one the window returns to.
+            for (first, more) in [(scale, 0.0), (scale, 1.0), (scale, 2.0), (1.0, 1.0)] {
+                let start = (egui::vec2(760.0, 540.0) * scale).ceil() + egui::Vec2::splat(more);
+                let mut pixels = start;
+                for _ in 0..10 {
+                    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, pixels / scale);
+                    let viewport = egui::ViewportInfo {
+                        native_pixels_per_point: Some(scale),
+                        inner_rect: Some(rect),
+                        outer_rect: Some(rect.expand(4.0)),
+                        ..Default::default()
+                    };
+                    let mut window = load();
+                    window.open(&ctx);
+                    window.observed = Placement::current(&viewport, 1.0);
+                    window.close(&ctx, false);
+                    let size = load().initial_builder(&ctx).inner_size.unwrap();
+                    // Windows gives a window whole pixels, here and after a move.
+                    pixels = ((size * first).round() / first * scale).round();
+                }
+                let change = (pixels - start).abs().max_elem();
+                assert!(
+                    change <= if first == scale { 0.0 } else { 1.0 },
+                    "{first} {scale} {start} {pixels}"
+                );
+            }
+        }
+    }
 }
