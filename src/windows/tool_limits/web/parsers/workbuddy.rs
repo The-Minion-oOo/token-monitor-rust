@@ -103,8 +103,10 @@ fn package_end(package: &Value) -> Option<DateTime<Utc>> {
         let text = value.as_str().unwrap_or_default().trim();
         match number(value) {
             Some(at) => milliseconds(at).and_then(DateTime::from_timestamp_millis),
-            // Text without a zone is in China Standard Time.
-            None => time(value).or_else(|| time(&format!("{text}+08:00").into())),
+            // Text without a zone is in China Standard Time, and a date alone is all of that day.
+            None => ["", "+08:00", "T23:59:59.999+08:00"]
+                .into_iter()
+                .find_map(|rest| time(&format!("{text}{rest}").into())),
         }
         .filter(|end| end.timestamp_millis() > 0)
     })

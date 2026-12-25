@@ -1292,6 +1292,14 @@ fn workbuddy_counts_used_up_packages_until_they_expire() {
         (json!({"ExpiredTime":"2026-08-09T10:00:00.000Z"}), true),
         (json!({"ExpiredTime":"2026-08-09T04:59:59-05:00"}), false),
         (json!({"ExpiredTime":"2026-08-09T05:00:00-05:00"}), true),
+        (json!({"ExpiredTime":" 2026-08-09T09:59:59Z "}), false),
+        (json!({"ExpiredTime":" 2026-08-09T10:00:00Z "}), true),
+        (json!({"PackageEndTime":"2026-08-08"}), false),
+        (json!({"PackageEndTime":" 2026-08-09 "}), true),
+        (
+            json!({"PackageEndTime":"2026-08-08","CycleEndTime":ms + 1}),
+            false,
+        ),
         (json!({"CycleEndTime":"2026-08-09 17:59:59"}), false),
         (
             json!({"DeductionEndTime":ms + 1,"CycleEndTime":"2026-08-09 17:59:59"}),
