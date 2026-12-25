@@ -7,7 +7,8 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 | Package | Verified in Rust | Open work |
 | --- | --- | --- |
 | Quota alerts | Native Settings view on Windows, macOS, and Linux. Low, restored, and full Codex session alerts on Windows. | Background notifications and other verified quota sources. |
-| OpenAI API Credit | The package review shows one Settings view, package settings, and one Limits module. | The balance display settings, credentials, and balance retrieval. |
+| Model Intelligence 0.1.0 | Its Dashboard page on Windows, with the scores of the package, newer scores, score history, and **My models**. | A comparison with Javis on screen, and the **Refresh now** button. |
+| OpenAI API Credit | The package review shows one Settings view, package settings, and one Limits module. It can't be installed, and the review says so. | The balance display settings, credentials, and balance retrieval. |
 | Placement fixture | The package review shows six declared surfaces and nine targets. | Mounting views, changing content slots, and registering tray actions. |
 
 Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts packages, 0.1.0 and 0.1.1, offer **Add to Settings**. An installed 0.1.0 keeps working. Reviewing 0.1.1 offers **Update**, which keeps the switch and the preferences. Its three preferences stay local and carry over if you remove and add the view again.
@@ -16,7 +17,24 @@ On Windows, **Settings → Plugins** can also add the package with **Install fro
 
 On Windows, turn on **Show alerts in Codex Limits** and choose low quota, recovery, or both. Alerts appear in the Codex Limits page after a refresh with a verified account and a current session window while the plugin is enabled. Removing the plugin turns delivery off. The same low quota episode stays quiet after a restart. Background notifications and alerts from Claude Code, macOS, and Linux are pending.
 
-The review leaves the existing Settings view and preferences alone when a package needs an adapter. JavaScript views and backends, CSS and skins, and custom tray actions still need host support. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/plugins/README.md)
+## Model Intelligence
+
+On Windows, install the original `.tmplugin` file with **Install from file**. The page opens as a tab of the Dashboard window, after Subscriptions. It ranks models by score and price, compares two of them, finds cheaper alternatives, and keeps a shortlist of up to five models.
+
+Before the plugin is enabled, the app asks two questions. Both are off until you agree, and **Settings** of the plugin changes them later.
+
+- **Look for newer model scores online.** While the page is open, the app reads `https://raw.githubusercontent.com/Javis603/token-monitor/model-data/v1.json` at most once an hour. It uses your proxy setting, follows no redirect, and stops at 1 MiB. The request has nothing about you or your usage. Without it, or when a check fails, the page shows the last saved scores with their date. A failed or odd answer never replaces saved scores or their history.
+- **Use my totals by model.** **My models** and the cost estimate need the tokens of each model in the chosen period and devices. The plugin never gets sessions, projects, paths, prompts, credentials, or device names. The totals stay on this computer.
+
+This computer has totals by model for all seven periods. Other devices send them only for Today, This Month, and All Time. When the Dashboard includes another device, the other four periods show **Model usage unavailable**. The same happens when the numbers of a device are missing or don't add up.
+
+A disabled plugin removes its tab and stops its checks. **Uninstall** deletes the scores of the package. It keeps the saved scores and their history unless you clear **Keep saved plugin data**.
+
+## Plugins with their own code
+
+Community plugins that bring their own code don't run, and the package review says so. In Javis a plugin's JavaScript runs inside the app's window, and an optional backend runs in Node. Rust has neither, and adding them would let a package read or send more than you agreed to. The official plugins above are drawn by the app itself. Their package is matched by its content, so a changed or unknown version is refused too.
+
+These parts of the plugin API are left out: Dashboard cards and their order, author styles and skins, and custom tray actions. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/plugins/README.md)
 
 ```sh
 cargo run --locked --example plugin_manifest -- path/to/plugin.tmplugin
