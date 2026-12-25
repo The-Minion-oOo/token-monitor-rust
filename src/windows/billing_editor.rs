@@ -16,10 +16,8 @@ use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::rows::{self, note};
 use crate::desktop_look::{Look, bold, bold_font, font, paint, scaled};
-use chrono::NaiveDate;
-use eframe::egui::{
-    self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
-};
+use chrono::{Datelike, NaiveDate};
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
@@ -319,10 +317,7 @@ impl Plan {
             let language = desktop_locale::language(ui);
             let value = match self.next_charge(today) {
                 _ if !latest => language.phrase("Until the next plan").into(),
-                Some(day) => language.fill(
-                    "{date} · auto",
-                    &[("date", &language.named_date(day, today))],
-                ),
+                Some(day) => language.fill("{date} · auto", &[("date", &language.full_date(day))]),
                 None => "—".into(),
             };
             let quiet = RichText::new(value).color(Look::of(ui).muted);
@@ -350,7 +345,6 @@ impl Plan {
 }
 
 /// How a date is typed.
-const DATE: &str = "YYYY-MM-DD";
 const FUTURE: &str = "That date is in the future. Enter the date it actually happened.";
 
 fn money(text: &str, code: &str) -> Result<u64, Problem> {
@@ -605,8 +599,8 @@ impl Editor {
             .margin(egui::Margin {
                 left: 25,
                 right: 8,
-                top: 6,
-                bottom: 6,
+                top: 5,
+                bottom: 5,
             })
             .hint_text(hint)
             .desired_width(f32::INFINITY);
@@ -640,10 +634,10 @@ impl Editor {
             if listed.is_empty() {
                 continue;
             }
-            ui.add_space(7.0);
+            ui.add_space(5.0);
             let heading = language.phrase(heading).to_uppercase();
-            ui.label(bold(ui, heading).size(scaled(ui, 10.0)).color(look.muted));
-            ui.add_space(4.0);
+            ui.label(bold(ui, heading).size(scaled(ui, 9.0)).color(look.muted));
+            ui.add_space(5.0);
             let width = ui.available_width();
             let columns = (((width + GAP) / (68.0 + GAP)) as usize).max(1);
             let tile = (width + GAP) / columns as f32 - GAP;
@@ -656,11 +650,10 @@ impl Editor {
                 let rect = Rect::from_min_size(from, vec2(tile, HEIGHT));
                 let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-                let line = if response.hovered() { 0.28 } else { 0.14 };
+                let lit = response.hovered();
+                let (fill, line) = if lit { (0.07, 0.08) } else { (0.03, 0.08) };
                 let line = Stroke::new(1.0, look.line(line));
-                let fill = look.surface(0.22);
-                ui.painter().rect(rect, 9, fill, line, StrokeKind::Inside);
-                drawer::row_background(ui, &response, 9.0);
+                crate::desktop_look::bordered(ui.painter(), rect, 9, look.overlay(fill), line);
                 let (letter, color) = if id == CUSTOM {
                     ("+", palette.text)
                 } else {
@@ -672,12 +665,13 @@ impl Editor {
                 let small = |size| font(ui, size);
                 let middle = rect.center_bottom() - vec2(0.0, 13.0);
                 let (center, room) = (Align2::CENTER_CENTER, tile - 6.0);
-                drawer::text(ui, middle, center, name, small(9.5), look.text, room);
+                let ink = if lit { look.text } else { look.muted };
+                drawer::text(ui, middle, center, name, small(9.0), ink, room);
                 if count > 0 {
                     let corner = rect.right_top() + vec2(-6.0, 5.0);
                     let count = count.to_string();
                     let at = Align2::RIGHT_TOP;
-                    ui.painter().text(corner, at, count, small(8.5), look.muted);
+                    ui.painter().text(corner, at, count, small(8.0), look.text);
                 }
                 if response.clicked() {
                     self.pick(id);
@@ -727,10 +721,7 @@ impl Editor {
                     .or_else(|| record.payments().last().map(|entry| entry.date))
                     .filter(|day| *day <= data.key.today);
                 let since = first.map(|day| {
-                    language.fill(
-                        "Since {date}",
-                        &[("date", &language.named_date(day, data.key.today))],
-                    )
+                    language.fill("Since {date}", &[("date", &language.full_date(day))])
                 });
                 let (text, paid) = if record.kind == Kind::TopUp {
                     // As on the card, a top-up dated ahead counts.
@@ -1228,31 +1219,19 @@ impl Editor {
             rows::sheet(ui, |ui| {
                 for (id, day, text) in &entries {
                     ui.push_id(id, |ui| {
-                        rows::row(
-                            ui,
-                            &language.named_date(*day, today),
-                            None,
-                            170.0,
-                            |ui, _| {
-                                let button = if self.armed.is(id) {
-                                    let color = Palette::workspace(ui).error;
-                                    let sure = "Click again to remove";
-                                    rows::text_button(
-                                        ui,
-                                        icons::CLOSE,
-                                        rows::Side::Left,
-                                        sure,
-                                        color,
-                                    )
-                                } else {
-                                    rows::icon_button(ui, icons::CLOSE, "Remove")
-                                };
-                                if button.clicked() && self.armed.press(ui.ctx(), id) {
-                                    removed = Some(id.clone());
-                                }
-                                ui.label(text);
-                            },
-                        );
+                        rows::row(ui, &language.full_date(*day), None, 170.0, |ui, _| {
+                            let button = if self.armed.is(id) {
+                                let color = Palette::workspace(ui).error;
+                                let sure = "Click again to remove";
+                                rows::text_button(ui, icons::CLOSE, rows::Side::Left, sure, color)
+                            } else {
+                                rows::icon_button(ui, icons::CLOSE, "Remove")
+                            };
+                            if button.clicked() && self.armed.press(ui.ctx(), id) {
+                                removed = Some(id.clone());
+                            }
+                            ui.label(text);
+                        });
                     });
                 }
             });
@@ -1660,7 +1639,13 @@ fn fact(
 }
 
 /// A field without an outline until it is used, with its text at the right.
-fn edit(ui: &mut Ui, value: &mut String, hint: &str, width: f32, title: egui::Id) {
+fn edit(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    title: egui::Id,
+) -> egui::Response {
     ui.scope(|ui| {
         let idle = &mut ui.visuals_mut().widgets.inactive;
         idle.bg_stroke = Stroke::NONE;
@@ -1670,8 +1655,9 @@ fn edit(ui: &mut Ui, value: &mut String, hint: &str, width: f32, title: egui::Id
             .char_limit(200)
             .desired_width(width)
             .hint_text(phrase(ui, hint));
-        ui.add(field).labelled_by(title);
-    });
+        ui.add(field).labelled_by(title)
+    })
+    .inner
 }
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
@@ -1705,9 +1691,51 @@ fn date_field(
             *value = day.to_string();
         }
         let gap = ui.spacing().item_spacing.x;
-        edit(ui, value, DATE, width - link_width - 20.0 - gap, title);
+        date_edit(ui, value, width - link_width - 20.0 - gap, title);
     });
     pressed
+}
+
+fn typed_day(text: &str, format: &str) -> Option<NaiveDate> {
+    // A final dot may be missing, and the first figures of a year aren't one yet.
+    let plain = |text: &str| text.trim().trim_end_matches('.').to_owned();
+    let day = NaiveDate::parse_from_str(&plain(text), &plain(format)).ok();
+    day.filter(|day| day.year() >= 1000)
+}
+
+/// A field for a date, which is typed in the way of the language. `value` is always the year, the month and the day, or what was typed when it isn't a date.
+fn date_edit(ui: &mut Ui, value: &mut String, width: f32, title: egui::Id) {
+    let language = desktop_locale::language(ui);
+    let format = language.typed_date();
+    // What is being typed stays as it is until the field is left.
+    let kept = title.with("typed");
+    let typed = ui.data(|data| data.get_temp::<(String, String)>(kept));
+    let mut text = match (typed, date(value)) {
+        (Some((text, of)), _) if of == *value => text,
+        (None, Some(day)) => language.full_date(day),
+        (_, Some(day)) => day.format(format).to_string(),
+        (_, None) => value.clone(),
+    };
+    let hint = format
+        .replace("%Y", "YYYY")
+        .replace("%m", "MM")
+        .replace("%d", "DD");
+    let field = edit(ui, &mut text, &hint, width, title);
+    if field.changed() {
+        *value = typed_day(&text, format).map_or_else(|| text.clone(), |day| day.to_string());
+    } else if field.gained_focus()
+        && let Some(day) = date(value)
+    {
+        text = day.format(format).to_string();
+    }
+    let focused = field.has_focus();
+    ui.data_mut(|data| {
+        if focused {
+            data.insert_temp(kept, (text, value.clone()));
+        } else {
+            data.remove::<(String, String)>(kept);
+        }
+    });
 }
 
 /// A row with a field for an amount and a menu for its currency.

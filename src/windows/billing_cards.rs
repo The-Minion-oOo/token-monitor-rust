@@ -7,7 +7,7 @@ use super::dashboard_drawer as drawer;
 use super::subscriptions::{Interval, Record, Status, Terms};
 use super::{currency, data_card, data_card_frame, limit_settings, theme};
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
-use crate::desktop_look::{Look, bold, bold_font, font, icons, rows, scaled};
+use crate::desktop_look::{Look, bold, bold_font, font, heavy_font, icons, rows, scaled};
 use chrono::Datelike;
 use eframe::egui::{
     self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -240,9 +240,10 @@ pub(super) fn reading(
 }
 
 /// Gives painted text to a screen reader.
-pub(super) fn describe(ui: &Ui, rect: Rect, id: &str, text: &str) {
+pub(super) fn describe(ui: &Ui, rect: Rect, id: &str, text: &str) -> egui::Response {
     let response = ui.interact(rect, ui.make_persistent_id(id), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    response
 }
 
 /// One of the headline figures.
@@ -275,7 +276,9 @@ impl Figure {
             let place = pos2(left, rect.top() + scaled(ui, y));
             drawer::text(ui, place, at, text, font(ui, size), look.muted, width);
         };
-        small(ui, 7.0, &label, 10.0);
+        let title = (font(ui, 10.0), scaled(ui, 0.6));
+        let top = pos2(left, rect.top() + scaled(ui, 7.0));
+        drawer::spaced(ui, top, at, &label, title, look.muted, width);
         small(ui, note_y, &self.note, 10.5);
         let color = if self.good {
             palette.success()
@@ -299,7 +302,8 @@ impl Figure {
         let text = [&label, &self.value, &self.unit, &self.note];
         let text = text.into_iter().filter(|text| !text.is_empty());
         let text = text.map(String::as_str).collect::<Vec<_>>().join(" ");
-        describe(ui, rect, self.label, &text);
+        // A narrow window cuts the note off.
+        describe(ui, rect, self.label, &text).on_hover_text(&self.note);
     }
 }
 
@@ -383,22 +387,22 @@ pub(super) fn kpis(ui: &mut Ui, data: Data<'_>) -> Option<Press> {
     let mut corner = ui.new_child(corner);
     let press = add_button(&mut corner).then_some(Press::Add);
     let mut lead = first;
-    lead.set_right((corner.min_rect().left() - 8.0).max(first.left()));
+    lead.set_right((corner.min_rect().left() - 16.0).max(first.left()));
     monthly.paint(ui, lead, true);
-    let columns = if width < 520.0 { 2 } else { 4 };
+    let columns = if lead.width() < 400.0 { 2 } else { 4 };
     for row in figures.chunks(columns) {
         ui.add_space(GAP);
         let (_, area) = ui.allocate_space(vec2(width, scaled(ui, 57.0)));
-        let share = width / columns as f32;
+        let share = lead.width() / columns as f32;
         for (index, figure) in row.iter().enumerate() {
             let left = area.left() + index as f32 * share;
             let mut cell = Rect::from_min_size(pos2(left, area.top()), vec2(share, area.height()));
             if index > 0 {
                 let line = Stroke::new(1.0, drawer::line(ui));
                 ui.painter().vline(left, cell.y_range(), line);
-                cell.min.x += 16.0;
+                cell.min.x += 17.0;
             }
-            cell.max.x -= 8.0;
+            cell.max.x -= 16.0;
             figure.paint(ui, cell, false);
         }
     }
@@ -459,7 +463,8 @@ pub(super) fn list(ui: &mut Ui, data: Data<'_>, view: &mut View) -> Option<Press
     let sorts = sorts.map(|(sort, name)| (sort, phrase(ui, name)));
     rows::strip_row(ui, 10.0, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        ui.label(bold(ui, phrase(ui, "Services")).size(scaled(ui, 13.0)));
+        ui.add_space(2.0);
+        ui.label(bold(ui, phrase(ui, "Services")).size(scaled(ui, 12.0)));
         let live = groups.iter().filter(|group| !group.ended).count();
         let count = data.records.len();
         let gaps: [(&str, &dyn std::fmt::Display); 2] = [("services", &live), ("records", &count)];
@@ -475,7 +480,7 @@ pub(super) fn list(ui: &mut Ui, data: Data<'_>, view: &mut View) -> Option<Press
             width(ui, &mut filters.iter().map(|(_, name)| *name)),
             width(ui, &mut sorts.iter().map(|(_, name)| *name)),
         ];
-        rows::push_right(ui, sizes[0] + 8.0 + sizes[1]);
+        rows::push_right(ui, sizes[0] + 8.0 + sizes[1] + 2.0);
         rows::segments(ui, 10.0, &mut view.filter, &filters);
         rows::segments(ui, 10.0, &mut view.sort, &sorts);
     });
@@ -577,7 +582,7 @@ fn unpriced(group: &Group) -> bool {
 /// One service: what it costs against what its usage is worth, then each record.
 fn card(ui: &mut Ui, data: Data<'_>, group: &Group, view: &mut View) -> Option<Press> {
     let color = services::color(&data.records[group.lead], Palette::workspace(ui));
-    let frame = data_card_frame(ui).inner_margin(egui::Margin::symmetric(14, 0));
+    let frame = data_card_frame(ui).inner_margin(egui::Margin::symmetric(13, 0));
     let frame = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         if group.ended {
@@ -718,7 +723,7 @@ fn card_value(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
             look.text
         };
         let right = pos2(rect.right(), middle);
-        start = ending(ui, right, &multiple, bold_font(ui, 12.0), color);
+        start = ending(ui, right, &multiple, heavy_font(ui, 12.0), color);
     }
     let at = pos2(rect.left(), middle);
     let width = start - 8.0 - rect.left();
