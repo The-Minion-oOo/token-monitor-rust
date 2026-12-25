@@ -1225,6 +1225,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Provider status settings are in use or unavailable.", "供應商狀態設定正在使用中或無法使用。", "供应商状态设置正在使用中或不可用。", "공급자 상태 설정이 사용 중이거나 사용할 수 없습니다.", "プロバイダーの状態の設定は使用中か、利用できません。", "As configurações de status dos provedores estão em uso ou indisponíveis.", "Los ajustes del estado de los proveedores están en uso o no están disponibles."],
     ["Proxy & config", "代理與設定檔", "代理与配置", "프록시 및 설정", "プロキシと設定", "Proxy e configuração", "Proxy y configuración"],
     ["Proxy URL", "代理位址", "代理地址", "프록시 URL", "プロキシ URL", "URL do proxy", "URL del proxy"],
+    ["Quit", "結束", "退出", "종료", "終了", "Sair", "Salir"],
     ["Quit Token Monitor", "結束 Token Monitor", "退出 Token Monitor", "Token Monitor 종료", "Token Monitorを終了", "Sair do Token Monitor", "Salir de Token Monitor"],
     ["Quitting Token Monitor stops the Hub for every connected device.", "結束 Token Monitor 會停止所有連線裝置的 Hub。", "退出 Token Monitor 会停止所有已连接设备的 Hub。", "Token Monitor를 종료하면 연결된 모든 기기의 Hub가 중지됩니다.", "Token Monitor を終了すると、接続中のすべてのデバイスの Hub が停止します。", "Sair do Token Monitor interrompe o Hub para todos os dispositivos conectados.", "Al salir de Token Monitor, el Hub se detiene para todos los dispositivos conectados."],
     ["Quota", "額度", "额度", "한도", "上限", "Cota", "Cuota"],
