@@ -45,7 +45,7 @@ impl Mark {
                 paint.rect_filled(place(8.0), 2, color);
             }
             Self::Workspace => icons::paint(paint, icons::PROJECT, place(size), color),
-            Self::Device => icons::paint(paint, icons::DEVICE, place(size), text),
+            Self::Device => icons::paint(paint, icons::DEVICES, place(size), text),
         }
     }
 }
