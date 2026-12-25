@@ -1239,16 +1239,16 @@ fn project_entries(
     serde_json::from_slice(&bytes).map_err(|_| "The scanner returned unreadable project usage.")
 }
 
+/// Reads the days since `first`, after those `earlier` ones.
 fn scan_history(
     config: &Config,
     calendar: &Calendar,
+    earlier: Vec<NaiveDate>,
     first: NaiveDate,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Snapshot>, &'static str> {
-    let dates: Vec<_> = first
-        .iter_days()
-        .take_while(|day| *day < calendar.day)
-        .collect();
+    let days = first.iter_days().take_while(|day| *day < calendar.day);
+    let dates: Vec<_> = earlier.into_iter().chain(days).collect();
     let arguments = dates
         .iter()
         .enumerate()
@@ -1820,27 +1820,34 @@ fn scan_activity(
     cancelled: impl Fn() -> bool,
 ) -> Result<ActivityReport, &'static str> {
     let first = crate::calendar::activity_scan_start(calendar.day);
-    let warning = scan_history(config, calendar, first, &cancelled)
-        .and_then(|days| {
-            // Empty days need no new file. Saved session totals survive log removal.
-            claim_sessions(config, store);
-            let mut saved = store.drop_moved(&days).is_ok();
-            for day in days {
-                if cancelled() {
-                    break;
-                }
-                let empty = day.total == 0 && day.sessions.is_empty();
-                saved &= if empty && config.preserve_deleted {
-                    store.settle(&day).is_ok()
-                } else {
-                    store.record(&day).is_ok()
-                };
+    let warning = scan_history(
+        config,
+        calendar,
+        store.earlier_days(first),
+        first,
+        &cancelled,
+    )
+    .and_then(|mut days| {
+        // Empty days need no new file. Saved session totals survive log removal.
+        claim_sessions(config, store);
+        let mut saved = store.drop_moved(&days).is_ok();
+        days.retain(|day| day.day >= first);
+        for day in days {
+            if cancelled() {
+                break;
             }
-            saved
-                .then_some(())
-                .ok_or("Some activity days could not be saved.")
-        })
-        .err();
+            let empty = day.total == 0 && day.sessions.is_empty();
+            saved &= if empty && config.preserve_deleted {
+                store.settle(&day).is_ok()
+            } else {
+                store.record(&day).is_ok()
+            };
+        }
+        saved
+            .then_some(())
+            .ok_or("Some activity days could not be saved.")
+    })
+    .err();
     if cancelled() {
         return Err("Activity check stopped.");
     }
@@ -2859,7 +2866,8 @@ impl Collector {
                         let cancelled = || background_cancelled(history_overdue);
                         let first = history::window_start(calendar.day);
                         let collect_sessions = share_days.load(Ordering::Relaxed);
-                        let history = scan_history(&config, calendar, first, cancelled);
+                        let earlier = store.earlier_days(first);
+                        let history = scan_history(&config, calendar, earlier, first, cancelled);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -2873,10 +2881,11 @@ impl Collector {
                             history_scanned = Some(Instant::now());
                             let mut complete = false;
                             match history {
-                                Ok(days) => {
+                                Ok(mut days) => {
+                                    let mut saved = store.drop_moved(&days).is_ok();
+                                    days.retain(|day| day.day >= first);
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
-                                    let mut saved = store.drop_moved(&days).is_ok();
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
@@ -3414,7 +3423,7 @@ mod tests {
         let today = scan_today(&config, &calendar, &stop, false).unwrap();
         assert_eq!(today.snapshot.total, 0);
         let first = calendar.day - chrono::Days::new(2);
-        let days = scan_history(&config, &calendar, first, || false).unwrap();
+        let days = scan_history(&config, &calendar, Vec::new(), first, || false).unwrap();
         assert_eq!(days.len(), 2);
         assert!(scan_lifetime(&config, &calendar, || false).is_ok());
         assert!(scan_recent_models(&config, &calendar, || false).is_ok());
