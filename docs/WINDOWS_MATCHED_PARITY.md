@@ -1753,6 +1753,22 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 
 The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
 
+### Model Intelligence
+
+I installed the same package, Model Intelligence 0.1.0, in both apps from a file. Javis ran v0.114.0. Its code runs inside the app, so Javis asks whether you trust it. Rust draws the page itself and asks what the page may do: look for newer scores online, and use your totals by model. Both stay off until you agree.
+
+![Rust and Javis v0.114.0 side by side: the question before Model Intelligence is enabled.](assets/windows-matched/model-intelligence-questions.jpg)
+
+I captured the page at 1180 × 1100 in Dark with the same generated usage, first with every model and then with **My models**. Neither app had a network connection, so both show the scores of the package. The ranking, the comparison, and the estimated cost have the same numbers.
+
+![Rust and Javis v0.114.0 side by side: the Model Intelligence page with all models and with My models.](assets/windows-matched/model-intelligence.jpg)
+
+These parts are still different:
+
+- The package review in Rust names the plugin and its page. Javis also shows its logo, its author, and what it is for.
+- Rust says nothing about updates while they are off. Javis always looks for them and says here that none is available.
+- The columns of the table are up to ten pixels apart, because each app spreads the free width in its own way.
+
 ## Windows main window header and footer
 
 Every local view now has the same header, with the title mark, the date tabs, the total, and its cost. A test compares the number with the view's own total. Pages without a date range show the total for the range chosen last. **Plugins** and sessions read from a Hub keep the plain title row, because the local total does not describe them.
