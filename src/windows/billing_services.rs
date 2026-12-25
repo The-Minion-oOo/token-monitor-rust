@@ -154,7 +154,7 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
     painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
     painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
     let (logo, glyph) = (marks::Mark::Provider(id), size * 0.56);
-    if index(id).is_some() && logo.logo(glyph * ui.pixels_per_point()).is_ok() {
+    if index(id).is_some() && logo.logo().is_ok() {
         let ink = look.text.gamma_multiply(0.78);
         marks::paint(ui, logo, rect.center(), glyph, ink);
     } else {
