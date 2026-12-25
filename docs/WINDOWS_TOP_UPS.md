@@ -1,6 +1,6 @@
 # Top-ups and usage value on Windows
 
-Open **Home → Top-ups**, or choose **Top-ups** when adding a record on the Dashboard’s **Subscriptions** tab. Settings lists each ledger with its total this month and the last date, and **Edit top-ups** opens this page.
+Open **Home → Top-ups**, or choose **Top-ups** when adding a record on the Dashboard’s **Subscriptions** tab. Settings lists each ledger with its total this month and the last date. Click it to change its entries there.
 
 A top-up has a date and the amount paid. **Credited** is optional, for services that add a different amount or use another currency. **Balance left** saves an amount you observed on that date, including zero. Something typed but not added yet is included when you save. A top-up dated ahead already counts in the total and in its month, as in Javis. A balance dated ahead counts from its date.
 

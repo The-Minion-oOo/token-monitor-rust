@@ -199,7 +199,13 @@ pub(super) fn caption_in(
 }
 
 /// Text at the end of a row. Returns where it starts.
-fn ending(ui: &Ui, right: egui::Pos2, text: &str, font: egui::FontId, color: Color32) -> f32 {
+pub(super) fn ending(
+    ui: &Ui,
+    right: egui::Pos2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> f32 {
     let at = Align2::RIGHT_CENTER;
     drawer::text(ui, right, at, text, font, color, f32::INFINITY).left()
 }
@@ -231,7 +237,7 @@ pub(super) fn reading(
 }
 
 /// Gives painted text to a screen reader.
-fn describe(ui: &Ui, rect: Rect, id: &str, text: &str) {
+pub(super) fn describe(ui: &Ui, rect: Rect, id: &str, text: &str) {
     let response = ui.interact(rect, ui.make_persistent_id(id), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
@@ -723,7 +729,7 @@ fn card_value(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
 pub(super) struct RowText {
     pub title: String,
     pub tags: Vec<String>,
-    detail: String,
+    pub detail: String,
     pub price: String,
     pub unit: String,
     /// Days until the next charge or the end of the plan.

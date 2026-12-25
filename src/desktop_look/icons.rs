@@ -223,6 +223,9 @@ pub(crate) const DIAGNOSTICS: Icon = line(
     "M11 2v2M5 2v2M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1M8 15a6 6 0 0 0 12 0v-3M18 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
 );
 
+pub(crate) const ARCHIVE: Icon = line(
+    "M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4",
+);
 pub(crate) const PLUS: Icon = line("M5 12h14M12 5v14");
 pub(crate) const SWITCH: Icon = line("M8 3 4 7l4 4M4 7h16m-4 14 4-4-4-4M20 17H4");
 pub(crate) const HISTORY: Icon =
@@ -401,6 +404,7 @@ mod tests {
             SUBSCRIPTIONS,
             SYNC,
             PLUGINS,
+            ARCHIVE,
             STATUS,
             HOME,
             TOOLS,

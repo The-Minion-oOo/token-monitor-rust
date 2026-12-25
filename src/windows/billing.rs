@@ -3,7 +3,7 @@
 use super::appearance::Palette;
 use super::billing_calendar::Calendar;
 use super::billing_cards::{self as cards, Press};
-use super::billing_editor::{Armed, CLOSE, DISCARD, Editor, Outcome, Step};
+use super::billing_editor::{CLOSE, DISCARD, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
 use super::billing_upcoming as upcoming;
@@ -15,8 +15,8 @@ use super::{
     data_card, emit_benchmark, limit_settings,
 };
 use crate::desktop_locale::{self, Language, fill, phrase};
+use crate::desktop_look::icons;
 use crate::desktop_look::rows::{self, note};
-use crate::desktop_look::{bold, icons};
 use crate::hub::subscriptions::stamp;
 use crate::profile_json;
 use crate::usage::{ModelReport, YearUsage};
@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 pub(super) use super::billing_summary::Frame;
 
+mod settings;
 mod shared;
 pub(super) use shared::Link;
 use shared::{Saved, Shared};
@@ -114,8 +115,8 @@ pub(super) struct Billing {
     editor: Option<Editor>,
     /// The window the editor is open in.
     owner: Option<ViewportId>,
-    /// The row in Settings whose delete button waits for a second press.
-    armed: Armed<String>,
+    /// Settings lists the plans that ended too.
+    settings_ended: bool,
     /// The Subscriptions page and the Top-ups page of the main window.
     widget: widget::View,
     top_ups: cards::View,
@@ -181,7 +182,7 @@ impl Billing {
             year: None,
             editor: None,
             owner: None,
-            armed: Armed(None),
+            settings_ended: false,
             widget: widget::View::default(),
             top_ups: cards::View::filtered(Filter::TopUps),
             replay_day: None,
@@ -203,7 +204,6 @@ impl Billing {
     fn reload(&mut self) {
         (self.document, self.problem) = read(&self.directory);
         self.message = None;
-        self.armed.0 = None;
         self.revision += 1;
     }
 
@@ -232,7 +232,6 @@ impl Billing {
         next.hub.clear();
         write(&self.directory, &next)?;
         self.document = next;
-        self.armed.0 = None;
         self.message = None;
         self.revision += 1;
         Ok(Saved::Done)
@@ -792,165 +791,6 @@ impl Billing {
         )
     }
 
-    /// The Subscriptions section in Settings: each record in a row, with the form under it.
-    /// Returns true when the top-ups should open.
-    pub(super) fn settings_ui(&mut self, ui: &mut Ui, rates: currency::BillingRates) -> bool {
-        note(ui, "Record what you actually pay for each AI account.");
-        self.banner(ui);
-        let ctx = ui.ctx().clone();
-        let today = self.today();
-        let free = self.owner.is_none_or(|owner| owner == ctx.viewport_id()) && !self.saving();
-        // The form reads the records and accounts, but none of the totals.
-        let held = self.edits(&ctx).then(|| {
-            let key = Key {
-                revision: self.revision,
-                today,
-                frame: Frame {
-                    day: today,
-                    rates,
-                    month: None,
-                    year: None,
-                },
-            };
-            (key, Overview::new(&[], &key))
-        });
-        let shown: Option<Option<String>> = held.as_ref().and(self.editor.as_ref()).map(|editor| {
-            let saved = editor.saved.as_ref();
-            saved.map(|record| record.id.clone())
-        });
-        let mut outcome = None;
-        let mut open_top_ups = false;
-        let mut start = None;
-        let mut close = false;
-        let mut delete = None;
-        for index in 0..self.records().len() {
-            let record = &self.records()[index];
-            let (title, details) = settings_text(ui, record, today);
-            let (id, top_ups) = (record.id.clone(), record.kind == Kind::TopUp);
-            let editing = shown == Some(Some(id.clone()));
-            ui.push_id(&id, |ui| {
-                rows::frame(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        let armed = self.armed.is(&id);
-                        let way = if editing { CLOSE } else { &id };
-                        let editor = self.editor.as_ref().filter(|_| shown.is_some());
-                        let asks = editor.is_some_and(|editor| editor.asks(way));
-                        let sure = phrase(ui, "Click again to delete");
-                        let discard = phrase(ui, DISCARD);
-                        let room = |shown, text| {
-                            if shown {
-                                rows::text_width(ui, text) + 33.0
-                            } else {
-                                27.0
-                            }
-                        };
-                        let buttons = room(armed, sure) + room(asks, discard);
-                        let left = egui::vec2(ui.available_width() - buttons, 0.0);
-                        let column = egui::Layout::top_down(egui::Align::Min);
-                        let text = ui.allocate_ui_with_layout(left, column, |ui| {
-                            ui.set_width(left.x);
-                            ui.label(bold(ui, title));
-                            note(ui, details);
-                        });
-                        let right = egui::vec2(ui.available_width(), text.response.rect.height());
-                        let end = egui::Layout::right_to_left(egui::Align::Center);
-                        ui.allocate_ui_with_layout(right, end, |ui| {
-                            ui.add_enabled_ui(free, |ui| {
-                                let button = if armed {
-                                    let error = Palette::workspace(ui).error;
-                                    let side = rows::Side::Left;
-                                    rows::text_button(ui, icons::REMOVE, side, sure, error)
-                                } else {
-                                    rows::icon_button(ui, icons::REMOVE, "Delete")
-                                };
-                                if button.clicked() && self.armed.press(&ctx, &id) {
-                                    delete = Some(index);
-                                }
-                                let (icon, label) = match (top_ups, editing) {
-                                    (true, _) => (icons::EDIT, "Edit top-ups"),
-                                    (_, true) => (icons::CLOSE, "Cancel"),
-                                    _ => (icons::EDIT, "Edit"),
-                                };
-                                let button = if asks {
-                                    let error = Palette::workspace(ui).error;
-                                    let side = rows::Side::Left;
-                                    rows::text_button(ui, icon, side, discard, error)
-                                } else {
-                                    rows::icon_button(ui, icon, label)
-                                };
-                                if button.clicked() {
-                                    if top_ups {
-                                        open_top_ups = true;
-                                    } else if editing {
-                                        close = true;
-                                    } else {
-                                        start = Some(index);
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    if let Some(held) = held.as_ref().filter(|_| editing) {
-                        rows::rule(ui);
-                        let pressed = self.contents(ui, held);
-                        outcome = outcome.take().or(pressed);
-                    }
-                });
-            });
-        }
-        if self.records().is_empty() && self.problem.is_none() {
-            note(ui, "No subscriptions yet");
-        }
-        let adding = shown == Some(None);
-        let editor = self.editor.as_ref().filter(|_| shown.is_some());
-        let text = if editor.is_some_and(|editor| editor.asks(ADD)) {
-            DISCARD
-        } else {
-            "Add subscription"
-        };
-        let button = egui::Button::new(phrase(ui, text)).selected(adding);
-        let can_add = free && self.problem.is_none();
-        let pressed = ui.add_enabled(can_add, button).clicked();
-        // A new record has no row yet, and one deleted elsewhere has none any more.
-        let apart = shown.as_ref().is_some_and(|shown| {
-            let mut records = self.records().iter();
-            !records.any(|record| Some(&record.id) == shown.as_ref())
-        });
-        if let Some(held) = held.as_ref().filter(|_| apart) {
-            outcome = rows::frame(ui, |ui| self.contents(ui, held));
-        }
-        if pressed && adding {
-            close = true;
-        } else if pressed {
-            self.press(&ctx, Some(Press::Add), Kind::Subscription);
-        }
-        if close && self.may_leave(&ctx, CLOSE) {
-            outcome = Some(Outcome::Close);
-        }
-        if !self.records().is_empty() {
-            let total = self.monthly(rates, desktop_locale::language(ui)).1;
-            let total = fill(ui, "Total {total} / month", &[("total", &total)]);
-            ui.label(bold(ui, total));
-            if summary::estimated(self.records(), rates) {
-                note(ui, summary::ESTIMATED);
-            }
-        }
-        if let Some(index) = start {
-            let editor = Editor::edit(&self.records()[index], Step::Form, today);
-            self.start(&ctx, editor);
-        }
-        self.finish(&ctx, outcome);
-        if let Some(index) = delete {
-            let record = self.records()[index].clone();
-            self.message = self.delete(&record).err();
-            if self.message.is_none() && shown == Some(Some(record.id)) {
-                self.close();
-            }
-            repaint(&ctx);
-        }
-        open_top_ups
-    }
-
     /// Whether the main window has a form open.
     pub(super) fn plan_form_open(&self) -> bool {
         self.owner == Some(ViewportId::ROOT) && self.editor.is_some()
@@ -959,49 +799,12 @@ impl Billing {
     /// Closes what a window or page that goes away had open. A form with unsaved changes waits
     /// there until it is shown again.
     pub(super) fn close_dialogs(&mut self, ctx: &Context, viewport: ViewportId) {
-        self.armed.0 = None;
         let changed = self.editor.as_ref().is_some_and(Editor::changed);
         if self.owner == Some(viewport) && !changed {
             self.close();
             repaint(ctx);
         }
     }
-}
-
-/// A row in Settings, as in "Codex · Personal" over "Plus · $20.00 USD / mo · renews Mar 31".
-fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String) {
-    let language = desktop_locale::language(ui);
-    let masked = |text: &str| limit_settings::account_label(ui.ctx(), text).into_owned();
-    let on = |text: &str, day| language.fill(text, &[("date", &language.named_date(day, today))]);
-    let account = if record.bound() {
-        services::label(language, &record.binding)
-    } else {
-        record.custom_account_name.clone()
-    };
-    let mut title = services::shown(language, record).to_owned();
-    if !account.is_empty() {
-        title = format!("{title} · {}", masked(&account));
-    }
-    if record.kind == Kind::TopUp {
-        let code = &record.terms.currency;
-        let month = currency::recorded_price(code, record.topped_up_in_month(today));
-        let month = language.fill("{total} this month", &[("total", &month)]);
-        let last = record.last_top_up();
-        let last = last.map(|entry| on("last {date}", entry.date));
-        let parts: Vec<_> = std::iter::once(month).chain(last).collect();
-        return (title, parts.join(" · "));
-    }
-    let terms = record
-        .current(today)
-        .map_or(&record.terms, |plan| &plan.terms);
-    let mut parts = Vec::new();
-    if !terms.plan_name.is_empty() {
-        parts.push(masked(&terms.plan_name));
-    }
-    let price = currency::recorded_price(&terms.currency, terms.amount_minor);
-    parts.push(format!("{price} / {}", cards::cadence(language, terms)));
-    parts.extend(cards::plan_date(language, record, today));
-    (title, parts.join(" · "))
 }
 
 pub(super) fn repaint(ctx: &Context) {
