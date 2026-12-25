@@ -173,7 +173,7 @@ impl BackgroundImage {
     }
 }
 
-fn decode(bytes: &[u8], max_edge: u32) -> io::Result<DynamicImage> {
+pub(super) fn decode(bytes: &[u8], max_edge: u32) -> io::Result<DynamicImage> {
     let format = image::guess_format(bytes).map_err(io::Error::other)?;
     if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
         return Err(io::ErrorKind::InvalidData.into());

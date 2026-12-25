@@ -135,6 +135,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 zstd = { version = "0.13.3", default-features = false }
 zeroize = "1.9"
+resvg = { version = "0.50", default-features = false }
 
 [dev-dependencies]
 # Layout tests that don't install the app's fonts measure text with egui's own.

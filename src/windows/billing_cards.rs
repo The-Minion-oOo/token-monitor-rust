@@ -642,7 +642,7 @@ fn card_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
         rect.min + vec2(0.0, scaled(ui, HEAD) / 2.0 - 17.5),
         vec2(36.0, 36.0),
     );
-    services::paint_tile(ui, tile, &lead.provider, name, color);
+    services::paint_record(ui, tile, lead, name, color);
     let middle = tile.center().y;
     let mut facts = Vec::new();
     let mut count = |text: &str, count: usize| {

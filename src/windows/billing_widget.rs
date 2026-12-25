@@ -266,7 +266,7 @@ fn shares(ui: &mut Ui, data: Data<'_>, scope: Scope) {
             item.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name} {cost}")));
             let tile = Align2::LEFT_CENTER.anchor_size(area.left_center(), Vec2::splat(14.0));
             let color = services::color(lead, Palette::workspace(ui));
-            services::paint_tile(ui, tile, &lead.provider, name, color);
+            services::paint_record(ui, tile, lead, name, color);
             let place = Align2::RIGHT_CENTER.anchor_size(area.right_center(), text.size());
             ui.painter().galley(place.min, text, look.text);
             item.on_hover_text(name);
@@ -536,7 +536,7 @@ fn service_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
         area.min + vec2(0.0, scaled(ui, HEAD) / 2.0 - 13.0),
         Vec2::splat(28.0),
     );
-    services::paint_tile(ui, tile, &lead.provider, name, color);
+    services::paint_record(ui, tile, lead, name, color);
     let mut facts = Vec::new();
     if group.accounts > 1 {
         facts.push(language.fill("{count} accounts", &[("count", &group.accounts)]));
@@ -693,7 +693,7 @@ fn ended_services(ui: &mut Ui, data: Data<'_>, ended: &[Group], open: &mut bool)
         let lead = &data.records[group.lead];
         let color = services::color(lead, Palette::workspace(ui));
         let name = services::shown(language, lead);
-        services::paint_tile(ui, tile, &lead.provider, name, color);
+        services::paint_record(ui, tile, lead, name, color);
         tile = tile.translate(vec2(TILE * 0.7, 0.0));
     }
     let mut left = tile.left() + TILE * 0.3;

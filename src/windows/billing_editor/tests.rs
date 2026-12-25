@@ -306,7 +306,7 @@ fn the_total_of_a_ledger_counts_entries_dated_ahead() {
         overview: &Overview::new(records, &key),
         key: &key,
     };
-    let editor = edit(&saved);
+    let mut editor = edit(&saved);
     let ctx = egui::Context::default();
     let (texts, _) = super::super::usage_rows::tests::frame(&ctx, Vec::new(), |ui| {
         editor.head(ui, data);

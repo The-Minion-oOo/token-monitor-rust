@@ -280,6 +280,8 @@ impl Billing {
             if restyled {
                 for other in others {
                     other.custom_color.clone_from(&record.custom_color);
+                    other.custom_icon.clone_from(&record.custom_icon);
+                    other.custom_icon_monochrome = record.custom_icon_monochrome;
                 }
             } else if let Some(other) = others.next() {
                 // A record joining a service takes on how it looks.

@@ -234,7 +234,7 @@ fn heading(ui: &mut Ui, data: Data<'_>, group: &Group, count: usize, first: bool
     let lead = &data.records[group.lead];
     let name = services::shown(language, lead);
     let color = services::color(lead, Palette::workspace(ui));
-    services::paint_tile(ui, tile, &lead.provider, name, color);
+    services::paint_record(ui, tile, lead, name, color);
 
     let place = square(rect.right() - 18.0);
     let id = ui.make_persistent_id((&group.key, "add"));
