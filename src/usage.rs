@@ -5,9 +5,9 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
-    WindowBatch, add_cost, is_complete_report, read_matched_model_report, read_model_report,
-    read_model_report_with_coverage, retry_after, scanner_tool,
+    Contribution, Counters, Graph, Outline, Performance, SCANNER_ALIASES, ScannerModelReport,
+    ScannerTokens, WholeReports, WindowBatch, add_cost, read_matched_model_report,
+    read_model_report, read_model_report_with_coverage, retry_after, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -765,6 +765,7 @@ fn decode_recent_model_windows(bytes: &[u8]) -> Result<RecentModelWindows, &'sta
         .or_else(|_| {
             // A malformed optional window must not discard the original reports.
             serde_json::from_slice::<WindowBatch<serde_json::Value>>(bytes).map(|raw| WindowBatch {
+                error: raw.error,
                 schema_version: raw.schema_version,
                 windows: raw
                     .windows
@@ -1611,19 +1612,27 @@ fn hide_stopped_folders(
 
 /// What was read from the scanner.
 trait Output {
-    /// Whether the scanner finished it, even if it ended with an error afterwards.
-    fn is_complete(&self) -> bool;
+    fn outline(&self) -> Outline;
 }
 
 impl Output for io::Result<Vec<u8>> {
-    fn is_complete(&self) -> bool {
-        self.as_ref().is_ok_and(|report| is_complete_report(report))
+    fn outline(&self) -> Outline {
+        self.as_ref()
+            .map_or_else(|_| Outline::default(), |report| Outline::read(report))
     }
 }
 
-impl<T> Output for serde_json::Result<WindowBatch<T>> {
-    fn is_complete(&self) -> bool {
-        self.is_ok()
+impl Output for serde_json::Result<WindowBatch<Report>> {
+    fn outline(&self) -> Outline {
+        let Ok(batch) = self else {
+            return Outline::default();
+        };
+        let entries = batch.windows.values().flat_map(|report| &report.entries);
+        let tools: BTreeSet<_> = entries.map(|entry| entry.client).collect();
+        Outline {
+            error: batch.error.is_some(),
+            tools: Some(tools.iter().map(|tool| tool.id().to_owned()).collect()),
+        }
     }
 }
 
@@ -1668,6 +1677,7 @@ fn read_scanner<T: Output + Send + 'static>(
         &config.cache.join("stopped-distribution"),
         &wsl::RunningDistributions::default(),
     );
+    let arguments = command.get_args().map(ToOwned::to_owned).collect();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1708,7 +1718,11 @@ fn read_scanner<T: Output + Send + 'static>(
         // The scanner fails too once nothing reads the rest of its report.
         return Err("The scanner's report is too large to read.");
     }
-    if !result? && !value.is_complete() {
+    let ended = result?;
+    if !config
+        .whole_reports
+        .accept(arguments, value.outline(), ended)
+    {
         return Err("The scanner could not finish this report.");
     }
     Ok(value)
@@ -3723,6 +3737,53 @@ mod tests {
         std::fs::write(root.path().join("report.json"), &whole).unwrap();
         let none = wsl::Roots::default();
         assert!(run_scanner(&config, Command::new(&config.scanner), &none, || true).is_err());
+    }
+
+    #[test]
+    fn a_report_with_an_error_or_without_a_tool_never_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("scanner.cmd");
+        let run = |report: &str, code: u8, today: &str| {
+            let script = format!("@type \"%~dp0report.json\"\r\n@exit /b {code}\r\n");
+            std::fs::write(&config.scanner, script).unwrap();
+            std::fs::write(root.path().join("report.json"), report).unwrap();
+            let mut command = Command::new(&config.scanner);
+            command.args(["--since", today]);
+            let none = wsl::Roots::default();
+            run_scanner(&config, command, &none, || false).is_ok()
+        };
+        let report = |tools: &[&str]| {
+            let rows: Vec<_> = tools.iter().map(|tool| json!({"client": tool})).collect();
+            json!({"groupBy": "client", "entries": rows})
+        };
+        let mut failed = report(&["codex"]);
+        failed["error"] = json!("No access");
+        assert!(!run(&failed.to_string(), 0, "2026-12-01"));
+        // Nothing is known yet about which tools have usage.
+        let (one, both) = (
+            report(&["codex"]).to_string(),
+            report(&["codex", "claude"]).to_string(),
+        );
+        assert!(run(&one, 3, "2026-12-01"));
+        assert!(run(&both, 0, "2026-12-01"));
+        assert!(!run(&one, 3, "2026-12-01"));
+        assert!(run(&both, 3, "2026-12-01") && run(&one, 3, "2026-12-02"));
+        // The scanner finished, so the usage is really gone.
+        assert!(run(&one, 0, "2026-12-01") && run(&one, 3, "2026-12-01"));
+        let windows = |tools| json!({"schemaVersion": 1, "windows": {"all": report(tools)}});
+        assert!(run(
+            &windows(&["codex", "claude"]).to_string(),
+            0,
+            "2026-12-03"
+        ));
+        assert!(!run(&windows(&["codex"]).to_string(), 3, "2026-12-03"));
+        let graph = |tools: &[&str]| {
+            let rows: Vec<_> = tools.iter().map(|tool| json!({"client": tool})).collect();
+            json!({"contributions": [{"clients": rows}]}).to_string()
+        };
+        assert!(run(&graph(&["codex", "claude"]), 0, "2026-12-04"));
+        assert!(!run(&graph(&["claude"]), 3, "2026-12-04"));
     }
 
     #[test]
