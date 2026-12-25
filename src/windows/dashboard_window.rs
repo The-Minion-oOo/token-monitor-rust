@@ -1057,15 +1057,29 @@ impl Window {
             if content.pages == pages {
                 return;
             }
-            if !pages.contains(&DashboardPage::ModelIntelligence) {
-                content.model_intelligence = model_intelligence::View::default();
-            }
             content.pages = pages;
         }
         if ended {
             self.set_pane(ctx, Pane::Overview);
         }
         ctx.request_repaint_of(id());
+    }
+
+    /// Forgets what the page of Model Intelligence may not show now, also while the window is
+    /// closed or minimized. Without `usage` that is only what the user's models used.
+    pub(super) fn limit_models(&self, running: bool, usage: bool) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        let content = &mut *content;
+        if !running {
+            content.model_intelligence = model_intelligence::View::default();
+        }
+        if let Some(Frame::ModelIntelligence(frame)) = &mut content.frame {
+            if !running {
+                content.frame = None;
+            } else if !usage {
+                frame.usage = None;
+            }
+        }
     }
 
     pub(super) fn set_trends(&mut self, query: dashboard_trends::Query) {
@@ -1852,6 +1866,62 @@ mod tests {
         let content = window.content.lock().unwrap();
         assert!(content.pane == Pane::Overview && content.pages.is_empty());
         assert!(content.frame.is_none());
+    }
+
+    #[test]
+    fn a_window_that_nobody_sees_forgets_what_a_plugin_may_not_show() {
+        use crate::windows::usage_query::{Answer, Reply};
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut window = Window::load(
+            directory.path(),
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
+        let page = DashboardPage::ModelIntelligence;
+        for closed in [true, false] {
+            window.open(&ctx);
+            window.sync_pages(&ctx, vec![page]);
+            window.set_pane(&ctx, Pane::Plugin(page));
+            window
+                .content
+                .lock()
+                .unwrap()
+                .model_intelligence
+                .show_mine();
+            let (period, scope) = window.models_request().unwrap();
+            let usage = Reply {
+                period,
+                scope,
+                answer: Answer::Unavailable,
+            };
+            let reading = crate::desktop_plugins::model_intelligence::Reading::Unreadable;
+            let frame = model_intelligence::Frame {
+                reading,
+                usage: Some(usage),
+            };
+            window.publish_model_intelligence(&ctx, frame);
+            if closed {
+                window.close(&ctx, false);
+            } else {
+                window.minimized = true;
+            }
+            let kept = |window: &Window| {
+                let content = window.content.lock().unwrap();
+                let usage = match &content.frame {
+                    Some(Frame::ModelIntelligence(frame)) => Some(frame.usage.is_some()),
+                    _ => None,
+                };
+                (usage, content.model_intelligence.mine())
+            };
+            window.limit_models(true, true);
+            assert_eq!(kept(&window), (Some(true), true));
+            window.limit_models(true, false);
+            assert_eq!(kept(&window), (Some(false), true));
+            window.limit_models(false, false);
+            assert_eq!(kept(&window), (None, false));
+        }
     }
 
     #[test]

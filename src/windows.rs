@@ -3304,6 +3304,11 @@ impl TrayApp {
     fn publish_dashboard_window(&mut self, ctx: &Context) {
         let page = self.dashboard_window.plugin_page();
         let models = page == Some(DashboardPage::ModelIntelligence);
+        let pages = self.plugins.dashboard_pages();
+        self.dashboard_window.limit_models(
+            pages.contains(&DashboardPage::ModelIntelligence),
+            self.plugins.reads_models(Plugin::ModelIntelligence),
+        );
         let reading = self.plugins.watch_models(models, ctx);
         if models {
             if let Some(reading) = reading {
