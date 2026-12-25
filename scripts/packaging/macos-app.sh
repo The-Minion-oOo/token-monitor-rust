@@ -55,6 +55,7 @@ curl --fail --location --silent --show-error \
   "https://codeload.github.com/Javis603/tokscale/zip/$pin_commit" --output "$work/tokscale-source.zip"
 unzip -q "$work/tokscale-source.zip" -d "$work"
 cp LICENSE "$resource/"
+cp scripts/packaging/token-monitor-rust.icns "$resource/"
 python3 scripts/windows_notices.py --target "$target" --output "$resource/THIRD-PARTY-NOTICES.txt" \
   --scanner-source "$work/tokscale-$pin_commit"
 
@@ -123,7 +124,7 @@ base = {
     'CFBundleVersion': build,
 }
 app = dict(base, CFBundleExecutable='token-monitor-rust', CFBundleIdentifier=app_id,
-           CFBundlePackageType='APPL', LSMinimumSystemVersion='13.0', NSHighResolutionCapable=True)
+           CFBundleIconFile='token-monitor-rust', CFBundlePackageType='APPL', LSMinimumSystemVersion='13.0', NSHighResolutionCapable=True)
 widget = dict(base, CFBundleExecutable='TokenMonitorRustWidget', CFBundleIdentifier=app_id + '.widget',
               CFBundlePackageType='XPC!', LSMinimumSystemVersion='14.0',
               NSExtension={'NSExtensionPointIdentifier': 'com.apple.widgetkit-extension'})
