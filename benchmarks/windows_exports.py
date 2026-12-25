@@ -116,7 +116,8 @@ def rust_outcome(root, process, port, secret, prior, yesterday):
     now = date.today()
     in_month = yesterday.month == now.month
     expected = wait_costs(process, port, secret, in_month)
-    week_start = now - timedelta(days=(now.weekday() + 1) % 7)
+    # With a Hub the week starts on Monday, so that every device counts the same days.
+    week_start = now - timedelta(days=now.weekday())
     bounds = {
         'today': (now, now, 400),
         'yesterday': (yesterday, yesterday, 260),
