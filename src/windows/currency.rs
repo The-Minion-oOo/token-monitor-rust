@@ -18,25 +18,27 @@ const RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
 
 // Display symbols and approximate initial rates for the pinned reference release.
 const CURRENCIES: [Currency; 15] = [
-    Currency::new("USD", "$", 1.0, 2),
-    Currency::new("AUD", "A$", 1.44, 2),
-    Currency::new("BRL", "R$", 5.51, 2),
-    Currency::new("CAD", "CA$", 1.41, 2),
-    Currency::new("CHF", "CHF ", 0.82, 2),
-    Currency::new("CNY", "¥", 6.8, 2),
-    Currency::new("EUR", "€", 0.89, 2),
-    Currency::new("GBP", "£", 0.74, 2),
-    Currency::new("HKD", "HK$", 7.8, 2),
-    Currency::new("INR", "₹", 93.62, 2),
-    Currency::new("JPY", "JP¥", 158.0, 0),
-    Currency::new("KRW", "₩", 1380.0, 0),
-    Currency::new("SGD", "S$", 1.28, 2),
-    Currency::new("TRY", "₺", 51.03, 2),
-    Currency::new("TWD", "NT$", 31.5, 2),
+    Currency::new("USD - US Dollar", "$", 1.0, 2),
+    Currency::new("AUD - Australian Dollar", "A$", 1.44, 2),
+    Currency::new("BRL - Brazilian Real", "R$", 5.51, 2),
+    Currency::new("CAD - Canadian Dollar", "CA$", 1.41, 2),
+    Currency::new("CHF - Swiss Franc", "CHF ", 0.82, 2),
+    Currency::new("CNY - Chinese Yuan", "¥", 6.8, 2),
+    Currency::new("EUR - Euro", "€", 0.89, 2),
+    Currency::new("GBP - British Pound", "£", 0.74, 2),
+    Currency::new("HKD - Hong Kong Dollar", "HK$", 7.8, 2),
+    Currency::new("INR - Indian Rupee", "₹", 93.62, 2),
+    Currency::new("JPY - Japanese Yen", "JP¥", 158.0, 0),
+    Currency::new("KRW - South Korean Won", "₩", 1380.0, 0),
+    Currency::new("SGD - Singapore Dollar", "S$", 1.28, 2),
+    Currency::new("TRY - Turkish Lira", "₺", 51.03, 2),
+    Currency::new("TWD - New Taiwan Dollar", "NT$", 31.5, 2),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
 struct Currency {
+    /// The code and the name, as in the menus.
+    label: &'static str,
     code: &'static str,
     symbol: &'static str,
     initial_rate: f64,
@@ -44,9 +46,15 @@ struct Currency {
 }
 
 impl Currency {
-    const fn new(code: &'static str, symbol: &'static str, initial_rate: f64, digits: u32) -> Self {
+    const fn new(
+        label: &'static str,
+        symbol: &'static str,
+        initial_rate: f64,
+        digits: u32,
+    ) -> Self {
         Self {
-            code,
+            label,
+            code: label.split_at(3).0,
             symbol,
             initial_rate,
             digits,
@@ -66,6 +74,11 @@ impl Currency {
 
 pub(super) fn codes() -> impl Iterator<Item = &'static str> {
     CURRENCIES.iter().map(|currency| currency.code)
+}
+
+/// The code with the name of the currency in English, as the catalog has it.
+pub(super) fn label(code: &str) -> &'static str {
+    Currency::find(code).label
 }
 
 pub(super) fn price_digits(code: &str) -> Option<u32> {
@@ -588,14 +601,10 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         let previous = self.draft.code;
-        menu_with(ui, "Currency", previous, |ui| {
+        menu_with(ui, "Currency", self.draft.label, |ui| {
             for currency in CURRENCIES {
-                if ui
-                    .selectable_label(previous == currency.code, currency.code)
-                    .clicked()
-                {
-                    self.draft = currency;
-                }
+                let label = phrase(ui, currency.label);
+                ui.selectable_value(&mut self.draft, currency, label);
             }
         });
         if self.draft.code != previous {
