@@ -18,13 +18,15 @@ For current account limits and reset times, open **Limits** from the page menu. 
 
 The tray groups Home, Projects, Sessions, Limits, Trends, and Status under **Open View**, as in Javis v0.109.0. Rust also keeps its Dashboard shortcut in that menu. Refresh, Settings, and Quit stay in the main menu.
 
+The menu, readouts, and tooltip use the app's language and change with it right away, without a restart. Entries that Javis also has use the same wording.
+
 ```mermaid
 flowchart LR
     Tray["Rust tray menu"] --> Refresh["Refresh Now"]
     Tray --> Views["Open View"]
     Tray --> Usage["Usage and quota readouts"]
     Tray --> Settings["Settings"]
-    Tray --> Quit["Quit"]
+    Tray --> Quit["Quit Token Monitor"]
     Views --> Main["Home · Dashboard · Projects"]
     Views --> Details["Sessions · Limits · Trends · Status"]
 ```

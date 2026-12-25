@@ -15,8 +15,7 @@ use super::{
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
 };
-use crate::desktop_locale::phrase;
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Text, language, phrase};
 use crate::desktop_look::rows::{card, choices, hero, menu, note, slider, surface, switch_row};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
@@ -538,7 +537,7 @@ impl Dock {
                     ui.label(phrase(ui, "No recent quota reading."));
                 }
                 for window in windows {
-                    ui.label(window.brief(limit_settings::show_used(ui.ctx())));
+                    ui.label(window.brief(language(ui), limit_settings::show_used(ui.ctx())));
                 }
                 if quota.is_some_and(|quota| quota.stale) {
                     ui.label(phrase(ui, "Stale"));
