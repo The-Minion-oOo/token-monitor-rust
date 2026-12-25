@@ -336,6 +336,7 @@ impl Native {
                 self.frame = Some(AttachedFrame { window, state });
                 apply_caption_style(window);
                 apply_window_corners(window);
+                super::chrome::set_icon(window);
             }
             window
         };

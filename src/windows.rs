@@ -107,7 +107,7 @@ use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{self, DashboardPage, PageAction as PluginPageAction, Plugin};
-use crate::desktop_ui::{Compact, format_tokens, icon_pixels};
+use crate::desktop_ui::{Compact, format_tokens};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
@@ -515,11 +515,8 @@ pub fn run() -> eframe::Result {
         .with_min_inner_size([340.0, 390.0])
         .with_visible(!options.tray_start)
         .with_active(!options.tray_start)
-        .with_icon(egui::IconData {
-            rgba: icon_pixels(),
-            width: 32,
-            height: 32,
-        });
+        // Otherwise eframe sets its own. `chrome::set_icon` gives each window the real one.
+        .with_icon(egui::IconData::default());
     if options.benchmark
         && let Ok(bounds) = env::var("TOKEN_MONITOR_BENCHMARK_VIEWPORT")
         && let Ok([x, y, width, height]) = serde_json::from_str::<[u16; 4]>(&bounds)
@@ -545,18 +542,6 @@ pub fn run() -> eframe::Result {
             )?))
         }),
     )
-}
-
-/// The app icon at any size, like [`icon_pixels`].
-fn paint_app_icon(painter: &egui::Painter, rect: egui::Rect) {
-    let unit = rect.width() / 26.0;
-    let green = egui::Color32::from_rgb(132, 227, 175);
-    painter.rect_filled(rect, 5.0 * unit, egui::Color32::from_rgb(27, 35, 40));
-    for (left, top) in [(5.0, 14.0), (11.0, 10.0), (17.0, 5.0)] {
-        let min = rect.min + egui::vec2(left, top) * unit;
-        let size = egui::vec2(4.0, 21.0 - top) * unit;
-        painter.rect_filled(egui::Rect::from_min_size(min, size), unit, green);
-    }
 }
 
 fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {

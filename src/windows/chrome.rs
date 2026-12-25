@@ -11,20 +11,23 @@ use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE,
-    WS_THICKFRAME,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    IsIconic, IsWindowVisible, IsZoomed, LoadImageW, SM_CXICON, SM_CXSMICON, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_SETICON,
+    WM_SETTINGCHANGE, WS_THICKFRAME,
 };
 use winit::platform::windows::WindowExtWindows;
 
@@ -258,6 +261,7 @@ impl Chrome {
             self.next_taskbar_check = None;
             self.caption = CaptionPixels::default();
             install_frame(window);
+            set_icon(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         }
         self.apply_presence(ctx, tray.presence(), new_window);
@@ -675,6 +679,24 @@ fn control(
         }
     }
     response.on_hover_text(name)
+}
+
+/// Gives a window the icon of the exe, in the sizes for its screen. A window without one shows
+/// that of Windows on the taskbar.
+pub(super) fn set_icon(window: HWND) {
+    static ICONS: OnceLock<[isize; 2]> = OnceLock::new();
+    // The windows share them until the app ends.
+    let icons = ICONS.get_or_init(|| unsafe {
+        let (exe, dpi) = (GetModuleHandleW(std::ptr::null()), GetDpiForWindow(window));
+        [SM_CXSMICON, SM_CXICON].map(|metric| {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            // The number is the one in `build.rs`.
+            LoadImageW(exe, 1 as _, IMAGE_ICON, size, size, 0) as isize
+        })
+    });
+    for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(icons) {
+        unsafe { SendMessageW(window, WM_SETICON, kind as usize, *icon) };
+    }
 }
 
 fn install_frame(window: HWND) {

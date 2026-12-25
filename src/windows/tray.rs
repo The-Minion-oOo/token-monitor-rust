@@ -2,14 +2,15 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE,
     appearance::Palette,
     chrome::{Chrome, WindowMode},
-    composition::{self, Drawn, Look, Mark, Part, Reader, Typing},
-    currency, dashboard_backdrop, dispatch, edge_dock, icon_pixels,
+    composition::{self, Drawn, Look, Part, Reader, Typing},
+    currency, dashboard_backdrop, dispatch, edge_dock,
     limit_readings::{self, Provider, Quota},
     limit_settings, ordered_rows, profile_json,
     surface::Rect,
     surface_facts::{Facts, period_name},
 };
 use crate::desktop_locale::{Language, Text, language_of, phrase};
+use crate::desktop_look::marks;
 use crate::desktop_look::rows::{self, card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
@@ -737,11 +738,11 @@ struct Style {
     refreshing: bool,
     currency: currency::Display,
     show_used: bool,
-    /// The colours and the icon's size, for a drawn icon.
-    drawing: Option<(Look, i32)>,
+    /// The colours and the icon's size.
+    drawing: (Look, i32),
 }
 
-/// The picture in the tray. It starts as the app icon.
+/// The picture in the tray. Without anything to show it is the app icon.
 #[derive(Default)]
 struct Image {
     shown: Option<(Vec<Part>, Look, i32)>,
@@ -752,34 +753,32 @@ struct Image {
 
 impl Image {
     /// The icon for this content, or `None` when the tray already has it.
-    fn next(&mut self, parts: &[Part], drawing: Option<(Look, i32)>) -> Option<Icon> {
-        let plain = matches!(parts, [] | [Part::Icon(Mark::App)]);
-        let wanted = drawing
-            .filter(|_| !plain)
-            .map(|(look, size)| (parts.to_vec(), look, size));
+    fn next(&mut self, parts: &[Part], (look, size): (Look, i32)) -> Option<Icon> {
+        let wanted = Some((parts.to_vec(), look, size));
         if wanted == self.shown && self.retry.is_none() {
             return None;
         }
         self.retry = None;
         self.shown = wanted;
-        drawing
-            .filter(|_| !plain)
-            .and_then(|(look, size)| {
-                let picture = composition::fit(parts, size, look)?;
-                let side = picture.width as u32;
-                Icon::from_rgba(picture.pixels.into_flattened(), side, side).ok()
-            })
-            .or_else(app_icon)
+        let Some(picture) = composition::fit(parts, size, look) else {
+            return app_icon(size).ok();
+        };
+        let side = picture.width as u32;
+        Icon::from_rgba(picture.pixels.into_flattened(), side, side).ok()
     }
 }
 
-fn app_icon() -> Option<Icon> {
-    Icon::from_rgba(icon_pixels(), 32, 32).ok()
+fn app_icon(size: i32) -> Result<Icon, tray_icon::BadIcon> {
+    Icon::from_rgba(marks::app_icon(size as u16), size as u32, size as u32)
 }
 
 /// The taskbar's colours and its icon size in pixels.
 fn taskbar(palette: Palette) -> (Look, i32) {
     let light = dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1);
+    (Look::on_taskbar(palette, light), icon_size())
+}
+
+fn icon_size() -> i32 {
     let size = unsafe {
         let taskbar = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
         let dpi = match GetDpiForWindow(taskbar) {
@@ -788,7 +787,7 @@ fn taskbar(palette: Palette) -> (Look, i32) {
         };
         GetSystemMetricsForDpi(SM_CXSMICON, dpi)
     };
-    (Look::on_taskbar(palette, light), size.clamp(16, 64))
+    size.clamp(16, 64)
 }
 
 pub(super) struct Surface {
@@ -803,7 +802,7 @@ pub(super) struct Surface {
     /// What the preview in Settings shows.
     parts: Vec<Part>,
     last_style: Option<Style>,
-    /// The colours for a drawn icon, as Windows had them the last time.
+    /// The colours and size of the icon, as Windows had them the last time.
     drawing: Option<(Palette, (Look, i32))>,
     expiry: Option<Instant>,
     tooltip_retry: Option<Instant>,
@@ -829,7 +828,7 @@ impl Surface {
                 .with_menu(Box::new(commands.menu(&[])?))
                 .with_menu_on_left_click(false)
                 .with_tooltip(TITLE)
-                .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?);
+                .with_icon(app_icon(icon_size())?);
             Some(icon.build()?)
         };
         if let Some(icon) = icon.as_ref().filter(|_| !settings.presence.show_icon) {
@@ -1043,7 +1042,7 @@ impl Surface {
             refreshing: self.refreshing.is_some(),
             currency,
             show_used: limit_settings::show_used(ctx),
-            drawing: layout.drawn.map(|_| self.drawing(ctx, due)),
+            drawing: self.drawing(ctx, due),
         };
         if !self.dirty
             && self.last_style == Some(style)
@@ -1733,24 +1732,28 @@ mod tests {
         let parts = |show_used| resolved(Drawn::Limits, &[], show_used, false, None).parts;
         let (left, used) = (parts(false), parts(true));
         let mut image = Image::default();
-        assert!(image.next(&[], None).is_none());
-        assert!(image.next(&[], Some((dark, 16))).is_none());
-        assert!(image.next(&left, Some((dark, 16))).is_some());
-        assert!(image.next(&parts(false), Some((dark, 16))).is_none());
-        assert!(image.next(&used, Some((dark, 16))).is_some());
-        assert!(image.next(&used, Some((dark, 20))).is_some());
+        assert!(image.next(&[], (dark, 16)).is_some(), "The app icon");
+        assert!(image.next(&[], (dark, 16)).is_none());
+        assert!(image.next(&[], (dark, 20)).is_some(), "Another scale");
+        assert!(image.next(&left, (dark, 16)).is_some());
+        assert!(image.next(&parts(false), (dark, 16)).is_none());
+        assert!(image.next(&used, (dark, 16)).is_some());
+        assert!(image.next(&used, (dark, 20)).is_some());
         let light = Look::on_taskbar(palette, true);
-        assert!(image.next(&used, Some((light, 20))).is_some());
+        assert!(image.next(&used, (light, 20)).is_some());
         image.retry = Some(Instant::now());
-        assert!(image.next(&used, Some((light, 20))).is_some());
-        assert!(image.next(&used, None).is_some(), "Back to the app icon");
-        assert!(image.next(&left, None).is_none());
+        assert!(image.next(&used, (light, 20)).is_some());
+        assert!(
+            image.next(&[], (light, 20)).is_some(),
+            "Back to the app icon"
+        );
+        assert!(image.next(&[], (light, 20)).is_none());
 
         let before = crate::windows::surface::tests::handles();
         let mut held = None;
         for index in 0..300 {
             let next = if index % 2 == 0 { &left } else { &used };
-            held = image.next(next, Some((dark, 16)));
+            held = image.next(next, (dark, 16));
             assert!(held.is_some());
         }
         let after = crate::windows::surface::tests::handles();

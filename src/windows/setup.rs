@@ -387,6 +387,7 @@ impl Setup {
             self.window = dashboard_display_mode::find_titled(root, TITLE);
             if let Some(window) = self.window {
                 chrome::attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+                chrome::set_icon(window);
             }
         }
         let Some(window) = self.window else {
