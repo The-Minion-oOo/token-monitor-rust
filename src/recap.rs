@@ -4,6 +4,8 @@
 // The page that tells the story comes next.
 #![cfg_attr(not(test), expect(dead_code))]
 
+pub(crate) mod formations;
+
 use crate::scanner_report::{Graph, shared_model_label};
 use crate::usage::WorkReport;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Timelike};
@@ -1173,4 +1175,4 @@ impl Snapshot {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

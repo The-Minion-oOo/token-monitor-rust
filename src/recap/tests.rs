@@ -140,23 +140,23 @@ fn wire(snapshot: Option<&Snapshot>) -> Value {
     })
 }
 
-fn same(actual: &Value, expected: &Value, path: &str) {
+pub(crate) fn same(actual: &Value, expected: &Value, path: &str, off: f64) {
     match (actual, expected) {
         (Value::Object(a), Value::Object(b)) => {
             assert!(a.keys().eq(b.keys()), "{path}: {actual} is not {expected}");
             for (key, value) in a {
-                same(value, &b[key], &format!("{path}.{key}"));
+                same(value, &b[key], &format!("{path}.{key}"), off);
             }
         }
         (Value::Array(a), Value::Array(b)) => {
             assert_eq!(a.len(), b.len(), "{path}: {actual} is not {expected}");
             for (index, (a, b)) in a.iter().zip(b).enumerate() {
-                same(a, b, &format!("{path}[{index}]"));
+                same(a, b, &format!("{path}[{index}]"), off);
             }
         }
         (Value::Number(a), Value::Number(b)) => {
             let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
-            let close = (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+            let close = (a - b).abs() <= off * b.abs().max(1.0);
             assert!(close, "{path}: {a} is not {b}");
         }
         _ => assert_eq!(actual, expected, "{path}"),
@@ -164,9 +164,8 @@ fn same(actual: &Value, expected: &Value, path: &str) {
 }
 
 /// Generated histories with what Javis v0.114.0 made of them, or of more in a file named by
-/// `RECAP_CASES`.
-#[test]
-fn every_figure_is_that_of_the_original() {
+/// `RECAP_CASES`, and the snapshot of each of their ranges.
+pub(crate) fn cases(mut check: impl FnMut(&str, &Value, &Value, Option<Snapshot>)) {
     let cases: Vec<Value> = match std::env::var_os("RECAP_CASES") {
         Some(file) => serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap(),
         None => serde_json::from_str(include_str!("../../benchmarks/recap_model.json")).unwrap(),
@@ -189,7 +188,7 @@ fn every_figure_is_that_of_the_original() {
             })
         };
         let note: BTreeMap<i32, YearNote> = history.note().into_iter().collect();
-        same(&json!(note), &case["note"], &format!("{number}.note"));
+        same(&json!(note), &case["note"], &format!("{number}.note"), 0.0);
         for (index, case_range) in case["cases"].as_array().unwrap().iter().enumerate() {
             let options = Options {
                 today: day(case["today"].as_str().unwrap()),
@@ -202,13 +201,16 @@ fn every_figure_is_that_of_the_original() {
                 notes: &notes,
             };
             let snapshot = Snapshot::new(&history, &options);
-            same(
-                &wire(snapshot.as_ref()),
-                &case_range["expected"],
-                &format!("{number}.{index}"),
-            );
+            check(&format!("{number}.{index}"), case, case_range, snapshot);
         }
     }
+}
+
+#[test]
+fn every_figure_is_that_of_the_original() {
+    cases(|name, _, range, snapshot| {
+        same(&wire(snapshot.as_ref()), &range["expected"], name, 1e-9);
+    });
 }
 
 #[test]
