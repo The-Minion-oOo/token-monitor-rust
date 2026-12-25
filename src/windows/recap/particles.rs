@@ -1,6 +1,7 @@
 //! Text made of particles.
 
 use crate::desktop_look::{Look, outline};
+use crate::recap::formations::Random;
 use eframe::egui::{Color32, Context, Rect, Ui, Vec2, lerp, pos2, vec2};
 use std::f64::consts::TAU;
 
@@ -8,22 +9,6 @@ use std::f64::consts::TAU;
 const GATHER: f64 = 1.8;
 /// How many of them have the colour of a tool.
 const TINTED: f64 = 0.2;
-
-/// Numbers that are the same for the same seed.
-pub(super) struct Random(pub u32);
-
-impl Random {
-    pub(super) fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x6d2b_79f5);
-        let mut t = (self.0 ^ (self.0 >> 15)).wrapping_mul(1 | self.0);
-        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t)) ^ t;
-        f64::from(t ^ (t >> 14)) / 4_294_967_296.0
-    }
-
-    fn between(&mut self, from: f64, to: f64) -> f64 {
-        from + self.next() * (to - from)
-    }
-}
 
 /// Where text in the middle of an image has ink.
 pub(super) struct Mask {
