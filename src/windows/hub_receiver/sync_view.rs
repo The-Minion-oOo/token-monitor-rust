@@ -493,7 +493,6 @@ impl Receiver {
                     self.title_sharing.retry();
                 }
             }
-            self.pending_names_ui(ui, false);
             if let Some(error) = self.title_sharing.error() {
                 ui.label(phrase(ui, error));
             }
@@ -503,6 +502,7 @@ impl Receiver {
                 change = self.shared.ui(ui, connection, models);
             }
         });
+        self.pending_names_ui(ui, false);
         change
     }
 
