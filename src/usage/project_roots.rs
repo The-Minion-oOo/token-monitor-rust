@@ -3,6 +3,7 @@
 use super::wsl::{RunningDistributions, distribution_name};
 use super::{Config, Report, Tool, agent_sources::AgentRoots, session_source_roots};
 use crate::history::PROJECT_ROOTS_FILE;
+use crate::platform::absolute;
 use crate::profile_json;
 use crate::transcripts::{SessionSource, Sources, TitleCache};
 use std::collections::BTreeMap;
@@ -146,13 +147,13 @@ fn repository(folder: &Path, holds: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     else {
         return Some(folder.to_owned());
     };
-    let git = std::path::absolute(folder.join(link)).ok()?;
+    let git = absolute(folder.join(link)).ok()?;
     if !holds(&git) {
         return None;
     }
     // A submodule has no such file and stays its own project.
     let common = read_link(&git.join("commondir"))?;
-    let common = std::path::absolute(git.join(common.trim())).ok()?;
+    let common = absolute(git.join(common.trim())).ok()?;
     // The project is the folder around `.git`, or around a bare repository such as `.bare`.
     if common.file_name()?.to_str()?.starts_with('.') {
         return common.parent().map(Path::to_owned);
@@ -473,18 +474,14 @@ mod tests {
         }
         let lower = fixture.project("/home/me/app");
         assert!(!Arc::ptr_eq(&lower, &fixture.project("/home/me/App")));
-        for (path, same) in [
-            (r"\\server\share\Tools", "//SERVER/share/tools/"),
-            (
-                r"\\wsl$\Ubuntu\home\me\App",
-                "//wsl.localhost/ubuntu/home/me/App",
-            ),
-        ] {
-            assert_eq!(spell(path).unwrap().1, spell(same).unwrap().1);
+        let key = |path: &str| spell(path).unwrap().1;
+        assert_eq!(key(r"\\server\share\Tools"), key("//SERVER/share/tools/"));
+        #[cfg(windows)]
+        {
+            let app = key("//wsl.localhost/ubuntu/home/me/App");
+            assert_eq!(key(r"\\wsl$\Ubuntu\home\me\App"), app);
+            assert_ne!(key("//wsl.localhost/Ubuntu/home/me/app"), app);
         }
-        let linux = "//wsl.localhost/Ubuntu/home/me/";
-        let (app, other) = (format!("{linux}App"), format!("{linux}app"));
-        assert_ne!(spell(&app).unwrap().1, spell(&other).unwrap().1);
         for path in ["", "  ", "a\nb"] {
             assert!(
                 fixture

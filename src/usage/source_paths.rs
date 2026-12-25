@@ -3,7 +3,7 @@ use super::{Config, Tool};
 #[cfg(windows)]
 use crate::platform::known_folder;
 use crate::platform::{
-    LOCAL_FOLDER, LOCAL_VARIABLE, ROAMING_FOLDER, ROAMING_VARIABLE, local_app_data,
+    LOCAL_FOLDER, LOCAL_VARIABLE, ROAMING_FOLDER, ROAMING_VARIABLE, absolute, local_app_data,
     roaming_app_data, user_home,
 };
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
@@ -176,7 +176,7 @@ fn tracked(
     roots
         .into_iter()
         .filter(|(tool, _)| config.tracks(*tool))
-        .filter_map(|(_, path)| std::path::absolute(path).ok())
+        .filter_map(|(_, path)| absolute(path).ok())
 }
 
 /// The folders of the tracked tools that stay the same while the collector runs.
@@ -216,7 +216,7 @@ fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     }
     let t3 = t3_folder(home).join(ANTIGRAVITY_HOSTS[2]);
     roots.push((Tool::Antigravity, t3));
-    if let Some(path) = opencode_override().and_then(|p| std::path::absolute(p).ok())
+    if let Some(path) = opencode_override().and_then(|p| absolute(p).ok())
         && let Some(parent) = path.parent()
     {
         roots.push((Tool::OpenCode, parent.to_path_buf()));
@@ -353,7 +353,7 @@ fn configured_reasonix_state(home: &Path) -> Option<PathBuf> {
                     .strip_prefix("~/")
                     .or_else(|| path.strip_prefix("~\\"))
                     .map(|relative| home.join(relative))
-                    .or_else(|| std::path::absolute(path).ok()),
+                    .or_else(|| absolute(path).ok()),
             }
         })
 }
@@ -665,7 +665,7 @@ fn own_data(path: &Path) -> bool {
 /// The path as Windows knows it, in lower case. Its last folders may not exist yet.
 #[cfg(windows)]
 fn resolved(path: &Path) -> PathBuf {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let path = absolute(path).unwrap_or_else(|_| path.into());
     let known = path.ancestors().find_map(|known| {
         let rest = path.strip_prefix(known).ok()?;
         Some(known.canonicalize().ok()?.join(rest))
@@ -817,7 +817,7 @@ fn kimi_work_root() -> Option<PathBuf> {
     let desktop = env_path("APPDATA")?.join("kimi-desktop");
     let share = read_kimi_share(&desktop.join("daimon-storage.json"))
         .unwrap_or_else(|| desktop.join("daimon-share"));
-    std::path::absolute(share.join("daimon/runtime/kimi-code/home/sessions")).ok()
+    absolute(share.join("daimon/runtime/kimi-code/home/sessions")).ok()
 }
 
 fn read_kimi_share(config: &Path) -> Option<PathBuf> {
@@ -1099,13 +1099,17 @@ mod tests {
 
     #[test]
     fn the_folders_of_agents_in_other_apps_are_watched() {
-        let home = Path::new("C:/generated");
+        let home = &absolute("/generated").unwrap();
+        let orca = home.join(ROAMING_FOLDER).join("orca");
         let mut config = Config::fixture(home);
-        config.scanner_home = home.to_owned();
+        config.scanner_home.clone_from(home);
         let mut roots = watch_roots(&config);
         roots.extend(changing_watch_roots(&config));
         let wakes = |path: &str| {
-            let path = home.join(path);
+            let path = match path.strip_prefix("orca/") {
+                Some(path) => orca.join(path),
+                None => home.join(path),
+            };
             roots.iter().any(|root| relevant_change(root, &path))
         };
         const TRANSCRIPT: &str = ".system_generated/logs/transcript.jsonl";
@@ -1115,10 +1119,10 @@ mod tests {
             ".gemini/antigravity-ide/conversations/one.db-wal",
             &format!(".gemini/antigravity/brain/one/{TRANSCRIPT}"),
             ".gemini/antigravity-acp/conversations/one.db",
-            "AppData/Roaming/orca/agy-sessions/agent/conversations/one.db",
-            &format!("AppData/Roaming/orca/antigravity-chat/agent/brain/one/{TRANSCRIPT}"),
+            "orca/agy-sessions/agent/conversations/one.db",
+            &format!("orca/antigravity-chat/agent/brain/one/{TRANSCRIPT}"),
             ".t3/userdata/providers/antigravity/one/antigravity-acp/conversations/one.db",
-            "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/opencode/opencode.db-wal",
+            "orca/managed-data-accounts/opencode/one/data/opencode/opencode.db-wal",
             ".grok/agent-host/sessions/one/usage.json",
             ".raven/telemetry/usage-2026-12-01.jsonl",
             ".augment/sessions/one.json",
@@ -1127,9 +1131,9 @@ mod tests {
         }
         for path in [
             ".gemini/antigravity/brain/one/picture.png",
-            "AppData/Roaming/orca/agy-sessions/agent/brain/one/plan.md",
-            "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/other/file",
-            "AppData/Roaming/orca/logs/main.log",
+            "orca/agy-sessions/agent/brain/one/plan.md",
+            "orca/managed-data-accounts/opencode/one/data/other/file",
+            "orca/logs/main.log",
         ] {
             assert!(!wakes(path), "{path}");
         }
@@ -1139,7 +1143,11 @@ mod tests {
     fn opencode_accounts_in_orca_are_read_too() {
         let home = tempfile::tempdir().unwrap();
         let own = home.path().join(".local/share/opencode");
-        let orca = home.path().join("AppData/Roaming/orca").join(ORCA_OPENCODE);
+        let orca = home
+            .path()
+            .join(ROAMING_FOLDER)
+            .join("orca")
+            .join(ORCA_OPENCODE);
         let accounts = ["one", "two"].map(|id| orca.join(id).join("data/opencode"));
         for folder in accounts.iter().chain([&own]) {
             fs::create_dir_all(folder).unwrap();
@@ -1272,12 +1280,12 @@ mod tests {
 
     #[test]
     fn claude_desktop_changes_count_only_where_the_scanner_reads() {
-        let home = Path::new("C:/generated");
+        let home = &absolute("/generated").unwrap();
         let mut config = Config::fixture(home);
-        config.scanner_home = home.to_owned();
+        config.scanner_home.clone_from(home);
         let roots = watch_roots(&config);
         let relevant = |path: &str| {
-            let path = home.join("AppData/Roaming/Claude").join(path);
+            let path = home.join(ROAMING_FOLDER).join("Claude").join(path);
             roots.iter().any(|root| relevant_change(root, &path))
         };
         for path in [
