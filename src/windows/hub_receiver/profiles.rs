@@ -1,5 +1,6 @@
 use crate::dpapi;
 use crate::hub_client::Endpoint;
+use crate::hub_client::names;
 use crate::hub_client::titles::{Intent, Job};
 use crate::this_computer;
 use crate::windows::profile_json;
@@ -26,6 +27,9 @@ pub(super) struct HubProfile {
     share_usage: bool,
     #[serde(default)]
     share_sessions: bool,
+    /// Times, models, costs and parents. An earlier yes to sessions was only about tokens.
+    #[serde(default)]
+    share_details: bool,
     #[serde(default)]
     share_projects: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +50,19 @@ struct TitleCleanup {
     protected_secret: Vec<u8>,
     device: String,
     owner: String,
+}
+
+/// A Hub that got names of projects which it must not keep.
+#[derive(Clone, Deserialize, Serialize)]
+struct NameCleanup {
+    key: String,
+    id: u64,
+    address: String,
+    protected_secret: Vec<u8>,
+    device: String,
+    /// The last totals of this computer, from when the sharing ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<serde_json::Value>,
 }
 
 fn scope(id: u64, address: &str) -> String {
@@ -96,6 +113,8 @@ struct ProfileFile {
     producer_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     title_cleanup: Vec<TitleCleanup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    name_cleanup: Vec<NameCleanup>,
 }
 
 impl Default for ProfileFile {
@@ -110,6 +129,7 @@ impl Default for ProfileFile {
             hubs: Vec::new(),
             producer_id: None,
             title_cleanup: Vec::new(),
+            name_cleanup: Vec::new(),
         }
     }
 }
@@ -144,6 +164,18 @@ impl ProfileFile {
         }) {
             return false;
         }
+        if !self.name_cleanup.iter().all(|job| {
+            job.id != 0
+                && job.id < self.next_id
+                && !job.protected_secret.is_empty()
+                && valid_uuid(&job.key)
+                && valid_uuid(&job.device)
+                && owners.insert(job.key.as_str())
+                && Endpoint::address(&job.address)
+                    .is_ok_and(|address| address.as_str() == job.address)
+        }) {
+            return false;
+        }
         self.hubs.iter().all(|hub| {
             hub.id != 0
                 && hub.id < self.next_id
@@ -153,6 +185,7 @@ impl ProfileFile {
                 && !hub.protected_secret.is_empty()
                 && (!hub.share_usage || self.producer_id.is_some())
                 && (!hub.share_sessions || hub.share_usage)
+                && (!hub.share_details || hub.share_sessions)
                 && (!hub.share_projects || hub.share_sessions)
                 && hub.title_grant.as_ref().is_none_or(|grant| {
                     hub.share_sessions
@@ -178,6 +211,40 @@ impl ProfileFile {
                 owner: grant.owner,
             });
         }
+    }
+
+    /// Ends what depends on sharing sessions with a Hub. It has to give the names back.
+    fn end_sessions(&mut self, index: usize) {
+        self.end_names(index);
+        self.archive_titles(index);
+        let hub = &mut self.hubs[index];
+        (hub.share_sessions, hub.share_details) = (false, false);
+    }
+
+    fn end_names(&mut self, index: usize) {
+        let hub = &mut self.hubs[index];
+        if !std::mem::take(&mut hub.share_projects) {
+            return;
+        }
+        let Some(device) = self.producer_id.clone() else {
+            return;
+        };
+        // The newest credential is the most likely to work.
+        self.name_cleanup.retain(|job| job.address != hub.address);
+        self.name_cleanup.push(NameCleanup {
+            key: uuid::Uuid::new_v4().to_string(),
+            id: hub.id,
+            address: hub.address.clone(),
+            protected_secret: hub.protected_secret.clone(),
+            device,
+            summary: None,
+        });
+    }
+
+    /// Whether the usage of this computer still goes to an address through the `active` Hub.
+    fn sends_to(&self, active: Option<u64>, address: &str) -> bool {
+        let mut hubs = self.hubs.iter();
+        hubs.any(|hub| Some(hub.id) == active && hub.share_usage && hub.address == address)
     }
 
     fn index(&self, id: u64) -> Result<usize, &'static str> {
@@ -276,9 +343,7 @@ impl Profiles {
             next.producer_id
                 .get_or_insert_with(|| self.computer.clone());
         } else {
-            profile.share_sessions = false;
-            profile.share_projects = false;
-            next.archive_titles(index);
+            next.end_sessions(index);
         }
         self.install(next)
     }
@@ -299,9 +364,28 @@ impl Profiles {
         if profile.share_sessions != enabled {
             profile.share_sessions = enabled;
             if !enabled {
-                profile.share_projects = false;
-                next.archive_titles(index);
+                next.end_sessions(index);
             }
+            self.install(next)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn shares_details(&self, id: u64) -> bool {
+        self.hubs()
+            .iter()
+            .any(|profile| profile.id == id && profile.share_details)
+    }
+
+    pub(super) fn share_details(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
+        if enabled && !profile.share_sessions {
+            return Err("Turn on session usage sharing for this Hub first.");
+        }
+        if profile.share_details != enabled {
+            profile.share_details = enabled;
             self.install(next)?;
         }
         Ok(())
@@ -321,10 +405,88 @@ impl Profiles {
             return Err("Turn on session usage sharing for this Hub first.");
         }
         if profile.share_projects != enabled {
-            profile.share_projects = enabled;
+            if enabled {
+                profile.share_projects = true;
+                let address = profile.address.clone();
+                next.name_cleanup.retain(|job| job.address != address);
+            } else {
+                next.end_names(index);
+            }
             self.install(next)?;
         }
         Ok(())
+    }
+
+    /// Whether a saved Hub has names of projects from this computer.
+    pub(super) fn shares_any_projects(&self) -> bool {
+        self.hubs().iter().any(|hub| hub.share_projects)
+    }
+
+    /// Ends the sharing of project names with every saved Hub.
+    pub(super) fn end_projects(&mut self) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        for index in 0..next.hubs.len() {
+            next.end_names(index);
+        }
+        self.install(next)
+    }
+
+    /// The Hubs that can still have names of projects that they must not keep.
+    pub(super) fn name_jobs(&self) -> impl Iterator<Item = &str> {
+        let jobs = self.file.iter().flat_map(|file| &file.name_cleanup);
+        jobs.map(|job| job.key.as_str())
+    }
+
+    pub(super) fn finish_names(&mut self, key: &str) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        next.name_cleanup.retain(|job| job.key != key);
+        self.install(next)
+    }
+
+    pub(super) fn abandon_names(&mut self) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        next.name_cleanup.clear();
+        self.install(next)
+    }
+
+    /// Keeps the current totals for the Hubs that get one last summary, so that later usage
+    /// never goes to them. The `active` Hub gets a normal upload instead if it still has usage.
+    pub(super) fn keep_last_summary(
+        &mut self,
+        active: Option<u64>,
+        build: impl Fn(&str) -> Option<serde_json::Value>,
+    ) -> Result<(), &'static str> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let kept: Vec<_> = (file.name_cleanup.iter())
+            .map(|job| match &job.summary {
+                _ if file.sends_to(active, &job.address) => None,
+                None => build(&job.device),
+                summary => summary.clone(),
+            })
+            .collect();
+        let old = file.name_cleanup.iter().map(|job| &job.summary);
+        if old.eq(&kept) {
+            return Ok(());
+        }
+        let mut next = file.clone();
+        for (job, summary) in next.name_cleanup.iter_mut().zip(kept) {
+            job.summary = summary;
+        }
+        self.install(next)
+    }
+
+    pub(super) fn name_job(&self, key: &str) -> Result<names::Job, &'static str> {
+        let file = self.file.as_ref().ok_or(READ_ERROR)?;
+        let mut jobs = file.name_cleanup.iter();
+        let job = jobs.find(|job| job.key == key).ok_or(FIND_ERROR)?;
+        Ok(names::Job {
+            endpoint: endpoint(job.id, &job.address, &job.protected_secret)?,
+            key: job.key.clone(),
+            device: job.device.clone(),
+            summary: job.summary.as_ref().map(|value| value.to_string().into()),
+        })
     }
 
     pub(super) fn title_grant(&self, id: u64) -> Option<&TitleGrant> {
@@ -504,6 +666,7 @@ impl Profiles {
             protected_secret: Vec::new(),
             share_usage: false,
             share_sessions: false,
+            share_details: false,
             share_projects: false,
             title_grant: None,
         };
@@ -524,6 +687,7 @@ impl Profiles {
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
             record.share_sessions = saved.share_sessions;
+            record.share_details = saved.share_details;
             record.share_projects = saved.share_projects;
             record.title_grant.clone_from(&saved.title_grant);
             record.endpoint()?
@@ -533,7 +697,7 @@ impl Profiles {
             record.protected_secret = dpapi::protect(secret.as_bytes(), Some(scope.as_bytes()))
                 .map_err(|_| SAVE_ERROR)?;
             if let Some(index) = previous {
-                next.archive_titles(index);
+                next.end_sessions(index);
             }
             endpoint
         };
@@ -588,7 +752,7 @@ impl Profiles {
             .iter()
             .position(|hub| hub.id == id)
             .ok_or(FIND_ERROR)?;
-        next.archive_titles(index);
+        next.end_sessions(index);
         next.hubs.remove(index);
         if next.selected == Some(id) {
             next.selected = next.hubs.first().map(|hub| hub.id);
@@ -703,11 +867,105 @@ mod tests {
             profiles.share_usage(id, true).unwrap();
             profiles.share_sessions(id, true).unwrap();
             profiles.share_projects(id, true).unwrap();
+            profiles.share_details(id, true).unwrap();
             stop(&mut profiles, id, false).unwrap();
             assert!(!Profiles::open(&root.0).shares_projects(id));
+            assert!(!Profiles::open(&root.0).shares_details(id));
         }
         assert!(Profiles::open(&root.0).usage_device(id).is_none());
         assert!(!Profiles::open(&root.0).shares_sessions(id));
+    }
+
+    #[test]
+    fn an_older_yes_to_sessions_is_no_yes_to_their_details() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        profiles.share_usage(id, true).unwrap();
+        assert!(profiles.share_details(id, true).is_err());
+        profiles.share_sessions(id, true).unwrap();
+        // The file as the version before had it.
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&profiles.path).unwrap()).unwrap();
+        for field in ["share_details", "share_projects"] {
+            saved["hubs"][0].as_object_mut().unwrap().remove(field);
+        }
+        fs::write(&profiles.path, saved.to_string()).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.shares_sessions(id));
+        assert!(!profiles.shares_details(id) && !profiles.shares_projects(id));
+
+        profiles.share_details(id, true).unwrap();
+        assert!(Profiles::open(&root.0).shares_details(id));
+        profiles.save(Some(id), "Renamed", FIRST, "").unwrap();
+        assert!(profiles.shares_details(id) && !profiles.shares_projects(id));
+        profiles
+            .save(Some(id), "Moved", SECOND, "fixture-second-secret")
+            .unwrap();
+        assert!(!profiles.shares_details(id));
+    }
+
+    #[test]
+    fn a_hub_with_project_names_is_kept_until_they_are_gone() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        let share = |profiles: &mut Profiles| {
+            profiles.share_usage(id, true).unwrap();
+            profiles.share_sessions(id, true).unwrap();
+            profiles.share_projects(id, true).unwrap();
+        };
+        let jobs = |profiles: &Profiles| profiles.name_jobs().count();
+        share(&mut profiles);
+        assert_eq!(jobs(&profiles), 0);
+        profiles.share_projects(id, false).unwrap();
+        assert_eq!(jobs(&profiles), 1);
+        // The connected Hub gets the usage without names anyway.
+        let summary = |tokens: u64| move |_: &str| Some(serde_json::json!({ "tokens": tokens }));
+        let sent = |profiles: &Profiles| {
+            let key = profiles.name_jobs().next().unwrap();
+            profiles.name_job(key).unwrap().summary
+        };
+        profiles.keep_last_summary(Some(id), summary(1)).unwrap();
+        assert!(sent(&profiles).is_none());
+        // A new yes needs no removal.
+        profiles.share_projects(id, true).unwrap();
+        assert_eq!(jobs(&profiles), 0);
+
+        // The totals stay those from the end of the sharing, also after a restart.
+        profiles.share_usage(id, false).unwrap();
+        profiles.keep_last_summary(Some(id), |_| None).unwrap();
+        assert!(sent(&profiles).is_none());
+        profiles.keep_last_summary(Some(id), summary(2)).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        profiles.keep_last_summary(Some(id), summary(3)).unwrap();
+        assert_eq!(&sent(&profiles).unwrap()[..], br#"{"tokens":2}"#);
+        let key = profiles.name_jobs().next().unwrap().to_owned();
+        profiles.finish_names(&key).unwrap();
+        assert_eq!(jobs(&Profiles::open(&root.0)), 0);
+
+        // A new address and the removal of the Hub leave the old one to clear.
+        share(&mut profiles);
+        profiles
+            .save(Some(id), "Moved", SECOND, "fixture-second-secret")
+            .unwrap();
+        share(&mut profiles);
+        profiles.remove(id).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert_eq!(jobs(&profiles), 2);
+        assert!(
+            profiles
+                .name_jobs()
+                .all(|key| profiles.name_job(key).is_ok())
+        );
+        let raw = fs::read_to_string(&profiles.path).unwrap();
+        assert!(!raw.contains("fixture-"));
+        profiles.abandon_names().unwrap();
+        assert_eq!(jobs(&Profiles::open(&root.0)), 0);
     }
 
     #[test]

@@ -3699,7 +3699,23 @@ impl TrayApp {
         } else {
             SessionSharing::Off
         };
+        self.hub_receiver.keep_last_summary(|id| {
+            let (snapshot, at) = self.snapshot.as_ref().zip(self.hub_observed_at)?;
+            let usage = crate::hub_wire::Usage {
+                snapshot,
+                history: self.history.as_ref().filter(|_| self.history_reconciled),
+                lifetime: Some(self.lifetime.as_ref()?),
+                recent: Some(self.recent_models.as_ref()?),
+                costs: None,
+            };
+            let interval = self.collection_settings.interval();
+            let mut device = crate::hub_wire::sender_device(id, usage, at, interval);
+            // The Hub keeps the days that it has.
+            device.as_object_mut()?.remove("history");
+            Some(device)
+        });
         self.collector.watch_hub_session_days(sharing);
+        let details = self.hub_receiver.shares_details();
         let sharing_sessions = sharing != SessionSharing::Off;
         if !sharing_sessions {
             self.hub_session_days = None;
@@ -3792,6 +3808,7 @@ impl TrayApp {
                                     .hub_title_owner
                                     .clone()
                                     .zip(self.hub_title_names.clone()),
+                                details,
                                 projects,
                             }))
                         })

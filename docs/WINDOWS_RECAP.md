@@ -11,7 +11,7 @@ Chapters without enough to tell are left out, such as **Projects** when no proje
 - In the clock scene, drag the hand to your guess before **Reveal**. Drag any other picture to turn it.
 - With more than one year of usage, choose the year or the last 365 days at the bottom left. **Hide names** replaces the names of projects, sessions and devices with letters.
 
-The device menu in the header applies here as well. Session times and projects of another device appear when it shares its sessions with the Hub. It only shares those of this month, and the page says so. Titles of its sessions aren’t shown. If no other device shares its sessions, these chapters are about this computer alone, and the page says that instead. **Value** needs every device, because subscriptions aren’t kept by device.
+The device menu in the header applies here as well. Session times and projects of another device appear when it shares session details and project names with the Hub. It only shares those of this month, and the page says so. Titles of its sessions aren’t shown. If no other device shares its sessions, these chapters are about this computer alone, and the page says that instead. **Value** needs every device, because subscriptions aren’t kept by device.
 
 The most sessions at once and the longest run can’t be split by year afterwards. The app notes them for the current year in its data folder while that year is all there is, from this computer’s history and from the histories the Dashboard reads from a Hub. Without a note, a later year leaves them out.
 
