@@ -52,6 +52,8 @@ A Mac counts in the iCloud totals while its file is in the shared folder. After 
 
 If I copy a profile to another Mac, the copy gets a new device ID, so the two don't replace each other's file. To notice that, the profile keeps a hash of the Mac's hardware ID and the random device ID. The hardware ID itself is never saved or shared. The usage that came with the copied profile then counts on both Macs, until I delete the old file or the copied logs.
 
+Each Mac writes its file at most once a minute. When another Mac's file is only online, the app asks iCloud Drive to download it and shows the last received totals until then. Totals from more than five minutes in the future don't count. Settings then says that a clock is wrong.
+
 ### Subscriptions in iCloud Drive
 
 Macs that use the same folder share one list of subscriptions, in the document format of Javis v0.113.0 (`schemaVersion` 2). Each Mac writes only its own file, and the newest document counts. My files stay in my own folder, so the two apps don't read each other's list there.

@@ -16,12 +16,14 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use store::{Folder, Store, Summary, Usage, machine};
 
 const POLL: Duration = Duration::from_secs(10);
+/// How long the app waits at the end for a write that has started.
+const GOODBYE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -66,7 +68,6 @@ pub(super) struct Sync {
     result: Arc<Mutex<View>>,
     current: View,
     worker: Option<JoinHandle<()>>,
-    _lock: File,
 }
 
 impl Sync {
@@ -111,6 +112,8 @@ impl Sync {
         let worker = thread::Builder::new()
             .name("iCloud usage".into())
             .spawn(move || {
+                // Whatever this thread waits for, no other window writes beside it.
+                let _lock: File = lock;
                 runtime.block_on(run(state, inbox, output, ctx));
             })
             .ok()?;
@@ -125,7 +128,6 @@ impl Sync {
             result,
             current: View::default(),
             worker: Some(worker),
-            _lock: lock,
         })
     }
 
@@ -313,7 +315,9 @@ impl Sync {
         } else if self.current.waiting {
             "Waiting for the selected folder"
         } else if self.current.ready {
-            if self.current.summary.delayed {
+            if self.current.summary.ahead > 0 {
+                "The newest totals of another Mac don't count because a clock is wrong. Check the date and time on both Macs."
+            } else if self.current.summary.delayed {
                 "Showing the last received totals"
             } else {
                 "In sync with the selected folder"
@@ -351,7 +355,7 @@ impl Sync {
     pub(super) fn evidence(&self) -> Value {
         let summary = &self.current.summary;
         json!({"enabled":self.config.enabled,"selected":self.config.folder.is_some(),
-            "ready":self.current.ready,"waiting":self.current.waiting,"delayed":summary.delayed,
+            "ready":self.current.ready,"waiting":self.current.waiting,"delayed":summary.delayed,"ahead":summary.ahead,
             "devices":summary.devices,"totals":summary.periods.each_ref().map(|period| period.tokens.to_string())})
     }
 }
@@ -359,8 +363,13 @@ impl Sync {
 impl Drop for Sync {
     fn drop(&mut self) {
         self.request.take();
+        // iCloud Drive can hold up a file for as long as it wants. Quitting doesn't wait for that,
+        // and an unfinished write only leaves the earlier file.
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            let end = Instant::now() + GOODBYE;
+            while !worker.is_finished() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }

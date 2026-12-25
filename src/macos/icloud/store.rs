@@ -180,8 +180,13 @@ impl Record {
             && !self.writer.is_nil()
             && self.revision > 0
             && self.updated_at.timestamp() > 0
-            && self.updated_at.signed_duration_since(now) <= Duration::minutes(5)
+            && !self.ahead(now)
             && self.usage.valid(self.updated_at)
+    }
+
+    /// A clock is wrong, here or on the other Mac.
+    fn ahead(&self, now: DateTime<Utc>) -> bool {
+        self.updated_at.signed_duration_since(now) > Duration::minutes(5)
     }
 }
 
@@ -307,6 +312,7 @@ impl Store {
         let folder = root.open()?;
         let mut files = 0;
         let mut delayed = false;
+        let mut ahead = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut present = BTreeSet::new();
         for entry in Dir::read_from(&folder)? {
@@ -347,7 +353,12 @@ impl Store {
                     }
                     self.remember(record);
                 }
-                _ => delayed = true,
+                record => {
+                    delayed = true;
+                    if record.is_ok_and(|record| record.writer == writer && record.ahead(now)) {
+                        ahead.insert(writer);
+                    }
+                }
             }
         }
         // A Mac whose file was deleted no longer counts. A recent one may still be in transfer.
@@ -372,7 +383,12 @@ impl Store {
             profile_json::write(&self.cache_path, &self.cache)?;
             self.cache_dirty = false;
         }
-        Ok(self.summary(local, now, delayed))
+        // This Mac replaces its own file, so only another one can stay ahead.
+        ahead.remove(&self.device.id);
+        Ok(Summary {
+            ahead: ahead.len(),
+            ..self.summary(local, now, delayed)
+        })
     }
 
     fn remember(&mut self, record: Record) {
@@ -583,6 +599,8 @@ fn write_file<Permit>(
 pub(super) struct Summary {
     pub(super) devices: usize,
     pub(super) delayed: bool,
+    /// Macs whose newest totals don't count because one of the clocks is wrong.
+    pub(super) ahead: usize,
     pub(super) periods: [Sum; 3],
 }
 
@@ -795,6 +813,33 @@ mod tests {
         assert_eq!(sync(&mut third, 1, later + WRITE_GAP), (3, 9));
         let kept = open("first", Some([1; 16]));
         assert_eq!(kept.writer(), first.writer());
+    }
+
+    #[test]
+    fn a_mac_with_a_wrong_clock_is_counted_as_ignored() {
+        let work = tempfile::tempdir().unwrap();
+        let shared = work.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        let folder = Folder::select(&shared).unwrap();
+        let open = |name: &str| {
+            let profile = work.path().join(name);
+            fs::create_dir(&profile).unwrap();
+            Store::open(&profile, folder.clone(), None).unwrap()
+        };
+        let usage = Usage {
+            expires: [None, None],
+            totals: [1; 3].map(|n| Totals::new(n, 0.0, 0)),
+        };
+        let (mut fast, mut right) = (open("fast"), open("right"));
+        let now = Utc::now();
+        let mut sync = |minutes| {
+            let clock = now + Duration::minutes(minutes);
+            fast.sync(Some(&usage), clock, || Some(())).unwrap();
+            let shown = right.sync(Some(&usage), now, || Some(())).unwrap();
+            (shown.devices, shown.ahead, shown.delayed)
+        };
+        assert_eq!(sync(6), (1, 1, true));
+        assert_eq!(sync(5), (2, 0, false));
     }
 
     #[test]
