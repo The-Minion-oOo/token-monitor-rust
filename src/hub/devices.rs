@@ -3,6 +3,7 @@ use super::history::{self, HistoryDocument, HistoryUpdate, Source};
 use super::limits;
 use super::projects::{self, ProjectInfo, ProjectReport};
 use super::tracked;
+use crate::device_kind::Kind;
 #[cfg(desktop)]
 use crate::usage::{ByTool, ModelTotal, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
@@ -44,7 +45,7 @@ pub(super) struct Device {
     id: String,
     name: Option<String>,
     platform: Option<String>,
-    kind: Option<String>,
+    kind: Option<Kind>,
     updated: Option<DateTime<Utc>>,
     fixed_stamp: Option<String>,
     fixed_watermark: Option<DateTime<Utc>>,
@@ -99,7 +100,7 @@ impl Device {
             id: id.to_owned(),
             name: display_text(&raw["hostname"], 120),
             platform: display_text(&raw["platform"], 24),
-            kind: display_text(&raw["deviceKind"], 24),
+            kind: raw.get("deviceKind").map(kind),
             updated,
             fixed_stamp: raw["updatedAt"]
                 .as_str()
@@ -144,6 +145,7 @@ impl Device {
         if let Some(previous) = previous {
             self.project_info.preserve_disabled(&previous.project_info);
             self.fixed_watermark = self.fixed_watermark.max(previous.fixed_watermark);
+            self.kind = self.kind.or(previous.kind);
             match (&mut self.limits, &previous.limits) {
                 (Some(limits), Some(earlier)) => {
                     limits.keep_saved(earlier, [&previous.app, &self.app].map(Option::as_deref));
@@ -157,7 +159,6 @@ impl Device {
             for (new, known) in [
                 (&mut self.name, &previous.name),
                 (&mut self.platform, &previous.platform),
-                (&mut self.kind, &previous.kind),
                 (&mut self.app_version, &previous.app_version),
                 (&mut self.os_name, &previous.os_name),
                 (&mut self.os_version, &previous.os_version),
@@ -363,7 +364,6 @@ impl Device {
         });
         for (key, value) in [
             ("platform", &self.platform),
-            ("deviceKind", &self.kind),
             ("osName", &self.os_name),
             ("osVersion", &self.os_version),
             ("agentVersion", &self.app_version),
@@ -372,6 +372,9 @@ impl Device {
             if let Some(value) = value {
                 object[key] = value.as_str().into();
             }
+        }
+        if let Some(kind) = self.kind {
+            object["deviceKind"] = kind.id().into();
         }
         if self.interval_ms > 0 {
             object["syncUploadIntervalMs"] = self.interval_ms.into();
@@ -478,6 +481,9 @@ pub(crate) struct DeviceSummary {
     pub id: String,
     pub name: String,
     pub system: String,
+    /// What sort of computer it is, for the icon beside its name.
+    #[allow(dead_code)]
+    pub kind: Kind,
     pub today: Option<u64>,
     pub received_at: Option<DateTime<Utc>>,
     pub stale: bool,
@@ -770,6 +776,7 @@ impl DeviceSummary {
                     id: id.to_owned(),
                     name: display_text(&row["hostname"], 120).unwrap_or_else(|| id.to_owned()),
                     system: system(row),
+                    kind: kind(&row["deviceKind"]),
                     today: None,
                     received_at,
                     stale: row["stale"] == true,
@@ -790,6 +797,10 @@ impl DeviceSummary {
             })
             .collect()
     }
+}
+
+fn kind(value: &Value) -> Kind {
+    Kind::from_id(value.as_str().unwrap_or_default())
 }
 
 /// The operating system and app a device reports.
@@ -1248,6 +1259,21 @@ mod tests {
         let next = limits.wire(now);
         for key in ["platform", "osName", "osVersion", "agentVersion"] {
             assert_eq!(next[key], row[key], "{key}");
+        }
+        // The type stays through any update without one, and a new word is a computer.
+        assert!(next.get("deviceKind").is_none());
+        let mut known = None;
+        for (body, kind) in [
+            (json!({"deviceKind":"laptop"}), "laptop"),
+            (json!({"platform":"win32-x64"}), "laptop"),
+            (json!({"limitsOnly":true}), "laptop"),
+            (json!({"deviceKind":"phone"}), "computer"),
+            (json!({"deviceKind":null}), "computer"),
+        ] {
+            let mut device = Device::new("a", &body, now);
+            device.carry_usage(known.as_ref());
+            assert_eq!(device.wire(now)["deviceKind"], kind);
+            known = Some(device);
         }
         // A device that says nothing about itself has no such fields.
         let bare = Device::new("b", &json!({}), now).wire(now);

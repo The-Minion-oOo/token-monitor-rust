@@ -1,7 +1,8 @@
-//! Takes the names of projects back from a Hub that gets no more usage from this computer.
+//! Takes the names of projects back from a Hub that gets no more usage from this computer, and
+//! removes this computer where it has an ID that it no longer uses.
 
 use super::sender::{SessionPages, Upload, deliver};
-use super::{Client, Endpoint, MAX_FRAME, get_json};
+use super::{Client, Endpoint, MAX_FRAME, delete_device, get_json};
 use axum::body::Bytes;
 use chrono::Utc;
 use serde_json::Value;
@@ -15,6 +16,8 @@ pub(crate) struct Job {
     /// The saved entry that this job belongs to.
     pub key: String,
     pub device: String,
+    /// The Hub shall forget the device and not only its names.
+    pub removes: bool,
     /// The last totals of this computer, which name no projects. None if another upload goes there.
     pub summary: Option<Bytes>,
 }
@@ -84,8 +87,15 @@ async fn remove(client: &Client, job: &Job) -> Outcome {
     };
     // A removed device must not come back through this summary.
     let device = devices.iter().find(|row| row["deviceId"] == *job.device);
-    if device.is_none_or(|row| row["projectsEnabled"] == false) {
+    if device.is_none_or(|row| !job.removes && row["projectsEnabled"] == false) {
         return Outcome::Cleared;
+    }
+    if job.removes {
+        // The next look finds it again if an upload was still on its way.
+        return match delete_device(client, &job.endpoint, &job.device).await {
+            true => Outcome::Sent,
+            false => Outcome::Waiting,
+        };
     }
     let Some(summary) = &job.summary else {
         return Outcome::Waiting;
@@ -144,6 +154,7 @@ mod tests {
             endpoint: Endpoint::new(&address, secret).unwrap(),
             key: "saved".into(),
             device: "laptop".into(),
+            removes: false,
             summary: Some(summary),
         };
         let remove = || runtime.block_on(super::remove(&client, &job(summary(false))));
@@ -174,9 +185,20 @@ mod tests {
         assert!(device().to_string().contains("Shop"));
         assert_eq!(remove(), Outcome::Sent);
         assert_eq!(remove(), Outcome::Cleared);
-        let device = device();
-        assert!(!device.to_string().contains("Shop"));
-        assert_eq!(device["periods"]["allTime"]["totalTokens"], 70);
+        let kept = device();
+        assert!(!kept.to_string().contains("Shop"));
+        assert_eq!(kept["periods"]["allTime"]["totalTokens"], 70);
+
+        // Under an earlier ID the whole device goes, and the next look confirms it.
+        let old = Job {
+            removes: true,
+            summary: None,
+            ..job(Bytes::new())
+        };
+        for outcome in [Outcome::Sent, Outcome::Cleared] {
+            assert_eq!(runtime.block_on(super::remove(&client, &old)), outcome);
+            assert_eq!(device(), Value::Null);
+        }
 
         drop(hub);
         assert_eq!(remove(), Outcome::Waiting);

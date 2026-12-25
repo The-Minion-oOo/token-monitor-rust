@@ -178,6 +178,8 @@ impl TrayApp {
         let client = self.hub_receiver.is_client();
         let mut chosen = None;
         let mut started = false;
+        let mut renamed = false;
+        let computer = self.hub_receiver.computer().to_owned();
         wide_frame(ui, |ui| {
             chosen = method_ui(ui, method, self.android_sync.is_some());
             if chosen.is_some() {
@@ -218,13 +220,23 @@ impl TrayApp {
                     self.hub_receiver.devices_ui(ui, Devices::Connected, rail);
                 });
             }
+            if method != Method::Local {
+                renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
+            }
         });
         if let Some(method) = chosen {
             self.set_sync_method(method, ui.ctx());
             ui.ctx().request_repaint();
             return;
         }
-        if started {
+        if renamed {
+            if let Some(hub) = &self.hub {
+                hub.remove_device(&computer);
+            }
+            self.own_hub.leave();
+            self.dashboard_window.computer = self.hub_receiver.computer().into();
+        }
+        if started || renamed {
             self.publish_hub();
         }
         let mut host = self

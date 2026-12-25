@@ -3,8 +3,7 @@
 
 mod agent;
 mod calendar;
-// Until the devices of a Hub have one.
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod device_kind;
 mod hub;
 mod hub_endpoint;

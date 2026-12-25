@@ -503,6 +503,15 @@ async fn run(
     }
 }
 
+async fn delete_device(client: &Client, endpoint: &Endpoint, id: &str) -> bool {
+    let request = client
+        .delete(endpoint.resource(&["devices", id]))
+        .header(AUTHORIZATION, endpoint.authorization.clone())
+        .timeout(INITIAL_WAIT);
+    let response = request.send().await;
+    response.is_ok_and(|response| response.status() == StatusCode::OK)
+}
+
 async fn remove_devices(
     client: &Client,
     endpoint: &Endpoint,
@@ -511,15 +520,9 @@ async fn remove_devices(
     wake: &impl Fn(),
 ) {
     while let Some(id) = commands.recv().await {
-        let result = client
-            .delete(endpoint.resource(&["devices", &id]))
-            .header(AUTHORIZATION, endpoint.authorization.clone())
-            .timeout(INITIAL_WAIT)
-            .send()
-            .await
-            .ok()
-            .filter(|response| response.status() == StatusCode::OK)
-            .map_or(Err("The Hub did not remove the device."), |_| Ok(()));
+        let removed = delete_device(client, endpoint, &id).await;
+        let result = removed.then_some(());
+        let result = result.ok_or("The Hub did not remove the device.");
         if replies.send(result).is_err() {
             return;
         }
