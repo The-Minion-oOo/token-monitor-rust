@@ -3,7 +3,10 @@
 
 use super::currency;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
-use super::limit_readings::{Account, Kind, Origin, Provider, Quota, State, Status, Window};
+use super::limit_readings::{
+    Account, Credits, Kind, Origin, Provider, Quota, State, Status, Window,
+};
+use super::tool_limits::OPENCODE_LOCAL;
 use crate::hub::limits::{SharedLimits, instant};
 use crate::hub::shared_settings::has_address;
 use crate::hub::{Hub, LOCAL_DEVICE_ID};
@@ -170,6 +173,9 @@ fn write(states: &[State], computer: &str, interval: Duration) -> Value {
     })
 }
 
+/// Accounts of WorkBuddy in China and elsewhere are told apart by their region.
+const WORKBUDDY: [(&str, &str); 2] = [("workbuddy", "cn"), ("workbuddy-international", "ai")];
+
 fn own_key(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
@@ -222,6 +228,9 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
     if id.ends_with("-cn") {
         row["region"] = "cn".into();
     }
+    if let Some((_, region)) = WORKBUDDY.iter().find(|(own, _)| *own == id) {
+        row["region"] = (*region).into();
+    }
     if let Some((_, adapter)) = SERVICES.iter().find(|(own, _)| *own == id) {
         row["adapterId"] = (*adapter).into();
     }
@@ -268,7 +277,13 @@ fn write_window(window: &Window) -> Value {
     if window.extra {
         row["additional"] = true.into();
     }
-    if let Some((currency, total)) = &window.money {
+    if let Some(credits) = window.credits {
+        row["metric"] = "credits".into();
+        row["currency"] = "CREDITS".into();
+        row["used"] = json!(credits.used);
+        row["limit"] = json!(credits.limit);
+        row["remaining"] = json!(credits.left);
+    } else if let Some((currency, total)) = &window.money {
         row["metric"] = "credits".into();
         row["currency"] = currency.to_uppercase().into();
         amount(&mut row, total);
@@ -297,6 +312,9 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
     let provider = Provider::find(id).filter(|provider| provider.entry().id == id);
     let provider = match service {
         Some((own, _)) if id == "thirdparty" => Provider::find(own),
+        _ if id == "workbuddy" && text("region") == Some("ai") => {
+            Provider::find("workbuddy-international")
+        }
         _ if id == "muse" && text("source") == Some("web") => Provider::find("muse-web"),
         _ => provider.or_else(|| {
             let entry = super::limit_providers::find(id).filter(|entry| entry.id == id)?;
@@ -431,6 +449,14 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         read
     };
     read.extra |= extra;
+    let whole = (window["currency"] == "CREDITS" && used.is_some()).then_some([
+        spent,
+        limit,
+        window["remaining"].as_f64(),
+    ]);
+    if let Some([Some(used), Some(limit), Some(left)]) = whole {
+        read.credits = Some(Credits { used, limit, left });
+    }
     let detail = window["detail"]
         .as_str()
         .filter(|detail| !detail.is_empty());
@@ -474,6 +500,14 @@ fn combine<'a>(
         let of_provider = others
             .iter()
             .filter(|other| other.provider.entry().id == id);
+        // What messages on one computer cost says less than a reading from opencode.ai.
+        let reads = |state: &State| {
+            let quota = state.quota.as_ref();
+            !estimated(state) && quota.is_some_and(|quota| quota.expires() > now)
+        };
+        let real = own.iter().any(reads) || of_provider.clone().any(|other| reads(other));
+        own.retain(|state| !real || !estimated(state));
+        let of_provider = of_provider.filter(|state| !real || !estimated(state));
         for other in of_provider {
             let known = own
                 .iter()
@@ -497,6 +531,13 @@ fn combine<'a>(
         shown.extend(own);
     }
     shown
+}
+
+fn estimated(state: &State) -> bool {
+    let account = || state.quota.as_ref()?.accounts.first();
+    let origin = || account()?.origin.as_ref()?.source;
+    state.provider.id() == OPENCODE_LOCAL
+        || state.provider.entry().id == "opencode" && origin() == Some("Local")
 }
 
 /// Gives the account the other reading when that is newer. One that this computer took itself
@@ -703,6 +744,38 @@ mod tests {
             show(vec![missing.clone()], std::slice::from_ref(&missing), false),
             [missing]
         );
+    }
+
+    #[test]
+    fn a_reading_from_opencode_counts_more_than_an_estimate() {
+        let read = |id, used| state(id, Status::Ready, session(used), 1);
+        let show = |own: State, other: State| {
+            let others = received(&[other], false);
+            used(&combine(vec![own], others.iter(), Utc::now()))
+        };
+        let estimate = || read(OPENCODE_LOCAL, 20.0);
+        assert_eq!(show(estimate(), read("opencode", 40.0)), [Some(40.0)]);
+        assert_eq!(show(read("opencode", 40.0), estimate()), [Some(40.0)]);
+        assert_eq!(show(estimate(), read(OPENCODE_LOCAL, 30.0)), [Some(20.0)]);
+    }
+
+    #[test]
+    fn workbuddy_credits_and_their_region_reach_another_computer() {
+        for (id, region) in WORKBUDDY {
+            let mut windows = session(25.0);
+            let credits = Credits {
+                used: 5.0,
+                limit: 20.0,
+                left: 15.0,
+            };
+            windows[0].credits = Some(credits);
+            let own = [state(id, Status::Ready, windows, 1)];
+            let written = write(&own, "laptop", MAX_AGE.to_std().unwrap());
+            assert_eq!(written["providers"][0]["region"], region);
+            let other = received(&own, false).remove(0);
+            assert_eq!(other.provider.id(), id);
+            assert_eq!(other.quota.unwrap().windows[0].credits, Some(credits));
+        }
     }
 
     /// The Codex session quota of a sign-in that doesn't say whose it is.

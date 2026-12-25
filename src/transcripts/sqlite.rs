@@ -324,6 +324,36 @@ pub(crate) fn opencode_credentials<const N: usize>(
     })
 }
 
+/// When each answer of one provider in an OpenCode database was made, in milliseconds, and what
+/// it cost. `None` for a file that can't be read to its end.
+pub(crate) fn opencode_costs(
+    path: &Path,
+    provider: &str,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<(i64, f64)>> {
+    let db = Database::open(path)?;
+    let mut costs = Vec::new();
+    let query = c"SELECT data, time_created FROM message WHERE data LIKE '%\"' || ?1 || '\"%'";
+    let complete = db.with_progress(&cancelled, || {
+        db.prepare(query).is_some_and(|mut messages| {
+            messages.scan(provider, |row| {
+                let data = row.text(0).and_then(|data| serde_json::from_str(data).ok());
+                let data: Value = data.unwrap_or_default();
+                if data["providerID"] == provider
+                    && data["role"] == "assistant"
+                    && let Some(cost) = data["cost"].as_f64().filter(|cost| *cost >= 0.0)
+                    && let Some(at) = data["time"]["created"].as_i64().or(row.integer(1))
+                    && at > 0
+                {
+                    costs.push((at, cost));
+                }
+                true
+            })
+        })
+    });
+    complete.then_some(costs)
+}
+
 pub(crate) enum Unread {
     /// Another program was writing.
     Locked,

@@ -60,12 +60,12 @@ impl List {
         self.message = None;
     }
 
-    /// Returns whether something was changed. `codex` draws the Codex profiles.
+    /// Returns whether something was changed. `own` draws what only one provider has, such as the Codex profiles.
     pub(in crate::windows) fn ui(
         &mut self,
         ui: &mut Ui,
         parts: &mut Parts,
-        mut codex: impl FnMut(&mut Ui),
+        mut own: impl FnMut(&mut Ui, &str),
     ) -> bool {
         if parts.history_closed {
             note(ui, HISTORY_CLOSED);
@@ -109,7 +109,7 @@ impl List {
             .filter(|(_, entry)| matches(entry))
         {
             let place = query.is_empty().then_some((index, &ids[..]));
-            changed |= self.provider(ui, entry, place, parts, &mut codex);
+            changed |= self.provider(ui, entry, place, parts, &mut own);
         }
         let off: Vec<_> = CATALOG
             .iter()
@@ -124,7 +124,7 @@ impl List {
         }
         if searching || self.show_disabled {
             for entry in off.into_iter().filter(matches) {
-                changed |= self.provider(ui, entry, None, parts, &mut codex);
+                changed |= self.provider(ui, entry, None, parts, &mut own);
             }
         }
         if let Some(message) = parts.providers.message() {
@@ -169,7 +169,7 @@ impl List {
         entry: &'static Entry,
         place: Option<(usize, &[&'static str])>,
         parts: &mut Parts,
-        codex: &mut impl FnMut(&mut Ui),
+        extra: &mut impl FnMut(&mut Ui, &str),
     ) -> bool {
         ui.push_id(entry.id, |ui| {
             let mut on = parts.providers.enabled(entry.id);
@@ -192,7 +192,7 @@ impl List {
                 self.open = open.then_some(entry.id);
             }
             if self.open == Some(entry.id) {
-                changed |= self.details(ui, entry, parts, codex);
+                changed |= self.details(ui, entry, parts, extra);
             }
             changed
         })
@@ -295,7 +295,7 @@ impl List {
         ui: &mut Ui,
         entry: &'static Entry,
         parts: &mut Parts,
-        codex: &mut impl FnMut(&mut Ui),
+        extra: &mut impl FnMut(&mut Ui, &str),
     ) -> bool {
         let mut changed = false;
         rows::frame(ui, |ui| {
@@ -316,7 +316,7 @@ impl List {
         });
         if entry.id == CODEX {
             rows::frame(ui, |ui| {
-                codex(ui);
+                extra(ui, entry.id);
                 changed |= codex_order(ui, parts);
             });
         } else if entry.id == CLAUDE {
@@ -340,6 +340,9 @@ impl List {
             rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
         } else {
             changed |= self.saved(ui, entry, parts);
+            if matches!(entry.id, "opencode" | "workbuddy") {
+                rows::frame(ui, |ui| extra(ui, entry.id));
+            }
         }
         let hidden = parts.providers.items(entry.id, parts.accounts);
         if !hidden.is_empty() {
@@ -720,6 +723,9 @@ fn sources(entry: &Entry) -> Vec<&'static str> {
     }
     let mut sources = Vec::new();
     for &check in entry.adapters {
+        if check == tool_limits::OPENCODE_LOCAL {
+            continue;
+        }
         let source = if tool_limits::report(check).is_some() {
             "Pasted report"
         } else if tool_limits::reads_a_cli(check) {
