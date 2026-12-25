@@ -580,6 +580,7 @@ impl View {
                 look,
                 dark,
                 surface,
+                &bold_font(ui, 0.0).family,
             );
             let corners = CornerRadius {
                 sw: 13,
