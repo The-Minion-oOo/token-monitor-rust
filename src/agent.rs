@@ -152,6 +152,11 @@ fn invalid(message: &'static str) -> io::Error {
 /// How long the agent waits after a Hub didn't remove the earlier ID.
 const RETIRE: Duration = Duration::from_secs(600);
 
+/// What every version of the agent reads. It can only have random IDs.
+const IDENTITY: &str = "identity.json";
+/// The same with an ID from the settings of the app.
+const CHOSEN: &str = "identity-chosen.json";
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
@@ -170,8 +175,9 @@ struct Identity {
 impl Identity {
     /// Has the ID that the app on this computer uses too, or else the one from this state directory.
     fn open(root: &Path, shared: Option<&Path>, hub: &str) -> io::Result<Self> {
-        let path = root.join("identity.json");
-        let mut identity = profile_json::read::<Self>(&path)?;
+        let every = profile_json::read::<Self>(&root.join(IDENTITY))?;
+        let chosen = profile_json::read::<Self>(&root.join(CHOSEN))?;
+        let mut identity = if chosen.id.is_some() { chosen } else { every };
         let id = shared
             .and_then(this_computer::device)
             .or_else(|| identity.id.clone())
@@ -181,7 +187,7 @@ impl Identity {
                 identity.earlier = Some(own);
                 identity.hub = Some(hub.to_owned());
             }
-            profile_json::write(&path, &identity)?;
+            identity.save(root)?;
         }
         if let Some(folder) = shared {
             // Without that folder the agent still has its own copy.
@@ -191,7 +197,32 @@ impl Identity {
         identity.earlier = identity
             .earlier
             .filter(|_| identity.hub.as_deref() == Some(hub));
+        // An earlier version sends under the random ID, and may have done so in the meantime.
+        if identity.earlier.is_none() && !this_computer::random_id(&id) {
+            identity.earlier = shared.and_then(this_computer::random);
+        }
         Ok(identity)
+    }
+
+    fn save(&self, root: &Path) -> io::Result<()> {
+        let path = root.join(CHOSEN);
+        let random = |id: &String| this_computer::random_id(id);
+        let every = root.join(IDENTITY);
+        if [&self.id, &self.earlier].into_iter().flatten().all(random) {
+            profile_json::write(&every, self)?;
+            return match std::fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        let mut old = profile_json::read::<Self>(&every)?;
+        old.id = (self.id.clone().filter(random))
+            .or(old.id.filter(random))
+            .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
+        old.earlier = self.earlier.clone().filter(random);
+        old.hub = self.hub.clone().filter(|_| old.earlier.is_some());
+        profile_json::write(&every, &old)?;
+        profile_json::write(&path, self)
     }
 
     /// Takes the usage under the earlier ID off the Hub once, because it would count twice.
@@ -208,7 +239,7 @@ impl Identity {
         if status.is_ok_and(|status| gone.contains(&status)) {
             (self.earlier, self.hub) = (None, None);
             // After a failure, the next start asks once more, and the Hub knows nothing of it.
-            let _ = profile_json::write(&root.join("identity.json"), self);
+            let _ = self.save(root);
         } else {
             self.failed = Some(Instant::now());
         }
@@ -1044,6 +1075,40 @@ mod tests {
             assert_eq!(open(Some(&app)).as_deref(), Some(id));
             assert_eq!(open(None).as_deref(), Some(id));
         }
+        // The agent before chosen IDs reads its file as strictly as this.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Before {
+            id: Option<uuid::Uuid>,
+            earlier: Option<uuid::Uuid>,
+            hub: Option<String>,
+        }
+        let before = |app: &Path| {
+            let file = std::fs::read(state.join(IDENTITY)).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Before>(&file).unwrap().id,
+                this_computer::random(app).map(|id| id.parse().unwrap())
+            );
+        };
+        before(&app);
+        // It can have sent under the random ID, which must not count beside the chosen one.
+        let identity = Identity::open(&state, Some(&app), "two").unwrap();
+        assert_eq!(identity.id.as_deref(), Some("Desk PC"));
+        assert_eq!(identity.earlier.as_ref(), Some(&id));
+        // Without a chosen ID there is one file again.
+        this_computer::set_device(&app, &id).unwrap();
+        let identity = Identity::open(&state, Some(&app), "one").unwrap();
+        assert_eq!(identity.earlier.as_deref(), Some("Desk PC"));
+        before(&app);
+        let done = Identity {
+            earlier: None,
+            hub: None,
+            ..identity
+        };
+        done.save(&state).unwrap();
+        assert!(!state.join(CHOSEN).exists());
+        before(&app);
 
         let sending = claim_usage(Some(&app), "one").unwrap();
         assert!(sending.is_some());

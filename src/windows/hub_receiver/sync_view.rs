@@ -543,7 +543,7 @@ impl Receiver {
             if removes {
                 "A Hub still has this computer under its earlier ID. Its removal is pending."
             } else {
-                "Removal of previously shared project names is pending."
+                "A Hub still has what this computer no longer shares. Its removal is pending."
             },
         ));
         ui.horizontal_wrapped(|ui| {
@@ -1066,6 +1066,26 @@ mod tests {
             }
             device
         };
+        // The connected Hub gets the next upload without names, and that is all it needs.
+        receiver.share_usage(true);
+        receiver.share_sessions(true);
+        for names in [true, false] {
+            receiver.share_projects(names);
+            assert_eq!(receiver.profiles.name_jobs().count(), usize::from(!names));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while held() != names || receiver.profiles.name_jobs().next().is_some() {
+                assert!(Instant::now() < deadline);
+                receiver.keep_last_summary(|_| unreachable!());
+                receiver.offer_usage(Some(9), Summary::Complete, None, |id, _, _| {
+                    let mut device = summary(names);
+                    device["deviceId"] = id.into();
+                    let age = Duration::from_secs(600);
+                    Offer::new(id, device, Utc::now(), age, Sessions::Disabled)
+                });
+                std::thread::sleep(Duration::from_millis(10));
+                receiver.poll(&ctx, false, false);
+            }
+        }
         for again in [false, true] {
             receiver.share_usage(true);
             receiver.share_sessions(true);
@@ -1102,13 +1122,13 @@ mod tests {
                 Some(device)
             });
             let deadline = Instant::now() + Duration::from_secs(60);
-            while receiver.profiles.name_jobs().next().is_some() {
+            while held() || receiver.profiles.name_jobs().next().is_some() {
                 assert!(Instant::now() < deadline);
                 receiver.name_removal.retry();
                 receiver.poll(&ctx, false, false);
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(!held() && drawn(|ui| receiver.pending_names_ui(ui, false)).is_empty());
+            assert!(drawn(|ui| receiver.pending_names_ui(ui, false)).is_empty());
             let devices = hub.dashboard_inventory().unwrap().devices.to_string();
             assert!(devices.contains("70"));
             if !again {
