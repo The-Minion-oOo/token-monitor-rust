@@ -1,6 +1,6 @@
 # Tool quotas on Windows
 
-Open **Limits** from the Windows page menu to see every provider that is turned on, with its windows, balances and reset times. The same readings appear on Home, on the Dashboard, in the tray, in the bubble and in the Edge Dock. They are not sent to Android.
+Open **Limits** from the Windows page menu to see every provider that is turned on, with its windows, balances and reset times. The same readings appear on Home, on the Dashboard, in the tray, in the bubble and in the Edge Dock. The Hub sends them to the Android app, without the keys and credentials. I haven’t checked them on a phone yet.
 
 To add a provider, open **Settings → AI Tool Limits**. Turn it on, open its row and choose **Add account**. Paste the key or credential, give the account a name if you like, and select **Save**. The app sends it to the provider’s own host over HTTPS and declines redirects. A saved credential is never shown again. Its menu can rename the account, replace the credential or remove it, and **Remove account** asks first. Drag a provider, or move it with the arrow keys, to change the order.
 
@@ -16,13 +16,13 @@ Zed, Command Code and Mistral Vibe accept a pasted dashboard session. Zed shows 
 
 MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. MiMo console takes the Cookie of a signed-in console page on `mimo.mi.com` and shows the plan, the balance and what was spent. A Cookie saved before the console moved there is not sent. Its account asks for a new one. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
 
-WorkBuddy takes an access token for either CN or International and shows the combined credits of active packages. For an enterprise account, enter the enterprise ID and user ID as `enterprise/user` to see that member’s allowance. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
+WorkBuddy takes an access token for either CN or International and shows the combined credits of its packages. A used-up package counts until it expires, so the meter doesn’t drop when a small reward runs out. For an enterprise account, enter the enterprise ID and user ID as `enterprise/user` to see that member’s allowance. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
 
 GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. Usage past an allowance fills the meter and shows the full percentage, such as 130% used, with the request count. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
 
 Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
-Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
+Cursor accepts the single `WorkosCursorSessionToken` cookie. A plan with one included pool shows that pool and the prepaid balance. An older plan shows its requests or its Cursor and other models, Grok Bot, the team pool and on-demand spend. Cursor’s own desktop sign-in is not read. The same cookie can sync usage, with a switch of its own. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor) · [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
 Devin organization uses the web Authorization value with the organization’s ID, its name or the address of one of its pages. It shows the plan, Daily and Weekly quota and extra usage balance where available. Live validation remains open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
 

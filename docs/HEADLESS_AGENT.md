@@ -28,7 +28,7 @@ The Hub listens on this computer only, unless I choose a private or Tailscale ad
 
 | Command | What it does |
 | --- | --- |
-| `token-monitor-agent` | Starts the saved role, with the dashboard in a terminal and plain lines elsewhere |
+| `token-monitor-agent` | Starts the saved role, or setup the first time, with the dashboard in a terminal and plain lines elsewhere |
 | `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
 | `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
 | `token-monitor-agent status` | Checks the setup, Tokscale and the Hub |
@@ -53,6 +53,8 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 ```
+
+With `run`, the agent and the Hub go on when nothing reads their output any more. `status`, `once` and `preview` end without an error then.
 
 A service from before setup, which starts `token-monitor-agent` without arguments and with the secret in its environment, works as it did and ignores the saved setup. Add `run` to use what setup saved.
 
@@ -91,9 +93,11 @@ If you select Cursor, put its usage exports in `tokscale/cursor-cache` under the
 
 ## With the desktop app
 
-The app and the agent read the same logs, so only one of them sends the usage of a computer to a Hub at a time. The agent stops with a message while the app sends to the same Hub or runs it, or while another agent sends to it. With both roles the Hub starts anyway, and its agent waits and sends within 15 seconds after the other program stops. The app and agents can send to different Hubs side by side. If the agent reaches the app’s own Hub through another name, such as a proxy, the app can’t tell that it is the same one. If the agent was first, the app still opens and shows its own usage. It says under **Settings → Multi-device Sync** that the agent is sending, and takes over as soon as the agent stops.
+The app and the agent read the same logs, so only one of them sends the usage of a computer to a Hub at a time. The agent stops with a message while the app sends to the same Hub or runs it, or while another agent sends to it. With both roles the Hub starts anyway, and its agent waits and sends as soon as the other program stops. The app and agents can send to different Hubs side by side. If the agent was first, the app still opens and shows its own usage. It says under **Settings → Multi-device Sync** that the agent is sending, and takes over as soon as the agent stops.
 
-Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub after the next upload.
+If the agent reaches the app’s own Hub through another name, such as a proxy, neither can tell that it is the same Hub, and both send. The Hub still counts this computer once. It uses what the agent sends and leaves out the app’s usage. Once the agent has sent nothing for 10 minutes, or for twice its interval if that is longer, the app’s usage counts again.
+
+Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
 
 An agent inside WSL has its own user folder and can’t see the app. Leave out WSL sources in the app when that agent sends them.
 

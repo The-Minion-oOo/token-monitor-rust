@@ -5,9 +5,10 @@ Most files come from Token Monitor (https://github.com/Javis603/token-monitor), 
 them from these projects.
 
 LobeHub Icons: https://github.com/lobehub/lobe-icons
-Every logo except raven and thirdparty. All were matched by their path data. Some differ in color or
-number format from the published files. commandcode, devin, ollama, pi, stepfun, sub2api and
-xiaomi were taken from the project itself, because Token Monitor's files for them differ.
+Every logo except raven and thirdparty. All but longcat were matched by their path data. Some
+differ in color or number format from the published files. commandcode, devin, ollama, pi,
+stepfun, sub2api and xiaomi were taken from the project itself, because Token Monitor's files
+for them differ.
 
 Lucide: https://github.com/lucide-icons/lucide
 thirdparty, which is code-xml. Its license is with the interface icons.

@@ -3,7 +3,7 @@
 use super::scoped::{self, TrendAmount, TrendDays};
 use super::*;
 use crate::desktop_locale::{Language, Text, fill, phrase};
-use crate::desktop_look::{bold, bold_font, font, rows};
+use crate::desktop_look::{bold, bold_font, font, rows, scaled};
 use crate::windows::dashboard_day::{self, DayDetail, cost, priced};
 use crate::windows::dashboard_drawer::{self as drawer, Head};
 use crate::windows::detail_tokens;
@@ -804,7 +804,7 @@ impl Panel {
         egui::ScrollArea::vertical()
             .id_salt(("daily-ledger", *page))
             .max_height(LEDGER_HEIGHT)
-            .show_rows(ui, ROW_HEIGHT, rows.len(), |ui, visible| {
+            .show_rows(ui, scaled(ui, ROW_HEIGHT), rows.len(), |ui, visible| {
                 for row in &rows[visible] {
                     let click = self.row(ui, row, &font);
                     if click.clicked() {
@@ -818,7 +818,7 @@ impl Panel {
         ui.add_space(4.0);
         ui.columns(3, |columns| {
             let button = |ui: &mut Ui, enabled, text| {
-                let text = RichText::new(phrase(ui, text)).size(11.0);
+                let text = RichText::new(phrase(ui, text)).size(scaled(ui, 11.0));
                 ui.add_enabled(enabled, egui::Button::new(text)).clicked()
             };
             let back = button(&mut columns[0], *page > 0, "Previous page");
@@ -829,7 +829,7 @@ impl Panel {
                     ("total", &self.rows.len()),
                 ];
                 let range = fill(ui, "{start}–{end} of {total}", &gaps);
-                ui.label(RichText::new(range).size(11.0));
+                ui.label(RichText::new(range).size(scaled(ui, 11.0)));
             });
             let right = egui::Layout::right_to_left(Align::Min);
             let next = columns[2].with_layout(right, |ui| button(ui, *page < last, "Next page"));
@@ -1008,7 +1008,7 @@ fn no_match(ui: &mut Ui, height: f32) {
         size,
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
         |ui| {
-            let text = RichText::new(phrase(ui, NO_MATCH)).size(11.5);
+            let text = RichText::new(phrase(ui, NO_MATCH)).size(scaled(ui, 11.5));
             ui.label(text.color(super::super::muted(ui)))
         },
     );
@@ -1099,7 +1099,7 @@ fn ghost_ledger(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 2.0;
     let ink = ui.visuals().text_color();
     for index in 0..5 {
-        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let size = vec2(ui.available_width(), scaled(ui, ROW_HEIGHT));
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         // The rows fade out towards the last one.
         let fill = ink.gamma_multiply(0.09 * [1.0, 1.0, 0.85, 0.62, 0.4][index]);
@@ -1198,12 +1198,12 @@ impl View {
         let shown = panel.as_ref().filter(|_| input.is_some());
         data_card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(bold(ui, phrase(ui, "Daily Breakdown")).size(12.0));
+                ui.label(bold(ui, phrase(ui, "Daily Breakdown")).size(scaled(ui, 12.0)));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if let Some(panel) = shown {
                         if !panel.rows.is_empty() {
                             let days = RichText::new(format!("{}d", panel.rows.len()));
-                            ui.label(days.size(11.0).color(super::super::muted(ui)));
+                            ui.label(days.size(scaled(ui, 11.0)).color(super::super::muted(ui)));
                         } else if panel.confirmed_empty {
                             ui.label(desktop_locale::text(ui, Text::DashboardNoUsage));
                         }

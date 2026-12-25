@@ -15,8 +15,7 @@ use super::{
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
 };
-use crate::desktop_locale::phrase;
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
 use crate::desktop_look::rows::{card, choices, hero, menu, note, slider, surface, switch_row};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
@@ -303,6 +302,7 @@ where
 #[derive(Clone, Debug, PartialEq)]
 struct Readouts {
     cells: Vec<Cell>,
+    language: Language,
     palette: Palette,
     text_size: TextSize,
 }
@@ -320,7 +320,7 @@ pub(super) struct Dock {
     /// Whether `windows` has the docks that the settings and displays need.
     placed: bool,
     sender: Sender<Action>,
-    last_style: Option<(Palette, TextSize, currency::Display, bool)>,
+    last_style: Option<(Palette, Language, TextSize, currency::Display, bool)>,
     expiry: Option<Instant>,
     dirty: bool,
     benchmark: bool,
@@ -538,7 +538,7 @@ impl Dock {
                     ui.label(phrase(ui, "No recent quota reading."));
                 }
                 for window in windows {
-                    ui.label(window.brief(limit_settings::show_used(ui.ctx())));
+                    ui.label(window.brief(language(ui), limit_settings::show_used(ui.ctx())));
                 }
                 if quota.is_some_and(|quota| quota.stale) {
                     ui.label(phrase(ui, "Stale"));
@@ -549,6 +549,7 @@ impl Dock {
     }
 
     fn display_menu(&mut self, ui: &mut Ui, selected: &mut Option<String>) -> bool {
+        let language = language(ui);
         let monitors = self.displays.get_or_insert_with(displays);
         let name = selected.as_deref().map_or_else(
             || "Primary display".into(),
@@ -556,13 +557,16 @@ impl Dock {
                 monitors
                     .iter()
                     .find(|display| display.matches(name))
-                    .map_or_else(|| "Saved display unavailable".into(), Display::label)
+                    .map_or_else(
+                        || "Saved display unavailable".into(),
+                        |display| display.label(language),
+                    )
             },
         );
         let names = std::iter::once_with(|| {
             *monitors = displays();
             let mut names = vec!["Primary display".to_owned()];
-            names.extend(monitors.iter().map(Display::label));
+            names.extend(monitors.iter().map(|display| display.label(language)));
             names
         });
         let index = menu(ui, "Display", &name, names.flatten());
@@ -590,7 +594,8 @@ impl Dock {
         let now = Instant::now();
         let palette = Palette::active(ctx);
         let show_used = limit_settings::show_used(ctx);
-        let style = (palette, text_size, currency, show_used);
+        let language = language_of(ctx);
+        let style = (palette, language, text_size, currency, show_used);
         if !self.dirty
             && self.last_style == Some(style)
             && self.expiry.is_none_or(|when| now < when)
@@ -620,6 +625,7 @@ impl Dock {
         }
         let readouts = Readouts {
             cells,
+            language,
             palette,
             text_size,
         };

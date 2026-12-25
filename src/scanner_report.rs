@@ -204,6 +204,12 @@ impl Tool {
         matches!(self, Self::Codex | Self::Claude)
     }
 
+    /// Whether the transcript says if a session is running.
+    #[cfg(windows)]
+    pub(crate) fn records_activity(self) -> bool {
+        self.is_core() || self.is_buddy()
+    }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -448,6 +454,28 @@ impl Outline {
 pub(crate) struct WholeReports(Mutex<BTreeMap<Vec<OsString>, BTreeSet<String>>>);
 
 impl WholeReports {
+    /// Names a report for its next scan. With an open range it goes on after midnight. Otherwise its
+    /// dates stay, because a new day or month starts without the tools of the last one.
+    fn key(mut arguments: Vec<OsString>) -> Vec<OsString> {
+        let undated = |text: &str| {
+            let parts = text
+                .split(':')
+                .filter(|part| part.parse::<NaiveDate>().is_err());
+            parts.collect::<Vec<_>>().join(":")
+        };
+        if arguments
+            .iter()
+            .any(|argument| argument.as_encoded_bytes().ends_with(b"::"))
+        {
+            for argument in &mut arguments {
+                if let Some(text) = argument.to_str() {
+                    *argument = undated(text).into();
+                }
+            }
+        }
+        arguments
+    }
+
     /// Whether a report counts. The scanner can return a whole one and still end with an error.
     /// Then no tool of the last whole one may be missing, because its logs may only be locked.
     pub(crate) fn accept(&self, arguments: Vec<OsString>, outline: Outline, ended: bool) -> bool {
@@ -456,6 +484,7 @@ impl WholeReports {
             Some(tools) => tools,
             None => return ended,
         };
+        let arguments = Self::key(arguments);
         let mut known = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
         if !ended {
             let last = known.get(&arguments);

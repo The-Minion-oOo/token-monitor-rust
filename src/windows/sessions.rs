@@ -1418,6 +1418,8 @@ struct SessionRowLayout {
 
 impl SessionRowLayout {
     const TOP: f32 = 4.0;
+    /// The space after the numbers and the bar.
+    const END: f32 = 2.0;
     const BAR_GAP: f32 = 5.0;
     const BAR_HEIGHT: f32 = 5.0;
     const FOOTER: f32 = 11.0;
@@ -1510,7 +1512,7 @@ fn claude_process_row(
     }
     let top = area.top() + SessionRowLayout::TOP;
     let left = area.left() + 17.0;
-    let right = area.right() - 6.0;
+    let right = area.right() - SessionRowLayout::END;
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
     marks::paint(ui, Mark::Tool(Tool::Claude), mark, 11.0, palette.text);
     let live = RowLive {
@@ -2094,7 +2096,7 @@ fn session_row(
     let id_height = own_id.as_ref().map_or(0.0, |_| layout.detail_height);
     let (_, area) = ui.allocate_space(egui::vec2(width, layout.height() + id_height));
     let left = area.left() + 17.0;
-    let right = area.right() - 6.0;
+    let right = area.right() - SessionRowLayout::END;
     let top = area.top() + SessionRowLayout::TOP;
     let line_tops = [
         top + layout.title_height,
@@ -3825,9 +3827,10 @@ mod tests {
 
     #[test]
     fn sessions_named_by_their_project_show_their_ids() {
+        let now = Utc::now().timestamp_millis();
         let sessions = (0..60_i64).map(|place| {
             let mut session = sample(Tool::Codex, &format!("id-{place}"), 0, &[("gpt-5.5", 50)]);
-            session.last_active_ms = Some(Utc::now().timestamp_millis() - place);
+            session.last_active_ms = Some(now - place);
             session.projects = ["harbor-web".into()].into();
             if place % 3 == 0 {
                 session.metadata.title = Some(format!("Task {place}"));
@@ -3870,6 +3873,26 @@ mod tests {
                 "{gaps:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_row_ends_two_points_before_the_list() {
+        let shelf = sample(Tool::Claude, "shelf", 0, &[("claude-opus-4-6", 900)]);
+        let output = Page::new(vec![shelf], Default::default()).frame(vec![]);
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let row = nodes
+            .iter()
+            .find(|(_, node)| node.label().is_some_and(|name| name.contains("900 tokens")));
+        let edge = row.unwrap().1.bounds().unwrap().x1 as f32;
+        let ends = output.shapes.iter().filter_map(|draw| match &draw.shape {
+            egui::Shape::Text(text) => Some(text.pos.x + text.galley.rect.right()),
+            _ => None,
+        });
+        let end = ends.fold(0.0, f32::max);
+        assert!(
+            (edge - 2.0 - end).abs() <= 0.5,
+            "{end} in a row that ends at {edge}"
+        );
     }
 
     #[test]

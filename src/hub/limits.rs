@@ -4,7 +4,7 @@
 use super::devices::DEFAULT_STALE_MS;
 use super::shared_settings::{PROVIDERS, account_label, has_address, trim, word};
 use super::{LOCAL_DEVICE_ID, Published};
-use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -694,11 +694,16 @@ impl Summary {
         Self(summary)
     }
 
-    /// The clock of a device can be ahead, so nothing it read is newer than its arrival.
-    pub(super) fn received(mut self, now: DateTime<Utc>) -> Self {
+    /// The clock of a device can be ahead of this one. `sent` is when it sent this by its own, so
+    /// its readings are that much older, and none is newer than its arrival.
+    pub(super) fn received(mut self, sent: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Self {
+        let ahead = sent.map_or_else(TimeDelta::zero, |sent| (sent - now).max(TimeDelta::zero()));
         let clamp = |at: &mut Value| {
-            if instant(at).is_some_and(|at| at > now) {
-                *at = time(Some(now));
+            if let Some(read) = instant(at)
+                && (read > now || !ahead.is_zero())
+            {
+                let read = read.checked_sub_signed(ahead).unwrap_or(read);
+                *at = time(Some(read.min(now)));
             }
         };
         clamp(&mut self.0["updatedAt"]);
@@ -1387,7 +1392,9 @@ pub(super) struct Local(Option<Arc<Summary>>);
 impl Local {
     #[cfg(windows)]
     pub(super) fn new(limits: &Value) -> Self {
-        Self(Some(Arc::new(Summary::read(limits).received(Utc::now()))))
+        Self(Some(Arc::new(
+            Summary::read(limits).received(None, Utc::now()),
+        )))
     }
 
     pub(super) fn source(&self, stale: bool) -> Option<Source<'_>> {

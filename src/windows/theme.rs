@@ -488,6 +488,7 @@ mod tests {
             ("hy3", Some("hunyuan")),
             ("swe-1.5", Some("devin")),
             ("baidu/ernie-5", Some("ernie")),
+            ("meituan/LongCat-2.6-Flash-Preview", Some("longcat")),
             ("big-pickle", Some("opencode")),
             ("local-test", None),
         ] {

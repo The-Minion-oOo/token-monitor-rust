@@ -2,6 +2,7 @@ use super::panel::{Input, LedgerPresentation, Panel};
 use super::scoped::{TrendAmount, TrendDay, TrendDays};
 use super::*;
 use crate::usage::{ModelReport, ModelUsage, Tokens, core_counts};
+use crate::windows::appearance::text_that_does_not_fit;
 use crate::windows::dashboard_window::{DeviceMode, RetainedTrends};
 use crate::windows::range_totals;
 use chrono::Days;
@@ -176,6 +177,22 @@ fn query(extended: Option<ExtendedRange>, breakdown: TrendBreakdown, pricing: bo
         breakdown,
         pricing,
         ..Query::default()
+    }
+}
+
+#[test]
+fn larger_text_fits_the_trends() {
+    let days = many_days(40);
+    let frame = devices(days);
+    for width in [700.0, 1_200.0] {
+        let mut view = View::default();
+        view.set_query(query(None, TrendBreakdown::Model, false));
+        let size = egui::vec2(width, 1_200.0);
+        let (fixed, overlaps) = text_that_does_not_fit(size, |ui| {
+            view.draw_window(ui, Some(Input::Devices(&frame)), false);
+        });
+        assert!(fixed.is_empty(), "{width}: {fixed:?}");
+        assert!(overlaps.is_empty(), "{width}: {overlaps:#?}");
     }
 }
 

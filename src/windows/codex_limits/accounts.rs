@@ -1,6 +1,6 @@
 use super::super::{limit_settings::account_label, profile_json};
 use super::history::Account;
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{fill, language, phrase};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -233,8 +233,9 @@ impl Profiles {
                         self.select(choice);
                     }
                     if let Some((choice, account)) = &self.preview {
-                        let name = account.preview_name.as_deref().unwrap_or(&account.label);
-                        let name = account_label(ui.ctx(), name);
+                        let own = |name| account_label(ui.ctx(), name).into_owned();
+                        let name = account.preview_name.as_deref();
+                        let name = name.map_or_else(|| account.label(language(ui)), own);
                         let profile = self.shown(ui, *choice);
                         ui.label(fill(
                             ui,

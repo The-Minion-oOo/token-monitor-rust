@@ -523,6 +523,9 @@ impl Window {
             } else {
                 dashboard_display_mode::PointerFrame::default()
             };
+            if let Some(zoom) = super::appearance::dashboard_zoom(&ctx) {
+                send(Action::DashboardZoom(zoom));
+            }
             let mut pane = content.pane;
             let mut period = content.period;
             let query = content.trends.query();
@@ -648,7 +651,7 @@ impl Window {
                                         );
                                     });
                             } else {
-                                ui.small("Reading subscriptions…");
+                                ui.small(desktop_locale::phrase(ui, "Reading subscriptions…"));
                             }
                         }
                         Pane::Plugin(DashboardPage::ModelIntelligence) => {
@@ -1057,15 +1060,31 @@ impl Window {
             if content.pages == pages {
                 return;
             }
-            if !pages.contains(&DashboardPage::ModelIntelligence) {
-                content.model_intelligence = model_intelligence::View::default();
-            }
             content.pages = pages;
         }
         if ended {
             self.set_pane(ctx, Pane::Overview);
         }
         ctx.request_repaint_of(id());
+    }
+
+    /// Forgets what the page of Model Intelligence may not show now, also while the window is
+    /// closed or minimized. Without `usage` that is only what the user's models used.
+    pub(super) fn limit_models(&self, running: bool, usage: bool) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        let content = &mut *content;
+        if !running {
+            content.model_intelligence = model_intelligence::View::default();
+        } else if !usage {
+            content.model_intelligence.forget_usage();
+        }
+        if let Some(Frame::ModelIntelligence(frame)) = &mut content.frame {
+            if !running {
+                content.frame = None;
+            } else if !usage {
+                frame.usage = None;
+            }
+        }
     }
 
     pub(super) fn set_trends(&mut self, query: dashboard_trends::Query) {
@@ -1855,6 +1874,62 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_nobody_sees_forgets_what_a_plugin_may_not_show() {
+        use crate::windows::usage_query::{Answer, Reply};
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut window = Window::load(
+            directory.path(),
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
+        let page = DashboardPage::ModelIntelligence;
+        for closed in [true, false] {
+            window.open(&ctx);
+            window.sync_pages(&ctx, vec![page]);
+            window.set_pane(&ctx, Pane::Plugin(page));
+            window
+                .content
+                .lock()
+                .unwrap()
+                .model_intelligence
+                .show_mine();
+            let (period, scope) = window.models_request().unwrap();
+            let usage = Reply {
+                period,
+                scope,
+                answer: Answer::Unavailable,
+            };
+            let reading = crate::desktop_plugins::model_intelligence::Reading::Unreadable;
+            let frame = model_intelligence::Frame {
+                reading,
+                usage: Some(usage),
+            };
+            window.publish_model_intelligence(&ctx, frame);
+            if closed {
+                window.close(&ctx, false);
+            } else {
+                window.minimized = true;
+            }
+            let kept = |window: &Window| {
+                let content = window.content.lock().unwrap();
+                let usage = match &content.frame {
+                    Some(Frame::ModelIntelligence(frame)) => Some(frame.usage.is_some()),
+                    _ => None,
+                };
+                (usage, content.model_intelligence.mine())
+            };
+            window.limit_models(true, true);
+            assert_eq!(kept(&window), (Some(true), true));
+            window.limit_models(true, false);
+            assert_eq!(kept(&window), (Some(false), true));
+            window.limit_models(false, false);
+            assert_eq!(kept(&window), (None, false));
+        }
+    }
+
+    #[test]
     fn display_mode_survives_reopen_and_a_failed_save_keeps_the_native_builder() {
         use dashboard_display_mode::Mode;
         let directory = tempfile::tempdir().unwrap();
@@ -2244,5 +2319,47 @@ mod tests {
             Arc::new(Mutex::new(Billing::open(directory.path()))),
         );
         assert!(reopened.saved == Some(bounds));
+    }
+
+    #[test]
+    fn a_window_opened_again_and_again_does_not_grow_between_whole_scales() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let load = || {
+            Window::load(
+                directory.path(),
+                directory.path(),
+                std::sync::mpsc::channel().0,
+                Arc::new(Mutex::new(Billing::open(directory.path()))),
+            )
+        };
+        for scale in [1.25_f32, 1.5, 1.75] {
+            // The main display can have another scale than the one the window returns to.
+            for (first, more) in [(scale, 0.0), (scale, 1.0), (scale, 2.0), (1.0, 1.0)] {
+                let start = (egui::vec2(760.0, 540.0) * scale).ceil() + egui::Vec2::splat(more);
+                let mut pixels = start;
+                for _ in 0..10 {
+                    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, pixels / scale);
+                    let viewport = egui::ViewportInfo {
+                        native_pixels_per_point: Some(scale),
+                        inner_rect: Some(rect),
+                        outer_rect: Some(rect.expand(4.0)),
+                        ..Default::default()
+                    };
+                    let mut window = load();
+                    window.open(&ctx);
+                    window.observed = Placement::current(&viewport, 1.0);
+                    window.close(&ctx, false);
+                    let size = load().initial_builder(&ctx).inner_size.unwrap();
+                    // Windows gives a window whole pixels, here and after a move.
+                    pixels = ((size * first).round() / first * scale).round();
+                }
+                let change = (pixels - start).abs().max_elem();
+                assert!(
+                    change <= if first == scale { 0.0 } else { 1.0 },
+                    "{first} {scale} {start} {pixels}"
+                );
+            }
+        }
     }
 }

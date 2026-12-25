@@ -1,6 +1,6 @@
 //! The tools and model makers, with the colour of each.
 
-pub(crate) const VENDOR_COUNT: usize = 73;
+pub(crate) const VENDOR_COUNT: usize = 74;
 
 /// Id, label and brand colour in picker order. The last row colours every other tool. Moonshot
 /// is left out until Rust shows its limits. Its models use the Kimi row.
@@ -55,6 +55,7 @@ pub(crate) const VENDORS: [(&str, &str, u32); VENDOR_COUNT] = [
     ("openrouter", "OpenRouter", 0x6566f1),
     ("deepseek", "DeepSeek", 0x4d6bfe),
     ("ernie", "ERNIE", 0x167adf),
+    ("longcat", "LongCat", 0x29e154),
     ("xai", "xAI", 0x000000),
     ("meta", "Meta", 0x1d65c1),
     ("zai", "GLM", 0x000000),
@@ -163,6 +164,8 @@ pub(crate) fn model_vendor(model: &str) -> Option<&'static str> {
         "minimax"
     } else if any(&["doubao"]) || word("seed-") || words().next_back() == Some("seed") {
         "doubao"
+    } else if any(&["longcat"]) {
+        "longcat"
     } else if any(&["stepfun", "step-"]) {
         "stepfun"
     } else if hy || any(&["hunyuan"]) {

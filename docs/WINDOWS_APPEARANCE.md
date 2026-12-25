@@ -1,6 +1,6 @@
 # Windows appearance
 
-Open **Settings → Appearance** to choose Follow system, Light, Dark, or Classic. Follow system is the default for a new profile and for an existing profile with no saved theme, as in Javis. A saved theme stays as it was. Text size can be Standard, Larger, or Largest. The larger sizes scale the interface text and usage details. Zoom is saved separately.
+Open **Settings → Appearance** to choose Follow system, Light, Dark, or Classic. Follow system is the default for a new profile and for an existing profile with no saved theme, as in Javis. A saved theme stays as it was. Text size can be Standard, Larger, or Largest. The larger sizes scale the interface text and usage details. The Dashboard follows them too, except for its large totals. Zoom is saved separately. **Ctrl +**, **Ctrl −** and **Ctrl 0** change it in the main window and in the Dashboard.
 
 **Custom colors and theme code** changes the background, text, muted text, accent, and chart colors. Each swatch opens a picker with a HEX field. The arrow button beside a changed color restores the preset, and the one beside **Interface Theme** restores all five. Follow system keeps separate changes for Light and Dark. Copy a theme code to share the five colors, or paste a Javis code to apply it.
 

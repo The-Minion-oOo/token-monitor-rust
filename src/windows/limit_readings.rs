@@ -370,35 +370,35 @@ impl Window {
     }
 
     /// The reading without its label, such as `64%` or `$12.50`.
-    pub(super) fn value(&self, show_used: bool) -> String {
+    pub(super) fn value(&self, language: Language, show_used: bool) -> String {
         match (self.used, &self.amount) {
             (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0),
-            (None, Some(amount)) => amount.clone(),
+            (None, Some(amount)) => language.refill(&["Credits {amount}"], amount),
             (None, None) => "--".into(),
         }
     }
 
     /// The label and the reading, such as `5h 64% left`.
-    pub(super) fn brief(&self, show_used: bool) -> String {
-        let mut text = format!("{} {}", self.label, self.value(show_used));
-        if let Some(used) = self.used {
-            text.push(' ');
-            text.push_str(limit_settings::shown(used, show_used).1);
-        }
-        text
+    pub(super) fn brief(&self, language: Language, show_used: bool) -> String {
+        let reading = super::limits_view::reading(language, self, show_used);
+        format!("{} {reading}", language.phrase(&self.label))
     }
 
     /// One card row. The reset is a clock time, so an open card needs no timer.
-    pub(super) fn row(&self, show_used: bool) -> String {
-        let mut row = self.brief(show_used);
+    pub(super) fn row(&self, language: Language, show_used: bool) -> String {
+        let mut row = self.brief(language, show_used);
         if let Some(reset) = self.reset {
             let reset = reset.with_timezone(&Local);
-            let format = if reset.num_days_from_ce() == Local::now().num_days_from_ce() {
-                "%H:%M"
-            } else {
-                "%b %-d, %H:%M"
-            };
-            row.push_str(&format!(" · resets {}", reset.format(format)));
+            let mut time = reset.format("%H:%M").to_string();
+            if reset.num_days_from_ce() != Local::now().num_days_from_ce() {
+                let day = match language {
+                    Language::English => reset.format("%b %-d").to_string(),
+                    _ => language.short_date(reset.date_naive()),
+                };
+                time = format!("{day}, {time}");
+            }
+            row.push_str(" · ");
+            row.push_str(&language.fill("resets {time}", &[("time", &time)]));
         }
         row
     }
@@ -560,15 +560,16 @@ impl Quota {
     }
 
     /// The provider and its first two windows on one line.
-    pub(super) fn summary(&self, show_used: bool) -> String {
+    pub(super) fn summary(&self, language: Language, show_used: bool) -> String {
         let windows = [Choice::Primary, Choice::Secondary].map(|choice| self.window(choice));
         let mut text = String::from(self.provider.label());
         for window in windows.into_iter().flatten() {
             text.push_str(" · ");
-            text.push_str(&window.brief(show_used));
+            text.push_str(&window.brief(language, show_used));
         }
         if self.stale {
-            text.push_str(" · Stale");
+            text.push_str(" · ");
+            text.push_str(language.phrase("Stale"));
         }
         text
     }
@@ -756,22 +757,38 @@ pub(super) mod tests {
             )
         };
         let reading = codex(36.0, 58.0);
-        let value = |choice| reading.headline(choice).map(|window| window.value(false));
+        let value = |choice| {
+            reading
+                .headline(choice)
+                .map(|window| window.value(Language::English, false))
+        };
         assert_eq!(value(Choice::Primary).unwrap(), "64%");
         assert_eq!(value(Choice::Secondary).unwrap(), "42%");
         assert_eq!(value(Choice::Lowest).unwrap(), "42%");
         assert_eq!(value(Choice::Weekly).unwrap(), "42%");
         assert_eq!(value(Choice::Billing), None);
         let primary = reading.window(Choice::Primary).unwrap();
-        assert_eq!(primary.value(true), "36%");
+        assert_eq!(primary.value(Language::English, true), "36%");
         assert_eq!(
-            (primary.row(false), primary.row(true)),
+            (
+                primary.row(Language::English, false),
+                primary.row(Language::English, true)
+            ),
             ("5h 64% left".into(), "5h 36% used".into())
         );
         let spent = codex(0.0, 100.0);
-        assert_eq!(spent.headline(Choice::Primary).unwrap().value(false), "0%");
         assert_eq!(
-            spent.headline(Choice::Session).unwrap().value(false),
+            spent
+                .headline(Choice::Primary)
+                .unwrap()
+                .value(Language::English, false),
+            "0%"
+        );
+        assert_eq!(
+            spent
+                .headline(Choice::Session)
+                .unwrap()
+                .value(Language::English, false),
             "100%"
         );
     }
@@ -786,8 +803,11 @@ pub(super) mod tests {
             };
             quota(provider, rows.iter().map(window).collect())
         };
-        let value =
-            |quota: &Quota, choice| quota.headline(choice).map(|window| window.value(false));
+        let value = |quota: &Quota, choice| {
+            quota
+                .headline(choice)
+                .map(|window| window.value(Language::English, false))
+        };
 
         let pools = read(
             agy,
@@ -828,8 +848,12 @@ pub(super) mod tests {
         assert!(lowest_account(&quotas, Some(Provider::CODEX), Choice::Primary).is_none());
         assert_eq!(leading(&quotas), [&quotas[1]]);
         assert_eq!(
-            quotas[1].summary(false),
+            quotas[1].summary(Language::English, false),
             "DeepSeek · 5h 50% left · 7d 80% left"
+        );
+        assert_eq!(
+            quotas[1].summary(Language::Japanese, true),
+            "DeepSeek · 5h 50% 使用 · 7d 20% 使用"
         );
         // A spent week stops that account, so it leads.
         let spent = [read(10.0, 100.0), read(50.0, 20.0)];
@@ -940,8 +964,12 @@ pub(super) mod tests {
     #[test]
     fn balances_keep_their_own_text_and_unknown_providers_do_not_parse() {
         let balance = Window::named("Balance".into(), None, None, Some("$12.50".into()), None);
-        assert_eq!(balance.value(true), "$12.50");
-        assert_eq!(balance.row(false), "Balance $12.50");
+        assert_eq!(balance.value(Language::English, true), "$12.50");
+        let amount = Some("Credits 12".into());
+        let credits = Window::named("Balance".into(), None, None, amount, None);
+        assert_eq!(credits.value(Language::English, true), "Credits 12");
+        assert_eq!(credits.value(Language::Spanish, true), "Créditos 12");
+        assert_eq!(balance.row(Language::English, false), "Balance $12.50");
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {
             let saved = serde_json::to_string(&Provider::find(id).unwrap()).unwrap();

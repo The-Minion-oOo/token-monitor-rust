@@ -1,6 +1,7 @@
 mod display_id;
 pub(super) mod fullscreen;
 
+use crate::desktop_locale::Language;
 use eframe::egui::Color32;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -116,15 +117,17 @@ impl Display {
         }
     }
 
-    pub fn label(&self) -> String {
+    pub fn label(&self, language: Language) -> String {
         let name = self
             .name
             .rsplit_once("DISPLAY")
             .map_or(self.name.as_str(), |(_, id)| id);
-        format!(
-            "Display {name}{}",
-            if self.primary { " (primary)" } else { "" }
-        )
+        let text = if self.primary {
+            "Display {name} (primary)"
+        } else {
+            "Display {name}"
+        };
+        language.fill(text, &[("name", &name)])
     }
 }
 
@@ -643,6 +646,22 @@ pub(super) mod tests {
         };
         [GR_GDIOBJECTS, GR_USEROBJECTS]
             .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) })
+    }
+
+    #[test]
+    fn a_display_says_its_number_and_whether_it_is_the_main_one() {
+        let [first, second] = &two_displays()[..] else {
+            panic!("two displays");
+        };
+        let names = |language| [first, second].map(|display| display.label(language));
+        assert_eq!(
+            names(Language::English),
+            ["Display 1 (primary)", "Display 2"]
+        );
+        assert_eq!(
+            names(Language::Spanish),
+            ["Pantalla 1 (principal)", "Pantalla 2"]
+        );
     }
 
     #[test]

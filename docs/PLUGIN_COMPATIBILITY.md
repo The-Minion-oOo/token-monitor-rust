@@ -26,7 +26,7 @@ Before the plugin is enabled, the app asks two questions. Both are off until you
 - **Look for newer model scores online.** While the page is open, the app reads `https://raw.githubusercontent.com/Javis603/token-monitor/model-data/v1.json` at most once an hour. It uses your proxy setting, follows no redirect, and stops at 1 MiB. The request has nothing about you or your usage. Without it, or when a check fails, the page shows the last saved scores with their date. A failed or odd answer never replaces saved scores or their history.
 - **Use my totals by model.** **My models** and the cost estimate need the tokens of each model in the chosen period and devices. The plugin never gets sessions, projects, paths, prompts, credentials, or device names. The totals stay on this computer.
 
-This computer has totals by model for all seven periods. Other devices send them only for Today, This Month, and All Time. When the Dashboard includes another device, the other four periods show **Model usage unavailable**. The same happens when the numbers of a device are missing or don't add up.
+This computer has totals by model for all seven periods. Other devices send them for Today, This Month, and All Time. For Yesterday, This Week, Last 7 Days, and Last 30 Days, the app adds up the models in the daily history of each device. If a device doesn't share its history, or one of those days has no models, the page says that a device hasn't shared them. It shows **Model usage unavailable** when the numbers of a device are missing or don't add up. The app never estimates them.
 
 A disabled plugin removes its tab and stops its checks. **Uninstall** deletes the scores of the package. It keeps the saved scores and their history unless you clear **Keep saved plugin data**.
 

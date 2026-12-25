@@ -57,6 +57,8 @@ const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// How long a reader waits for a removal, which never finishes if it fails.
 const REMOVAL_WAIT: Duration = Duration::from_secs(5);
+/// One update of a device arrives as several uploads. They share the totals built after this.
+const UPLOAD_WAIT: Duration = Duration::from_millis(100);
 /// How long quitting may take to finish what the window asked for.
 #[cfg(windows)]
 const EXIT_WAIT: Duration = Duration::from_secs(3);
@@ -179,10 +181,14 @@ struct LatestSnapshot {
     standalone: bool,
     generation: u64,
     checked_at: Option<DateTime<Utc>>,
+    /// Uploads arrived that the totals don't have yet.
+    waiting: bool,
     local: Option<(NaiveDate, Observation)>,
     local_limits: limits::Local,
     /// An agent sends the usage of this computer, so the app adds none.
     local_elsewhere: bool,
+    /// The device ID under which an agent on this computer sends the same usage as the app.
+    computer: Option<Arc<str>>,
     frame: Option<Arc<Frame>>,
     /// The window replaces this at once. `change` never brings an earlier one back.
     secret: Arc<[u8]>,
@@ -229,8 +235,18 @@ impl LatestSnapshot {
                 .any(|device| device.clock_changed(checked_at, now))
     }
 
+    /// Has the totals built soon, with the other uploads of the same moment.
+    fn take_upload(&mut self, uploads: &uploads::Uploads) -> bool {
+        if self.current().is_none() {
+            return self.refresh(Local::now().date_naive(), Utc::now(), uploads);
+        }
+        self.waiting = true;
+        false
+    }
+
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
         self.checked_at = Some(now);
+        self.waiting = false;
         let shared = Shared {
             settings: self.shared_settings.revision_map(),
             subscriptions: self.subscriptions.version().map(Value::from),
@@ -261,7 +277,14 @@ impl LatestSnapshot {
         {
             shared.write(&mut Arc::make_mut(&mut local.published).stats);
         }
-        let peers = uploads.devices();
+        let mut peers = uploads.devices();
+        // An agent can reach this Hub under a name that doesn't tell the app which Hub it is. Then
+        // both send, and one of them counts: the agent while it uploads, and the app otherwise.
+        let own = |peer: &&devices::Device| Some(peer.id()) == self.computer.as_deref();
+        let sent = peers.iter().any(|peer| own(peer) && !peer.stale(now));
+        if !sent && self.local.is_some() {
+            peers.retain(|peer| !own(peer));
+        }
         let local_only = peers.is_empty();
         let stale = self.local.as_ref().is_some_and(|(_, local)| local.stale);
         let sources = self.local_limits.source(stale).into_iter();
@@ -278,6 +301,7 @@ impl LatestSnapshot {
         let local = self
             .local
             .as_ref()
+            .filter(|_| !sent)
             .map(|(_, observation)| &observation.published);
         let mut published = match (local_only, local) {
             (true, Some(local)) => Arc::clone(local),
@@ -369,7 +393,8 @@ fn change(
     if cleared {
         next.refresh(Local::now().date_naive(), Utc::now(), &uploads);
     }
-    let notify = apply(&mut next, &mut uploads) || cleared;
+    let waited = next.waiting;
+    let notify = apply(&mut next, &mut uploads) || cleared || (waited && !next.waiting);
     latest.send_if_modified(|current| {
         next.secret = Arc::clone(&current.secret);
         next.removals.0 = current.removals.0;
@@ -418,7 +443,33 @@ struct ServerState {
 impl ServerState {
     /// Call this from a blocking thread.
     fn change(&self, apply: impl FnOnce(&mut LatestSnapshot, &mut uploads::Uploads) -> bool) {
-        change(&self.latest, &self.uploads, apply);
+        let mut upload = false;
+        change(&self.latest, &self.uploads, |latest, uploads| {
+            let waited = latest.waiting;
+            let notify = apply(latest, uploads);
+            upload = latest.waiting && !waited;
+            notify
+        });
+        if upload {
+            tokio::spawn(self.clone().build_waiting());
+        }
+    }
+
+    async fn build_waiting(self) {
+        tokio::time::sleep(UPLOAD_WAIT).await;
+        let build = move || {
+            change(&self.latest, &self.uploads, |latest, uploads| {
+                latest.waiting && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+            });
+        };
+        let _ = tokio::task::spawn_blocking(build).await;
+    }
+
+    /// Waits until the totals have every upload that was already answered.
+    async fn up_to_date(&self) {
+        let mut changes = self.latest.subscribe();
+        let built = changes.wait_for(|latest| !latest.waiting);
+        let _ = tokio::time::timeout(REMOVAL_WAIT, built).await;
     }
 
     /// Answers from the uploads on a blocking thread, because a change can hold them.
@@ -539,12 +590,15 @@ pub(crate) struct LocalUsage {
     history: Option<History>,
     lifetime: Option<ModelReport>,
     recent: Option<RecentModelReports>,
+    computer: Arc<str>,
 }
 
 #[cfg(windows)]
 impl LocalUsage {
-    /// Copies the totals per tool and model, not the sessions.
+    /// Copies the totals per tool and model, not the sessions. `computer` is the device ID that an
+    /// agent on this computer uses.
     pub(crate) fn new(
+        computer: &str,
         snapshot: &Snapshot,
         history: Option<&History>,
         lifetime: Option<&ModelReport>,
@@ -566,6 +620,7 @@ impl LocalUsage {
                 ranges: Vec::new(),
                 graph_matched: recent.graph_matched,
             }),
+            computer: computer.into(),
         }
     }
 }
@@ -673,6 +728,7 @@ impl Hub {
             state.change(|latest, uploads| {
                 latest.local = Some((day, observation));
                 latest.local_elsewhere = false;
+                latest.computer = Some(usage.computer);
                 latest.refresh(day, now, uploads)
             });
         });
@@ -734,7 +790,7 @@ impl Hub {
         observed: DateTime<Utc>,
         stale: bool,
     ) {
-        let usage = LocalUsage::new(snapshot, None, None, None);
+        let usage = LocalUsage::new("this-computer", snapshot, None, None, None);
         self.publish(usage, observed, stale);
         self.settle();
     }
@@ -972,6 +1028,10 @@ async fn health(State(state): State<ServerState>) -> Response {
 }
 
 async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri) -> Response {
+    if !authorized(&headers, &state.latest.borrow().secret) {
+        return unauthorized();
+    }
+    state.up_to_date().await;
     let latest = state.latest.borrow();
     if !authorized(&headers, &latest.secret) {
         return unauthorized();
@@ -1019,7 +1079,10 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
         })
         .filter_map(move |latest| {
             let _permit = &permit;
-            let frame = latest.frame?;
+            // Other changes wake this too.
+            let frame = latest
+                .frame
+                .filter(|frame| Some(frame.update.revision) != previous_revision)?;
             let (name, data) = frame.update.event(v4, previous_revision);
             previous_revision = Some(frame.update.revision);
             Some(Ok::<_, Infallible>(Event::default().event(name).data(data)))
@@ -1468,7 +1531,7 @@ mod tests {
                 tools: BTreeMap::from([(Tool::Codex, tokens)]),
                 sessions: vec![],
             };
-            LocalUsage::new(&snapshot, None, None, None)
+            LocalUsage::new("this-computer", &snapshot, None, None, None)
         };
         let upload = hub.uploads.lock().unwrap();
         for input in 1..=20 {
@@ -1542,6 +1605,25 @@ mod tests {
         hub.remove_device("this-computer");
         hub.publish_and_wait(&usage, Utc::now(), false);
         assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
+
+        // An agent that calls this Hub by another name sends at the same time.
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &agent).contains(" 200 "));
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        assert_eq!(today(), (json!(17), vec![json!("this-computer")]));
+        // The app counts again once the agent is quiet, without a moment where both or none do.
+        let mut latest = hub.latest.borrow().clone();
+        let uploads = hub.uploads.lock().unwrap();
+        for (minutes, id) in [(9, "this-computer"), (11, LOCAL_DEVICE_ID)] {
+            latest.refresh(day, Utc::now() + TimeDelta::minutes(minutes), &uploads);
+            let stats = &latest.frame.as_ref().unwrap().published.stats;
+            assert_eq!(stats["devices"].as_array().unwrap().len(), 1, "{minutes}");
+            assert_eq!(stats["devices"][0]["deviceId"], id);
+        }
+        // Without usage of its own, the app leaves the last one of the agent.
+        latest.reset_local();
+        latest.refresh(day, Utc::now() + TimeDelta::minutes(12), &uploads);
+        let stats = &latest.frame.as_ref().unwrap().published.stats;
+        assert_eq!(stats["devices"][0]["deviceId"], "this-computer");
     }
 
     #[test]
@@ -1870,6 +1952,46 @@ mod tests {
         let stats = response(&hub, "GET", "/api/stats", &auth);
         assert!(stats.contains("\"staleAfterMs\":600000"));
         assert!(stats.contains("\"stale\":true"));
+    }
+
+    #[test]
+    fn quick_uploads_share_one_build_of_the_totals() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let minimal = format!("{auth}X-Token-Monitor-Response: minimal\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let upload = |headers: &str, device: &str, tokens: u64| {
+            let body = json!({"deviceId":device,"today":{"totalTokens":tokens}});
+            let answer = send(&hub, "POST", "/api/ingest", headers, &body);
+            assert!(answer.contains(" 200 "), "{answer}");
+            answer
+        };
+        let revision = || hub.latest.borrow().current().unwrap().update.revision;
+        let total = || {
+            let stats = response(&hub, "GET", "/api/stats", &auth);
+            let body = stats.split_once("\r\n\r\n").unwrap().1;
+            let stats: Value = serde_json::from_str(body).unwrap();
+            stats["periods"]["today"]["totalTokens"].as_u64().unwrap()
+        };
+        // The first one is there at once.
+        upload(&minimal, "one", 1);
+        assert_eq!(revision(), 1);
+
+        // A slow computer may need longer for eight uploads than the Hub waits.
+        for tokens in 2..10 {
+            upload(&minimal, "one", tokens);
+        }
+        assert_eq!(total(), 9);
+        let built = revision();
+        assert!((2..9).contains(&built), "{built}");
+        assert!(!hub.latest.borrow().waiting);
+
+        // An answer with the totals has this upload and those before it.
+        upload(&minimal, "one", 20);
+        let answer = upload(&auth, "two", 5);
+        assert!(answer.contains(r#""totalTokens":25"#), "{answer}");
+        assert!(revision() <= built + 2);
+        thread::sleep(2 * UPLOAD_WAIT);
+        assert!(revision() <= built + 2);
     }
 
     #[test]

@@ -269,6 +269,28 @@ fn presets_say_what_they_draw() {
     assert!(rows(Drawn::Custom, false).is_empty());
     let empty = resolved(Drawn::Limits, &[], false, false, Some(&[]));
     assert_eq!(empty.rows, ["No recent limit reading"]);
+    let root = tempfile::tempdir().unwrap();
+    let compact = Compact {
+        language: Language::Japanese,
+        ..Compact::default()
+    };
+    with_facts(None, |facts| {
+        let reader = Reader {
+            facts: &Facts { compact, ..*facts },
+            currency: currency::Settings::open(root.path()).display(),
+            show_used: false,
+            now: Utc::now(),
+        };
+        let rows = |drawn| reader.resolve(drawn, &[], false).rows;
+        assert_eq!(
+            rows(Drawn::LiveRate),
+            ["リアルタイム速度 · アクティビティ待ち"]
+        );
+        assert_eq!(
+            rows(Drawn::WeeklyBars),
+            ["Codex · 5h 64% 残り · 7d 9% 残り"]
+        );
+    });
 }
 
 #[test]

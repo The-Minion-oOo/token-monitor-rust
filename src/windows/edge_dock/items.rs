@@ -1,13 +1,13 @@
 //! The items on the rail, their settings and what each card shows.
 
-use crate::desktop_locale::Language;
+use crate::desktop_locale::{Language, Text};
 use crate::desktop_look::rows::{choices, note, switch_row};
 use crate::desktop_ui::Compact;
 use crate::usage::{ByTool, Session, Tool};
 use crate::windows::{
     Period, RangeUsage,
     composition::{pick, provider_mark},
-    currency, estimated_cost, format_tokens,
+    currency, estimated_cost,
     limit_history::Chart,
     limit_readings::{self, Choice, Provider, Quota},
     limit_settings, ordered_rows,
@@ -18,6 +18,7 @@ use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::fmt::Display;
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_ITEMS: usize = 24;
@@ -360,6 +361,7 @@ impl Line {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cell {
+    /// The name in the replays. It stays English.
     pub(super) label: &'static str,
     /// What the rail writes above the value.
     pub(super) caption: &'static str,
@@ -406,19 +408,20 @@ pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
 
 impl Item {
     fn cell(self, facts: &Facts<'_>, style: &Style, now: DateTime<Utc>) -> (Cell, Option<Instant>) {
+        let language = facts.compact.language;
         let mut cell = Cell {
             label: self.rail_label(),
             caption: match self {
                 Self::LiveRate { .. } => self.rail_label(),
-                _ => self.glyph(),
+                _ => language.phrase(self.glyph()),
             },
             value: "—".into(),
             detail: None,
             provider: None,
             left: None,
             stale: false,
-            title: self.name().into(),
-            hint: "Click to open Home",
+            title: language.phrase(self.name()).into(),
+            hint: language.phrase("Click to open Home"),
             rows: Vec::new(),
         };
         let snapshot = facts.usage.snapshot;
@@ -426,18 +429,19 @@ impl Item {
         match self {
             Self::Usage { period, show_cost } => {
                 if period == Period::Today {
-                    cell.title = "Today's usage".into();
+                    cell.title = language.phrase("Today's usage").into();
                 }
                 let usage = facts.range(period);
                 if let Some(totals) = usage.totals {
                     let total = totals.into_iter().sum::<u128>();
                     cell.value = facts.compact.tray_count(total);
+                    cell.rows.push(tokens(language, total).into());
+                    cell.rows.extend(tool_rows(language, totals));
                     cell.rows
-                        .push(format!("{} tokens", format_tokens(total)).into());
-                    cell.rows.extend(tool_rows(totals));
-                    cell.rows.extend(cost_row(&usage, style).map(Line::from));
+                        .extend(cost_row(language, &usage, style).map(Line::from));
                 } else {
-                    cell.rows.push("Usage unavailable".to_owned().into());
+                    let text = language.text(Text::UsageUnavailable);
+                    cell.rows.push(text.to_owned().into());
                 }
                 if show_cost {
                     cell.detail = Some(rail_cost(&usage, style, facts.compact));
@@ -452,7 +456,7 @@ impl Item {
                     cell.rows.push(format!("{} {}", second.0, second.1).into());
                     format!("{} {}", minute.0, minute.1)
                 } else {
-                    "Waiting for activity".into()
+                    language.phrase("Waiting for activity").into()
                 };
                 cell.rows.push(row.into());
             }
@@ -461,10 +465,11 @@ impl Item {
                 by_tool,
                 detail,
             } => {
-                cell.title = "Recent sessions".into();
-                cell.hint = "Click to open Session history";
+                cell.title = language.phrase("Recent sessions").into();
+                cell.hint = language.phrase("Click to open Session history");
                 let Some(snapshot) = snapshot else {
-                    cell.rows.push("Sessions unavailable".to_owned().into());
+                    let text = language.phrase("Sessions unavailable");
+                    cell.rows.push(text.to_owned().into());
                     return (cell, None);
                 };
                 let running: Vec<_> = running(&snapshot.sessions, now).collect();
@@ -485,7 +490,7 @@ impl Item {
                 cell.value = counted.to_string();
                 cell.detail = match detail {
                     Detail::None => None,
-                    Detail::Tools => Some(working_tools(&running)),
+                    Detail::Tools => Some(working_tools(language, &running)),
                     Detail::Rate => {
                         let rate = facts.rate.map(|reading| reading.expires);
                         expiry = [expiry, rate].into_iter().flatten().min();
@@ -494,31 +499,33 @@ impl Item {
                     }
                 };
                 let limit = if style.automatic { 3 } else { 6 };
-                cell.rows = session_rows(shown, limit, by_tool);
+                cell.rows = session_rows(language, shown, limit, by_tool);
                 if cell.rows.is_empty() {
                     let empty = if running_only {
                         "Nothing running right now"
                     } else {
                         "No sessions today"
                     };
-                    cell.rows.push(empty.to_owned().into());
+                    cell.rows.push(language.phrase(empty).to_owned().into());
                 }
             }
             Self::CacheHit => {
-                cell.title = "Today's cache hit rate".into();
-                let mut tokens = crate::usage::Tokens::default();
+                cell.title = language.phrase("Today's cache hit rate").into();
+                let mut read = crate::usage::Tokens::default();
                 let summed = snapshot.is_some_and(|snapshot| {
-                    snapshot.tools.values().all(|row| tokens.add(*row).is_ok())
+                    snapshot.tools.values().all(|row| read.add(*row).is_ok())
                 });
-                if let Some(rate) = cache_hit_label(tokens).filter(|_| summed) {
+                if let Some(rate) = cache_hit_label(read).filter(|_| summed) {
                     cell.value = rate;
-                    let input = u128::from(tokens.input) + u128::from(tokens.cache_write);
-                    for (name, count) in [("Hit", tokens.cache_read.into()), ("Miss", input)] {
-                        let row = format!("{name} · {} tokens", format_tokens(count));
+                    let input = u128::from(read.input) + u128::from(read.cache_write);
+                    for (name, count) in [("Hit", read.cache_read.into()), ("Miss", input)] {
+                        let row =
+                            format!("{} · {}", language.phrase(name), tokens(language, count));
                         cell.rows.push(row.into());
                     }
                 } else {
-                    cell.rows.push("No cache data today".to_owned().into());
+                    let text = language.phrase("No cache data today");
+                    cell.rows.push(text.to_owned().into());
                 }
             }
             Self::Limits {
@@ -528,7 +535,7 @@ impl Item {
                 show_usage,
                 show_sessions,
             } => {
-                cell.title = format!("{} limits", provider.label());
+                cell.title = language.fill("{provider} limits", &[("provider", &provider.label())]);
                 cell.provider = Some(provider);
                 cell.value = "--".into();
                 if style.automatic {
@@ -547,7 +554,7 @@ impl Item {
                     let wait = (until - now).to_std().unwrap_or_default();
                     expiry = Some(Instant::now() + wait);
                     if let Some(window) = quota.headline(window) {
-                        cell.value = window.value(style.show_used);
+                        cell.value = window.value(language, style.show_used);
                         cell.left = window.left();
                     }
                     if quota.stale {
@@ -555,20 +562,20 @@ impl Item {
                         let account = quota.accounts.first();
                         let device =
                             account.and_then(|account| account.origin.as_ref()?.device.as_deref());
-                        let parts = ["Stale"].into_iter().chain(device);
+                        let parts = [language.phrase("Stale")].into_iter().chain(device);
                         cell.rows.push(parts.collect::<Vec<_>>().join(" · ").into());
                     }
                     if accounts > 1 {
                         let label = if current {
-                            "Current account".into()
+                            language.phrase("Current account").into()
                         } else {
-                            format!("Lowest of {accounts} accounts")
+                            language.fill("Lowest of {count} accounts", &[("count", &accounts)])
                         };
                         cell.rows.push(label.into());
                     }
                     let rows = quota.windows.iter().take(5).map(|window| Line {
                         tool: None,
-                        text: window.row(style.show_used),
+                        text: window.row(language, style.show_used),
                         meter: meter(window, style),
                         history: Chart::new(quota, window, now).filter(|_| style.history),
                     });
@@ -579,14 +586,15 @@ impl Item {
                     } else {
                         "No recent reading"
                     };
-                    cell.rows.push(empty.to_owned().into());
+                    cell.rows.push(language.phrase(empty).to_owned().into());
                 }
                 let Some(tool) = provider.tool() else {
                     return (cell, expiry);
                 };
                 if show_sessions && let Some(snapshot) = snapshot {
                     let own = snapshot.sessions.iter().filter(|row| row.tool == tool);
-                    cell.rows.extend(session_rows(own.collect(), 3, false));
+                    cell.rows
+                        .extend(session_rows(language, own.collect(), 3, false));
                 }
                 if show_usage {
                     for period in [Period::Today, Period::Month] {
@@ -607,6 +615,11 @@ fn meter(window: &limit_readings::Window, style: &Style) -> Option<Meter> {
     Some(Meter { left, shown })
 }
 
+fn tokens(language: Language, count: impl Display) -> String {
+    let count = language.count(count);
+    language.fill("{count} tokens", &[("count", &count)])
+}
+
 /// Sessions used within the last ten minutes and when each one stops counting.
 fn running(
     sessions: &[Session],
@@ -620,12 +633,12 @@ fn running(
     })
 }
 
-fn working_tools(running: &[&Session]) -> String {
+fn working_tools(language: Language, running: &[&Session]) -> String {
     let mut tools: Vec<_> = running.iter().map(|session| session.tool).collect();
     tools.sort_unstable();
     tools.dedup();
     match tools[..] {
-        [] => "Idle".into(),
+        [] => language.phrase("Idle").into(),
         [tool] => short_name(tool).into(),
         [first, ..] => format!("{} +{}", short_name(first), tools.len() - 1),
     }
@@ -635,7 +648,12 @@ fn short_name(tool: Tool) -> &'static str {
     tool.name().split(' ').next().unwrap_or_default()
 }
 
-fn session_rows(mut sessions: Vec<&Session>, limit: usize, by_tool: bool) -> Vec<Line> {
+fn session_rows(
+    language: Language,
+    mut sessions: Vec<&Session>,
+    limit: usize,
+    by_tool: bool,
+) -> Vec<Line> {
     sessions.truncate(limit);
     if by_tool {
         sessions.sort_by_key(|session| (session.tool, Reverse(session.last_active_ms)));
@@ -648,7 +666,7 @@ fn session_rows(mut sessions: Vec<&Session>, limit: usize, by_tool: bool) -> Vec
             .and_then(DateTime::from_timestamp_millis)
             .map(|time| format!("{} · ", time.with_timezone(&Local).format("%H:%M")))
             .unwrap_or_default();
-        let tokens = format!("{} tokens", format_tokens(session.total()));
+        let tokens = tokens(language, session.total());
         if by_tool {
             if heading.replace(session.tool) != Some(session.tool) {
                 rows.push(Line::of(session.tool, session.tool.name().into()));
@@ -662,11 +680,11 @@ fn session_rows(mut sessions: Vec<&Session>, limit: usize, by_tool: bool) -> Vec
     rows
 }
 
-fn cost_row(usage: &RangeUsage<'_>, style: &Style) -> Option<String> {
+fn cost_row(language: Language, usage: &RangeUsage<'_>, style: &Style) -> Option<String> {
     let total = usage.totals?.into_iter().sum::<u128>();
-    let (label, _, unpriced) = estimated_cost(usage.pricing?, style.currency, Language::English);
+    let (label, _, unpriced) = estimated_cost(usage.pricing?, style.currency, language);
     Some(if unpriced > 0 && unpriced < total {
-        format!("{label} (partial)")
+        format!("{label} {}", language.phrase("(partial)"))
     } else {
         label
     })
@@ -685,22 +703,23 @@ fn rail_cost(usage: &RangeUsage<'_>, style: &Style, compact: Compact) -> String 
 
 fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> Option<String> {
     let usage = facts.range(period);
-    let tokens = usage.totals?[tool.index()];
-    let mut row = format!("{} · {} tokens", period.label(), format_tokens(tokens));
+    let count = usage.totals?[tool.index()];
+    let language = facts.compact.language;
+    let period = language.text(period.title());
+    let mut row = format!("{period} · {}", tokens(language, count));
     let price = usage.pricing.and_then(|report| report.tools.get(&tool));
-    if let Some(price) = price.filter(|price| u128::from(price.unpriced_tokens) < tokens) {
-        let cost = style
-            .currency
-            .dashboard_cost(Language::English, price.cost_usd);
+    if let Some(price) = price.filter(|price| u128::from(price.unpriced_tokens) < count) {
+        let cost = style.currency.dashboard_cost(language, price.cost_usd);
         row.push_str(&format!(" · {cost}"));
         if price.unpriced_tokens > 0 {
-            row.push_str(" (partial)");
+            row.push(' ');
+            row.push_str(language.phrase("(partial)"));
         }
     }
     Some(row)
 }
 
-pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<Line> {
+pub(super) fn tool_rows(language: Language, counts: ByTool<u128>) -> Vec<Line> {
     let mut tools: Vec<_> = Tool::ALL
         .into_iter()
         .zip(counts)
@@ -717,14 +736,14 @@ pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<Line> {
     let mut rows: Vec<_> = tools
         .into_iter()
         .map(|(tool, count)| {
-            let text = format!("{} · {} tokens", tool.name(), format_tokens(count));
+            let text = format!("{} · {}", tool.name(), tokens(language, count));
             Line::of(tool, text)
         })
         .collect();
     if !rest.is_empty() {
         let total: u128 = rest.iter().map(|(_, count)| count).sum();
-        let total = format_tokens(total);
-        rows.push(format!("{} other tools · {total} tokens", rest.len()).into());
+        let others = language.fill("{count} other tools", &[("count", &rest.len())]);
+        rows.push(format!("{others} · {}", tokens(language, total)).into());
     }
     rows
 }
@@ -1140,7 +1159,7 @@ pub(super) mod tests {
             if extra > 0 {
                 counts[extra + 1] = extra as u64;
             }
-            let lines = tool_rows(counts.map(u128::from));
+            let lines = tool_rows(Language::English, counts.map(u128::from));
             assert!(lines.iter().all(|line| match line.tool {
                 Some(tool) => line.text.starts_with(tool.name()),
                 None => line.text.contains("other tools"),
@@ -1157,7 +1176,7 @@ pub(super) mod tests {
                     rows[MAX_TOOL_ROWS - 1],
                     format!(
                         "{hidden} other tools · {} tokens",
-                        format_tokens(hidden * (hidden + 1) / 2)
+                        crate::windows::format_tokens(hidden * (hidden + 1) / 2)
                     )
                 );
             }

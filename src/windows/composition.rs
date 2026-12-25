@@ -748,16 +748,19 @@ impl Reader<'_> {
                     .collect(),
             }],
         };
+        let language = self.facts.compact.language;
         let rows = match drawn {
             Drawn::Custom => Vec::new(),
-            Drawn::LiveRate if self.facts.rate.is_none() => {
-                vec!["Live rate · Waiting for activity".into()]
+            Drawn::LiveRate => {
+                let rate = self.rate(false).text;
+                let waiting = language.phrase("Waiting for activity");
+                let rate = self.facts.rate.map_or(waiting, |_| &rate);
+                vec![format!("{} · {rate}", language.phrase("Live rate"))]
             }
-            Drawn::LiveRate => vec![format!("Live rate · {}", self.rate(false).text)],
-            _ if quotas.is_empty() => vec!["No recent limit reading".into()],
+            _ if quotas.is_empty() => vec![language.phrase("No recent limit reading").into()],
             _ => quotas
                 .iter()
-                .map(|quota| quota.summary(self.show_used))
+                .map(|quota| quota.summary(language, self.show_used))
                 .collect(),
         };
         let wanted = drawn.wants(items);
@@ -833,7 +836,7 @@ impl Reader<'_> {
         let text = |quota: &Quota, choice| {
             let window = quota.headline(choice);
             window.map_or_else(Text::missing, |window| Text {
-                text: window.value(self.show_used),
+                text: window.value(self.facts.compact.language, self.show_used),
                 known: !quota.stale,
             })
         };
@@ -995,7 +998,7 @@ impl Reader<'_> {
                     waits.push(wait);
                     text
                 });
-                let value = window.value(self.used(row.value));
+                let value = window.value(self.facts.compact.language, self.used(row.value));
                 let mut text = match (row.metric, reset) {
                     (Metric::Reset, reset) => reset.map_or_else(Text::missing, Text::known),
                     (_, Some(reset)) => Text::known(format!("{value} · {reset}")),

@@ -69,7 +69,7 @@ pub(super) fn show(ui: &mut Ui, data: Data<'_>) -> bool {
 }
 
 /// Today at the left, and a pin on each day with a payment.
-fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
+pub(super) fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
     let look = Look::of(ui);
     let language = desktop_locale::language(ui);
     let today = data.key.today;
@@ -122,7 +122,7 @@ fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
     }
     let date = |days| {
         let day = today.checked_add_days(Days::new(days));
-        day.map_or_else(String::new, |day| language.numeric_date(day))
+        day.map_or_else(String::new, |day| language.named_date(day, today))
     };
     let top = track.bottom() + 4.0;
     for (x, align, text) in [

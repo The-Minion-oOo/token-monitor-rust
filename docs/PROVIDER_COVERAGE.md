@@ -17,7 +17,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | OpenCode | `~/.local/share/opencode/` SQLite and `storage/message/`, and the accounts Orca keeps | `opencode` | `opencode` | Yes | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Turns](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Hermes Agent | `~/.hermes/state.db` | `hermes` | `hermes` | — | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | OpenClaw | `~/.openclaw/agents/` | `openclaw` | — | — | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) |
-| Cursor IDE / Cursor CLI / Grok Bot | Tokscale account exports under `~/.config/tokscale/cursor-cache/` | `cursor` | `cursor` | — | 11.3, 11.11 | [Usage](WINDOWS_CURSOR_EXPORTS.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
+| Cursor IDE / Cursor CLI / Grok Bot | Tokscale account exports under `~/.config/tokscale/cursor-cache/`, or an opt-in sync with a saved session token | `cursor` | `cursor` | — | 11.3, 11.11 | [Usage](WINDOWS_CURSOR_EXPORTS.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Antigravity | Antigravity, IDE, Insiders, backup, ACP and CLI conversation directories under `~/.gemini/`, and those of Orca and T3 Code | `antigravity` | `antigravity` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Gemini CLI | `~/.gemini/tmp/` | `gemini` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
 | Cline | VS Code `saoudrizwan.claude-dev/tasks/` and `~/.cline/data/sessions/` | `cline` | `cline` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |

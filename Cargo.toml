@@ -69,7 +69,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL", "NSValue", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL", "NSValue", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["system-proxy"] }

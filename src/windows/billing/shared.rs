@@ -170,11 +170,7 @@ impl Billing {
 
     /// Whether a Hub may get the list and give it. `None` until that was decided.
     fn may_share(&self, hub: &str) -> Option<bool> {
-        let document = &self.document;
-        let shared = document.hub == hub || document.set_aside.iter().any(|aside| aside.hub == hub);
-        let decided = document.shares.get(hub).copied();
-        // A list that was shared before there was a question stays shared.
-        decided.or(shared.then_some(true))
+        self.document.shares.get(hub).copied()
     }
 
     /// The records made here that the selected Hub's list doesn't have.

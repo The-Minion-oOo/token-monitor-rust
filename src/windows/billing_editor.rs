@@ -15,7 +15,7 @@ use super::{currency, dashboard_drawer as drawer, limit_settings};
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::rows::{self, note};
-use crate::desktop_look::{Look, bold, bold_font, font, paint};
+use crate::desktop_look::{Look, bold, bold_font, font, paint, scaled};
 use chrono::NaiveDate;
 use eframe::egui::{
     self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -319,9 +319,10 @@ impl Plan {
             let language = desktop_locale::language(ui);
             let value = match self.next_charge(today) {
                 _ if !latest => language.phrase("Until the next plan").into(),
-                Some(day) => {
-                    language.fill("{date} · auto", &[("date", &language.numeric_date(day))])
-                }
+                Some(day) => language.fill(
+                    "{date} · auto",
+                    &[("date", &language.named_date(day, today))],
+                ),
                 None => "—".into(),
             };
             let quiet = RichText::new(value).color(Look::of(ui).muted);
@@ -590,7 +591,7 @@ impl Editor {
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(error).size(11.0).color(color));
+                    ui.label(RichText::new(error).size(scaled(ui, 11.0)).color(color));
                 });
         }
         outcome
@@ -641,7 +642,7 @@ impl Editor {
             }
             ui.add_space(7.0);
             let heading = language.phrase(heading).to_uppercase();
-            ui.label(bold(ui, heading).size(10.0).color(look.muted));
+            ui.label(bold(ui, heading).size(scaled(ui, 10.0)).color(look.muted));
             ui.add_space(4.0);
             let width = ui.available_width();
             let columns = (((width + GAP) / (68.0 + GAP)) as usize).max(1);
@@ -726,7 +727,10 @@ impl Editor {
                     .or_else(|| record.payments().last().map(|entry| entry.date))
                     .filter(|day| *day <= data.key.today);
                 let since = first.map(|day| {
-                    language.fill("Since {date}", &[("date", &language.numeric_date(day))])
+                    language.fill(
+                        "Since {date}",
+                        &[("date", &language.named_date(day, data.key.today))],
+                    )
                 });
                 let (text, paid) = if record.kind == Kind::TopUp {
                     // As on the card, a top-up dated ahead counts.
@@ -768,7 +772,7 @@ impl Editor {
         let record = self.saved.clone()?;
         let on = |day: NaiveDate| {
             let left = cards::days_text(language, (day - today).num_days());
-            format!("{} · {left}", language.numeric_date(day))
+            format!("{} · {left}", language.named_date(day, today))
         };
         if record.kind == Kind::TopUp {
             let count = record.payments().len();
@@ -776,7 +780,7 @@ impl Editor {
             let last = record.last_top_up().map(|entry| {
                 let code = &record.terms.currency;
                 let paid = currency::spoken_price(language, code, entry.amount_minor);
-                format!("{} · {paid}", language.numeric_date(entry.date))
+                format!("{} · {paid}", language.named_date(entry.date, today))
             });
             let add = Some((icons::PLUS, "Add top-up"));
             let (label, value) =
@@ -810,7 +814,7 @@ impl Editor {
                 }
                 (None, Some(end)) => {
                     let again = Some((icons::REFRESH, "Resubscribe"));
-                    if fact(ui, "Ended", language.numeric_date(end), again) {
+                    if fact(ui, "Ended", language.named_date(end, today), again) {
                         self.switch(today);
                     }
                 }
@@ -864,18 +868,18 @@ impl Editor {
             title(ui, "History");
             let color = services::color(&record, Palette::workspace(ui));
             for (index, period) in record.periods.iter().enumerate().rev() {
-                let start = language.numeric_date(period.start_date);
+                let start = language.named_date(period.start_date, today);
                 let stop = period.stop();
                 let live = stop.is_none_or(|stop| stop > today);
                 let dates = plan_dates(
                     language,
                     &start,
-                    stop.map(|stop| language.numeric_date(stop)).as_deref(),
+                    stop.map(|stop| language.named_date(stop, today)).as_deref(),
                     period.terms.auto_renew && stop.is_none(),
                 );
                 let price = plan_price(language, &period.terms);
                 let name = shown_plan(ui, &period.terms.plan_name);
-                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), PLAN));
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, PLAN)));
                 paint_plan(ui, rect, &name, &dates, &price, live.then_some(color));
                 let id = ui.make_persistent_id(("plan", index));
                 let label = format!("{name} {dates} {price}");
@@ -1121,7 +1125,7 @@ impl Editor {
                     if count > 1 {
                         let renewing = latest && plan.renewing;
                         let day = |text: &str| {
-                            date(text).map_or(text.into(), |day| language.numeric_date(day))
+                            date(text).map_or(text.into(), |day| language.named_date(day, today))
                         };
                         let end = match (plan.date.trim(), &next) {
                             ("", Some(next)) => next.trim(),
@@ -1224,19 +1228,31 @@ impl Editor {
             rows::sheet(ui, |ui| {
                 for (id, day, text) in &entries {
                     ui.push_id(id, |ui| {
-                        rows::row(ui, &language.numeric_date(*day), None, 170.0, |ui, _| {
-                            let button = if self.armed.is(id) {
-                                let color = Palette::workspace(ui).error;
-                                let sure = "Click again to remove";
-                                rows::text_button(ui, icons::CLOSE, rows::Side::Left, sure, color)
-                            } else {
-                                rows::icon_button(ui, icons::CLOSE, "Remove")
-                            };
-                            if button.clicked() && self.armed.press(ui.ctx(), id) {
-                                removed = Some(id.clone());
-                            }
-                            ui.label(text);
-                        });
+                        rows::row(
+                            ui,
+                            &language.named_date(*day, today),
+                            None,
+                            170.0,
+                            |ui, _| {
+                                let button = if self.armed.is(id) {
+                                    let color = Palette::workspace(ui).error;
+                                    let sure = "Click again to remove";
+                                    rows::text_button(
+                                        ui,
+                                        icons::CLOSE,
+                                        rows::Side::Left,
+                                        sure,
+                                        color,
+                                    )
+                                } else {
+                                    rows::icon_button(ui, icons::CLOSE, "Remove")
+                                };
+                                if button.clicked() && self.armed.press(ui.ctx(), id) {
+                                    removed = Some(id.clone());
+                                }
+                                ui.label(text);
+                            },
+                        );
                     });
                 }
             });
@@ -1488,7 +1504,7 @@ fn style(ui: &mut Ui) {
 }
 
 fn title(ui: &mut Ui, text: &str) {
-    let text = bold(ui, phrase(ui, text)).size(11.0);
+    let text = bold(ui, phrase(ui, text)).size(scaled(ui, 11.0));
     ui.label(text);
     ui.add_space(4.0);
 }
@@ -1538,7 +1554,7 @@ fn shown_plan(ui: &Ui, name: &str) -> String {
     }
 }
 
-/// When a plan ran, as in "Since 8/10/26 · renewing" or "3/10/26 → 8/10/26".
+/// When a plan ran, as in "Since Aug 10 · renewing" or "Mar 10 → Aug 10".
 fn plan_dates(language: Language, start: &str, end: Option<&str>, renewing: bool) -> String {
     if let Some(end) = end {
         return format!("{start} → {end}");

@@ -30,6 +30,10 @@ The placement tests cover a display that goes and comes back, a changed main dis
 
 Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a specific account for other providers than Codex, floating placement, or the glass style.
 
+### Language
+
+The rail and its cards use the app's language and change with it right away. Entries that Javis also has use the same wording. A test measures the texts in all seven languages against the space they have at 100% scaling and the default text size. A long session or tool name still ends with an ellipsis.
+
 ### Rail placement
 
 The Windows rail is 64 DIPs wide, curves into the screen edge at both ends, and starts 30% of the usable vertical travel down its display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep the rows aligned at fractional scaling.

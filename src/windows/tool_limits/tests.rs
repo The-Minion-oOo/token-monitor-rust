@@ -525,6 +525,7 @@ fn every_vendor_color_row_is_used() {
         "hunyuan-t1",
         "nemotron-3",
         "inkling-2",
+        "longcat-2.6",
     ];
     let mut used: Vec<_> = Tool::ALL.into_iter().map(Tool::id).collect();
     used.extend(models.map(|model| theme::model_vendor(model).unwrap()));
@@ -543,6 +544,8 @@ fn every_vendor_color_row_is_used() {
         .collect();
     assert_eq!(unused, Vec::<&str>::new());
     let palette = Palette::for_dark(true);
+    // Gemini CLI follows Gemini, also when that color is changed.
+    assert_eq!(palette.tool_color(Tool::Gemini), palette.vendor("gemini"));
     assert_eq!(
         palette.named_tool_color("new-tool"),
         palette.vendor("default")

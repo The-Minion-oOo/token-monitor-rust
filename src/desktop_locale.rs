@@ -48,6 +48,24 @@ impl Language {
         text
     }
 
+    /// A text that was put together in English, such as a saved one. Each part between dots
+    /// follows the first of the templates that it fits, with an amount in every gap.
+    #[cfg(windows)]
+    pub(crate) fn refill(self, templates: &[&str], text: &str) -> String {
+        let part = |part: &str| {
+            let filled = templates.iter().find_map(|template| {
+                let gaps = unfill(template, part)?;
+                let gaps: Vec<_> = gaps
+                    .iter()
+                    .map(|(name, value)| (*name, value as &dyn Display))
+                    .collect();
+                Some(self.fill(template, &gaps))
+            });
+            filled.unwrap_or_else(|| part.to_owned())
+        };
+        text.split(" · ").map(part).collect::<Vec<_>>().join(" · ")
+    }
+
     /// How long before `now` something happened.
     pub(crate) fn age(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
         let seconds = (now - at).num_seconds().max(0);
@@ -105,6 +123,29 @@ impl Language {
                 format!("{day} de {} de {year}", names[date.month0() as usize])
             }
             _ => date.format("%B %-d, %Y").to_string(),
+        }
+    }
+
+    /// A day with the name of its month, and with the year outside this one, as in
+    /// "Dec 28" or "Jan 9, 2027".
+    #[cfg(windows)]
+    pub(crate) fn named_date(self, date: NaiveDate, today: NaiveDate) -> String {
+        let (year, day, month) = (date.year(), date.day(), self.short_month(date));
+        let near = year == today.year();
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese | Self::Korean => {
+                if near {
+                    self.short_date(date)
+                } else {
+                    self.date(date)
+                }
+            }
+            Self::Portuguese if near => format!("{day} de {month}."),
+            Self::Portuguese => format!("{day} de {month}. de {year}"),
+            Self::Spanish if near => format!("{day} {month}"),
+            Self::Spanish => format!("{day} {month} {year}"),
+            _ if near => format!("{month} {day}"),
+            _ => format!("{month} {day}, {year}"),
         }
     }
 
@@ -166,6 +207,29 @@ impl Language {
             _ => return None,
         })
     }
+}
+
+/// What stands in the gaps of `template` in `text`.
+#[cfg(windows)]
+fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut pieces = template.split('{');
+    let mut rest = text.strip_prefix(pieces.next()?)?;
+    let mut gaps = Vec::new();
+    for piece in pieces {
+        let (name, after) = piece.split_once('}')?;
+        let end = if after.is_empty() {
+            rest.len()
+        } else {
+            rest.find(after)?
+        };
+        let value = &rest[..end];
+        if !value.contains(|letter: char| letter.is_ascii_digit()) {
+            return None;
+        }
+        gaps.push((name, value));
+        rest = &rest[end + after.len()..];
+    }
+    rest.is_empty().then_some(gaps)
 }
 
 /// The weekday that This Week starts on. Synced devices all use Monday so their totals cover the
@@ -392,6 +456,25 @@ mod tests {
             Language::from_preferences(["C.UTF-8", "de-DE"]),
             Language::English
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_named_date_has_its_year_only_outside_this_one() {
+        let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        let today = day(2026, 12, 24);
+        for (language, near, far) in [
+            (Language::English, "Sep 9", "Jan 28, 2027"),
+            (Language::TraditionalChinese, "9月9日", "2027年1月28日"),
+            (Language::SimplifiedChinese, "9月9日", "2027年1月28日"),
+            (Language::Korean, "9월 9일", "2027년 1월 28일"),
+            (Language::Japanese, "9月9日", "2027年1月28日"),
+            (Language::Portuguese, "9 de set.", "28 de jan. de 2027"),
+            (Language::Spanish, "9 sept", "28 ene 2027"),
+        ] {
+            assert_eq!(language.named_date(day(2026, 9, 9), today), near);
+            assert_eq!(language.named_date(day(2027, 1, 28), today), far);
+        }
     }
 
     #[test]

@@ -18,9 +18,7 @@ pub(in crate::windows) fn heading_line(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -
     let size = egui::vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let layout = egui::Layout::left_to_right(egui::Align::Center);
-    // Capitals look centered a point higher.
-    let middle = rect.translate(egui::vec2(0.0, -1.0));
-    add(&mut ui.new_child(egui::UiBuilder::new().max_rect(middle).layout(layout)));
+    add(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)));
     ui.add_space(7.0 - ui.spacing().item_spacing.y);
     rect
 }

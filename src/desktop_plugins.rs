@@ -9,7 +9,7 @@ mod windows_settings;
 #[cfg(windows)]
 pub(crate) use quota_alerts::Reading as QuotaReading;
 
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{Text, fill, phrase, text};
 use crate::plugin_package::{
     self, MODEL_INTELLIGENCE, QUOTA_ALERTS, Report, Reviewed, Surface, ViewMode,
 };
@@ -111,6 +111,15 @@ struct Installation {
     enabled: bool,
 }
 
+#[cfg(windows)]
+impl Installation {
+    /// Whether this version of the app has the plugin of the package. A newer version, or a copied
+    /// settings file, can name another one. It stays saved, but it doesn't run.
+    fn known(&self, plugin: Plugin) -> bool {
+        plugin.revision(&self.digest).is_some() && self.placement == plugin.placement()
+    }
+}
+
 /// Files saved before the enable switches had every plugin on.
 fn on() -> bool {
     true
@@ -138,6 +147,9 @@ struct Saved {
     /// Whether Model Intelligence may read what each model used.
     #[serde(default)]
     model_usage: bool,
+    /// Whether the question about these two was answered, with any answer.
+    #[serde(default)]
+    model_asked: bool,
 }
 
 impl Saved {
@@ -176,12 +188,13 @@ impl Default for Saved {
             quota_revision: None,
             model_updates: false,
             model_usage: false,
+            model_asked: false,
         }
     }
 }
 
 fn load(path: &Path) -> io::Result<Saved> {
-    let saved: Saved = match profile_json::read_limited(path, CONFIG_LIMIT) {
+    let mut saved: Saved = match profile_json::read_limited(path, CONFIG_LIMIT) {
         Ok(saved) => saved,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Saved::default(),
         Err(error) => return Err(error),
@@ -190,15 +203,11 @@ fn load(path: &Path) -> io::Result<Saved> {
         || !(1..=99).contains(&saved.preferences.threshold)
         || saved.windows_quota_delivery && saved.quota_alerts.is_none()
         || (saved.model_updates || saved.model_usage) && saved.model_intelligence.is_none()
-        || Plugin::ALL.iter().any(|plugin| {
-            saved.installation(*plugin).is_some_and(|installed| {
-                plugin.revision(&installed.digest).is_none()
-                    || installed.placement != plugin.placement()
-            })
-        })
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    // Only an answer turns these on. Earlier versions didn't save that there was one.
+    saved.model_asked |= saved.model_updates || saved.model_usage;
     Ok(saved)
 }
 
@@ -272,8 +281,30 @@ impl Command {
     }
 }
 
+/// A package that was read, with what its plugin needs. A large one takes a moment, so all of
+/// this happens on the thread of the review.
+struct Checked {
+    report: Report,
+    #[cfg(windows)]
+    scores: Option<model_intelligence::Scores>,
+}
+
+impl From<Report> for Checked {
+    #[cfg(windows)]
+    fn from(mut report: Report) -> Self {
+        let source = report.model_scores.take();
+        let scores = source.and_then(|source| model_intelligence::Scores::packaged(&source));
+        Self { report, scores }
+    }
+
+    #[cfg(not(windows))]
+    fn from(report: Report) -> Self {
+        Self { report }
+    }
+}
+
 struct Pending {
-    answers: Receiver<io::Result<Report>>,
+    answers: Receiver<io::Result<Checked>>,
     discarded: bool,
     next: Option<PathBuf>,
 }
@@ -288,6 +319,8 @@ pub(crate) struct Plugins {
     path_input: String,
     pending: Option<Pending>,
     preview: Option<Report>,
+    #[cfg(windows)]
+    scores: Option<model_intelligence::Scores>,
     review_error: bool,
     settings_error: Option<&'static str>,
     threshold_draft: String,
@@ -323,6 +356,8 @@ impl Plugins {
             path_input: String::new(),
             pending: None,
             preview: None,
+            #[cfg(windows)]
+            scores: None,
             review_error: false,
             settings_error: (!valid_settings).then_some("Could not read plugin settings."),
             threshold_draft,
@@ -423,7 +458,10 @@ impl Plugins {
         self.preview = None;
         self.review_error = false;
         #[cfg(windows)]
-        self.close_consent();
+        {
+            self.scores = None;
+            self.close_consent();
+        }
         if let Some(pending) = &mut self.pending {
             pending.discarded = true;
             pending.next = None;
@@ -443,6 +481,7 @@ impl Plugins {
             .name("plugin-package-review".into())
             .spawn(move || {
                 let result = picker::open_package(&path).and_then(plugin_package::inspect);
+                let result = result.map(Checked::from);
                 if send.send(result).is_ok() {
                     wake.request_repaint_of(eframe::egui::ViewportId::ROOT);
                 }
@@ -469,12 +508,22 @@ impl Plugins {
         };
         if !pending.discarded {
             self.review_error = result.is_err();
-            self.preview = result.ok();
+            if let Ok(checked) = result {
+                self.look_at(checked);
+            }
         }
         if let Some(next) = self.pending.take().and_then(|pending| pending.next) {
             self.review(next, ctx);
         }
         true
+    }
+
+    fn look_at(&mut self, checked: Checked) {
+        self.preview = Some(checked.report);
+        #[cfg(windows)]
+        {
+            self.scores = checked.scores;
+        }
     }
 
     /// The plugin and the reviewed revision of the package being looked at.
@@ -536,6 +585,7 @@ impl Plugins {
             self.edit(|saved| {
                 if let Some(installed) = saved.installation_mut(plugin) {
                     installed.digest = package.digest.into();
+                    installed.placement = plugin.placement();
                 }
             });
         }
@@ -544,13 +594,10 @@ impl Plugins {
     /// Saves what the plugin needs from the package being looked at.
     fn prepare(&mut self, plugin: Plugin) -> bool {
         #[cfg(windows)]
-        if plugin == Plugin::ModelIntelligence {
-            let report = self.preview.as_ref();
-            let scores = report.and_then(|report| report.model_scores.as_deref());
-            if self.models.install(scores).is_err() {
-                self.settings_error = Some("Could not save the model scores of the plugin.");
-                return false;
-            }
+        if plugin == Plugin::ModelIntelligence && self.models.install(self.scores.as_ref()).is_err()
+        {
+            self.settings_error = Some("Could not save the model scores of the plugin.");
+            return false;
         }
         #[cfg(not(windows))]
         let _ = plugin;
@@ -579,6 +626,7 @@ impl Plugins {
                     Plugin::ModelIntelligence => {
                         saved.model_updates = false;
                         saved.model_usage = false;
+                        saved.model_asked = false;
                     }
                     Plugin::QuotaAlerts => saved.windows_quota_delivery = false,
                 }
@@ -595,9 +643,15 @@ impl Plugins {
     }
 
     #[cfg(windows)]
+    fn known(&self, plugin: Plugin) -> bool {
+        let installed = self.saved.installation(plugin);
+        installed.is_some_and(|installed| installed.known(plugin))
+    }
+
+    #[cfg(windows)]
     fn enabled(&self, plugin: Plugin) -> bool {
         let installed = self.saved.installation(plugin);
-        installed.is_some_and(|installed| installed.enabled)
+        installed.is_some_and(|installed| installed.enabled && installed.known(plugin))
     }
 
     #[cfg(windows)]
@@ -631,7 +685,7 @@ impl Plugins {
 
     #[cfg(windows)]
     fn enable(&mut self, plugin: Plugin, enabled: bool) {
-        if self.saved.plugins_enabled {
+        if self.saved.plugins_enabled && self.known(plugin) {
             self.edit(|saved| {
                 if let Some(installed) = saved.installation_mut(plugin) {
                     installed.enabled = enabled;
@@ -658,6 +712,7 @@ impl Plugins {
                 installed.enabled = true;
                 saved.model_updates = updates;
                 saved.model_usage = usage;
+                saved.model_asked = true;
             }
         });
     }
@@ -889,30 +944,30 @@ impl Plugins {
             let surfaces = view
                 .surfaces
                 .iter()
-                .map(|surface| surface_label(*surface))
+                .map(|surface| surface_label(ui, *surface))
                 .collect::<Vec<_>>();
             if !surfaces.is_empty() {
                 ui.label(format!("{} · {}", view.title, surfaces.join(", ")));
             }
             if !view.targets.is_empty() {
                 let mode = match view.mode {
-                    ViewMode::Append => "Appends",
-                    ViewMode::Replace => "Replaces",
-                    ViewMode::Decorate => "Decorates",
+                    ViewMode::Append => "Adds to {targets}",
+                    ViewMode::Replace => "Replaces {targets}",
+                    ViewMode::Decorate => "Changes the look of {targets}",
                 };
-                ui.small(format!("{mode} {}", view.targets.join(", ")));
+                ui.small(fill(ui, mode, &[("targets", &view.targets.join(", "))]));
             }
         }
         if report.host_settings {
-            ui.small("Package settings declared");
+            ui.small(phrase(ui, "Has its own settings"));
         }
         match report.limits_modules {
             0 => {}
             1 => {
-                ui.small("1 Limits module declared");
+                ui.small(phrase(ui, "Has 1 Limits module"));
             }
             count => {
-                ui.small(format!("{count} Limits modules declared"));
+                ui.small(fill(ui, "Has {count} Limits modules", &[("count", &count)]));
             }
         }
     }
@@ -1001,17 +1056,18 @@ impl Plugins {
     }
 }
 
-fn surface_label(surface: Surface) -> &'static str {
-    match surface {
+fn surface_label(ui: &Ui, surface: Surface) -> &'static str {
+    let name = match surface {
         Surface::Home => "Home",
         Surface::Page => "Page",
         Surface::Notch => "Notch",
-        Surface::EdgeDock => "Edge Dock",
+        Surface::EdgeDock => return text(ui, Text::EdgeDock),
         Surface::Tray => "Tray",
         Surface::Settings => "Settings",
         Surface::Dashboard => "Dashboard card",
         Surface::DashboardPage => "Dashboard page",
-    }
+    };
+    phrase(ui, name)
 }
 
 #[cfg(windows)]
@@ -1036,7 +1092,7 @@ pub(crate) mod tests {
     /// Model Intelligence with generated scores, which may read what each model used.
     #[cfg(windows)]
     pub(crate) fn install_models(plugins: &mut Plugins) {
-        let scores = model_intelligence::tests::source("2026-12-10");
+        let scores = model_intelligence::tests::scores("2026-12-10");
         plugins.models.install(Some(&scores)).unwrap();
         assert!(plugins.edit(|saved| {
             saved.model_usage = true;

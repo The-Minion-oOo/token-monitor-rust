@@ -13,6 +13,7 @@ mod billing_history;
 mod billing_services;
 mod billing_summary;
 mod billing_upcoming;
+mod billing_widget;
 mod bubble;
 mod captures;
 pub(crate) mod child_job;
@@ -22,6 +23,7 @@ mod collection_settings;
 mod color_picker;
 mod composition;
 mod currency;
+mod cursor_sync;
 mod dashboard;
 mod dashboard_attribution;
 mod dashboard_backdrop;
@@ -65,6 +67,7 @@ mod ordered_rows;
 mod overflow_text;
 mod page_header;
 mod popover;
+mod private_folder;
 mod project_rows;
 mod project_shares;
 use crate::{atomic_file, profile_json};
@@ -95,6 +98,7 @@ mod tray;
 mod trends;
 mod usage_query;
 mod usage_rows;
+pub(crate) mod windows_user;
 mod workspace_views;
 mod wsl_panel;
 
@@ -199,6 +203,7 @@ enum Action {
     CloseDashboardWindow,
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
+    DashboardZoom(appearance::Zoom),
     DashboardDevice(usize),
     DashboardFollowMain(bool),
     DashboardToggleRange(Period),
@@ -235,6 +240,7 @@ enum Action {
     Export(export::BenchmarkRequest),
     Hide,
     Refresh,
+    RefreshTray,
     Quit,
 }
 
@@ -496,15 +502,6 @@ pub fn run() -> eframe::Result {
         }
         Err(error) => return Err(eframe::Error::AppCreation(Box::new(error))),
     }
-    options.config.cursor_error = collection_settings::configure_cursor(&options.config)
-        .err()
-        .map(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                "Cursor collection found more than one export folder."
-            } else {
-                "The scanner settings could not be saved for the Cursor export folder."
-            }
-        });
     options.config.antigravity_cache_ready =
         collection_settings::configure_antigravity(&options.config).is_ok();
     let mut viewport = egui::ViewportBuilder::default()
@@ -1804,7 +1801,7 @@ impl ProjectView {
             u128::from(unpriced),
         );
         if unpriced > 0 && unpriced < tokens {
-            text.push_str(" (partial)");
+            let _ = write!(text, " {}", language.phrase("(partial)"));
         }
         text
     }
@@ -1817,13 +1814,14 @@ impl ProjectView {
         currency: currency::Display,
     ) -> Option<&ProjectReport> {
         if let Some(error) = self.error {
-            ui.label(error);
+            ui.label(desktop_locale::phrase(ui, error));
         } else if self.loading {
-            ui.label("Reading project usage…");
+            ui.label(desktop_locale::phrase(ui, "Reading project usage…"));
         }
         let palette = Palette::workspace(ui);
         if self.error.is_some() && self.shown_report(today).is_some() {
-            ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
+            let text = desktop_locale::phrase(ui, "Showing the last project results.");
+            ui.label(RichText::new(text).color(muted(ui)));
         }
         self.reset_scroll |= self
             .search
@@ -1854,14 +1852,18 @@ impl ProjectView {
             }
         }
         if report.rows.is_empty() {
-            ui.label("No project usage in this date range.");
+            ui.label(desktop_locale::phrase(
+                ui,
+                "No project usage in this date range.",
+            ));
         } else if self.matches.is_empty() {
-            ui.label("No matching projects.");
+            ui.label(desktop_locale::phrase(ui, "No matching projects."));
         } else if !self.search.query.trim().is_empty() {
-            ui.small(format!(
-                "{} of {} project groups",
-                format_tokens(self.matches.len()),
-                format_tokens(report.rows.len())
+            let [shown, total] =
+                [&self.matches.len(), &report.rows.len()].map(|n| language.count(n));
+            ui.small(language.fill(
+                "{shown} of {total} project groups",
+                &[("shown", &shown), ("total", &total)],
             ));
         }
         let scroll_salt = "project-results";
@@ -2052,7 +2054,8 @@ impl ProjectView {
                     if let Some(share) = share {
                         project_rows::show_share(&mut detail, share, project.tokens.total());
                     } else {
-                        detail.small("No usage breakdown available");
+                        let text = language.phrase("No usage breakdown available");
+                        detail.small(text);
                     }
                 }
             }
@@ -2299,6 +2302,8 @@ struct TrayApp {
     devices: devices::View,
     /// Moves on with every change to this computer's usage or its prices.
     usage_revision: u64,
+    /// What Model Intelligence was told about the usage.
+    kept_models: usage_query::Kept,
     home_billing: Option<(HomeBillingKey, billing::Frame)>,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
@@ -2550,6 +2555,7 @@ impl TrayApp {
             support_report: support_report::Panel::default(),
             devices: devices::View::default(),
             usage_revision: 0,
+            kept_models: usage_query::Kept::default(),
             home_billing: None,
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing,
@@ -2981,6 +2987,7 @@ impl TrayApp {
         self.dashboard_window.close(ctx, self.benchmark);
         self.quitting = true;
         self.configure_limits();
+        self.collection_settings.stop_cursor_sync();
         self.codex_limits.close();
         self.claude_limits.close();
         self.limit_list.close();
@@ -3304,6 +3311,11 @@ impl TrayApp {
     fn publish_dashboard_window(&mut self, ctx: &Context) {
         let page = self.dashboard_window.plugin_page();
         let models = page == Some(DashboardPage::ModelIntelligence);
+        let pages = self.plugins.dashboard_pages();
+        self.dashboard_window.limit_models(
+            pages.contains(&DashboardPage::ModelIntelligence),
+            self.plugins.reads_models(Plugin::ModelIntelligence),
+        );
         let reading = self.plugins.watch_models(models, ctx);
         if models {
             if let Some(reading) = reading {
@@ -3311,7 +3323,7 @@ impl TrayApp {
                 let usage = request.map(|(period, scope)| usage_query::Reply {
                     period,
                     scope,
-                    answer: self.model_totals(Plugin::ModelIntelligence, period),
+                    answer: self.model_totals(Plugin::ModelIntelligence, period, ctx),
                 });
                 let frame = model_intelligence::Frame { reading, usage };
                 self.dashboard_window.publish_model_intelligence(ctx, frame);
@@ -3485,6 +3497,7 @@ impl TrayApp {
         {
             hub.set_collection_interval(self.collection_settings.interval());
             let usage = crate::hub::LocalUsage::new(
+                self.hub_receiver.computer(),
                 snapshot,
                 self.history.as_ref(),
                 self.lifetime.as_ref(),
@@ -3674,7 +3687,9 @@ impl TrayApp {
             .then(|| self.home_billing_frame())
             .flatten();
         if let Some(hub) = &self.hub {
-            ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
+            let address = [("address", &hub.address as &dyn std::fmt::Display)];
+            let text = desktop_locale::fill(ui, "Hub address  {address}", &address);
+            ui.label(RichText::new(text).color(muted(ui)));
         }
 
         let today = Local::now().date_naive();
@@ -3746,6 +3761,8 @@ impl TrayApp {
 
         let mut destination = None;
         let mut sessions_destination = None;
+        // The first section starts a little lower than the other views.
+        ui.add_space(2.0);
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
@@ -3928,6 +3945,7 @@ impl TrayApp {
         self.hub_stale = false;
         self.collection_error = None;
         self.refresh_button.cancel(footer::Source::Usage);
+        self.tray.refreshing = None;
         self.hub_session_days = None;
         self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
         self.hub_title_names = None;
@@ -4141,6 +4159,15 @@ impl eframe::App for TrayApp {
             self.appearance.glass_tint_alpha(),
         );
         self.currency.poll(ctx);
+        let wake = ctx.clone();
+        let next_sync = self.collection_settings.sync_cursor(
+            &self.limit_credentials,
+            !self.benchmark && !self.quitting,
+            move || wake.request_repaint_of(egui::ViewportId::ROOT),
+        );
+        if let Some(wait) = next_sync {
+            ctx.request_repaint_after(wait);
+        }
         self.retry_session_settings(ctx);
         self.release_check.poll();
         if let Some(result) = self.export.poll()
@@ -4226,6 +4253,8 @@ impl eframe::App for TrayApp {
                     self.message = None;
                     self.refresh_button.at = Some(Local::now());
                     self.refresh_button.scanned(refresh, true);
+                    self.tray
+                        .scanned(desktop_locale::language_of(ctx), refresh, None);
                 }
                 Update::Cached(snapshot) => {
                     self.dashboard_window.invalidate_activity_frame();
@@ -4421,6 +4450,8 @@ impl eframe::App for TrayApp {
                 }
                 Update::Error(message, refresh) => {
                     self.refresh_button.scanned(refresh, false);
+                    self.tray
+                        .scanned(desktop_locale::language_of(ctx), refresh, Some(message));
                     self.message = Some(message);
                     self.collection_error = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {
@@ -4819,6 +4850,11 @@ impl eframe::App for TrayApp {
                         .observe(ctx, observation, self.benchmark);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::DashboardZoom(zoom) => {
+                    if !self.shortcuts.is_recording() {
+                        self.appearance.set_zoom(ctx, zoom);
+                    }
+                }
                 Action::NavigateFromDashboardWindow(destination) => {
                     self.open_from_overview(ctx, Some(destination));
                     self.set_visible(ctx, true);
@@ -4865,6 +4901,10 @@ impl eframe::App for TrayApp {
                     ctx,
                 ),
                 Action::Refresh => self.refresh(),
+                Action::RefreshTray => {
+                    self.refresh();
+                    self.tray.refreshing = Some(self.refresh_button.usage);
+                }
                 Action::Quit => self.quit(ctx),
             }
         }

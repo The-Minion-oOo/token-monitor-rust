@@ -2,7 +2,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, bold, icons};
+use crate::desktop_look::{self, Look, bold, icons, scaled};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -93,7 +93,7 @@ impl Summary {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     self.value(ui, *label, value.as_deref().unwrap_or("—"), display);
                     ui.vertical_centered(|ui| {
-                        let name = RichText::new(language.text(*label)).size(10.5);
+                        let name = RichText::new(language.text(*label)).size(scaled(ui, 10.5));
                         ui.add(egui::Label::new(name.color(palette.secondary)).truncate());
                     });
                     if index > 0 {
@@ -141,9 +141,9 @@ impl Summary {
             value.to_owned()
         };
         let mark = if missing.is_some() { 18.0 } else { 0.0 };
-        let size = egui::vec2(ui.available_width(), 21.0);
+        let size = egui::vec2(ui.available_width(), scaled(ui, 21.0));
         let (cell, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let text = egui::WidgetText::from(bold(ui, value).size(17.0)).into_galley(
+        let text = egui::WidgetText::from(bold(ui, value).size(scaled(ui, 17.0))).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
             (cell.width() - mark - 8.0).max(0.0),
@@ -184,6 +184,8 @@ impl Summary {
 
 #[cfg(test)]
 mod tests {
+    use super::super::appearance::{Palette, text_that_does_not_fit};
+    use super::super::dashboard_ribbon::{Ribbon, RibbonGrouping};
     use super::*;
     use egui::accesskit::{Action, ActionRequest, Role, TreeId};
 
@@ -192,6 +194,32 @@ mod tests {
             egui::Shape::Text(paint) => paint.galley.text().contains(value),
             egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_text(shape, value)),
             _ => false,
+        }
+    }
+
+    #[test]
+    fn larger_text_fits_the_summary() {
+        let directory = tempfile::tempdir().unwrap();
+        let display = currency::Settings::open(directory.path()).display();
+        let summary = Summary {
+            tokens: Some(100),
+            usd: Some(1_200.0),
+            unpriced: 20,
+            ..Summary::default()
+        };
+        let ribbon = Ribbon::new(
+            Some(RibbonGrouping::Tokens),
+            Some([12_345, 900, 700, 0, 4_000]),
+            None,
+        );
+        for width in [360.0, 980.0] {
+            let size = egui::vec2(width, 600.0);
+            let (fixed, overlaps) = text_that_does_not_fit(size, |ui| {
+                summary.draw(ui, display);
+                ribbon.draw(ui, Palette::workspace(ui));
+            });
+            assert!(fixed.is_empty(), "{width}: {fixed:?}");
+            assert!(overlaps.is_empty(), "{width}: {overlaps:#?}");
         }
     }
 

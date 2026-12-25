@@ -21,6 +21,7 @@ const TYPES: [&str; 6] = [
     "Limits",
 ];
 const UPDATES: &str = "Look for newer model scores online";
+const QUESTION: &str = "What may Model Intelligence do?";
 const USAGE: &str = "Use my totals by model";
 const PAGES: usize = 2;
 const AUTOMATION: usize = 4;
@@ -280,7 +281,8 @@ impl Plugins {
                     });
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(self.saved.plugins_enabled, |ui| {
+                    let ready = self.saved.plugins_enabled && self.known(plugin);
+                    ui.add_enabled_ui(ready, |ui| {
                         let mut enabled = self.enabled(plugin);
                         let label = named(ui, "Enable {name}", plugin);
                         if rows::switch(ui, &label, &mut enabled) {
@@ -299,11 +301,16 @@ impl Plugins {
         ui.label(RichText::new(phrase(ui, plugin.about())).color(look.muted));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            note(ui, format!("v{}", self.installed_version(plugin)));
+            if self.known(plugin) {
+                note(ui, format!("v{}", self.installed_version(plugin)));
+            }
             let (kind, color) = plugin.kind(ui.visuals().dark_mode);
             let kind = phrase(ui, TYPES[kind]);
             ui.label(RichText::new(kind).small().color(color));
         });
+        if !self.known(plugin) {
+            note(ui, "This version of the plugin isn't supported yet.");
+        }
         if plugin == Plugin::ModelIntelligence && self.view.consent == Some(Consent::Enable) {
             ui.add_space(6.0);
             let answer = consent_ui(ui, &mut self.view.usage);
@@ -316,9 +323,9 @@ impl Plugins {
         }
     }
 
-    /// Whether enabling a plugin needs an answer about its requests first.
+    /// Whether enabling a plugin needs an answer about what it may do first.
     fn asks(&self, plugin: Plugin, enable: bool) -> bool {
-        enable && plugin == Plugin::ModelIntelligence && !self.saved.model_updates
+        enable && plugin == Plugin::ModelIntelligence && !self.saved.model_asked
     }
 
     fn ask(&mut self, consent: Consent) {
@@ -556,7 +563,9 @@ fn consent_ui(ui: &mut Ui, usage: &mut bool) -> Option<Answer> {
         .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong(phrase(ui, "Look for newer model scores online?"));
+            ui.strong(phrase(ui, QUESTION));
+            ui.add_space(4.0);
+            ui.label(phrase(ui, UPDATES));
             updates_note(ui);
             ui.add_space(6.0);
             usage_switch(ui, usage);
@@ -792,6 +801,46 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_package_only_turns_off_its_own_plugin() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("plugins.json");
+        let newer = "f".repeat(64);
+        let saved = serde_json::json!({
+            "version": 1, "revision": 4,
+            "quotaAlerts": {"digest": newer, "placement": "settings", "enabled": true},
+            "modelIntelligence": {"digest": MODEL_INTELLIGENCE[0].digest, "placement": "dashboardPage", "enabled": true},
+            "preferences": {"lowQuota": true, "threshold": 22, "recovery": false},
+            "windowsQuotaDelivery": true, "pluginsEnabled": true,
+        });
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert!(plugins.settings_error.is_none());
+        assert!(plugins.running(Plugin::ModelIntelligence));
+        assert!(plugins.installed() && !plugins.running(Plugin::QuotaAlerts));
+        let labels = drawn(|ui| {
+            plugins.windows_settings(ui);
+        });
+        assert!(labels.contains_key("This version of the plugin isn't supported yet."));
+        assert!(!labels["Enable Quota alerts"] && labels["Enable Model Intelligence"]);
+
+        // Its switch can't be pressed, and another change keeps what was saved for it.
+        plugins.enable(Plugin::QuotaAlerts, false);
+        plugins.enable_all(false);
+        plugins.enable_all(true);
+        let saved = load(&file).unwrap();
+        let alerts = saved.quota_alerts.unwrap();
+        assert!(alerts.enabled && alerts.digest == newer);
+        assert_eq!(saved.preferences.threshold, 22);
+        assert!(saved.windows_quota_delivery);
+
+        // The package that this version has takes its place.
+        plugins.preview = Some(package("quota-alerts", QUOTA_ALERTS[1].digest));
+        assert!(plugins.update_available());
+        plugins.update();
+        assert!(plugins.running(Plugin::QuotaAlerts));
+    }
+
+    #[test]
     fn a_threshold_is_saved_when_the_panel_closes_and_an_invalid_one_is_not() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
@@ -810,7 +859,7 @@ mod tests {
     fn a_filter_hides_plugins_of_another_type() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         plugins.add(true);
         plugins.clear_preview();
         for (kind, [alerts, models]) in [
@@ -846,17 +895,65 @@ mod tests {
     }
 
     #[test]
+    fn a_package_file_is_ready_to_install_when_its_review_arrives() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("fixture.tmplugin");
+        let source = crate::desktop_plugins::model_intelligence::tests::source("2026-12-10");
+        let package = serde_json::json!({
+            "format": 2,
+            "manifest": {
+                "tmApi": 1, "id": "model-intelligence", "version": "0.1.0",
+                "name": {"en": "Fixture"}, "ui": "ui.mjs", "files": ["ui.mjs", "snapshot.mjs"],
+            },
+            "files": {"ui.mjs": "Ly8gZml4dHVyZQ==", "snapshot.mjs": STANDARD.encode(source)},
+        });
+        std::fs::write(&path, package.to_string()).unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        let ctx = Context::default();
+        plugins.review(path, &ctx);
+        wait_for(|| plugins.poll(&ctx).then_some(()));
+        // Only the scores themselves came back, not their text.
+        assert!(plugins.preview.as_ref().unwrap().model_scores.is_none());
+        assert_eq!(plugins.scores.as_ref().unwrap().models.len(), 7);
+        plugins.clear_preview();
+        assert!(plugins.scores.is_none());
+    }
+
+    #[test]
+    fn a_review_and_its_messages_follow_the_language() {
+        let words = [
+            "Adds to {targets}",
+            "Replaces {targets}",
+            "Changes the look of {targets}",
+            "Has its own settings",
+            "Has 1 Limits module",
+            "Has {count} Limits modules",
+            "Page",
+            "Notch",
+            "Dashboard card",
+            "Dashboard page",
+            "Codex session quota is low · {left}% left",
+            "Codex session quota recovered · {left}% left",
+            "Codex session quota is full",
+            "Dismiss",
+        ];
+        for word in words {
+            assert_ne!(Language::Korean.phrase(word), word);
+        }
+    }
+
+    #[test]
     fn model_scores_come_from_the_package_and_leave_with_the_plugin() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        let mut report = package("model-intelligence", MODEL_INTELLIGENCE[0].digest);
-        let scores = report.model_scores.take();
-        plugins.preview = Some(report);
+        let report = package("model-intelligence", MODEL_INTELLIGENCE[0].digest);
+        plugins.look_at(report.into());
+        let scores = plugins.scores.take();
         plugins.add(true);
         // Without its scores the plugin isn't installed.
         assert!(!plugins.has(Plugin::ModelIntelligence) && plugins.settings_error.is_some());
 
-        plugins.preview.as_mut().unwrap().model_scores = scores;
+        plugins.scores = scores;
         plugins.add(true);
         assert!(plugins.settings_error.is_none());
         let ctx = Context::default();
@@ -924,17 +1021,16 @@ mod tests {
                 plugins.windows_settings(ui);
             })
         };
-        let question = "Look for newer model scores online?";
         let running = |plugins: &Plugins| {
             let updates = plugins.saved.model_updates;
             (plugins.running(Plugin::ModelIntelligence), updates)
         };
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         click(&mut plugins, "Install and enable");
         // Nothing happens before the answer, which names the whole address.
         assert!(!plugins.has(Plugin::ModelIntelligence));
         let asked = labels(&mut plugins);
-        assert!(asked.contains_key(question));
+        assert!(asked.contains_key(QUESTION) && asked.contains_key(UPDATES));
         assert!(asked.keys().any(|label| label.contains(ADDRESS)));
         click(&mut plugins, "Cancel");
         assert!(plugins.preview.is_some() && !plugins.has(Plugin::ModelIntelligence));
@@ -947,8 +1043,18 @@ mod tests {
         let switch = "Enable Model Intelligence";
         click(&mut plugins, switch);
         assert_eq!(running(&plugins), (false, false));
+        // The answer was no, so nobody asks again.
         click(&mut plugins, switch);
-        assert!(labels(&mut plugins).contains_key(question));
+        assert!(!labels(&mut plugins).contains_key(QUESTION));
+        assert_eq!(running(&plugins), (true, false));
+
+        // After a new installation the question comes back.
+        plugins.uninstall(Plugin::ModelIntelligence, true);
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
+        click(&mut plugins, "Install only");
+        assert_eq!(running(&plugins), (false, false));
+        click(&mut plugins, switch);
+        assert!(labels(&mut plugins).contains_key(QUESTION));
         assert_eq!(running(&plugins), (false, false));
         click(&mut plugins, USAGE);
         assert!(!plugins.saved.model_usage);
@@ -956,7 +1062,7 @@ mod tests {
         assert_eq!(running(&plugins), (true, true));
         assert!(plugins.reads_models(Plugin::ModelIntelligence));
         assert!(!plugins.reads_models(Plugin::QuotaAlerts));
-        assert!(!labels(&mut plugins).contains_key(question));
+        assert!(!labels(&mut plugins).contains_key(QUESTION));
         // The answer stays until it is changed in the settings of the plugin.
         click(&mut plugins, switch);
         assert!(!plugins.reads_models(Plugin::ModelIntelligence));
@@ -976,12 +1082,32 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_from_an_earlier_version_is_not_asked_for_again() {
+        for (updates, usage) in [(true, false), (false, true), (false, false)] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut plugins = Plugins::open(profile.path(), false);
+            plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
+            plugins.add(true);
+            plugins.enable_models(updates, usage);
+            plugins.enable(Plugin::ModelIntelligence, false);
+            let mut saved = serde_json::to_value(&plugins.saved).unwrap();
+            saved.as_object_mut().unwrap().remove("modelAsked").unwrap();
+            std::fs::write(&plugins.settings_path, saved.to_string()).unwrap();
+
+            let plugins = Plugins::open(profile.path(), false);
+            assert!(plugins.valid_settings);
+            let asks = plugins.asks(Plugin::ModelIntelligence, true);
+            assert_eq!(asks, !updates && !usage);
+        }
+    }
+
+    #[test]
     fn a_running_page_plugin_adds_its_page_and_leaves_quota_alerts_alone() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
         let alerts = plugins.saved.quota_revision;
         assert_eq!(plugins.dashboard_pages(), []);
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         plugins.add(true);
         assert_eq!(plugins.summary(Language::English), "2 of 2 on");
         assert_eq!(

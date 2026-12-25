@@ -3,7 +3,6 @@ use crate::js_json::{KeyOrder, write as write_js_json, write_string};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Query, Request, State};
 use axum::response::Response;
-use chrono::{Local, Utc};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -407,7 +406,7 @@ pub(super) async fn put_page(
             outcome
                 .as_ref()
                 .is_some_and(|value| value.as_ref().is_ok_and(|(_, changed)| *changed))
-                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+                && latest.take_upload(uploads)
         });
         match outcome {
             None => unauthorized(),

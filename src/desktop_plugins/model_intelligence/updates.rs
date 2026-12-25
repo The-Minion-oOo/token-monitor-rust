@@ -26,8 +26,11 @@ const INTERVAL: TimeDelta = TimeDelta::hours(1);
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The days before the current publication.
 const HISTORY: usize = 89;
-/// Models in the whole history, so that its file stays readable.
-const HISTORY_MODELS: usize = 40_000;
+const HISTORY_LIMIT: u64 = 16 * 1024 * 1024;
+/// An answer grows a little when it is saved, for example from `5` to `5.0`.
+const KEPT_LIMIT: u64 = 2 * SCORES_LIMIT;
+
+const LOCK: &str = "model-intelligence.lock";
 
 /// The files of the plugin.
 #[derive(Clone)]
@@ -73,7 +76,7 @@ impl Files {
     fn lock(&self) -> io::Result<File> {
         let mut tries = 40;
         loop {
-            match profile_json::lock_directory(&self.profile, "model-intelligence.lock") {
+            match profile_json::lock_directory(&self.profile, LOCK) {
                 Err(_) if tries > 0 => thread::sleep(Duration::from_millis(25)),
                 result => return result,
             }
@@ -82,23 +85,32 @@ impl Files {
     }
 
     pub(super) fn install(&self, scores: &Scores) -> io::Result<()> {
-        profile_json::write(&self.package(), scores)
+        profile_json::write_limited(&self.package(), scores, SCORES_LIMIT)
     }
 
     /// Deletes the scores of the package, and everything else unless it should stay.
     pub(super) fn uninstall(&self, keep_data: bool) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
         let mut files = vec![self.package()];
         if !keep_data {
             files.extend([self.kept(), self.history()]);
+            files.extend(self.set_aside()?);
         }
         for file in files {
-            match std::fs::remove_file(file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+            remove(&file)?;
         }
-        Ok(())
+        drop(lock);
+        remove(&self.profile.join(LOCK))
+    }
+
+    /// The damaged files that [`State::attempt`] put beside the new one.
+    fn set_aside(&self) -> io::Result<Vec<PathBuf>> {
+        let next = profile_json::unreadable(&self.kept())?;
+        let names = (1..).map(|number| {
+            let name = format!("unreadable-{number}.json");
+            self.kept().with_extension(name)
+        });
+        Ok(names.take_while(|name| *name != next).collect())
     }
 
     fn read_package(&self) -> Option<Scores> {
@@ -106,23 +118,38 @@ impl Files {
         scores.ok().filter(Scores::valid)
     }
 
-    fn read_kept(&self) -> Kept {
-        // Spaces and defaults make the file a little larger than the answer it came from.
-        let kept = profile_json::read_limited(&self.kept(), 2 * SCORES_LIMIT);
-        let mut kept: Kept = kept.unwrap_or_default();
-        kept.scores = kept
-            .scores
-            .filter(|scores| scores.valid() && scores.published().is_some());
-        kept
+    /// The last publication. Only a missing file is an empty one. `InvalidData` is damage. After
+    /// any other error the file must stay as it is.
+    fn read_kept(&self) -> io::Result<Kept> {
+        let kept = match profile_json::read_limited::<Kept>(&self.kept(), KEPT_LIMIT) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Kept::default()),
+            kept => kept?,
+        };
+        let readable = |scores: &Scores| scores.valid() && scores.published().is_some();
+        if !kept.scores.as_ref().is_none_or(readable) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(kept)
     }
 
     /// The earlier publications. An unreadable file is an error, so that it is never replaced.
     fn read_history(&self) -> io::Result<Vec<Arc<Scores>>> {
-        let history: History = profile_json::read(&self.history())?;
+        let history = profile_json::read_limited::<History>(&self.history(), HISTORY_LIMIT);
+        let history = match history {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => History::default(),
+            history => history?,
+        };
         let mut publications = history.publications;
         publications.retain(|scores| scores.valid() && scores.published().is_some());
         publications.sort_by_key(|scores| scores.generated_at);
         Ok(publications.into_iter().map(Arc::new).collect())
+    }
+}
+
+fn remove(file: &Path) -> io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -138,7 +165,8 @@ impl State {
     fn load(files: Files) -> Option<Self> {
         Some(Self {
             package: Arc::new(files.read_package()?),
-            kept: files.read_kept(),
+            // The next attempt reads it again.
+            kept: files.read_kept().unwrap_or_default(),
             history: files.read_history(),
             files,
         })
@@ -174,7 +202,8 @@ impl State {
     /// How long to wait before the address may be asked again.
     fn wait(&self, now: DateTime<Utc>) -> TimeDelta {
         let last = DateTime::from_timestamp_millis(self.kept.attempted_at).unwrap_or_default();
-        // A time in the future was saved before the clock of this computer went back.
+        // A time in the future was saved before the clock of this computer went back. `attempt`
+        // starts the hour again.
         if last > now {
             return TimeDelta::zero();
         }
@@ -185,23 +214,42 @@ impl State {
     fn attempt(&mut self, now: DateTime<Utc>) -> io::Result<bool> {
         let _lock = self.files.lock()?;
         // Another window may have asked in the meantime.
-        self.kept = self.files.read_kept();
-        self.history = self.files.read_history();
+        self.kept = match self.files.read_kept() {
+            // It never gets better, and the checks would stop for good.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                profile_json::set_aside(&self.files.kept())?;
+                Kept::default()
+            }
+            kept => kept?,
+        };
+        let history = self.files.read_history();
+        // A damaged history doesn't stop the checks. One that can't be opened now would miss a day.
+        if let Err(error) = &history
+            && error.kind() != io::ErrorKind::InvalidData
+        {
+            return Err(error.kind().into());
+        }
+        self.history = history;
         if self.wait(now) > TimeDelta::zero() {
             return Ok(false);
         }
+        // Nothing tells how long ago a time in the future was.
+        let clock_went_back = self.kept.attempted_at > now.timestamp_millis();
         self.kept.attempted_at = now.timestamp_millis();
-        profile_json::write(&self.files.kept(), &self.kept)?;
-        Ok(true)
+        profile_json::write_limited(&self.files.kept(), &self.kept, KEPT_LIMIT)?;
+        Ok(!clock_went_back)
     }
 
     /// Keeps a good answer. Anything else only leaves a note that the check failed.
     fn finish(&mut self, body: Option<Vec<u8>>, now: DateTime<Utc>, open: impl Fn() -> bool) {
+        // The plugin may be gone, with its files and their lock.
+        if !open() {
+            return;
+        }
         let Ok(_lock) = self.files.lock() else {
             self.kept.failed = true;
             return;
         };
-        // The plugin may be gone, with its files.
         if !open() {
             return;
         }
@@ -215,7 +263,8 @@ impl State {
             kept.checked_at = now.timestamp_millis();
         }
         // Without its place in the history the old publication stays the current one.
-        if archived.is_ok() && profile_json::write(&self.files.kept(), &kept).is_ok() {
+        let write = || profile_json::write_limited(&self.files.kept(), &kept, KEPT_LIMIT);
+        if archived.is_ok() && write().is_ok() {
             self.kept = kept;
         } else {
             self.kept.failed = true;
@@ -237,15 +286,25 @@ impl State {
         let mut publications = history.clone();
         publications.retain(|earlier| earlier.day() < kept.day());
         publications.push(Arc::new(kept.clone()));
-        let models = |publications: &[Arc<Scores>]| -> usize {
-            publications.iter().map(|scores| scores.models.len()).sum()
-        };
-        while publications.len() > HISTORY || models(&publications) > HISTORY_MODELS {
-            publications.remove(0);
+        // The newest ones stay, as many as the file has room for.
+        let mut size = r#"{"publications":[]}"#.len();
+        let mut fits = 0;
+        for scores in publications.iter().rev().take(HISTORY) {
+            size += serde_json::to_vec(&**scores)?.len() + 1;
+            if size as u64 > HISTORY_LIMIT {
+                break;
+            }
+            fits += 1;
         }
-        let saved: Vec<&Scores> = publications.iter().map(|scores| &**scores).collect();
-        let saved = serde_json::json!({ "publications": saved });
-        profile_json::write(&self.files.history(), &saved)?;
+        publications.drain(..publications.len() - fits);
+        #[derive(Serialize)]
+        struct Saved<'a> {
+            publications: Vec<&'a Scores>,
+        }
+        let saved = Saved {
+            publications: publications.iter().map(|scores| &**scores).collect(),
+        };
+        profile_json::write_limited(&self.files.history(), &saved, HISTORY_LIMIT)?;
         *history = publications;
         Ok(())
     }
@@ -423,8 +482,12 @@ mod tests {
         let mut later = State::load(files).unwrap();
         assert!(!later.attempt(now + TimeDelta::minutes(59)).unwrap());
         assert!(later.attempt(now + TimeDelta::minutes(60)).unwrap());
-        // A clock that went back doesn't stop the checks for long.
-        assert!(state.attempt(now - TimeDelta::days(30)).unwrap());
+        // A clock that went back neither allows a second request nor stops the checks for long.
+        let back = now - TimeDelta::days(30);
+        assert!(!state.attempt(back).unwrap());
+        assert_eq!(state.wait(back), TimeDelta::hours(1));
+        assert!(!other.attempt(back + TimeDelta::minutes(59)).unwrap());
+        assert!(other.attempt(back + TimeDelta::minutes(60)).unwrap());
     }
 
     #[test]
@@ -433,6 +496,64 @@ mod tests {
         let mut state = State::load(files.clone()).unwrap();
         std::fs::create_dir(files.kept()).unwrap();
         assert!(state.attempt(at("2026-12-10")).is_err());
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_now_are_never_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_profile, files) = installed("2026-12-01");
+        let mut state = State::load(files.clone()).unwrap();
+        for day in ["2026-12-04", "2026-12-05"] {
+            assert!(state.attempt(at(day)).unwrap());
+            state.finish(body(&publication(day)), at(day), || true);
+        }
+        for file in [files.kept(), files.history()] {
+            let before = std::fs::read(&file).unwrap();
+            // Another program holds the file for a moment.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&file)
+                .unwrap();
+            let mut state = State::load(files.clone()).unwrap();
+            assert!(state.attempt(at("2026-12-06")).is_err());
+            drop(held);
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+        }
+        let mut later = State::load(files.clone()).unwrap();
+        assert_eq!(days(&later), ["2026-12-04", "2026-12-05"]);
+        assert!(later.attempt(at("2026-12-06")).unwrap());
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside_and_the_checks_go_on() {
+        let (profile, files) = installed("2026-12-01");
+        let aside = |number| {
+            let name = format!("model-intelligence.unreadable-{number}.json");
+            profile.path().join(name)
+        };
+        let damaged = [
+            &b"{broken"[..],
+            br#"{"scores":{"schema":1},"attemptedAt":1}"#,
+        ];
+        for (number, damaged) in (1..).zip(damaged) {
+            std::fs::write(files.kept(), damaged).unwrap();
+            let mut state = State::load(files.clone()).unwrap();
+            let now = at("2026-12-08");
+            assert!(state.attempt(now).unwrap());
+            assert_eq!(std::fs::read(aside(number)).unwrap(), damaged);
+            // The hour counts again from this attempt.
+            assert!(!state.attempt(now).unwrap());
+            let next = publication("2026-12-08");
+            state.finish(body(&next), now, || true);
+            assert!(!state.kept.failed);
+            let later = State::load(files.clone()).unwrap();
+            assert_eq!(*later.status(true, false).scores, next);
+        }
+        files.uninstall(true).unwrap();
+        assert!(aside(1).exists() && aside(2).exists());
+        files.uninstall(false).unwrap();
+        assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -460,6 +581,41 @@ mod tests {
         let kept = days(&State::load(files).unwrap());
         assert_eq!(kept.len(), HISTORY + 1);
         assert_eq!(kept.last().unwrap(), "2027-04-02");
+    }
+
+    #[test]
+    fn the_largest_answers_and_a_full_history_can_be_read_again() {
+        let (_profile, files) = installed("2026-12-01");
+        let mut state = State::load(files.clone()).unwrap();
+        let first: NaiveDate = "2026-12-04".parse().unwrap();
+        // Many short models, so that spaces and names of fields weigh the most.
+        let mut large = scores("2026-12-04");
+        let model = large.models[0].clone();
+        for index in 0.. {
+            let mut model = model.clone();
+            model.id = format!("a/{index}");
+            large.models.push(model);
+            if index % 500 == 0
+                && serde_json::to_vec(&large).unwrap().len() > SCORES_LIMIT as usize - 150_000
+            {
+                break;
+            }
+        }
+        for day in first.iter_days().take(25) {
+            let day = day.to_string();
+            let mut next = large.clone();
+            next.price_date = day.parse().unwrap();
+            next.generated_at = at(&day).timestamp_millis();
+            let body = body(&next).unwrap();
+            assert!(body.len() < SCORES_LIMIT as usize);
+            state.finish(Some(body), at(&day), || true);
+            assert!(!state.kept.failed, "{day}");
+        }
+        let shown = days(&state);
+        assert!((15..25).contains(&shown.len()), "{shown:?}");
+        assert_eq!(shown.last().unwrap(), "2026-12-28");
+        assert_eq!(days(&State::load(files.clone()).unwrap()), shown);
+        assert!(std::fs::metadata(files.history()).unwrap().len() <= 16 * 1024 * 1024);
     }
 
     #[test]
@@ -548,11 +704,9 @@ mod tests {
         files.uninstall(true).unwrap();
         assert!(!files.package().exists() && files.kept().exists() && files.history().exists());
         files.uninstall(false).unwrap();
-        let left: Vec<_> = std::fs::read_dir(profile.path())
-            .unwrap()
-            .map(|file| file.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["model-intelligence.lock"]);
+        // An answer that comes after that brings no file back either.
+        state.finish(body(&publication("2026-12-06")), at("2026-12-06"), || false);
+        assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
     }
 
     /// Answers one request on this computer and hands back what was asked.

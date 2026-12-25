@@ -1,17 +1,47 @@
 use super::{Turn, clean_title, model_name, open_local, timestamp};
+use crate::session_activity::State;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
+/// The session one of the first records names. `session-meta` names the agent instead.
 pub(super) fn first_session_id(path: &Path) -> Option<String> {
-    let mut line = Vec::new();
-    BufReader::new(open_local(path).ok()?.take(64 * 1024))
-        .read_until(b'\n', &mut line)
-        .ok()?;
-    let record: Value =
-        serde_json::from_slice(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line)).ok()?;
-    record["sessionId"].as_str().map(str::to_owned)
+    BufReader::new(open_local(path).ok()?.take(256 * 1024))
+        .split(b'\n')
+        .take(16)
+        .map_while(Result::ok)
+        .find_map(|line| {
+            let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+            let record: Value = serde_json::from_slice(line).ok()?;
+            let id = record["sessionId"].as_str().filter(|id| !id.is_empty())?;
+            (record["type"] != "session-meta").then(|| id.to_owned())
+        })
+}
+
+/// Whether the last turn still works. Text written before a tool call is a finished reply too, so
+/// the next step opens the turn again.
+pub(crate) fn state<'a>(rows: impl Iterator<Item = &'a [u8]>) -> Option<State> {
+    let mut state = None;
+    let mut closed = false;
+    for row in rows {
+        let Ok(entry) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        let kind = entry["type"].as_str();
+        state = Some(match (kind, entry["status"].as_str()) {
+            // The result of a cancelled tool can follow the end of its turn.
+            (Some("function_call_result"), _) if closed => continue,
+            (Some("function_call_result" | "function_call" | "reasoning"), _) => State::Running,
+            (Some("acp-terminal-state"), _) => State::Idle,
+            (Some("message"), Some("completed")) if entry["role"] == "assistant" => State::Idle,
+            (Some("message"), Some("incomplete")) if entry["role"] == "assistant" => State::Running,
+            _ if prompt(&entry).is_some() => State::Running,
+            _ => continue,
+        });
+        closed = kind == Some("acp-terminal-state");
+    }
+    state
 }
 
 pub(super) fn prompt(entry: &Value) -> Option<String> {
@@ -184,4 +214,45 @@ pub(super) fn usage_turn(usage: &Value) -> Option<Turn> {
         ..Turn::default()
     };
     (turn.total() > 0).then_some(turn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_turn_works_until_its_last_step_and_not_after_its_end() {
+        let user = json!({"type":"message","role":"user","content":"Generated prompt"});
+        let echo = json!({"type":"message","role":"user","content":"Generated output",
+                          "providerData":{"skipRun":true}});
+        let reply = json!({"type":"message","role":"assistant","status":"completed"});
+        let dropped = json!({"type":"message","role":"assistant","status":"incomplete"});
+        let call = json!({"type":"function_call"});
+        let result = json!({"type":"function_call_result","status":"completed"});
+        let thought = json!({"type":"reasoning"});
+        let end = json!({"type":"acp-terminal-state","stopReason":"cancelled"});
+        let title = json!({"type":"ai-title","aiTitle":"Generated title"});
+        for (rows, expected) in [
+            (vec![&title, &echo], None),
+            (vec![&user], Some(State::Running)),
+            (vec![&user, &reply, &title, &echo], Some(State::Idle)),
+            (vec![&user, &reply, &user], Some(State::Running)),
+            (vec![&user, &dropped], Some(State::Running)),
+            // The text before a tool call is a finished reply too.
+            (vec![&user, &reply, &call], Some(State::Running)),
+            (vec![&user, &reply, &call, &result], Some(State::Running)),
+            (vec![&user, &reply, &thought], Some(State::Running)),
+            (vec![&call, &result, &reply], Some(State::Idle)),
+            (vec![&call, &end], Some(State::Idle)),
+            // A cancelled tool answers late, but only a new step starts another turn.
+            (vec![&call, &end, &result], Some(State::Idle)),
+            (vec![&call, &end, &result, &call], Some(State::Running)),
+            (vec![&call, &end, &user, &result], Some(State::Running)),
+        ] {
+            let lines: Vec<_> = rows.iter().map(|row| row.to_string()).collect();
+            let state = state(lines.iter().map(String::as_bytes));
+            assert_eq!(state, expected, "{lines:?}");
+        }
+    }
 }

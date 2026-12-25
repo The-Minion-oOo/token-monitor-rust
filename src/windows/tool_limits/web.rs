@@ -620,7 +620,7 @@ impl Provider {
                     }))
                     .map_err(|_| Error::Invalid)?;
                     let body = post("/v2/billing/meter/get-user-resource", &payload, &headers)?;
-                    parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE, international)?
+                    parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE, international, observed)?
                 }
             }
             Self::Zed => {
@@ -962,6 +962,13 @@ fn hark_token(raw: &str) -> Option<&str> {
 struct Session {
     header: Zeroizing<String>,
     device: Option<String>,
+}
+
+/// The value of the session cookie that a pasted Cursor sign-in holds.
+pub(super) fn cursor_token(raw: &str) -> Option<Zeroizing<String>> {
+    let session = session(Provider::Cursor, raw)?;
+    let (_, value) = session.header.split_once('=')?;
+    Some(secret(&[value]))
 }
 
 /// Text with a secret in it, written once into the only copy.

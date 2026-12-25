@@ -11,8 +11,7 @@ use super::{
     surface_facts::Facts,
     tray::DISPLAY_LABELS,
 };
-use crate::desktop_locale::phrase;
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Language, Text, language_of, phrase};
 use crate::desktop_look::rows::{card, choices, hero, menu, surface};
 use crate::desktop_ui::Compact;
 use chrono::Utc;
@@ -258,6 +257,7 @@ struct Readout {
 
 #[derive(PartialEq)]
 struct CostReadout {
+    language: Language,
     currency: currency::Display,
     usd: f64,
     tokens: u128,
@@ -268,7 +268,7 @@ impl Readout {
     fn cost_text(&self) -> Option<String> {
         self.cost.as_ref().map(|cost| {
             cost.currency
-                .reported_cost(cost.usd, cost.tokens, cost.unpriced)
+                .reported_cost(cost.language, cost.usd, cost.tokens, cost.unpriced)
         })
     }
 
@@ -300,7 +300,7 @@ pub(super) struct Bubble {
     window: Option<native::Window>,
     /// What the preview in Settings shows.
     parts: Vec<Part>,
-    last_style: Option<(Palette, currency::Display, bool, bool)>,
+    last_style: Option<(Palette, Language, currency::Display, bool, bool)>,
     expiry: Option<Instant>,
     dirty: bool,
     sender: Sender<Action>,
@@ -485,7 +485,8 @@ impl Bubble {
         }
         let palette = Palette::active(ctx);
         let show_used = limit_settings::show_used(ctx);
-        let style = (palette, currency, show_used, available);
+        let language = language_of(ctx);
+        let style = (palette, language, currency, show_used, available);
         let now = Instant::now();
         let wake = |expiry: Option<Instant>| {
             if let Some(expiry) = expiry.filter(|_| available) {
@@ -566,6 +567,7 @@ impl Bubble {
             let cost = usage.filter(|_| content.shows_cost()).and_then(|usage| {
                 let (usd, unpriced) = usage.pricing?.pricing_totals();
                 (usd.is_finite() && usd >= 0.0).then_some(CostReadout {
+                    language,
                     currency,
                     usd,
                     tokens: tokens?,

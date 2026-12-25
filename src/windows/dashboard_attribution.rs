@@ -4,7 +4,7 @@ use super::dashboard_details::Item;
 use super::dashboard_drawer::{self as drawer, BarRow, Mark};
 use super::{currency, detail_tokens, model_settings};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{bold, rows as controls};
+use crate::desktop_look::{bold, rows as controls, scaled};
 use crate::scanner_report::ModelUsage;
 use crate::usage::{ByTool, ModelReport, Tool, dashboard_token_parts};
 use eframe::egui::{self, RichText, Ui};
@@ -271,9 +271,10 @@ impl View {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         controls::strip_row(ui, 10.0, |ui| {
-            ui.label(bold(ui, language.text(Text::DashboardAttribution)).size(12.0));
+            ui.label(bold(ui, language.text(Text::DashboardAttribution)).size(scaled(ui, 12.0)));
             if frame.total == Some(0) {
-                let empty = RichText::new(language.text(Text::DashboardNoUsage)).size(11.0);
+                let empty =
+                    RichText::new(language.text(Text::DashboardNoUsage)).size(scaled(ui, 11.0));
                 ui.label(empty.color(palette.secondary));
             }
             let metrics = [
@@ -307,7 +308,7 @@ impl View {
         for (index, (heading, rows)) in groups.into_iter().enumerate() {
             ui.add_space(if index == 0 { 10.0 } else { 14.0 });
             let heading = language.text(heading).to_uppercase();
-            let heading = bold(ui, heading).size(10.0);
+            let heading = bold(ui, heading).size(scaled(ui, 10.0));
             ui.label(heading.color(palette.secondary));
             ui.add_space(3.0);
             ui.spacing_mut().item_spacing.y = 2.0;

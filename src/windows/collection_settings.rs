@@ -1,4 +1,6 @@
+use super::cursor_sync::Sync;
 use super::installed_tools::Finder;
+use super::limit_credentials::Credentials;
 use super::profile_json::{self, Stored};
 use super::tool_list::{self, Found, SavedTool};
 use super::wsl_panel::Panel;
@@ -8,6 +10,7 @@ use crate::desktop_look::rows::{
     button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
 };
 use crate::usage::{Config, FullScan, Tool, codex_work};
+use chrono::Utc;
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -18,7 +21,9 @@ use std::time::Duration;
 
 const MAX_FOLDERS_PER_TOOL: usize = 16;
 
-pub(super) fn configure_cursor(config: &Config) -> io::Result<()> {
+/// Makes `cursor_cache` the only folder the scanner reads for Cursor. `own` is where the
+/// synced usage goes, so a folder in it was never somebody else's choice.
+fn configure_cursor(config: &Config, own: &Path) -> io::Result<()> {
     if config.cursor_conflict()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -27,6 +32,7 @@ pub(super) fn configure_cursor(config: &Config) -> io::Result<()> {
         Tool::Cursor,
         &config.cursor_cache,
         config.uses_private_cursor_cache(),
+        Some(own),
     )
 }
 
@@ -37,6 +43,7 @@ pub(super) fn configure_antigravity(config: &Config) -> io::Result<()> {
         Tool::Antigravity,
         &config.antigravity_cache,
         config.antigravity_cache == private,
+        None,
     )
 }
 
@@ -45,6 +52,7 @@ fn configure_scanner_root(
     tool: Tool,
     root: &Path,
     built_in: bool,
+    own: Option<&Path>,
 ) -> io::Result<()> {
     let path = config.cache.join("settings.json");
     let mut settings: Map<String, Value> = profile_json::read(&path)?;
@@ -60,6 +68,15 @@ fn configure_scanner_root(
         .ok_or(io::ErrorKind::InvalidData)?;
     let selected_root = serde_json::to_value([root])?;
     if built_in {
+        let ours = |value: &Value| {
+            let folders = value.as_array().map(Vec::as_slice).unwrap_or_default();
+            let folder = |value: &Value| Some(Path::new(value.as_str()?).starts_with(own?));
+            folders.first().and_then(folder) == Some(true)
+        };
+        if sources.get(tool.id()).is_some_and(ours) {
+            sources.remove(tool.id());
+            return profile_json::write(&path, &settings);
+        }
         // An explicit scanner config can belong to the caller. The scanner
         // already discovers this directory without a settings write.
         return if sources.get(tool.id()).is_none_or(|value| {
@@ -75,6 +92,32 @@ fn configure_scanner_root(
     }
     sources.insert(tool.id().into(), selected_root);
     profile_json::write(&path, &settings)
+}
+
+/// Where the usage of Cursor comes from. Only one counts, so nothing counts twice.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CursorSource {
+    #[default]
+    Exports,
+    Sync,
+}
+
+impl CursorSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Exports => "Account exports",
+            Self::Sync => "Sync with Cursor",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -95,6 +138,18 @@ struct Profile {
     codex_cloud: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     hide_codex_work: bool,
+    #[serde(
+        deserialize_with = "profile_json::read_known",
+        skip_serializing_if = "CursorSource::is_default"
+    )]
+    cursor_source: CursorSource,
+    /// Whether Cursor may be asked. What came before counts either way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cursor_sync: bool,
+    /// The folder of the synced usage. After deleting it another one begins, because the
+    /// archive keeps the days of each folder apart.
+    #[serde(skip_serializing_if = "is_zero")]
+    cursor_folder: u32,
 }
 
 impl Profile {
@@ -127,6 +182,9 @@ impl Default for Profile {
             codex_work: false,
             codex_cloud: false,
             hide_codex_work: false,
+            cursor_source: CursorSource::default(),
+            cursor_sync: false,
+            cursor_folder: 0,
         }
     }
 }
@@ -165,6 +223,11 @@ fn load(path: &Path, base: &Config) -> io::Result<Profile> {
 pub(super) struct Settings {
     base: Config,
     saved: Stored<Profile>,
+    cursor: Sync,
+    /// Why Cursor isn't collected.
+    cursor_error: Option<&'static str>,
+    /// Some synced usage couldn't be deleted.
+    cursor_kept: bool,
     tool: Tool,
     input: String,
     scan: Scan,
@@ -203,8 +266,13 @@ pub(super) enum Change {
 impl Settings {
     pub(super) fn open(base: Config) -> Self {
         let path = base.state_root().join("collection.json");
+        let saved = Stored::open(path, |path| load(path, &base));
+        remove_deleted(&base, saved.value.cursor_folder);
         Self {
-            saved: Stored::open(path, |path| load(path, &base)),
+            cursor: Sync::open(base.scanner.clone(), base.state_root()),
+            cursor_error: base.cursor_error,
+            cursor_kept: false,
+            saved,
             base,
             tool: Tool::Codex,
             input: String::new(),
@@ -218,6 +286,19 @@ impl Settings {
 
     /// The settings for a collector that starts now. The WSL rows show what it reads.
     pub(super) fn collector_config(&mut self) -> Config {
+        if self.saved.value.cursor_source == CursorSource::Sync {
+            // It can only be watched for the first usage once it is there.
+            let _ =
+                std::fs::create_dir_all(synced_folder(&self.base, self.saved.value.cursor_folder));
+        }
+        let configured = configure_cursor(&self.config(), &synced_root(&self.base));
+        self.cursor_error = configured.err().map(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "Cursor collection found more than one export folder."
+            } else {
+                "The scanner settings could not be saved for the Cursor export folder."
+            }
+        });
         let config = self.config();
         self.wsl.follow(config.clone());
         self.installed.scanned();
@@ -240,11 +321,57 @@ impl Settings {
                 show: !self.saved.value.hide_codex_work,
             },
             scan_wsl: self.saved.value.scan_wsl,
+            cursor_cache: match self.saved.value.cursor_source {
+                CursorSource::Exports => self.base.cursor_cache.clone(),
+                CursorSource::Sync => synced_folder(&self.base, self.saved.value.cursor_folder),
+            },
+            cursor_error: self.cursor_error,
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             wsl_sources: Default::default(),
             ..self.base.clone()
         }
+    }
+
+    /// Asks Cursor for new usage when that is turned on and due. `allowed` is false in
+    /// benchmarks and while the app closes. Returns when to look again.
+    pub(super) fn sync_cursor(
+        &mut self,
+        credentials: &Credentials,
+        allowed: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> Option<Duration> {
+        let saved = &self.saved.value;
+        if saved.cursor_source != CursorSource::Sync && !self.cursor.running() {
+            return None;
+        }
+        let on = allowed
+            && saved.cursor_source == CursorSource::Sync
+            && saved.cursor_sync
+            && !saved.untracked().contains(&Tool::Cursor);
+        let folder = synced_folder(&self.base, saved.cursor_folder);
+        self.cursor.poll(on, &folder, credentials, Utc::now(), wake)
+    }
+
+    /// Ends a sync, for a closing app. Its temporary folder is gone when this returns.
+    pub(super) fn stop_cursor_sync(&mut self) {
+        self.cursor.stop();
+    }
+
+    /// Deletes the synced usage and turns the sync off. Returns whether the settings changed.
+    fn delete_synced(&mut self) -> bool {
+        self.cursor.stop();
+        let old = self.saved.value.cursor_folder;
+        let next = old.saturating_add(1);
+        let changed = self.save(|profile| {
+            profile.cursor_sync = false;
+            profile.cursor_folder = next;
+        });
+        // The first edit after a failed read can load the saved settings instead.
+        if changed && self.saved.value.cursor_folder == next {
+            self.cursor_kept = remove_folder(&synced_folder(&self.base, old)).is_err();
+        }
+        changed
     }
 
     fn extra_roots(&self) -> impl Iterator<Item = (Tool, &Vec<PathBuf>)> {
@@ -417,6 +544,43 @@ impl Settings {
                 );
             });
         }
+        let mut delete = false;
+        if !next.untracked().contains(&Tool::Cursor) {
+            card(ui, "Cursor usage", |ui| {
+                menu_with(ui, "Usage source", next.cursor_source.label(), |ui| {
+                    for source in [CursorSource::Exports, CursorSource::Sync] {
+                        let label = phrase(ui, source.label());
+                        ui.selectable_value(&mut next.cursor_source, source, label);
+                    }
+                });
+                note(
+                    ui,
+                    "Only the chosen source counts, so exports and synced usage never count twice.",
+                );
+                if let Some(message) = self.cursor_error {
+                    note(ui, message);
+                }
+                if next.cursor_source == CursorSource::Exports {
+                    note(
+                        ui,
+                        "Reads export files on this computer and asks Cursor for nothing.",
+                    );
+                    return;
+                }
+                switch_row(ui, "Ask Cursor for usage", &mut next.cursor_sync);
+                note(
+                    ui,
+                    "Off until you turn it on, also when AI Tool Limits already uses the session token. At most once an hour, the app sends Cursor the token saved there and asks for your billing usage since October 1, 2026. Until Cursor has that for the account, it also asks for the older usage list. A session token gives access to your whole Cursor account, not only to usage. It is stored encrypted, and a temporary folder that only your Windows account can open holds it during a sync.",
+                );
+                delete = self.cursor.ui(ui);
+                if self.cursor_kept {
+                    note(
+                        ui,
+                        "Some synced usage could not be deleted. It no longer counts, and the next start tries again.",
+                    );
+                }
+            });
+        }
         card(ui, "WSL", |ui| {
             switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
             note(
@@ -445,7 +609,18 @@ impl Settings {
             }
         });
         // Adding a folder above can load newer settings, which an untouched copy must not replace.
+        let before = self.saved.value.clone();
         if next != shown && self.save(|profile| *profile = next) {
+            // Whether Cursor is asked is nothing the collector knows.
+            let collected = Profile {
+                cursor_sync: before.cursor_sync,
+                ..self.saved.value.clone()
+            };
+            if collected != before {
+                change = Change::Restart;
+            }
+        }
+        if delete && self.delete_synced() {
             change = Change::Restart;
         }
         if let Some(message) = self.saved.message {
@@ -498,10 +673,9 @@ impl Settings {
 
     fn folders_ui(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
-        ui.label(phrase(ui, "Cursor account exports"))
-            .on_hover_text(self.base.cursor_cache.display().to_string());
-        if let Some(message) = self.base.cursor_error {
-            note(ui, message);
+        if self.saved.value.cursor_source == CursorSource::Exports {
+            ui.label(phrase(ui, "Cursor account exports"))
+                .on_hover_text(self.base.cursor_cache.display().to_string());
         }
         if !self.base.antigravity_cache_ready {
             note(ui, "The Antigravity cache folder could not be registered.");
@@ -564,6 +738,35 @@ impl Settings {
             });
         }
         changed
+    }
+}
+
+fn synced_root(base: &Config) -> PathBuf {
+    base.state_root().join("cursor-sync")
+}
+
+fn synced_folder(base: &Config, number: u32) -> PathBuf {
+    synced_root(base).join(number.to_string())
+}
+
+/// Removes what a program held open when it was deleted.
+fn remove_deleted(base: &Config, current: u32) {
+    let folders = std::fs::read_dir(synced_root(base)).into_iter().flatten();
+    for folder in folders.flatten() {
+        let number = folder
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        if number.is_some_and(|number: u32| number < current) {
+            let _ = remove_folder(&folder.path());
+        }
+    }
+}
+
+fn remove_folder(path: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -732,6 +935,12 @@ pub(super) mod tests {
         draw(vec![egui::Event::AccessKitActionRequest(click)]).0
     }
 
+    fn drawn(settings: &mut Settings) -> BTreeMap<String, bool> {
+        let root = settings.base.state_root();
+        let mut tools = tool_list::Settings::open(&root);
+        crate::desktop_look::rows::drawn(|ui| settings.ui(ui, &mut tools, |_| false))
+    }
+
     fn draw(settings: &mut Settings, click: Option<&str>) -> Change {
         let root = settings.base.state_root();
         let mut tools = tool_list::Settings::open(&root);
@@ -813,6 +1022,98 @@ pub(super) mod tests {
             assert_eq!(choice(&settings), expected);
             assert_eq!(choice(&Settings::open(base.clone())), expected);
         }
+    }
+
+    #[test]
+    fn cursor_has_one_source_and_is_asked_only_with_its_own_switch() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        std::fs::create_dir_all(&base.cursor_cache).unwrap();
+        std::fs::write(base.cursor_cache.join("usage.json"), "{}").unwrap();
+        let sources = || -> Value {
+            let settings = std::fs::read(base.cache.join("settings.json")).unwrap();
+            let settings: Value = serde_json::from_slice(&settings).unwrap();
+            settings["scanner"]["extraScanPaths"]["cursor"].clone()
+        };
+        let mut settings = Settings::open(base.clone());
+        assert_eq!(settings.collector_config().cursor_cache, base.cursor_cache);
+        assert_eq!(sources(), serde_json::json!([base.cursor_cache]));
+        let labels = drawn(&mut settings);
+        assert!(!labels.contains_key("Ask Cursor for usage"));
+
+        let mut chosen = settings.saved.value.clone();
+        chosen.cursor_source = CursorSource::Sync;
+        assert!(settings.save(|profile| *profile = chosen));
+        let synced = base.state_root().join("cursor-sync").join("0");
+        let config = settings.collector_config();
+        assert_eq!((&config.cursor_cache, config.cursor_error), (&synced, None));
+        assert!(synced.is_dir());
+        // The scanner gets this folder instead of the exports, and never both.
+        assert_eq!(sources(), serde_json::json!([synced]));
+        assert!(!settings.saved.value.cursor_sync);
+        // Asking changes nothing that is collected.
+        assert_eq!(
+            draw(&mut settings, Some("Ask Cursor for usage")),
+            Change::None
+        );
+        assert!(settings.saved.value.cursor_sync);
+        let mut settings = Settings::open(base.clone());
+        assert!(settings.saved.value.cursor_sync);
+
+        settings.save(|profile| profile.cursor_source = CursorSource::Exports);
+        assert_eq!(settings.collector_config().cursor_cache, base.cursor_cache);
+        assert_eq!(sources(), serde_json::json!([base.cursor_cache]));
+        assert!(synced.is_dir(), "the synced usage stays");
+    }
+
+    #[test]
+    fn the_scanners_own_folder_counts_instead_of_synced_usage_and_never_with_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut base = Config::fixture(folder.path());
+        base.cursor_cache = base.cache.join("cursor-cache");
+        let mut settings = Settings::open(base.clone());
+        settings.save(|profile| profile.cursor_source = CursorSource::Sync);
+        assert_eq!(settings.collector_config().cursor_error, None);
+        settings.save(|profile| profile.cursor_source = CursorSource::Exports);
+        assert_eq!(settings.collector_config().cursor_error, None);
+        let saved = std::fs::read(base.cache.join("settings.json")).unwrap();
+        let saved: Value = serde_json::from_slice(&saved).unwrap();
+        assert!(saved["scanner"]["extraScanPaths"].get("cursor").is_none());
+
+        // The scanner always reads this folder, so with exports in it Cursor is paused.
+        std::fs::create_dir_all(&base.cursor_cache).unwrap();
+        std::fs::write(base.cursor_cache.join("usage.json"), "{}").unwrap();
+        assert_eq!(settings.collector_config().cursor_error, None);
+        settings.save(|profile| profile.cursor_source = CursorSource::Sync);
+        assert!(settings.collector_config().cursor_error.is_some());
+    }
+
+    #[test]
+    fn deleting_synced_usage_asks_first_and_turns_the_sync_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = Config::fixture(folder.path());
+        let mut settings = Settings::open(base.clone());
+        settings.save(|profile| {
+            profile.cursor_source = CursorSource::Sync;
+            profile.cursor_sync = true;
+        });
+        let old = settings.collector_config().cursor_cache;
+        std::fs::write(old.join("usage.account-1.json"), "{}").unwrap();
+        let click = Some("Delete synced usage");
+        assert_eq!(draw(&mut settings, click), Change::None);
+        assert_eq!(draw(&mut settings, Some("Cancel")), Change::None);
+        assert!(old.join("usage.account-1.json").exists());
+        draw(&mut settings, click);
+        assert_eq!(draw(&mut settings, Some("Delete")), Change::Restart);
+        assert!(!old.exists() && !settings.cursor_kept);
+        assert!(!settings.saved.value.cursor_sync);
+        // The archive keeps its days for each folder, so none of the old ones come back.
+        let next = settings.collector_config().cursor_cache;
+        assert_ne!(next, old);
+        // What couldn't be deleted goes with the next start.
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(Settings::open(base).config().cursor_cache, next);
+        assert!(!old.exists() && next.is_dir());
     }
 
     #[test]

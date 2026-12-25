@@ -126,7 +126,7 @@ fn rows_say_where_each_record_stands() {
         ]
     );
     assert_eq!(rows[0].tags, ["Plus", "Not bound"]);
-    assert_eq!(rows[0].detail, "renews 2/28/26 · Team seat");
+    assert_eq!(rows[0].detail, "renews Feb 28 · Team seat");
     assert_eq!(rows[0].days, Some(2));
     assert_eq!(
         (rows[0].price.as_str(), rows[0].unit.as_str()),
@@ -134,10 +134,10 @@ fn rows_say_where_each_record_stands() {
     );
     assert_eq!(rows[1].detail, "$10.50 this month");
     assert_eq!(rows[1].price, "$15.50");
-    assert_eq!(rows[2].detail, "ends 2/28/26");
-    assert_eq!(rows[3].detail, "Starts 3/1/26");
+    assert_eq!(rows[2].detail, "ends Feb 28");
+    assert_eq!(rows[3].detail, "Starts Mar 1");
     assert_eq!(rows[3].unit, "/ yr");
-    assert_eq!(rows[4].detail, "Ended 2/1/25");
+    assert_eq!(rows[4].detail, "Ended Feb 1, 2025");
 }
 
 #[test]

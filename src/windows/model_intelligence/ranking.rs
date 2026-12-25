@@ -4,8 +4,9 @@ use super::{
     NARROW, Page, Press, View, card_title, estimate, explorer, focus_ring, galley, select,
     slot_badge, text, toggle, vendor_name,
 };
-use crate::desktop_look::{Look, bold_font, font, rows};
-use crate::desktop_plugins::model_intelligence::{Metric, Places, Ranked};
+use crate::desktop_locale::Language;
+use crate::desktop_look::{Look, bold_font, font, rows, scaled};
+use crate::desktop_plugins::model_intelligence::{Metric, Ranked};
 use eframe::egui::{
     self, Color32, Galley, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
@@ -76,6 +77,89 @@ fn sort(rows: &[Ranked<'_>], list: &mut [usize], column: Column, descending: boo
     });
 }
 
+/// The rows of the table and the widths of its columns, with what they were made for. The page
+/// drops them when the scores or the usage change.
+#[derive(Clone)]
+pub(super) struct List {
+    search: String,
+    provider: Option<String>,
+    flags: [bool; 3],
+    sort: Column,
+    rows: Arc<[usize]>,
+    widths: Option<Widths>,
+}
+
+#[derive(Clone)]
+struct Widths {
+    room: f32,
+    language: Language,
+    /// Text that is laid out again after a change of the fonts or the scale.
+    sample: Arc<Galley>,
+    columns: Arc<[f32; 8]>,
+}
+
+impl List {
+    fn flags(page: &Page<'_>, view: &View) -> [bool; 3] {
+        [view.descending, view.efficient, page.usage.is_some()]
+    }
+
+    /// The models that the filters leave.
+    fn rows(page: &Page<'_>, view: &mut View) -> Arc<[usize]> {
+        let flags = Self::flags(page, view);
+        if let Some(list) = &view.list
+            && (list.flags, list.sort) == (flags, view.sort)
+            && list.search == view.search
+            && list.provider == view.provider
+        {
+            return list.rows.clone();
+        }
+        let rows: Arc<[usize]> = listed(page, view).into();
+        view.list = Some(Self {
+            search: view.search.clone(),
+            provider: view.provider.clone(),
+            flags,
+            sort: view.sort,
+            rows: rows.clone(),
+            widths: None,
+        });
+        rows
+    }
+
+    /// The widths of the columns for the rows that the list has now.
+    fn widths(ui: &Ui, page: &Page<'_>, view: &mut View) -> Arc<[f32; 8]> {
+        let room = ui.available_width();
+        let sample = galley(ui, "0", 12.0, true, Color32::WHITE, f32::INFINITY);
+        let rows = match &view.list {
+            Some(list) => {
+                if let Some(kept) = &list.widths
+                    && (kept.room, kept.language) == (room, page.language)
+                    && Arc::ptr_eq(&kept.sample, &sample)
+                {
+                    return kept.columns.clone();
+                }
+                list.rows.clone()
+            }
+            None => Arc::default(),
+        };
+        let columns = Arc::new(widths(ui, page, &rows, room));
+        if let Some(list) = &mut view.list {
+            list.widths = Some(Widths {
+                room,
+                language: page.language,
+                sample,
+                columns: columns.clone(),
+            });
+        }
+        columns
+    }
+
+    #[cfg(test)]
+    pub(super) fn pointers(&self) -> [*const (); 2] {
+        let widths = &self.widths.as_ref().unwrap().columns;
+        [Arc::as_ptr(&self.rows).cast(), Arc::as_ptr(widths).cast()]
+    }
+}
+
 /// The models that the filters leave, in the order of the table.
 fn listed(page: &Page<'_>, view: &View) -> Vec<usize> {
     let query = view.search.trim().to_lowercase();
@@ -98,7 +182,7 @@ fn listed(page: &Page<'_>, view: &View) -> Vec<usize> {
 
 pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Option<Press>) {
     let words = &page.words;
-    let list = listed(page, view);
+    let list = List::rows(page, view);
     head(ui, page, view, list.len());
     ui.add_space(12.0);
     explorer::draw(ui, page, &mut view.explorer, press);
@@ -107,7 +191,8 @@ pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Op
         estimate::draw(ui, page, profile);
     }
     if list.is_empty() {
-        header(ui, page, view, &widths(ui, page, &[], ui.available_width()));
+        let widths = List::widths(ui, page, view);
+        header(ui, page, view, &widths);
         ui.add_space(20.0);
         ui.vertical_centered(|ui| {
             text(ui, page.empty_text(ui), 12.0, false, page.look.readable());
@@ -120,7 +205,7 @@ pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Op
         ui.add_space(20.0);
         return;
     }
-    let widths = widths(ui, page, &list, ui.available_width());
+    let widths = List::widths(ui, page, view);
     let total = widths.iter().sum::<f32>();
     let mut table = |ui: &mut Ui| {
         header(ui, page, view, &widths);
@@ -128,9 +213,8 @@ pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Op
             Column::Score(metric) => metric,
             _ => page.metric,
         };
-        let places = Metric::ALL.map(|metric| Places::new(&page.rows, metric));
-        for &index in &list {
-            row(ui, page, view, &widths, index, sorted, &places, press);
+        for &index in &*list {
+            row(ui, page, view, &widths, index, sorted, press);
         }
     };
     if total > ui.available_width() + 0.5 {
@@ -171,14 +255,11 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
         toggle(ui, words.efficient, &mut view.efficient);
         toggle(ui, words.mine, &mut view.mine);
         toggle(ui, words.heatmap, &mut view.heatmap);
-        let mut providers: Vec<_> = page.rows.iter().map(|row| row.model.vendor()).collect();
-        providers.sort_unstable();
-        providers.dedup();
         let all = [(None, words.providers.to_owned())].into_iter();
         let options = all.chain(
-            providers
-                .into_iter()
-                .map(|vendor| (Some(vendor.to_owned()), vendor_name(vendor).to_owned())),
+            page.providers
+                .iter()
+                .map(|vendor| (Some(vendor.clone()), vendor_name(vendor).to_owned())),
         );
         let provider = view
             .provider
@@ -291,7 +372,7 @@ fn start(cell: Rect, column: Column, width: f32) -> f32 {
 fn header(ui: &mut Ui, page: &Page<'_>, view: &mut View, widths: &[f32; 8]) {
     let look = page.look;
     let width = widths.iter().sum::<f32>();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, scaled(ui, HEAD)), Sense::hover());
     let ranked = match view.sort {
         Column::Score(metric) => metric,
         _ => page.metric,
@@ -345,7 +426,6 @@ fn header(ui: &mut Ui, page: &Page<'_>, view: &mut View, widths: &[f32; 8]) {
         .hline(rect.x_range(), rect.bottom() - 0.5, line);
 }
 
-#[expect(clippy::too_many_arguments)]
 fn row(
     ui: &mut Ui,
     page: &Page<'_>,
@@ -353,7 +433,6 @@ fn row(
     widths: &[f32; 8],
     index: usize,
     sorted: Metric,
-    places: &[Places; 3],
     press: &mut Option<Press>,
 ) {
     let look = page.look;
@@ -364,7 +443,7 @@ fn row(
     // Without the columns of the prices the tokens go below the name.
     let below = usage.is_some() && widths[5] == 0.0;
     let height = if below { ROW + 16.0 } else { ROW };
-    let size = vec2(widths.iter().sum::<f32>(), height);
+    let size = vec2(widths.iter().sum::<f32>(), scaled(ui, height));
     let (_, rect) = ui.allocate_space(size);
     let id = ui.make_persistent_id(("model-intelligence-row", &model.id));
     let button = ui.interact(rect, id, Sense::click());
@@ -404,7 +483,7 @@ fn row(
         );
         painter.galley(at, value, color);
     };
-    let ranks = &places[sorted as usize];
+    let ranks = &page.places[sorted as usize];
     let rank = model.score(sorted);
     let rank = rank.map_or("—".to_owned(), |score| ranks.of(score).to_string());
     paint(cells[0], Column::Position, rank, false, look.readable());
@@ -413,7 +492,7 @@ fn row(
         match column {
             Column::Position | Column::Name => {}
             Column::Score(metric) => {
-                let ranks = &places[metric as usize];
+                let ranks = &page.places[metric as usize];
                 let Some(score) = model.score(metric) else {
                     let color = look.readable().gamma_multiply(0.65);
                     paint(cell, column, "—".into(), false, color);

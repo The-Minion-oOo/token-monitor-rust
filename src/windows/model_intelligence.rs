@@ -12,8 +12,9 @@ use super::{Period, theme};
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::{self, Look, bold_font, font, marks, rows};
 use crate::desktop_plugins::model_intelligence::{
-    Metric, Model, Profile, Ranked, Reading, Status, pair, rank,
+    Metric, Model, Places, Profile, Ranked, Reading, Scores, Status, pair, rank,
 };
+use crate::usage::ModelTotal;
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Galley, Layout, Pos2, Rect, Response, RichText, Role,
@@ -60,6 +61,69 @@ pub(super) struct View {
     explorer: explorer::View,
     /// How much shorter each card at the top is than the other.
     spare: [f32; 2],
+    kept: Kept,
+    list: Option<ranking::List>,
+}
+
+/// What only changes with the scores, the category or the user's usage, so that a page nobody
+/// touches doesn't sort and count again.
+#[derive(Default)]
+struct Kept {
+    scores: Option<(Arc<Scores>, Metric)>,
+    /// The ranking, with where each model is in the scores.
+    order: Vec<(usize, f64, f64, usize, bool)>,
+    places: Arc<[Places]>,
+    providers: Arc<[String]>,
+    usage: Option<Arc<[ModelTotal]>>,
+    profile: Option<Arc<Profile>>,
+}
+
+impl Kept {
+    /// Returns whether something changed.
+    fn update(
+        &mut self,
+        scores: &Arc<Scores>,
+        metric: Metric,
+        usage: Option<&Arc<[ModelTotal]>>,
+    ) -> bool {
+        let held = self.scores.as_ref();
+        let same_scores = held.is_some_and(|(held, _)| Arc::ptr_eq(held, scores));
+        let same_rows = same_scores && held.is_some_and(|(_, held)| *held == metric);
+        if !same_rows {
+            let rows = rank(&scores.models, metric);
+            let places = Metric::ALL.map(|metric| Places::new(&rows, metric));
+            self.places = places.into();
+            let vendors = rows.iter().map(|row| row.model.vendor());
+            let vendors: std::collections::BTreeSet<_> = vendors.collect();
+            self.providers = vendors.into_iter().map(str::to_owned).collect();
+            let row =
+                |row: &Ranked<'_>| (row.index, row.score, row.price, row.position, row.efficient);
+            self.order = rows.iter().map(row).collect();
+            self.scores = Some((scores.clone(), metric));
+        }
+        let same_usage = match (&self.usage, usage) {
+            (Some(held), Some(usage)) => Arc::ptr_eq(held, usage),
+            (held, usage) => held.is_none() && usage.is_none(),
+        };
+        if !same_scores || !same_usage {
+            let profile = usage.map(|usage| Profile::new(&scores.models, usage));
+            self.profile = profile.filter(|profile| !profile.is_empty()).map(Arc::new);
+            self.usage = usage.cloned();
+        }
+        !same_rows || !same_usage
+    }
+
+    fn rows<'a>(&self, models: &'a [Model]) -> Vec<Ranked<'a>> {
+        let row = |&(index, score, price, position, efficient): &_| Ranked {
+            model: &models[index],
+            index,
+            score,
+            price,
+            position,
+            efficient,
+        };
+        self.order.iter().map(row).collect()
+    }
 }
 
 impl Default for View {
@@ -77,6 +141,8 @@ impl Default for View {
             heatmap: false,
             explorer: explorer::View::default(),
             spare: [0.0; 2],
+            kept: Kept::default(),
+            list: None,
         }
     }
 }
@@ -96,6 +162,13 @@ enum Press {
 impl View {
     pub(super) fn mine(&self) -> bool {
         self.mine
+    }
+
+    /// Drops what the page worked out from the user's usage.
+    pub(super) fn forget_usage(&mut self) {
+        self.kept.usage = None;
+        self.kept.profile = None;
+        self.list = None;
     }
 
     #[cfg(test)]
@@ -151,13 +224,16 @@ struct Page<'a> {
     status: &'a Status,
     metric: Metric,
     rows: Vec<Ranked<'a>>,
+    /// The places of the scores of each category.
+    places: Arc<[Places]>,
+    providers: Arc<[String]>,
     /// Where the models A and B are in `rows`.
     active: Option<usize>,
     reference: Option<usize>,
     /// The answer about the user's models, while the page shows them.
     usage: Option<&'a Answer>,
     /// The user's models among those with scores, unless there are none.
-    profile: Option<Profile>,
+    profile: Option<Arc<Profile>>,
 }
 
 impl<'a> Page<'a> {
@@ -186,6 +262,10 @@ impl<'a> Page<'a> {
             None => self.words.empty,
             Some(Answer::Checking) => self.words.checking,
             Some(Answer::Unavailable) => self.words.unavailable,
+            Some(Answer::Missing) => phrase(
+                ui,
+                "Another device has not shared its models for all of these days",
+            ),
             Some(Answer::Ready(_)) => self.words.unused,
             Some(Answer::Denied) => phrase(
                 ui,
@@ -620,16 +700,21 @@ pub(super) fn draw(ui: &mut Ui, frame: Option<&Frame>, view: &mut View, asked: (
 
 fn draw_page(ui: &mut Ui, status: &Status, answer: &Answer, view: &mut View) {
     let language = desktop_locale::language(ui);
-    let rows = rank(&status.scores.models, view.metric);
-    let (active, reference) = pair(&rows, view.selected.as_deref(), view.comparison.as_deref());
     let usage = view.mine.then_some(answer);
-    let profile = match usage {
-        Some(Answer::Ready(rows)) => Some(Profile::new(&status.scores.models, rows)),
+    let totals = match usage {
+        Some(Answer::Ready(rows)) => Some(rows),
         _ => None,
     };
+    if view.kept.update(&status.scores, view.metric, totals) {
+        view.list = None;
+    }
+    let rows = view.kept.rows(&status.scores.models);
+    let (active, reference) = pair(&rows, view.selected.as_deref(), view.comparison.as_deref());
     let page = Page {
         usage,
-        profile: profile.filter(|profile| !profile.is_empty()),
+        profile: view.kept.profile.clone(),
+        places: view.kept.places.clone(),
+        providers: view.kept.providers.clone(),
         words: words::words(language),
         language,
         look: Look::of(ui),
@@ -1458,7 +1543,11 @@ mod tests {
         for (answer, text) in [
             (Answer::Unavailable, "Model usage unavailable"),
             (
-                Answer::Ready(Vec::new()),
+                Answer::Missing,
+                "Another device has not shared its models for all of these days",
+            ),
+            (
+                Answer::Ready(Arc::default()),
                 "No matching models with recorded usage",
             ),
             (
@@ -1480,11 +1569,12 @@ mod tests {
             cache_write: None,
             unclassified: None,
         };
-        window.answer = Answer::Ready(vec![
+        let used = [
             row("gpt-6.2", 2_000_000, 1_000_000),
             row("claude-opus-7", 1_000_000, 0),
             row("unknown", 5, 0),
-        ]);
+        ];
+        window.answer = Answer::Ready(used.into());
         let names = window.read(Vec::new());
         assert_eq!(rows(&names), [true, true, false]);
         assert!(
@@ -1512,6 +1602,71 @@ mod tests {
         let names = window.click("Reset");
         assert!(!window.view.mine && rows(&names) == [true; 3]);
         assert!(!names.has("Estimated API cost · 3,000,000 tokens"));
+    }
+
+    #[test]
+    fn a_page_nobody_touches_ranks_and_measures_nothing_again() {
+        let mut window = Window::new(1180.0);
+        window.set(Language::English, "dark");
+        let used = ModelTotal {
+            name: "gpt-6.2".into(),
+            tokens: 2_000_000,
+            output: Some(1),
+            cache_read: None,
+            cache_write: None,
+            unclassified: None,
+        };
+        window.answer = Answer::Ready([used].into());
+        window.click("My models");
+        window.view.search = "gpt".into();
+        for _ in 0..3 {
+            window.frame(Vec::new());
+        }
+        let kept = |window: &Window| {
+            let kept = &window.view.kept;
+            let list = window.view.list.as_ref().unwrap();
+            let [order, profile] = [
+                Arc::as_ptr(&kept.places).cast::<()>(),
+                Arc::as_ptr(kept.profile.as_ref().unwrap()).cast(),
+            ];
+            let [rows, widths] = list.pointers();
+            [order, profile, rows, widths]
+        };
+        let mut before = kept(&window);
+        for _ in 0..5 {
+            window.frame(Vec::new());
+            assert_eq!(kept(&window), before);
+        }
+        let mut changed = |window: &mut Window, expected: [bool; 4]| {
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            let now = kept(window);
+            let changes = std::array::from_fn(|part| now[part] != before[part]);
+            assert_eq!(changes, expected);
+            before = now;
+        };
+        // Pointers that are still held can't be used again for something new.
+        let mut held = Vec::new();
+        let mut hold = |window: &Window| {
+            let kept = &window.view.kept;
+            held.push((kept.places.clone(), kept.profile.clone()));
+            window.view.list.as_ref().unwrap().clone()
+        };
+        let _first = hold(&window);
+        window.view.search.clear();
+        changed(&mut window, [false, false, true, true]);
+        let _second = hold(&window);
+        window.width = 1100.0;
+        changed(&mut window, [false, false, false, true]);
+        let _third = hold(&window);
+        window.view.metric = Metric::Engineering;
+        changed(&mut window, [true, false, true, true]);
+        let _fourth = hold(&window);
+        window.status.scores = Arc::new(scores("2026-12-11"));
+        changed(&mut window, [true; 4]);
+
+        window.view.forget_usage();
+        assert!(window.view.kept.usage.is_none() && window.view.kept.profile.is_none());
     }
 
     #[test]

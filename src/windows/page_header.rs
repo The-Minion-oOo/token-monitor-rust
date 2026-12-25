@@ -1,5 +1,6 @@
 //! The title bar, total and cost that every view shares.
 
+use super::billing_widget::Scope;
 use super::currency;
 use super::date_control::DateControl;
 use super::*;
@@ -217,6 +218,16 @@ impl TrayApp {
             ui.add_space(5.0);
             return;
         }
+        if self.page == Page::Subscriptions {
+            let tabs = Scope::tabs(desktop_locale::language(ui));
+            let width = tabs.width(ui);
+            let mut billing = self.billing.lock().expect("Billing");
+            self.chrome.home_header(ui, width, |ui| {
+                tabs.show(ui, billing.scope(), |_, _| ());
+            });
+            ui.add_space(15.0);
+            return;
+        }
         let mut period = self.view_period(self.page);
         if self.page != Page::Sessions {
             period = self.home_settings.visible_range(period);
@@ -281,6 +292,11 @@ impl TrayApp {
 
     pub(super) fn headline_ui(&mut self, ui: &mut Ui, view: Page) {
         if !self.has_headline(view) {
+            return;
+        }
+        if view == Page::Subscriptions {
+            let frame = self.billing_frame();
+            self.billing.lock().expect("Billing").hero(ui, frame);
             return;
         }
         let headline = self.headline(view);

@@ -1,3 +1,4 @@
+use super::super::appearance::text_that_does_not_fit;
 use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
 use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
@@ -430,7 +431,7 @@ fn an_unknown_currency_is_kept_and_leaves_totals_unavailable() {
     let (_, details) = draw(None, |ui| {
         settings_text(ui, &billing.records()[0], day("2026-01-20"))
     });
-    assert_eq!(details, "12.40 XYZ / mo · renews 2/1/26");
+    assert_eq!(details, "12.40 XYZ / mo · renews Feb 1");
 }
 
 #[test]
@@ -485,6 +486,43 @@ fn the_page_is_worked_out_once_and_then_rests() {
         billing.owner = Some(ViewportId::ROOT);
         let delay = (0..60).map(|_| paint(&mut billing, egui::vec2(1200.0, 900.0)));
         assert_eq!(delay.last(), Some(std::time::Duration::MAX), "{step:?}");
+    }
+}
+
+#[test]
+fn larger_text_fits_the_subscriptions_of_both_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let credit = json!([{"id": "t", "date": "2026-03-02", "amountMinor": 500}]);
+    save_shared(
+        root.path(),
+        json!([
+            plan("a", "codex", "2020-01-01", 2000),
+            plan("b", "claude", "2026-01-28", 10_000),
+            top_ups("c", "deepseek", credit),
+        ]),
+    );
+    let mut billing = open(root.path());
+    let frame = billing.frame(day(TODAY), rates(root.path()), None, None);
+    let mut view = DashboardView::default();
+    for width in [500.0, 1200.0] {
+        let size = egui::vec2(width, 1_600.0);
+        let (fixed, overlaps) = text_that_does_not_fit(size, |ui| {
+            billing.dashboard(ui, frame, &mut view, false);
+        });
+        // The figures at the top have a size of their own.
+        let figures = fixed.iter().all(|text| text.starts_with('$'));
+        assert!(figures, "{width}: {fixed:?}");
+        assert!(overlaps.is_empty(), "{width}: {overlaps:#?}");
+    }
+    for width in [340.0, 430.0] {
+        let size = egui::vec2(width, 1_600.0);
+        let (fixed, overlaps) = text_that_does_not_fit(size, |ui| {
+            billing.hero(ui, frame);
+            billing.page(ui, frame, Kind::Subscription);
+        });
+        let figures = fixed.iter().all(|text| text.starts_with('$'));
+        assert!(figures, "{width}: {fixed:?}");
+        assert!(overlaps.is_empty(), "{width}: {overlaps:#?}");
     }
 }
 
@@ -811,7 +849,7 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
     value["customAccountName"] = json!("first.last@example.com");
     let (title, details) = draw(None, |ui| settings_text(ui, &record(value.clone()), today));
     assert_eq!(title, "Codex · first.last@example.com");
-    assert_eq!(details, "$20.00 USD / mo · renews 2/28/26");
+    assert_eq!(details, "$20.00 USD / mo · renews Feb 28");
     let terms = &mut value["periods"][0];
     terms["planName"] = json!("Plus");
     terms["intervalCount"] = json!(3);
@@ -821,7 +859,7 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
         settings_text(ui, &record(value.clone()), today)
     });
     assert_eq!(title, "Codex · f***t@example.com");
-    assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 4/30/26");
+    assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends Apr 30");
     let mut line = |renews: bool, start: &str, end: &str| {
         let plan = &mut value["periods"][0];
         plan["autoRenew"] = json!(renews);
@@ -831,9 +869,9 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
         draw(None, |ui| settings_text(ui, &list, today)).1
     };
     // The end date counts, whether or not the plan was renewing.
-    assert!(line(true, "2025-12-31", "2026-03-20").ends_with(" · ends 3/20/26"));
-    assert!(line(true, "2025-12-31", "2026-02-01").ends_with(" · Ended 2/1/26"));
-    assert!(line(true, "2026-02-20", "2026-05-20").ends_with(" · Starts 2/20/26"));
+    assert!(line(true, "2025-12-31", "2026-03-20").ends_with(" · ends Mar 20"));
+    assert!(line(true, "2025-12-31", "2026-02-01").ends_with(" · Ended Feb 1"));
+    assert!(line(true, "2026-02-20", "2026-05-20").ends_with(" · Starts Feb 20"));
 }
 
 #[test]
@@ -873,7 +911,7 @@ fn entries_dated_ahead_count_in_their_month() {
     let reading = ledger.balance(today, rates(root.path())).unwrap();
     assert_eq!((reading.balance, reading.day), (300, day("2026-02-05")));
     let (_, details) = draw(None, |ui| settings_text(ui, &ledger, today));
-    assert_eq!(details, "$14.00 USD this month · last 2/20/26");
+    assert_eq!(details, "$14.00 USD this month · last Feb 20");
     // What another version wrote beside a balance stays.
     let saved = serde_json::to_value(&ledger).unwrap();
     assert_eq!(saved["balances"][0], value["balances"][0]);
@@ -1011,8 +1049,8 @@ fn home_shows_the_next_payments_and_merges_close_ones() {
         "SUBSCRIPTIONS",
         "$50 / mo",
         "Today",
-        "4/16/26",
-        "5/1/26",
+        "Apr 16",
+        "May 1",
         "Codex",
         "Cursor",
     ] {

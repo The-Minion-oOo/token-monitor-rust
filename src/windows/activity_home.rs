@@ -6,7 +6,7 @@ use super::{
 };
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Text, fill, phrase};
-use crate::desktop_look::{self, Look, bold, icons};
+use crate::desktop_look::{self, Look, bold, icons, scaled};
 use crate::desktop_ui::Compact;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
@@ -95,9 +95,13 @@ impl HomeActivity {
                 };
                 open = ui
                     .add(
-                        egui::Button::new(RichText::new(label).size(10.0).color(palette.secondary))
-                            .frame(false)
-                            .small(),
+                        egui::Button::new(
+                            RichText::new(label)
+                                .size(scaled(ui, 10.0))
+                                .color(palette.secondary),
+                        )
+                        .frame(false)
+                        .small(),
                     )
                     .on_hover_text(phrase(ui, "Open activity calendar"))
                     .clicked();
@@ -167,7 +171,7 @@ impl HomeActivity {
 fn section_label(ui: &mut Ui, text: &str, color: Color32) {
     ui.label(
         bold(ui, phrase(ui, text).to_uppercase())
-            .size(11.0)
+            .size(scaled(ui, 11.0))
             .color(color),
     );
 }
@@ -202,6 +206,46 @@ pub(super) fn cost_tile_level(cost: f64, peak: f64) -> usize {
     }
 }
 
+/// The week that the activity grid shows. A resize can hide it for a moment, but only the
+/// user moves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    /// `None` follows the latest week.
+    week: Option<f32>,
+    shown: f32,
+    limit: f32,
+    /// The scroll area only accepts a place beyond its last limit in the frame after.
+    settled: bool,
+}
+
+impl Place {
+    fn id() -> egui::Id {
+        egui::Id::unique("home-activity-place")
+    }
+
+    /// Where the grid belongs in a view of this size, once that changed.
+    fn restore(last: Option<Self>, limit: f32) -> (Self, bool) {
+        let week = last.and_then(|last| last.week);
+        let place = Self {
+            week,
+            shown: week.map_or(limit, |week| week.min(limit)),
+            limit,
+            settled: last.is_some_and(|last| last.limit == limit),
+        };
+        match last {
+            Some(last) if last.limit == limit && last.settled => (last, false),
+            _ => (place, true),
+        }
+    }
+
+    fn scrolled(&mut self, offset: f32) {
+        if self.settled && (offset - self.shown).abs() > 0.5 {
+            self.shown = offset;
+            self.week = (offset < self.limit - 2.0).then_some(offset);
+        }
+    }
+}
+
 fn draw_grid(
     ui: &mut Ui,
     days: &[ChartDay],
@@ -222,12 +266,20 @@ fn draw_grid(
     let view = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
     let visible = ui.is_rect_visible(view);
     let mut selected = None;
-    egui::ScrollArea::horizontal()
+    let last = ui.data(|data| data.get_temp::<Place>(Place::id()));
+    let (mut place, changed) = Place::restore(last, (width - view.width()).max(0.0));
+    let mut area = egui::ScrollArea::horizontal();
+    let rubber_band = ui.spacing().scroll.kinetic.rubber_band;
+    if changed {
+        area = area.horizontal_scroll_offset(place.shown);
+        // Or the grid springs back from its new place and keeps that speed.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    }
+    let output = area
         .id_salt("home-activity-grid")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .max_height(height)
-        .stick_to_right(true)
         .show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
             if !visible {
@@ -313,6 +365,12 @@ fn draw_grid(
                 }
             }
         });
+    ui.spacing_mut().scroll.kinetic.rubber_band = rubber_band;
+    if !place.settled {
+        ui.request_repaint();
+    }
+    place.scrolled(output.state.clamped_offset().x);
+    ui.data_mut(|data| data.insert_temp(Place::id(), place));
     selected
 }
 
@@ -554,6 +612,77 @@ mod tests {
     use super::*;
     use crate::desktop_locale::Language;
     use crate::desktop_ui::Units;
+
+    #[test]
+    fn the_grid_keeps_its_week_when_the_window_changes_its_size() {
+        let first = NaiveDate::from_ymd_opt(2025, 12, 28).unwrap();
+        let days: Vec<_> = (first.iter_days().take(364))
+            .map(|date| ChartDay { date, tokens: None })
+            .collect();
+        let content = 52.0 * PITCH - (PITCH - TILE);
+        let ctx = egui::Context::default();
+        let offset = std::cell::Cell::new(0.0);
+        let time = std::cell::Cell::new(0.0);
+        // Draws until the grid is still, after a wheel turn of this many points.
+        let draw = |view: f32, wheel: f32| {
+            for frame in 0..60 {
+                time.set(time.get() + 0.05);
+                let mut events = Vec::new();
+                if frame == 2 && wheel != 0.0 {
+                    events.push(egui::Event::PointerMoved(egui::pos2(40.0, 30.0)));
+                    events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(wheel, 0.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 300.0))),
+                    time: Some(time.get()),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.set_max_width(view);
+                    let palette = Palette::workspace(ui);
+                    let width = ui.available_width();
+                    offset.set(width);
+                    draw_grid(ui, &days, CalendarMetric::Tokens, palette);
+                });
+                output.textures_delta.clear();
+            }
+            let limit = content - offset.get();
+            let place = ctx
+                .data(|data| data.get_temp::<Place>(Place::id()))
+                .unwrap();
+            assert_eq!(place.limit, limit.max(0.0));
+            (limit - place.shown, place)
+        };
+        let near = |left: f32, right: f32| (left - right).abs() < 1.0;
+        assert!(near(draw(300.0, 0.0).0, 0.0));
+        assert!(near(draw(400.0, 0.0).0, 0.0));
+
+        // A week in the middle comes back after a size that can't show it on the left.
+        // The wheel can carry it further than its turn.
+        let (from_end, chosen) = draw(300.0, 60.0);
+        assert!((50.0..150.0).contains(&from_end), "{chosen:?}");
+        assert_eq!(chosen.week, Some(chosen.shown));
+        let (from_end, wide) = draw(500.0, 0.0);
+        assert!(near(from_end, 0.0) && wide.week == chosen.week, "{wide:?}");
+        draw(content + 50.0, 0.0);
+        assert_eq!(draw(300.0, 0.0).1, chosen);
+
+        // What the user does in between counts, also close to the end.
+        let (_, moved) = draw(500.0, 30.0);
+        let from_end = moved.limit - moved.shown;
+        assert!((20.0..100.0).contains(&from_end), "{moved:?}");
+        assert!(near(draw(300.0, 0.0).1.shown, moved.shown));
+        assert_eq!(draw(300.0, -500.0).1.week, None);
+        assert!(near(draw(500.0, 0.0).0, 0.0));
+        assert!(near(draw(300.0, 0.0).0, 0.0));
+    }
 
     #[test]
     fn activity_shows_no_english_in_another_language() {

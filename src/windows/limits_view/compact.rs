@@ -3,7 +3,7 @@
 use super::{Account, by_remaining, countdown, font, next_countdown, reading, resets_text};
 use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
-use crate::desktop_look::{Look, bold, icons, outlined, paint};
+use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
 use crate::windows::appearance::Palette;
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
@@ -86,7 +86,7 @@ pub(in crate::windows) fn dashboard(
     let panel = Panel::new(ui, accounts, options);
     let small = font(ui, 10.0);
     ui.horizontal(|ui| {
-        ui.label(bold(ui, text(ui, Text::Limits)).size(12.0));
+        ui.label(bold(ui, text(ui, Text::Limits)).size(scaled(ui, 12.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let status = if panel.is_empty() {
                 text(ui, Text::DashboardLimitsEmpty)
@@ -164,7 +164,7 @@ impl Row {
             spoken: format!("{name} {}", reading(language(ui), window, show_used)),
             name,
             reset,
-            reading: window.value(show_used),
+            reading: window.value(language(ui), show_used),
             left: window.left(),
             share: window.used.map_or(1.0, |used| shown(used) as f32 / 100.0),
             pace,
@@ -238,7 +238,7 @@ impl<'a> Panel<'a> {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (index, (account, rows)) in self.accounts.iter().enumerate() {
             if index > 0 {
-                let gap = super::line(ui, if self.options.dashboard { 19.0 } else { 14.0 });
+                let gap = super::line(ui, 19.0);
                 fading_line(ui, gap.x_range(), gap.center().y);
             }
             let id = (account.entry().id, account.place.0);
@@ -287,10 +287,23 @@ impl<'a> Panel<'a> {
         widths: [f32; 3],
     ) {
         let look = Look::of(ui);
-        let head = super::line(ui, if self.options.dashboard { 18.0 } else { 20.0 });
+        let dashboard = self.options.dashboard;
+        let head = super::line(ui, if dashboard { 18.0 } else { 13.2 });
+        super::line(ui, if dashboard { 1.5 } else { 6.0 });
         let stacked = self.options.display == LimitDisplay::Bars;
-        let height = if stacked { 25.0 } else { 19.0 };
-        let lines: Vec<_> = rows.iter().map(|_| super::line(ui, height)).collect();
+        let height = if stacked { 22.0 } else { 16.0 };
+        let mut lines = Vec::new();
+        for index in 0..rows.len() {
+            if index > 0 {
+                super::line(ui, 3.0);
+            }
+            let line = super::line(ui, height);
+            // Each one reaches the middle of the space between them.
+            lines.push(line.expand2(vec2(0.0, 1.5 * line.height() / height)));
+        }
+        if dashboard {
+            super::line(ui, 1.5);
+        }
         let whole = lines.iter().fold(head, |all, line| all.union(*line));
         let hovered = ui.rect_contains_pointer(whole);
         let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(10.0, 10.0), head);
@@ -541,5 +554,84 @@ mod tests {
         assert_eq!(pace("Monthly", None, 1, Some(40.0)), None);
         assert_eq!(pace("5-hour", None, 6, Some(40.0)), None);
         assert_eq!(pace("Weekly", None, 84, None), None);
+    }
+
+    #[test]
+    fn the_section_has_the_spacing_of_javis() {
+        let now = Utc::now();
+        let window = |label: &str, hours| {
+            let reset = Some(now + TimeDelta::hours(hours));
+            Window::named(label.into(), None, Some(40.0), None, reset)
+        };
+        let windows = [window("5-hour", 1), window("Weekly", 84)];
+        let accounts = [0, 1].map(|place| Account {
+            provider: super::super::Provider::find("codex").unwrap(),
+            status: Status::Pending,
+            slot: None,
+            name: None,
+            place: (place, 1),
+            quota: None,
+        });
+        for zoom in [1.0, 1.25, 1.5] {
+            for count in [1, 2] {
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(zoom);
+                let mut options = Options::DASHBOARD;
+                options.dashboard = false;
+                let mut height = 0.0;
+                let mut label = String::new();
+                let mut draw = |ui: &mut Ui| {
+                    let styles = &mut ui.style_mut().text_styles;
+                    styles.insert(egui::TextStyle::Body, FontId::proportional(11.0));
+                    styles.insert(egui::TextStyle::Small, FontId::proportional(9.75));
+                    let rows = || {
+                        windows
+                            .each_ref()
+                            .map(|window| Row::new(ui, window, false, now))
+                    };
+                    label = rows()[0].name.clone();
+                    let shown = accounts[..count].iter();
+                    let accounts = shown.map(|account| (account, rows().into())).collect();
+                    let panel = Panel { accounts, options };
+                    ui.spacing_mut().item_spacing.y = 0.5;
+                    let top = ui.cursor().top();
+                    heading_line(ui, |ui| drop(ui.label("LIMITS")));
+                    panel.draw(ui);
+                    height = ui.min_rect().bottom() - top;
+                };
+                let mut output = ctx.run_ui(Default::default(), &mut draw);
+                output.textures_delta.clear();
+                let middle = |wanted: &str| {
+                    let mut texts = output.shapes.iter().filter_map(|draw| match &draw.shape {
+                        egui::Shape::Text(text) if text.galley.text() == wanted => {
+                            Some(text.pos.y + text.galley.rect.center().y)
+                        }
+                        _ => None,
+                    });
+                    texts.next().unwrap()
+                };
+                let title = middle("LIMITS");
+                let name = middle(accounts[0].entry().label);
+                let first = middle(&label);
+                // A heading of 13.2 points, 7 below it, a name of 13.2, 6 below that and rows
+                // of 16 with 3 between them.
+                let near = |value: f32, wanted: f32| (value - wanted).abs() <= 1.0 / zoom;
+                assert!(
+                    near(name - title, 20.2),
+                    "{zoom}: {} below the heading",
+                    name - title
+                );
+                assert!(
+                    near(first - name, 20.6),
+                    "{zoom}: {} below the name",
+                    first - name
+                );
+                let wanted = [74.4, 147.6][count - 1];
+                assert!(
+                    (height - wanted).abs() < 0.6,
+                    "{zoom}: {height} instead of {wanted}"
+                );
+            }
+        }
     }
 }

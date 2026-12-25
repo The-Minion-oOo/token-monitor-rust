@@ -8,7 +8,7 @@ use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::sessions::{RowLive, model_text};
 use super::{detail_tokens, model_settings, session_settings};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, rows};
+use crate::desktop_look::{self, rows, scaled};
 use crate::projects::Project;
 use crate::session_activity::Setup;
 use crate::session_history::GroupKind;
@@ -207,7 +207,7 @@ impl View {
             Page::Session(report, position) => {
                 let mut next = None;
                 if let Some(back) = back {
-                    let back = RichText::new(format!("‹ {back}")).size(12.0);
+                    let back = RichText::new(format!("‹ {back}")).size(scaled(ui, 12.0));
                     next = ui.button(back).clicked().then_some(Next::Back);
                     ui.add_space(14.0);
                 }
@@ -384,7 +384,7 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
         if same_day {
             ui.label(
                 RichText::new(day(first))
-                    .size(11.5)
+                    .size(scaled(ui, 11.5))
                     .color(palette.secondary),
             );
         }
@@ -768,6 +768,7 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::appearance::text_that_does_not_fit;
     use super::super::dashboard_work;
     use super::*;
     use crate::scanner_report::ModelUsage;
@@ -848,11 +849,38 @@ mod tests {
             }
         }
 
-        fn draw(&mut self, events: Vec<egui::Event>) -> TreeUpdate {
+        fn show(&mut self, ui: &mut egui::Ui, panels: bool) {
             let aliases = Default::default();
             let report = self.report.clone();
             let live = Arc::clone(&self.live);
             let totals = report.as_ref().map(|report| report.projects.totals);
+            let data = Data {
+                report: report.as_ref(),
+                error: false,
+                totals,
+                range_cost: Some((1.28, 4_650, 550)),
+                parts: None,
+                attribution: Some(&self.frame),
+                live: &live,
+                current: true,
+                rate: Some(41.6),
+                aliases: &aliases,
+                display: self.display,
+                now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
+            };
+            self.work.rows.update(&data);
+            if panels {
+                let work = self.work.draw(ui, &data);
+                let counts = report.as_ref().map(|report| &report.conversations);
+                let shared = self.attribution.draw(ui, &self.frame, counts, self.display);
+                if let Some((item, opener)) = work.or(shared) {
+                    self.details.open(item, opener);
+                }
+            }
+            self.details.draw(ui, &data, &self.work.rows);
+        }
+
+        fn draw(&mut self, events: Vec<egui::Event>) -> TreeUpdate {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -861,30 +889,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut output = self.ctx.run_ui(input, |ui| {
-                let data = Data {
-                    report: report.as_ref(),
-                    error: false,
-                    totals,
-                    range_cost: Some((1.28, 4_650, 550)),
-                    parts: None,
-                    attribution: Some(&self.frame),
-                    live: &live,
-                    current: true,
-                    rate: Some(41.6),
-                    aliases: &aliases,
-                    display: self.display,
-                    now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
-                };
-                self.work.rows.update(&data);
-                let work = self.work.draw(ui, &data);
-                let counts = report.as_ref().map(|report| &report.conversations);
-                let shared = self.attribution.draw(ui, &self.frame, counts, self.display);
-                if let Some((item, opener)) = work.or(shared) {
-                    self.details.open(item, opener);
-                }
-                self.details.draw(ui, &data, &self.work.rows);
-            });
+            let ctx = self.ctx.clone();
+            let mut output = ctx.run_ui(input, |ui| self.show(ui, true));
             self.repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             let texts = |wanted: fn(&egui::Galley) -> bool| -> Vec<_> {
                 let galleys = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -943,6 +949,20 @@ mod tests {
         found
             .unwrap_or_else(|| panic!("Missing {label:?} in {buttons:?}"))
             .0
+    }
+
+    #[test]
+    fn larger_text_fits_the_lower_panels_and_the_drawer() {
+        let mut page = Page::new(report());
+        for open in [false, true] {
+            if open {
+                page.click("Ship the basket page");
+            }
+            let size = vec2(700.0, 1_600.0);
+            let (fixed, overlaps) = text_that_does_not_fit(size, |ui| page.show(ui, !open));
+            assert!(fixed.is_empty(), "{open}: {fixed:?}");
+            assert!(overlaps.is_empty(), "{open}: {overlaps:#?}");
+        }
     }
 
     #[test]

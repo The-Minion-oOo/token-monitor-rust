@@ -277,7 +277,7 @@ mod tests {
             .await
             .unwrap();
         let mut reply = vec![0; 64 * 1024];
-        for _ in 0..10 {
+        for sent in 2..12 {
             let count = timeout(LIMIT, stream.read(&mut reply))
                 .await
                 .unwrap()
@@ -285,7 +285,19 @@ mod tests {
             assert_ne!(count, 0);
             assert_eq!(subscribers.available_permits(), MAX_SUBSCRIBERS - 1);
             sleep(Duration::from_millis(200)).await;
-            latest.send_modify(|_| ());
+            // Only a newer update goes out.
+            latest.send_modify(|latest| {
+                let frame = latest.frame.as_ref().unwrap();
+                let stats = serde_json::json!({ "sent": sent });
+                let mut update =
+                    crate::hub_stream::StreamUpdate::new(&stats, chrono::Utc::now(), None);
+                update.revision = frame.update.revision + 1;
+                latest.frame = Some(Arc::new(crate::hub::Frame {
+                    day: frame.day,
+                    published: Arc::clone(&frame.published),
+                    update,
+                }));
+            });
         }
         closed(&mut stream).await;
         all_free(&subscribers, MAX_SUBSCRIBERS).await;

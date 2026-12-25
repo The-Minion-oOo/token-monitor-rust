@@ -218,7 +218,7 @@ impl State {
         self.available() && self.scope != Scope::Local
     }
 
-    pub(super) fn generation(&self) -> u64 {
+    pub(in crate::windows) fn generation(&self) -> u64 {
         self.generation
     }
 
@@ -424,31 +424,47 @@ impl State {
     }
 
     /// The models of the chosen devices. `local` answers for this computer. The other devices
-    /// only report their models for today, the month and all time.
+    /// report their models for today, the month and all time, and `days` has their history.
     pub(in crate::windows) fn model_totals(
         &self,
         period: Period,
         local: impl FnOnce() -> Answer,
+        days: Result<&DeviceHistories, Answer>,
         now: DateTime<Utc>,
     ) -> Answer {
         if !self.scoped() {
             return local();
         }
-        let feed = self.feed.as_ref().filter(|feed| feed.ready);
-        let Some(feed) = feed.filter(|_| period.derived().is_none()) else {
+        let Some(feed) = self.feed.as_ref().filter(|feed| feed.ready) else {
             return Answer::Unavailable;
+        };
+        let range = match period.derived() {
+            Some(range) => match days {
+                Ok(days) if days.matches(&feed.devices) => Some((range, days)),
+                Ok(_) => return Answer::Checking,
+                Err(answer) => return answer,
+            },
+            None => None,
         };
         let key = period.hub_key();
         let all = self.scope == Scope::All;
         let mut rows = Vec::new();
         if all {
             match local() {
-                Answer::Ready(own) => rows = own,
+                Answer::Ready(own) => rows = own.to_vec(),
                 answer => return answer,
             }
         }
         for peer in feed.peers() {
             if matches!(&self.scope, Scope::Peer(id) if *id != peer.id) {
+                continue;
+            }
+            if let Some((range, days)) = range {
+                let device = days.device(&peer.id);
+                match device.and_then(|device| device.models(peer, range, now)) {
+                    Some(models) => rows.extend(models),
+                    None => return Answer::Missing,
+                }
                 continue;
             }
             match peer.aggregate_period(key, feed.published_at, now) {
@@ -462,7 +478,7 @@ impl State {
         }
         // The order would tell which rows come from the same device.
         rows.sort_by(|a, b| (&a.name, a.tokens).cmp(&(&b.name, b.tokens)));
-        Answer::Ready(rows)
+        Answer::Ready(rows.into())
     }
 
     pub(super) fn label(&self, language: desktop_locale::Language) -> Option<&str> {
@@ -758,8 +774,9 @@ mod tests {
             cache_write: Some(0),
             unclassified: None,
         };
-        let local = || Answer::Ready(vec![own.clone()]);
-        let ask = |state: &State, period| state.model_totals(period, local, now());
+        let local = || Answer::Ready([own.clone()].into());
+        let none = || Err(Answer::Missing);
+        let ask = |state: &State, period| state.model_totals(period, local, none(), now());
         let mut good = state(&|_| {});
         let Answer::Ready(rows) = ask(&good, Period::Today) else {
             panic!("no totals")
@@ -776,21 +793,14 @@ mod tests {
         assert_eq!(rows[0].output, Some(5));
         assert_eq!((rows[0].cache_read, rows[0].unclassified), (None, Some(35)));
         assert!(!format!("{rows:?}").contains("Secret"));
-        // The devices have no models for these periods, or did not send any.
-        for period in [
-            Period::Yesterday,
-            Period::Week,
-            Period::Last7,
-            Period::Last30,
-            Period::Month,
-            Period::AllTime,
-        ] {
+        for period in [Period::Month, Period::AllTime] {
             assert_eq!(ask(&good, period), Answer::Unavailable);
         }
-        let checking = good.model_totals(Period::Today, || Answer::Checking, now());
+        assert_eq!(ask(&good, Period::Week), Answer::Missing);
+        let checking = good.model_totals(Period::Today, || Answer::Checking, none(), now());
         assert_eq!(checking, Answer::Checking);
         assert!(good.select(3));
-        let one = good.model_totals(Period::Today, || panic!("not chosen"), now());
+        let one = good.model_totals(Period::Today, || panic!("not chosen"), none(), now());
         assert!(matches!(one, Answer::Ready(rows) if rows.len() == 2));
         assert!(good.select(1));
         assert_eq!(ask(&good, Period::Week), local());
@@ -816,6 +826,86 @@ mod tests {
         let mut lost = state(&|_| {});
         lost.feed.as_mut().unwrap().ready = false;
         assert_eq!(ask(&lost, Period::Today), Answer::Unavailable);
+    }
+
+    #[test]
+    fn models_of_earlier_days_come_from_the_history_of_each_device() {
+        let peer = |id: &str| {
+            json!({
+                "deviceId":id, "hostname":"Secret", "historyAvailable":true,
+                "periodWindows":{"timeZone":"UTC", "today":{"key":"2026-12-16", "endsAt":"2026-12-17T00:00:00Z"}},
+                "periods":{"today":{"totalTokens":9, "models":{"opus":9}, "modelOutputs":{"opus":2}}},
+                "history":{"daily":[
+                    {"date":"2026-11-10", "tokens":1000, "perModel":{"gpt":{"tokens":1000}}},
+                    {"date":"2026-12-14", "tokens":40, "perModel":{"gpt":{"tokens":40}}},
+                    {"date":"2026-12-15", "tokens":50, "perModel":{
+                        "opus":{"tokens":30, "outputTokens":4, "cacheReadTokens":20},
+                        "gpt":{"tokens":20, "unclassifiedTokens":20}}},
+                    {"date":"2026-12-16", "tokens":5, "perModel":{"opus":{"tokens":5}}},
+                ]},
+            })
+        };
+        let ask = |second: serde_json::Value, choice, period| {
+            let wire = json!({"devices":[{"deviceId":"local-copy"}, peer("peer-1"), second]});
+            let histories = DeviceHistories::read(&wire).unwrap();
+            let mut state = State::default();
+            state.sync(Some(Feed {
+                devices: DeviceSummary::read(&wire["devices"], now()).into(),
+                ..fixture(Source::Hosted, true)
+            }));
+            state.select(choice);
+            let own = ModelTotal {
+                name: "opus".into(),
+                tokens: 7,
+                output: None,
+                cache_read: None,
+                cache_write: None,
+                unclassified: None,
+            };
+            let local = || Answer::Ready([own].into());
+            state.model_totals(period, local, Ok(&histories), now())
+        };
+        let sums = |answer| {
+            let Answer::Ready(rows) = answer else {
+                panic!("{answer:?}")
+            };
+            assert!(!format!("{rows:?}").contains("Secret"));
+            let sum = |name| {
+                let rows = rows.iter().filter(|row| row.name == name);
+                rows.map(|row| row.tokens).sum::<u64>()
+            };
+            (sum("opus"), sum("gpt"))
+        };
+        let good = || peer("peer-2");
+        assert_eq!(sums(ask(good(), 0, Period::Yesterday)), (67, 40));
+        assert_eq!(sums(ask(good(), 2, Period::Yesterday)), (30, 20));
+        // Today is newer in the totals than in the history.
+        assert_eq!(sums(ask(good(), 0, Period::Last7)), (7 + 2 * 39, 120));
+        assert_eq!(sums(ask(good(), 0, Period::Last30)), (7 + 2 * 39, 120));
+        let Answer::Ready(rows) = ask(good(), 3, Period::Yesterday) else {
+            panic!("no totals")
+        };
+        let parts = rows
+            .iter()
+            .map(|row| (row.output, row.cache_read, row.unclassified));
+        let expected = [(None, None, Some(20)), (Some(4), Some(20), None)];
+        assert_eq!(parts.collect::<Vec<_>>(), expected);
+
+        let wrong: [&dyn Fn(&mut serde_json::Value); 4] = [
+            &|peer| peer["historyAvailable"] = json!(false),
+            &|peer| peer["history"]["daily"][2]["perModel"] = json!({}),
+            &|peer| peer["history"]["daily"][2]["perModel"]["gpt"]["tokens"] = json!(21),
+            &|peer| {
+                peer["history"]["dailyTotals"] = json!([{"date":"2026-12-15", "tokens":60}]);
+                peer["history"]["summary"] = json!({"activeDaysComplete":true});
+            },
+        ];
+        for change in wrong {
+            let mut bad = good();
+            change(&mut bad);
+            assert_eq!(ask(bad.clone(), 0, Period::Yesterday), Answer::Missing);
+            assert_eq!(sums(ask(bad, 2, Period::Yesterday)), (30, 20));
+        }
     }
 
     #[test]

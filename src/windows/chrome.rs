@@ -4,8 +4,7 @@ pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::motion;
 use super::tray::Presence;
-use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{self, Text, fill, phrase, text};
 use crate::desktop_look::rows::{menu, note, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
 use crate::profile_json;
@@ -430,9 +429,11 @@ impl Chrome {
             egui::TextStyle::Heading,
         );
         let size = text.size();
-        let place = egui::pos2(rect.left(), rect.center().y - size.y / 2.0);
+        // The date tabs beside it are a little taller than the row.
+        let middle = rect.top() + 15.0;
+        let place = egui::pos2(rect.left(), middle - text.mesh_bounds.center().y);
         ui.painter().galley(place, text, palette.text);
-        let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, rect.center().y + 3.0);
+        let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, middle + 3.0);
         let color = if self.connected {
             palette.accent
         } else {
@@ -540,10 +541,14 @@ impl Chrome {
         let mode = self.window_mode;
         let position = WindowMode::ALL.iter().position(|item| *item == mode);
         let next = WindowMode::ALL[position.map_or(0, |index| (index + 1) % 3)];
-        let [current, following] = [mode, next].map(|mode| Language::English.text(mode.label()));
+        let [current, following] = [mode, next].map(|mode| text(ui, mode.label()));
         let pinned = mode != WindowMode::Normal;
         let icon = Control::Pin(mode);
-        let name = format!("{current}; click for {following}");
+        let name = fill(
+            ui,
+            "{current}; click for {following}",
+            &[("current", &current), ("following", &following)],
+        );
         let pin = control(ui, icon, &name, pinned, visible || pinned, size);
         ui.spacing_mut().item_spacing = item_spacing;
         if pin.clicked() {
@@ -1013,5 +1018,35 @@ mod tests {
             ..zoomed
         };
         assert!(CaptionPixels::unpack(locked.pack()) == locked);
+    }
+
+    #[test]
+    fn the_title_mark_is_in_the_middle_of_the_title_bar() {
+        for zoom in [1.0, 1.25, 1.5] {
+            let ctx = Context::default();
+            ctx.set_zoom_factor(zoom);
+            let mut middle = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                // The date tabs are 30 points tall and start with the row.
+                middle = ui.cursor().top() + 15.0;
+                Chrome::default().mark(ui, CAPTION_MARK_WIDTH);
+            });
+            output.textures_delta.clear();
+            let mut sigma = None;
+            let mut dot = None;
+            for draw in &output.shapes {
+                match &draw.shape {
+                    egui::Shape::Text(text) => sigma = Some(text.visual_bounding_rect().center().y),
+                    egui::Shape::Circle(circle) => dot = Some(circle.center.y),
+                    _ => {}
+                }
+            }
+            let (sigma, dot) = (sigma.unwrap(), dot.unwrap());
+            assert!(
+                (sigma - middle).abs() <= 1.0 / zoom,
+                "{zoom}: {sigma} beside {middle}"
+            );
+            assert_eq!(dot, middle + 3.0);
+        }
     }
 }

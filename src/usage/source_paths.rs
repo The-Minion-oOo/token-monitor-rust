@@ -104,6 +104,31 @@ fn t3_folder(home: &Path) -> PathBuf {
     }
 }
 
+/// Where Antigravity keeps its conversations, its own folders before those of Orca and T3 Code.
+pub(super) fn antigravity_conversations(
+    home: &Path,
+    running: &RunningDistributions,
+) -> Vec<PathBuf> {
+    let mut folders: Vec<_> = ide_roots(home, &xdg_data(home))
+        .into_iter()
+        .filter(|(tool, path)| *tool == Tool::Antigravity && path.ends_with("conversations"))
+        .map(|(_, path)| path)
+        .collect();
+    let [sessions, chats, t3] = ANTIGRAVITY_HOSTS;
+    let hosts = orca_folders(home)
+        .into_iter()
+        .flat_map(|orca| [sessions, chats].map(|name| (orca.join(name), "conversations")))
+        .chain([(t3_folder(home).join(t3), "antigravity-acp/conversations")]);
+    for (host, below) in hosts.filter(|(host, _)| running.reaches(host)) {
+        let agents = host.read_dir().into_iter().flatten().flatten();
+        let mut agents: Vec<_> = agents.map(|agent| agent.path().join(below)).collect();
+        agents.sort_unstable();
+        folders.extend(agents);
+    }
+    folders.retain(|folder| running.reaches(folder));
+    folders
+}
+
 fn opencode_databases_in(folder: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
     let Some(entries) = running
         .reaches(folder)
@@ -691,7 +716,7 @@ fn desktop_roots(home: &Path, xdg: &Path) -> [(Tool, PathBuf); 10] {
     ]
 }
 
-pub(super) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
+pub(crate) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
     [
         (Tool::CodeBuddy, home.join(".codebuddy/projects")),
         (Tool::WorkBuddy, home.join(".workbuddy-ai/projects")),

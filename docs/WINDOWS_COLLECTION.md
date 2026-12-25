@@ -18,6 +18,8 @@ Every control saves as soon as it changes, and only the edited setting changes i
 
 **Clear retained data** asks for confirmation, stops collection, deletes the saved days for every set of folders and time zone and the saved links from worktrees to their projects, and starts collection again. Settings, source logs, renamed copies of damaged days, and any other files in those folders stay in place. If a file can’t be deleted, the app still deletes the rest and says that some data may already be gone. Usage still in the logs comes back with the next scan.
 
+**Cursor usage** chooses between export files on this computer and a sync with Cursor, which is off by default. Only one of them counts. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md)
+
 **Scan tools inside WSL** reads the running WSL distributions and is off by default.
 
 If the saved settings can’t be read when the app starts, Collection uses the defaults and leaves the file alone. The next change tries the file again. If it opens, the app loads your saved settings and asks you to make the change again. If its contents are damaged, the app keeps it beside the new file as `collection.unreadable-1.json`. AI Tool Limits and the export schedule work the same way.

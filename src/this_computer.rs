@@ -7,7 +7,7 @@ use crate::profile_json;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -80,6 +80,22 @@ pub(crate) fn claim(folder: &Path, hub: &str) -> io::Result<File> {
     profile_json::lock_directory(folder, &lock_name(hub))
 }
 
+/// Waits in a thread until that right is free, without asking for it again and again. `got` takes
+/// it. It is given back at once when nobody wants it any more.
+pub(crate) fn wait(folder: &Path, hub: &str, got: impl FnOnce(io::Result<File>) + Send + 'static) {
+    let path = folder.join(lock_name(hub));
+    std::thread::spawn(move || {
+        let file = File::options().read(true).write(true).open(path);
+        got(file.and_then(|file| file.lock().map(|()| file)));
+    });
+}
+
+/// Whether a program has that right now. Looking makes no file, and several can look at once.
+pub(crate) fn taken(folder: &Path, hub: &str) -> bool {
+    let file = File::open(folder.join(lock_name(hub)));
+    file.is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 /// The device ID of this computer, if a program has chosen it already.
 pub(crate) fn device(folder: &Path) -> Option<Uuid> {
     profile_json::read::<Device>(&folder.join(FILE)).ok()?.id
@@ -149,7 +165,15 @@ impl Sender {
             },
             (Right::None, Some(hub)) => match claim(&self.folder, hub) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.right = Right::Waits(self.wait(hub, wake));
+                    let (send, lock) = channel();
+                    wait(&self.folder, hub, move |claim| {
+                        if let Ok(claim) = claim {
+                            let _ = send.send(claim);
+                        }
+                        drop(send);
+                        wake();
+                    });
+                    self.right = Right::Waits(lock);
                     return false;
                 }
                 // Without the folder nothing can be agreed, and the app sends as it always did.
@@ -159,24 +183,6 @@ impl Sender {
         };
         self.right = Right::Has { _lock: lock };
         true
-    }
-
-    /// Waits for the lock without asking for it again and again. It is given back at once when
-    /// nobody wants it any more.
-    fn wait(&self, hub: &str, wake: impl FnOnce() + Send + 'static) -> Receiver<File> {
-        let (send, lock) = channel();
-        let path = self.folder.join(lock_name(hub));
-        std::thread::spawn(move || {
-            let mut options = File::options();
-            if let Ok(file) = options.read(true).write(true).open(path)
-                && file.lock().is_ok()
-            {
-                let _ = send.send(file);
-            }
-            drop(send);
-            wake();
-        });
-        lock
     }
 }
 
@@ -196,6 +202,9 @@ mod tests {
         let agent = claim(&folder, "one").unwrap();
         let second = claim(&folder, "one").unwrap_err();
         assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        assert!(taken(&folder, "one"));
+        // Looking changes nothing, and never takes the right from a program that starts.
+        assert!(!taken(&folder, "two") && !folder.join(lock_name("two")).exists());
         // The other Hub knows nothing of this one.
         drop(claim(&folder, "two").unwrap());
         #[cfg(windows)]

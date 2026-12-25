@@ -1,4 +1,5 @@
 use super::Preferences;
+use crate::desktop_locale::{self, Language, phrase};
 use crate::profile_json;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -49,15 +50,14 @@ struct Alert {
 }
 
 impl Alert {
-    fn message(self) -> String {
-        match self.kind {
-            Kind::Low => format!("Codex session quota is low · {:.1}% left", self.remaining),
-            Kind::Restored => format!(
-                "Codex session quota recovered · {:.1}% left",
-                self.remaining
-            ),
-            Kind::Full => "Codex session quota is full".into(),
-        }
+    fn message(self, language: Language) -> String {
+        let text = match self.kind {
+            Kind::Low => "Codex session quota is low · {left}% left",
+            Kind::Restored => "Codex session quota recovered · {left}% left",
+            Kind::Full => "Codex session quota is full",
+        };
+        let left = language.decimal(format!("{:.1}", self.remaining));
+        language.fill(text, &[("left", &left)])
     }
 }
 
@@ -243,8 +243,8 @@ impl Monitor {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.strong(alert.message());
-            if ui.button("Dismiss").clicked() {
+            ui.strong(alert.message(desktop_locale::language(ui)));
+            if ui.button(phrase(ui, "Dismiss")).clicked() {
                 self.alert = None;
             }
         });
