@@ -15,7 +15,7 @@ use crate::windows::{
     limit_readings::Provider,
     surface::{
         Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, client_animations_enabled, cursor,
-        displays, fill, fullscreen, popup_message, px, rect, text,
+        displays, fill, fullscreen, popup_message, px, rect, seen, text,
     },
 };
 use eframe::egui::Color32;
@@ -52,6 +52,7 @@ const DRAG_START: i32 = 4;
 
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
+    _seen: seen::Watch,
     popup: Popup<State>,
 }
 
@@ -131,6 +132,9 @@ struct State {
     dpi: u32,
     /// How often the timer tried in vain to draw the dock.
     retries: u32,
+    /// Whether the last try was in vain.
+    undrawn: bool,
+    unseen: seen::Unseen,
     /// The step of the arcs, and whether they turn now.
     turn: u8,
     turning: bool,
@@ -156,7 +160,11 @@ impl Window {
             let style = GetWindowLongPtrW(popup.window, GWL_EXSTYLE);
             SetWindowLongPtrW(popup.window, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
         }
-        Some(Self { watch: None, popup })
+        Some(Self {
+            watch: None,
+            _seen: seen::Watch::new(popup.window),
+            popup,
+        })
     }
 
     pub(super) fn update(&mut self, layout: &Layout, data: Readouts) {
@@ -224,6 +232,8 @@ impl State {
             tracking: false,
             dpi: 96,
             retries: 0,
+            undrawn: false,
+            unseen: Default::default(),
             turn: 0,
             turning: false,
             fullscreen: null_mut(),
@@ -331,6 +341,7 @@ impl State {
     /// Draws the dock, or sets a time to try again.
     fn drawn(&mut self, window: HWND, geometry: Geometry) -> bool {
         let drawn = self.draw(window, geometry);
+        self.undrawn = !drawn;
         if drawn {
             self.retries = 0;
         } else {
@@ -404,10 +415,7 @@ impl State {
         let suppressed = self.suppressed();
         let visible = self.geometry.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
-        self.set_turning(
-            window,
-            visible && self.has_arc() && client_animations_enabled(),
-        );
+        self.sync_turning(window);
         if self.benchmark
             && let Some(focus_preserved) = changed
         {
@@ -437,7 +445,11 @@ impl State {
         self.hover.view != View::Peek && shown.any(|cell| cell.running)
     }
 
-    fn set_turning(&mut self, window: HWND, turning: bool) {
+    /// Turns the arcs only while the dock can be drawn and seen.
+    fn sync_turning(&mut self, window: HWND) {
+        let shown = self.geometry.is_some() && !self.suppressed() && !self.undrawn;
+        let turning =
+            shown && !self.unseen.is_now() && self.has_arc() && client_animations_enabled();
         if turning != self.turning {
             self.turning = turning;
             unsafe {
@@ -768,6 +780,12 @@ unsafe extern "system" fn window_proc(
                     if let Some(geometry) = state.geometry {
                         state.drawn(window, geometry);
                     }
+                    // A dock that can't be drawn waits for its next try.
+                    state.sync_turning(window);
+                }
+                WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
+                    state.unseen.read(message, wparam, lparam);
+                    state.sync_turning(window);
                 }
                 WM_LBUTTONDOWN => state.press(window),
                 WM_LBUTTONUP => state.click(window),
@@ -1396,6 +1414,7 @@ mod tests {
         use super::super::items::{cells, tests::style};
         use crate::windows::surface::tests::{keep_off_screen, two_displays};
         use crate::windows::surface_facts::tests::with_facts;
+        use windows_sys::Win32::System::Power::POWERBROADCAST_SETTING;
         let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
         let window = dock.popup.window;
         keep_off_screen(window);
@@ -1426,10 +1445,40 @@ mod tests {
         let first = picture(&state);
         state.turn = 1;
         assert_ne!(picture(&state), first);
-        state.data.as_mut().unwrap().cells[0].running = false;
-        state.reflow(window, false);
-        assert!(!state.has_arc() && !state.turning);
+        for running in [false, true] {
+            state.data.as_mut().unwrap().cells[0].running = running;
+            state.reflow(window, false);
+            assert_eq!(state.has_arc(), running);
+            assert_eq!(state.turning, running && client_animations_enabled());
+        }
+        drop(state);
+
+        let turning = || dock.popup.state.borrow().turning;
+        let turns = turning();
+        let send = |message, wparam, lparam| {
+            unsafe { SendMessageW(window, message, wparam, lparam) };
+        };
+        // Nobody sees it while the computer is locked or the displays are off.
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0);
+        assert!(!turning());
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, 0);
+        assert_eq!(turning(), turns);
+        let mut display = POWERBROADCAST_SETTING::default();
+        for on in [false, true] {
+            display.Data = [on.into()];
+            let setting = (&raw const display) as isize;
+            send(WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE as usize, setting);
+            assert_eq!(turning(), turns && on);
+        }
+
+        // Without this style, Windows refuses the picture.
+        let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize)) };
+        send(WM_TIMER, TURN_TIMER, 0);
+        assert!(!turning());
+        // The next try waits.
         assert_eq!(unsafe { KillTimer(window, TURN_TIMER) }, 0);
+        assert_ne!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
     }
 
     /// A dock from before new ones began with the limits.
