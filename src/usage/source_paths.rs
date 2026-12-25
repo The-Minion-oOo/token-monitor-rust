@@ -1,11 +1,17 @@
 use super::wsl::{RunningDistributions, path_is_available};
 use super::{Config, Tool};
-use crate::platform::{ROAMING_FOLDER, known_folder, local_app_data, roaming_app_data, user_home};
+#[cfg(windows)]
+use crate::platform::known_folder;
+use crate::platform::{
+    LOCAL_FOLDER, LOCAL_VARIABLE, ROAMING_FOLDER, ROAMING_VARIABLE, local_app_data,
+    roaming_app_data, user_home,
+};
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
 
 /// Every VS Code extension logs here. CodeBuddy is one of them.
@@ -80,7 +86,7 @@ const ANTIGRAVITY_HOSTS: [&str; 3] = [
 fn orca_folders(home: &Path) -> Vec<PathBuf> {
     let bases = ["AppData/Roaming", "Library/Application Support", ".config"];
     let mut folders: Vec<_> = bases.map(|base| home.join(base).join("orca")).into();
-    let app_data = env_path("APPDATA").map(|base| base.join("orca"));
+    let app_data = env_path(ROAMING_VARIABLE).map(|base| base.join("orca"));
     let own = [app_data, env_path("ORCA_USER_DATA_PATH")];
     for folder in own.into_iter().flatten().filter(|path| path.is_absolute()) {
         if !folders.iter().any(|known| same_folder(known, &folder)) {
@@ -236,7 +242,8 @@ fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
             goose.push(path.join(desktop));
         } else {
             goose.push(home.join("AppData/Roaming").join(desktop));
-            goose.extend(roaming_app_data().map(|p| p.join(desktop)));
+            let native = cfg!(windows).then(roaming_app_data).flatten();
+            goose.extend(native.map(|p| p.join(desktop)));
         }
         goose.extend([
             xdg.join("goose/sessions"),
@@ -290,8 +297,13 @@ fn find_tools(
 
 fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
     let home = &config.scanner_home;
-    let kiro = [scanner_app_data(home), home.join(".config")]
-        .map(|base| base.join("Kiro/User/globalStorage/kiro.kiroagent"));
+    let config_folder = home.join(".config");
+    let kiro = [
+        scanner_app_data(home).join("Kiro"),
+        config_folder.join("Kiro"),
+        config_folder.join("kiro"),
+    ]
+    .map(|app| app.join("User/globalStorage/kiro.kiroagent"));
     config
         .roots()
         .chain(tool_roots(home))
@@ -318,6 +330,9 @@ pub(crate) fn dsh_sessions(home: &Path) -> PathBuf {
 
 pub(crate) fn reasonix_state(home: &Path) -> PathBuf {
     configured_reasonix_state(home).unwrap_or_else(|| {
+        if !cfg!(windows) {
+            return home.join(".reasonix");
+        }
         nonblank_path("APPDATA")
             .unwrap_or_else(|| home.join("AppData/Roaming"))
             .join("reasonix")
@@ -380,7 +395,7 @@ fn cli_archive_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         (Tool::Reasonix, reasonix.join("sessions")),
         (Tool::Reasonix, reasonix.join("projects")),
     ];
-    if configured_reasonix_state(home).is_none() {
+    if cfg!(windows) && configured_reasonix_state(home).is_none() {
         let stats = roaming_app_data().map(|roaming| roaming.join("reasonix/stats"));
         roots.extend(owned(Tool::Reasonix, stats));
     }
@@ -558,6 +573,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The variables that say where a tool keeps its data.
+#[cfg(windows)]
 const DATA_VARIABLES: [&str; 43] = [
     "APPDATA",
     "BB_DATA_DIR",
@@ -606,12 +622,14 @@ const DATA_VARIABLES: [&str; 43] = [
 
 /// Whether the environment or one of these paths leads to where the signed-in Windows user
 /// keeps data, whatever USERPROFILE says.
+#[cfg(windows)]
 pub(crate) fn personal<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
     let set = DATA_VARIABLES.into_iter().filter_map(nonblank_path);
     paths.into_iter().any(|path| own_data(path)) || set.into_iter().any(|path| own_data(&path))
 }
 
 /// The home folder itself, its folders with a dot, and the app data without its Temp folder.
+#[cfg(windows)]
 fn own_data(path: &Path) -> bool {
     let Some(home) = user_home().map(|home| resolved(&home)) else {
         return true;
@@ -641,6 +659,7 @@ fn own_data(path: &Path) -> bool {
 }
 
 /// The path as Windows knows it, in lower case. Its last folders may not exist yet.
+#[cfg(windows)]
 fn resolved(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
     let known = path.ancestors().find_map(|known| {
@@ -655,8 +674,8 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 fn scanner_app_data(home: &Path) -> PathBuf {
-    // An isolated scanner home has its own AppData. The native profile can
-    // have a roaming folder redirected to a different drive.
+    // An isolated scanner home has its own app data. The user's own can be redirected to a
+    // different folder or drive.
     user_home()
         .is_some_and(|profile| same_folder(home, &profile))
         .then(roaming_app_data)
@@ -701,12 +720,10 @@ pub(crate) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
 }
 
 pub(crate) fn codebuddy_extension_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let local = nonblank_path("LOCALAPPDATA");
     let default = home.join("AppData/Local/CodeBuddyExtension/Data");
-    let override_path = local
-        .map(|local| local.join("CodeBuddyExtension/Data"))
-        .filter(|path| path != &default);
-    std::iter::once(default).chain(override_path)
+    let local = nonblank_path(LOCAL_VARIABLE).unwrap_or_else(|| home.join(LOCAL_FOLDER));
+    let own = Some(local.join("CodeBuddyExtension/Data")).filter(|path| path != &default);
+    std::iter::once(default).chain(own)
 }
 
 fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
@@ -738,10 +755,11 @@ fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
         .map(|name| base.join(name));
         roots.extend(owned(Tool::Proma, paths));
     }
-    for base in [home.join("AppData/Roaming")]
+    // Elsewhere the reference app leaves the logs of VS Code alone, because they are so many.
+    let logs = [home.join("AppData/Roaming")]
         .into_iter()
-        .chain(roaming_app_data())
-    {
+        .chain(roaming_app_data());
+    for base in logs.filter(|_| cfg!(windows)) {
         let paths = ["CodeBuddy CN/logs", CODE_LOGS].map(|name| base.join(name));
         roots.extend(owned(Tool::CodeBuddy, paths));
     }
@@ -753,17 +771,26 @@ fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
         let paths = ["CodeBuddyIDE", "VSCode"].map(|name| logs.join(name));
         roots.extend(owned(Tool::CodeBuddy, paths));
     }
-    let data = scanner_app_data(home);
-    let paths = ["catpaw-moon", "catpaw-overseas"].map(|name| data.join(name));
-    roots.extend(owned(Tool::CatPaw, paths));
+    if cfg!(not(target_os = "linux")) {
+        let data = scanner_app_data(home);
+        let paths = ["catpaw-moon", "catpaw-overseas"].map(|name| data.join(name));
+        roots.extend(owned(Tool::CatPaw, paths));
+    }
     roots
 }
+
+/// Kimi's own app, which Linux doesn't have.
+const KIMI_DESKTOP: &str = if cfg!(target_os = "macos") {
+    "Library/Application Support/kimi-desktop"
+} else {
+    "AppData/Roaming/kimi-desktop"
+};
 
 fn cli_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     let gemini = nonblank_path("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini"));
     let grok = nonblank_path("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
     let kimi = nonblank_path("KIMI_CODE_HOME").unwrap_or_else(|| home.join(".kimi-code"));
-    let desktop = home.join("AppData/Roaming/kimi-desktop/daimon-share");
+    let desktop = home.join(KIMI_DESKTOP).join("daimon-share");
     const WORK: &str = "daimon/runtime/kimi-code/home/sessions";
     let mut roots = vec![
         (Tool::Gemini, gemini.join("tmp")),
@@ -1004,12 +1031,18 @@ mod tests {
     use notify::{RecursiveMode, Watcher};
     use std::fs;
 
+    /// The tools of this system. CatPaw doesn't run on Linux.
+    fn tools() -> impl Iterator<Item = Tool> {
+        let here = |tool: &Tool| !cfg!(target_os = "linux") || *tool != Tool::CatPaw;
+        Tool::ALL.into_iter().filter(here)
+    }
+
     #[test]
     fn every_tool_has_a_known_source() {
         let folder = tempfile::tempdir().unwrap();
         let config = Config::fixture(folder.path());
         let known: BTreeSet<_> = known_roots(&config).map(|(tool, _)| tool).collect();
-        let missing = Tool::ALL.into_iter().filter(|tool| !known.contains(tool));
+        let missing = tools().filter(|tool| !known.contains(tool));
         // Cursor has only its exports.
         assert_eq!(missing.collect::<Vec<_>>(), [Tool::Cursor]);
 
@@ -1021,6 +1054,7 @@ mod tests {
         assert!(found.contains(&Tool::Cursor) && found.contains(&Tool::Pi));
     }
 
+    #[cfg(windows)]
     #[test]
     fn opencode_is_not_looked_for_in_a_stopped_distribution() {
         let home = tempfile::tempdir().unwrap();
@@ -1032,6 +1066,7 @@ mod tests {
         assert_eq!(found(RunningDistributions::without(home.path())), 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_the_data_of_the_windows_user_is_personal() {
         let made = tempfile::tempdir().unwrap();
@@ -1113,6 +1148,7 @@ mod tests {
                 .iter()
                 .all(|folder| running.contains(&folder.join("opencode.db")))
         );
+        #[cfg(windows)]
         assert_eq!(
             found(RunningDistributions::without(home.path())),
             [""; 0].map(PathBuf::from)
@@ -1133,6 +1169,7 @@ mod tests {
         assert!(holds_sessions(logs.parent().unwrap()));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_stopped_distribution_is_never_opened_to_look_for_tools() {
         let folder = tempfile::tempdir().unwrap();
@@ -1171,12 +1208,7 @@ mod tests {
         fs::write(elsewhere.join("variant.json"), "{}").unwrap();
         fs::write(own.join("variant.json"), r#"{"configDir": "~/named"}"#).unwrap();
         let link = home.join(".cc-mirror").join("linked");
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([&link, &elsewhere])
-            .output()
-            .unwrap();
-        assert!(made.status.success());
+        crate::platform::testing::link_folder(&elsewhere, &link);
 
         let mut config = Config::fixture(home);
         config.scanner_home = home.to_owned();
@@ -1215,7 +1247,7 @@ mod tests {
         };
         config.untracked.clear();
         let all = watched(&config);
-        for tool in Tool::ALL {
+        for tool in tools() {
             config.untracked = [tool].into();
             let rest = watched(&config);
             assert!(rest.is_subset(&all) && rest.len() < all.len(), "{tool:?}");

@@ -1356,12 +1356,12 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
-#[cfg(test)]
-pub(crate) use sqlite::write_fixture;
 pub(crate) use sqlite::{
     ClaudeSession, Unread, claude_sessions, claude_sessions_of, opencode_credentials,
     tasks_started_here,
 };
+#[cfg(test)]
+pub(crate) use sqlite::{Sqlite, write_fixture};
 
 pub struct Turns {
     pub canonical_session_id: Option<String>,
@@ -1793,6 +1793,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(windows)]
     #[test]
     fn titles_are_not_read_in_a_stopped_distribution() {
         let root = tempfile::tempdir().unwrap();
@@ -2121,6 +2122,8 @@ mod tests {
         assert_eq!(named, 3);
     }
 
+    // Elsewhere a locked file can still be read.
+    #[cfg(windows)]
     #[test]
     fn titles_in_a_file_that_is_locked_for_a_moment_are_read_later() {
         use std::os::windows::fs::OpenOptionsExt;

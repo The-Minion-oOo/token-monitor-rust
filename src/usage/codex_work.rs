@@ -580,6 +580,8 @@ pub(super) mod tests {
         assert_eq!(saved.matches("session_meta").count(), 1);
     }
 
+    // Elsewhere a file that is in use can be renamed.
+    #[cfg(windows)]
     #[test]
     fn a_log_that_is_in_use_stops_no_scan() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -604,17 +606,18 @@ pub(super) mod tests {
 
     #[test]
     fn only_folders_that_changed_are_read_again() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (_temp, config, _) = recorded();
         let running = RunningDistributions::default();
         let day = config.codex_home.join("sessions/2026/12/01");
         fs::create_dir_all(&day).unwrap();
         let earlier = SystemTime::now() - Duration::from_secs(60);
         let date = |folder: &Path, at| {
-            // A folder only opens with FILE_FLAG_BACKUP_SEMANTICS.
             let mut options = File::options();
-            let folder = options.write(true).custom_flags(0x0200_0000).open(folder);
-            folder.unwrap().set_modified(at).unwrap();
+            options.read(true);
+            // Windows only opens a folder with FILE_FLAG_BACKUP_SEMANTICS.
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
+            options.open(folder).unwrap().set_modified(at).unwrap();
         };
         let read = || {
             leave_out_logged(&config, &running);

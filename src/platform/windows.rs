@@ -16,6 +16,7 @@ use windows_sys::Wdk::System::Threading::{
 use windows_sys::Win32::Foundation::{
     FILETIME, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
     FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo, GetDriveTypeW, GetFileInformationByHandle,
@@ -123,6 +124,25 @@ impl FileStamp {
     }
 }
 
+/// The hash that a WebSocket answers a key with.
+pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut hash = [0_u8; 20];
+    // Both buffers have the length that goes with them. A failure leaves zeros, which no
+    // server answers.
+    unsafe {
+        BCryptHash(
+            BCRYPT_SHA1_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            data.as_ptr(),
+            data.len() as u32,
+            hash.as_mut_ptr(),
+            hash.len() as u32,
+        )
+    };
+    hash
+}
+
 /// The exact path as numbers, for keys that must not mix up two paths.
 pub(crate) fn path_units(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().collect()
@@ -191,6 +211,11 @@ pub(crate) fn same_directory(expected: &Path, resolved: &Path) -> bool {
 
 /// Where apps keep their settings below a home folder.
 pub(crate) const ROAMING_FOLDER: &str = "AppData/Roaming";
+/// Where apps keep their data below a home folder.
+pub(crate) const LOCAL_FOLDER: &str = "AppData/Local";
+/// The variables that name these two folders.
+pub(crate) const ROAMING_VARIABLE: &str = "APPDATA";
+pub(crate) const LOCAL_VARIABLE: &str = "LOCALAPPDATA";
 
 pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut raw = null_mut();
@@ -215,7 +240,7 @@ pub(crate) fn user_home() -> Option<PathBuf> {
 /// The folder where the apps of this user keep their settings.
 pub(crate) fn roaming_app_data() -> Option<PathBuf> {
     known_folder(&FOLDERID_RoamingAppData).or_else(|| {
-        std::env::var_os("APPDATA")
+        std::env::var_os(ROAMING_VARIABLE)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     })
@@ -230,9 +255,6 @@ pub(crate) fn local_app_data() -> Option<PathBuf> {
 pub(crate) fn process_domain() -> Option<String> {
     Some("win32".into())
 }
-
-/// How far a recorded start may be from the real one.
-pub(crate) const START_TOLERANCE: u64 = 1_000;
 
 /// When a process started, in milliseconds since 1970, or nothing if it doesn't run.
 pub(crate) fn process_start(pid: u32) -> Option<i64> {
