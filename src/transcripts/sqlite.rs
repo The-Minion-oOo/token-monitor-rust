@@ -5,6 +5,9 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "linux")]
+use libsqlite3_sys as _;
+
 const READ_ONLY: c_int = 0x01;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
@@ -12,7 +15,9 @@ const INTEGER: c_int = 1;
 const BLOB: c_int = 4;
 const COLUMN_LIMIT: c_int = 4 * 1024 * 1024;
 
-#[link(name = "winsqlite3")]
+// Windows and macOS come with SQLite. For Linux it is part of the app.
+#[cfg_attr(windows, link(name = "winsqlite3"))]
+#[cfg_attr(target_os = "macos", link(name = "sqlite3"))]
 unsafe extern "C" {
     fn sqlite3_open_v2(
         filename: *const c_char,
@@ -407,24 +412,6 @@ fn native_sessions(value: &Value, found: &mut impl FnMut(&str)) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn write_fixture(path: &Path, statements: &[&str]) {
-    const CREATE: c_int = 0x02 | 0x04;
-    let filename = CString::new(path.to_str().unwrap()).unwrap();
-    let mut db = ptr::null_mut();
-    let opened = unsafe { sqlite3_open_v2(filename.as_ptr(), &mut db, CREATE, ptr::null()) };
-    let db = Database(NonNull::new(db).unwrap());
-    assert_eq!(opened, 0);
-    for sql in statements {
-        let statement = db.prepare(&CString::new(*sql).unwrap()).unwrap();
-        assert_eq!(
-            unsafe { sqlite3_step(statement.raw.as_ptr()) },
-            DONE,
-            "{sql}"
-        );
-    }
-}
-
 /// One row of Codex's `threads` table. Older versions lack some of the columns.
 pub(super) struct ThreadRow<'a> {
     pub(super) name: Option<&'a str>,
@@ -476,5 +463,100 @@ pub(super) fn threads(
             );
             false
         });
+    }
+}
+
+#[cfg(test)]
+pub(crate) use fixture::{Sqlite, write_fixture};
+
+#[cfg(test)]
+mod fixture {
+    use super::*;
+    use std::fs;
+
+    unsafe extern "C" {
+        fn sqlite3_exec(
+            db: *mut c_void,
+            sql: *const c_char,
+            row: Option<
+                unsafe extern "C" fn(
+                    *mut c_void,
+                    c_int,
+                    *mut *mut c_char,
+                    *mut *mut c_char,
+                ) -> c_int,
+            >,
+            context: *mut c_void,
+            error: *mut *mut c_char,
+        ) -> c_int;
+    }
+
+    pub(crate) fn write_fixture(path: &Path, statements: &[&str]) {
+        // Read, write and create.
+        let db = Sqlite::open(path, 2 | 4);
+        for sql in statements {
+            db.run(sql);
+        }
+    }
+
+    /// A database that a test writes to.
+    pub(crate) struct Sqlite(*mut c_void);
+
+    impl Sqlite {
+        pub(crate) fn open(path: &Path, flags: c_int) -> Self {
+            let path = CString::new(path.to_str().unwrap()).unwrap();
+            let mut db = ptr::null_mut();
+            let opened = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db, flags, ptr::null()) };
+            assert_eq!(opened, 0);
+            Self(db)
+        }
+
+        /// Opens a copy as the scanner does, which leaves its WAL alone.
+        pub(crate) fn read(path: &Path) -> Self {
+            Self::open(path, 1)
+        }
+
+        /// Keeps every row in the WAL until a checkpoint is asked for.
+        pub(crate) fn wal(path: &Path) -> Self {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Read, write and create.
+            let db = Self::open(path, 2 | 4);
+            db.run("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+            db
+        }
+
+        /// Runs `sql` and returns the first column.
+        pub(crate) fn run(&self, sql: &str) -> Vec<String> {
+            unsafe extern "C" fn row(
+                rows: *mut c_void,
+                _: c_int,
+                values: *mut *mut c_char,
+                _: *mut *mut c_char,
+            ) -> c_int {
+                // SQLite passes the vector below and at least one text column.
+                let text = unsafe { CStr::from_ptr(*values) };
+                let rows = unsafe { &mut *rows.cast::<Vec<String>>() };
+                rows.push(text.to_str().unwrap().to_owned());
+                0
+            }
+            let sql = CString::new(sql).unwrap();
+            let mut rows = Vec::<String>::new();
+            let context = ptr::from_mut(&mut rows).cast();
+            let result =
+                unsafe { sqlite3_exec(self.0, sql.as_ptr(), Some(row), context, ptr::null_mut()) };
+            assert_eq!(result, 0, "{sql:?}");
+            rows
+        }
+
+        pub(crate) fn rows(&self) -> Vec<String> {
+            assert_eq!(self.run("PRAGMA integrity_check"), ["ok"]);
+            self.run("SELECT id FROM t ORDER BY id")
+        }
+    }
+
+    impl Drop for Sqlite {
+        fn drop(&mut self) {
+            unsafe { sqlite3_close(self.0) };
+        }
     }
 }

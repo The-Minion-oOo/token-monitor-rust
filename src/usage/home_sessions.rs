@@ -817,10 +817,9 @@ mod tests {
         std::fs::create_dir_all(&registry).unwrap();
         let pid = std::process::id();
         let started = crate::platform::process_start(pid).unwrap();
-        let started = DateTime::<Utc>::from_timestamp_millis(started).unwrap();
         let record = serde_json::json!({
-            "pid": pid, "pidDomain": "win32", "sessionId": "fixture", "status": "busy",
-            "entrypoint": "cli", "procStart": started.format("%a %d %b %Y %H:%M:%S").to_string(),
+            "pid": pid, "pidDomain": crate::platform::process_domain(), "sessionId": "fixture", "status": "busy",
+            "entrypoint": "cli", "procStart": crate::platform::testing::written_start(started),
         });
         std::fs::write(registry.join(format!("{pid}.json")), record.to_string()).unwrap();
         let mut home = HomeSessions::default();
@@ -987,6 +986,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_transcript_in_a_stopped_distribution_is_not_opened() {
         let root = tempfile::tempdir().unwrap();

@@ -91,6 +91,12 @@ impl FileStamp {
     }
 }
 
+/// The hash that a WebSocket answers a key with.
+pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
+    use sha1::Digest;
+    sha1::Sha1::digest(data).into()
+}
+
 /// The exact path as numbers, for keys that must not mix up two paths.
 pub(crate) fn path_units(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
@@ -120,6 +126,9 @@ const LIBRARY: &str = "Library/Application Support";
 pub(crate) const ROAMING_FOLDER: &str = if MACOS { LIBRARY } else { ".config" };
 /// Where apps keep their data below a home folder.
 pub(crate) const LOCAL_FOLDER: &str = if MACOS { LIBRARY } else { ".local/share" };
+/// The variables that can name these two folders on Linux.
+pub(crate) const ROAMING_VARIABLE: &str = "XDG_CONFIG_HOME";
+pub(crate) const LOCAL_VARIABLE: &str = "XDG_DATA_HOME";
 
 pub(crate) fn user_home() -> Option<PathBuf> {
     std::env::home_dir().filter(|home| home.is_absolute())
@@ -127,12 +136,12 @@ pub(crate) fn user_home() -> Option<PathBuf> {
 
 /// The folder where the apps of this user keep their settings.
 pub(crate) fn roaming_app_data() -> Option<PathBuf> {
-    app_folder("XDG_CONFIG_HOME", ROAMING_FOLDER)
+    app_folder(ROAMING_VARIABLE, ROAMING_FOLDER)
 }
 
 /// The folder where the apps of this user keep their data.
 pub(crate) fn local_app_data() -> Option<PathBuf> {
-    app_folder("XDG_DATA_HOME", LOCAL_FOLDER)
+    app_folder(LOCAL_VARIABLE, LOCAL_FOLDER)
 }
 
 fn app_folder(variable: &str, usual: &str) -> Option<PathBuf> {
@@ -154,9 +163,6 @@ pub(crate) fn process_domain() -> Option<String> {
 pub(crate) fn process_domain() -> Option<String> {
     Some("darwin".into())
 }
-
-/// How far a recorded start may be from the real one.
-pub(crate) const START_TOLERANCE: u64 = if MACOS { 1_000 } else { 0 };
 
 /// When a process started, or nothing if it doesn't run. Linux counts clock ticks since it
 /// started, and macOS milliseconds since 1970.

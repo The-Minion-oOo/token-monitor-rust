@@ -425,7 +425,10 @@ mod tests {
             .args(["-C", folder])
             .args(arguments)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -519,7 +522,11 @@ mod tests {
         assert_eq!(fixture.project(linked), project);
         // A new run reads the saved link, whichever way the folder is written.
         fixture.roots = ProjectRoots::new(&fixture.config);
-        let other = linked.replace('\\', "/").to_uppercase();
+        let other = if cfg!(windows) {
+            linked.replace('\\', "/").to_uppercase()
+        } else {
+            format!("{linked}/")
+        };
         assert_eq!(fixture.project(&other).label, "My-Repo");
         fixture.roots = ProjectRoots::default();
         assert_eq!(fixture.project(linked).label, "fix-login");
@@ -527,14 +534,17 @@ mod tests {
 
     #[test]
     fn a_worktree_is_followed_only_into_folders_that_can_be_opened() {
-        let running = RunningDistributions::fixture(&["Ubuntu"]);
-        assert!(running.holds(Path::new("//wsl.localhost/Ubuntu/home/me/repo/.git")));
-        for folder in [
-            "//wsl.localhost/Stopped/home/me/repo/.git",
-            "//server/share/repo/.git",
-            "/home/me/repo/.git",
-        ] {
-            assert!(!running.holds(Path::new(folder)), "{folder}");
+        #[cfg(windows)]
+        {
+            let running = RunningDistributions::fixture(&["Ubuntu"]);
+            assert!(running.holds(Path::new("//wsl.localhost/Ubuntu/home/me/repo/.git")));
+            for folder in [
+                "//wsl.localhost/Stopped/home/me/repo/.git",
+                "//server/share/repo/.git",
+                "/home/me/repo/.git",
+            ] {
+                assert!(!running.holds(Path::new(folder)), "{folder}");
+            }
         }
 
         let mut fixture = Fixture::new();
@@ -568,8 +578,6 @@ mod tests {
 
     #[test]
     fn saved_links_survive_a_file_that_cannot_be_read() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let mut fixture = Fixture::new();
         let file = fixture.roots.file.clone();
         let gone = "q:/trees/old".to_owned();
@@ -578,11 +586,7 @@ mod tests {
         fixture
             .roots
             .remember("q:/trees/new".into(), "Q:/work/App".into());
-        let lock = File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&file)
-            .unwrap();
+        let lock = crate::platform::testing::shut(&file);
         assert_eq!(fixture.project(&gone).label, "old");
         drop(lock);
         assert_eq!(fs::read(&file).unwrap(), saved);

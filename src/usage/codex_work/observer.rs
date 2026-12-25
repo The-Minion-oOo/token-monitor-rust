@@ -691,7 +691,7 @@ fn is_running(thread: &Value) -> bool {
 mod tests {
     use super::super::socket::tests::Server;
     use super::*;
-    use crate::usage::wsl::tests::Sqlite;
+    use crate::transcripts::Sqlite;
     use tokio::io::DuplexStream;
 
     const TASK: &str = "01a2b3c4-0000-7000-8000-000000000001";
