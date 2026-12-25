@@ -121,7 +121,8 @@ impl<A: Ask> Questions<'_, A> {
     }
 
     fn choice(&mut self, title: Text, choices: &[Text], current: usize) -> io::Result<usize> {
-        self.ask.say(&format!("\n{}", self.text(title)));
+        self.ask.say("");
+        self.say(title);
         for (index, choice) in choices.iter().enumerate() {
             self.ask
                 .say(&format!("  {}  {}", index + 1, self.text(*choice)));
