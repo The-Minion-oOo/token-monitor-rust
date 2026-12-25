@@ -515,11 +515,15 @@ pub(crate) struct LifetimeOverview {
     pub activity_prices: BTreeMap<NaiveDate, ActivityDayPrice>,
     /// This year's usage by day and tool, when the daily prices are verified.
     pub year: Option<YearUsage>,
+    /// The last year by day and model, when the daily prices are verified.
+    pub days: Option<DailyUsage>,
     /// What the recap can only learn about a year during it.
     pub recap_note: Option<(i32, recap::YearNote)>,
 }
 
 pub(crate) type YearDays = BTreeMap<NaiveDate, BTreeMap<Tool, ModelUsage>>;
+/// What each tool used of each model on a day.
+pub(crate) type DailyUsage = BTreeMap<NaiveDate, BTreeMap<(Tool, String), ModelUsage>>;
 
 pub(crate) struct YearUsage {
     pub days: Arc<YearDays>,
@@ -564,6 +568,7 @@ fn lifetime_overview(
     let mut rolling_models = BTreeMap::<&str, u128>::new();
     let mut activity_prices = BTreeMap::new();
     let mut year = graph_prices_match.then(YearDays::new);
+    let mut days = graph_prices_match.then(DailyUsage::new);
     let rolling_start = history::activity_start(models.day);
     let calendar_start = crate::calendar::home_activity_start(models.day);
     for row in &graph.contributions {
@@ -581,6 +586,20 @@ fn lifetime_overview(
             // A year with a gap would understate what the usage was worth.
             if added.is_err() {
                 year = None;
+            }
+        }
+        if row.date >= rolling_start
+            && let Some(models) = &mut days
+        {
+            let day = models.entry(row.date).or_default();
+            let added = row.clients.iter().try_for_each(|client| {
+                let tool = client.client.tool;
+                let model = tool.model_label(&client.model_id).to_owned();
+                let usage = day.entry((tool, model)).or_default();
+                client.usage().and_then(|row| usage.add(row))
+            });
+            if added.is_err() {
+                days = None;
             }
         }
         let price_calendar_day = graph_prices_match && row.date >= calendar_start;
@@ -644,6 +663,7 @@ fn lifetime_overview(
         favorite_model,
         activity_prices,
         year: year.map(YearUsage::new),
+        days,
         recap_note,
     })
 }
@@ -4414,6 +4434,11 @@ exec cat "${0%/*}/$kind.json""#;
         let year = overview.year.unwrap().days;
         assert_eq!(year.len(), 2);
         assert_eq!(year[&today][&Tool::Codex].cost_usd, 0.001);
+        let days = overview.days.unwrap();
+        assert_eq!(days.len(), 2);
+        let models = days[&today].iter();
+        let models = models.map(|((tool, _), row)| (*tool, row.cost_usd));
+        assert_eq!(models.collect::<Vec<_>>(), [(Tool::Codex, 0.001)]);
         assert_eq!(overview.current_streak, 2);
         assert_eq!(overview.peak_tokens, 600);
         assert_eq!(overview.favorite_model.as_deref(), Some("gpt-5.5"));
@@ -4453,7 +4478,7 @@ exec cat "${0%/*}/$kind.json""#;
         .unwrap();
         assert_eq!(unmatched.active_dates.len(), 3);
         assert!(unmatched.activity_prices.is_empty());
-        assert!(unmatched.year.is_none());
+        assert!(unmatched.year.is_none() && unmatched.days.is_none());
     }
 
     #[test]

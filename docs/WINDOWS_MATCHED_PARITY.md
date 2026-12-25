@@ -1603,9 +1603,9 @@ Rust keeps its extra source folders and a range for each export. These parts of 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
 - The header names what the section holds, where Javis counts healthy tools and tools to review.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
-- **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
+- **Collect trend data** has no switch in Rust. Javis reads This Month on its own, so only Trends and the longer ranges go away there. Rust adds This Month up from the saved days, and keeps those days when a tool deletes its logs. Without them, This Month, the other ranges, the exports and Hub sync would be empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
-- Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
+- An export writes the same four files. Rust can also export one range, leaves out sessions, and keeps an unknown cost empty instead of 0. [Export format](WINDOWS_MANUAL_EXPORTS.md)
 
 I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:
 

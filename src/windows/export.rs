@@ -1,11 +1,13 @@
+mod everything;
 mod schedule;
 
 use super::{ChartDay, Period, RangeUsage, UsageView, atomic_file};
 use crate::desktop_locale::{phrase, tokens_label};
 use crate::desktop_look::rows::{button_row, card, menu_with, note};
-use crate::usage::{ModelUsage, Tool};
-use chrono::NaiveDate;
+use crate::usage::{DailyUsage, ModelUsage, Tool};
+use chrono::{NaiveDate, Utc};
 use eframe::egui::{Context, Ui};
+use everything::Everything;
 use schedule::{SELECT_FOLDER, Schedule, choose_folder};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -16,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 
+const WAITING: &str = "Waiting for current usage for the scheduled range.";
 const RESULT_TIME: Duration = Duration::from_millis(1600);
 
 #[derive(Clone, Copy, Deserialize)]
@@ -35,6 +38,35 @@ impl Format {
                 Ok(bytes)
             }
         }
+    }
+}
+
+/// What an export covers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+enum Choice {
+    /// Today, This Month, All Time and the days in one set of files.
+    #[default]
+    #[serde(rename = "all")]
+    Everything,
+    #[serde(untagged)]
+    One(Period),
+}
+
+impl Choice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Everything => "All ranges",
+            Self::One(period) => period.label(),
+        }
+    }
+
+    fn menu(&mut self, ui: &mut Ui, name: &str) {
+        menu_with(ui, name, self.label(), |ui| {
+            let periods = Period::HOME.into_iter().map(Self::One);
+            for choice in std::iter::once(Self::Everything).chain(periods) {
+                ui.selectable_value(self, choice, phrase(ui, choice.label()));
+            }
+        });
     }
 }
 
@@ -254,7 +286,7 @@ fn csv_text(output: &mut String, text: &str) {
 }
 
 pub(super) struct Settings {
-    period: Option<Period>,
+    choice: Choice,
     pending: Option<Pending>,
     message: Option<&'static str>,
     /// Whether the last manual export worked, shown on its button for a moment.
@@ -309,9 +341,9 @@ impl Destination {
                 let csv = Format::Csv.encode(data)?;
                 let json = Format::Json.encode(data)?;
                 let basename = format!("token-monitor-{}", data.period);
-                atomic_file::write_pair_if_changed([
-                    (&folder.join(format!("{basename}.csv")), &csv),
-                    (&folder.join(format!("{basename}.json")), &json),
+                atomic_file::write_all_if_changed(&[
+                    (folder.join(format!("{basename}.csv")), csv),
+                    (folder.join(format!("{basename}.json")), json),
                 ])
             }
         }
@@ -321,7 +353,7 @@ impl Destination {
 impl Settings {
     pub(super) fn new(state_root: &Path) -> Self {
         Self {
-            period: None,
+            choice: Choice::default(),
             pending: None,
             message: None,
             result: None,
@@ -356,8 +388,7 @@ impl Settings {
 
     fn write(
         &mut self,
-        data: UsageExport,
-        destination: Destination,
+        job: impl FnOnce() -> io::Result<bool> + Send + 'static,
         scheduled: bool,
         ctx: &Context,
     ) {
@@ -366,7 +397,7 @@ impl Settings {
         let started = thread::Builder::new()
             .name("usage-export".into())
             .spawn(move || {
-                let _ = send.send(destination.write(&data));
+                let _ = send.send(job());
                 wake.request_repaint_of(eframe::egui::ViewportId::ROOT);
             })
             .is_ok();
@@ -399,7 +430,8 @@ impl Settings {
         if self.pending.is_none()
             && let Some(export) = UsageExport::new(req.period, data.today, &days, range)
         {
-            self.write(export, Destination::File(req.format, req.path), false, ctx);
+            let file = Destination::File(req.format, req.path);
+            self.write(move || file.write(&export), false, ctx);
         }
     }
 
@@ -414,14 +446,30 @@ impl Settings {
     pub(super) fn check_schedule(
         &mut self,
         data: UsageView<'_>,
+        days: Option<&DailyUsage>,
         freshness: Freshness,
         ctx: &Context,
     ) {
         if self.pending.is_some() {
             return;
         }
-        let Some((period, folder)) = self.schedule.due(ctx) else {
+        let Some((choice, folder)) = self.schedule.due(ctx) else {
             return;
+        };
+        let folder = folder.to_owned();
+        let period = match choice {
+            Choice::One(period) => period,
+            Choice::Everything => {
+                let current = [Period::Today, Period::Month, Period::AllTime]
+                    .into_iter()
+                    .all(|period| freshness.covers(period));
+                let all = current.then(|| Everything::new(data, days)).flatten();
+                match all.filter(|_| data.recent.is_some()) {
+                    Some(all) => self.write(move || all.write(&folder, Utc::now()), true, ctx),
+                    None => self.schedule.status(WAITING),
+                }
+                return;
+            }
         };
         let current = freshness.covers(period)
             && data.snapshot.is_some()
@@ -429,33 +477,48 @@ impl Settings {
         if current {
             let (days, range) = data.selected_range(period);
             if let Some(export) = UsageExport::new(period, data.today, &days, range) {
-                self.write(export, Destination::Folder(folder.to_owned()), true, ctx);
+                let files = Destination::Folder(folder);
+                self.write(move || files.write(&export), true, ctx);
                 return;
             }
         }
-        self.schedule
-            .status("Waiting for current usage for the scheduled range.");
+        self.schedule.status(WAITING);
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, home: Period, data: UsageView<'_>) {
-        card(ui, "Data export", |ui| self.card_ui(ui, owner, home, data));
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        owner: HWND,
+        data: UsageView<'_>,
+        days: Option<&DailyUsage>,
+    ) {
+        card(ui, "Data export", |ui| self.card_ui(ui, owner, data, days));
     }
 
-    fn card_ui(&mut self, ui: &mut Ui, owner: HWND, home: Period, data: UsageView<'_>) {
+    fn card_ui(
+        &mut self,
+        ui: &mut Ui,
+        owner: HWND,
+        data: UsageView<'_>,
+        days: Option<&DailyUsage>,
+    ) {
         self.schedule.ui(ui, owner);
-        let mut selected = self.period.unwrap_or(home);
-        menu_with(ui, "Manual export range", selected.label(), |ui| {
-            for period in Period::HOME {
-                if ui
-                    .selectable_value(&mut selected, period, phrase(ui, period.label()))
-                    .clicked()
-                {
-                    self.period = Some(period);
-                }
+        self.choice.menu(ui, "Manual export range");
+        // The other choice needs all three of its ranges, and All Time is the last one to arrive.
+        let period = match self.choice {
+            Choice::Everything => Period::AllTime,
+            Choice::One(period) => period,
+        };
+        let (chart, range) = data.selected_range(period);
+        let ready = match self.choice {
+            Choice::Everything => {
+                range.totals.is_some() && data.for_period(Period::Month).totals.is_some()
             }
-        });
-        let (days, range) = data.selected_range(selected);
-        if let Some(totals) = range.totals {
+            Choice::One(_) => range.totals.is_some(),
+        };
+        if ready && self.choice == Choice::Everything {
+            note(ui, "Today, This Month, All Time and a table of the days.");
+        } else if ready && let Some(totals) = range.totals {
             let tokens = totals.into_iter().sum::<u128>();
             let has_price = range.pricing.is_some_and(|report| {
                 let (cost, unpriced) = report.pricing_totals();
@@ -471,7 +534,7 @@ impl Settings {
         } else {
             note(ui, "Usage is unavailable for this range.");
         }
-        let available = range.totals.is_some() && self.pending.is_none();
+        let available = ready && self.pending.is_none();
         let remaining = self
             .result
             .map(|(saved, until)| (saved, until.saturating_duration_since(Instant::now())))
@@ -484,14 +547,23 @@ impl Settings {
             None => "Manual export…",
         };
         let clicked = button_row(ui, "CSV / JSON", label, available).clicked();
-        if clicked && let Some(export) = UsageExport::new(selected, data.today, &days, range) {
+        if clicked {
             match choose_folder(owner, phrase(ui, SELECT_FOLDER)) {
-                Ok(folder) => {
+                Ok(Some(folder)) => {
                     self.message = None;
-                    if let Some(folder) = folder {
-                        self.write(export, Destination::Folder(folder), false, ui.ctx());
+                    let all = self.choice == Choice::Everything;
+                    if let Some(all) = all.then(|| Everything::new(data, days)).flatten() {
+                        self.write(move || all.write(&folder, Utc::now()), false, ui.ctx());
+                    } else if !all
+                        && let Some(export) = UsageExport::new(period, data.today, &chart, range)
+                    {
+                        let files = Destination::Folder(folder);
+                        self.write(move || files.write(&export), false, ui.ctx());
+                    } else {
+                        self.message = Some("Usage is unavailable for this range.");
                     }
                 }
+                Ok(None) => self.message = None,
                 Err(message) => self.message = Some(message),
             }
         }

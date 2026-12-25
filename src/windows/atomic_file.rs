@@ -7,36 +7,44 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-pub(super) fn write_pair_if_changed(pair: [(&Path, &[u8]); 2]) -> io::Result<bool> {
-    let [(first, first_bytes), (second, second_bytes)] = pair;
-    let first_stage = stage_if_changed(first, first_bytes)?;
-    let second_stage = stage_if_changed(second, second_bytes)?;
-    match (first_stage, second_stage) {
-        (None, None) => Ok(false),
-        (Some(stage), None) => stage.install(first).map(|()| true),
-        (None, Some(stage)) => stage.install(second).map(|()| true),
-        (Some(first_stage), Some(second_stage)) => {
-            let backup = match File::open(first) {
-                Ok(mut original) => Some(stage(first, |file| {
-                    io::copy(&mut original, file).map(|_| ())
-                })?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
-            // Detect locks on both outputs before replacing either.
-            check_replaceable(first)?;
-            check_replaceable(second)?;
-            first_stage.install(first)?;
-            if let Err(error) = second_stage.install(second) {
-                match backup {
-                    Some(original) => original.install(first)?,
-                    None => fs::remove_file(first)?,
-                }
-                return Err(error);
-            }
-            Ok(true)
+/// Replaces all files that differ, or none of them. Returns whether any did.
+pub(super) fn write_all_if_changed(files: &[(PathBuf, Vec<u8>)]) -> io::Result<bool> {
+    let mut changed = Vec::new();
+    for (path, bytes) in files {
+        if let Some(stage) = stage_if_changed(path, bytes)? {
+            changed.push((path, stage));
         }
     }
+    // The last file needs no copy, because nothing follows that could fail.
+    let mut originals = Vec::new();
+    for (path, _) in changed.iter().rev().skip(1).rev() {
+        originals.push(match File::open(path) {
+            Ok(mut original) => Some(stage(path, |file| {
+                io::copy(&mut original, file).map(|_| ())
+            })?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        });
+    }
+    // Detect locks on every output before replacing any.
+    for (path, _) in &changed {
+        check_replaceable(path)?;
+    }
+    let any = !changed.is_empty();
+    let mut installed: Vec<&PathBuf> = Vec::new();
+    for (path, stage) in changed {
+        if let Err(error) = stage.install(path) {
+            for (path, original) in installed.into_iter().zip(originals) {
+                match original {
+                    Some(original) => original.install(path)?,
+                    None => fs::remove_file(path)?,
+                }
+            }
+            return Err(error);
+        }
+        installed.push(path);
+    }
+    Ok(any)
 }
 
 fn stage_if_changed(path: &Path, bytes: &[u8]) -> io::Result<Option<Staged>> {

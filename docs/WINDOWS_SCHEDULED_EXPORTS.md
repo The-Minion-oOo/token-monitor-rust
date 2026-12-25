@@ -6,7 +6,7 @@ Open **Settings → Collection → Sources and export → Data export** and turn
 
 [Original test capture](assets/windows-scheduled-exports.jpg)
 
-The schedule runs while Token Monitor is in the tray and resumes when the app starts again. It waits for the current reports for the selected range. The file names stay the same, such as `token-monitor-today.csv` and `token-monitor-today.json`. The files use the same rows and USD costs as a manual export. If they already match the current report, Windows leaves them alone, including after restart. The status under the range shows a write failure and the app retries at the next check. [Manual exports](WINDOWS_MANUAL_EXPORTS.md)
+The schedule runs while Token Monitor is in the tray and resumes when the app starts again. It waits for the current reports for the selected range. **All ranges** is the default and keeps the four Javis files up to date. A schedule that was saved before keeps its range. The file names stay the same, such as `token-monitor-export.json`, or `token-monitor-today.csv` and `token-monitor-today.json` for a single range. The files use the same rows and USD costs as a manual export. If they already match the current report, Windows leaves them alone, including after restart. Either all files of an export are replaced or none. The status under the range shows a write failure and the app retries at the next check. [Manual exports](WINDOWS_MANUAL_EXPORTS.md)
 
 ## Compare with Javis
 
