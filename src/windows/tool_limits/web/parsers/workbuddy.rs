@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use chrono::Utc;
 use serde_json::Value;
 
 use super::super::verified_provider_id;
@@ -88,10 +89,32 @@ pub(in crate::windows::tool_limits::web) fn workbuddy_enterprise(
     Ok(vec![row])
 }
 
+/// When a used-up package expires. A cycle can end before its package, so it comes last.
+fn package_end(package: &Value) -> Option<DateTime<Utc>> {
+    [
+        "PackageEndTime",
+        "DeductionEndTime",
+        "ExpiredTime",
+        "CycleEndTime",
+    ]
+    .iter()
+    .filter_map(|key| package.get(key))
+    .find_map(|value| {
+        let text = value.as_str().unwrap_or_default().trim();
+        match number(value) {
+            Some(at) => milliseconds(at).and_then(DateTime::from_timestamp_millis),
+            // Text without a zone is in China Standard Time.
+            None => time(value).or_else(|| time(&format!("{text}+08:00").into())),
+        }
+        .filter(|end| end.timestamp_millis() > 0)
+    })
+}
+
 pub(in crate::windows::tool_limits::web) fn workbuddy(
     body: &Value,
     page_size: usize,
     international: bool,
+    now: DateTime<Utc>,
 ) -> Result<Vec<Reading>, Error> {
     accepted(body)?;
     let mut candidates = [
@@ -155,9 +178,13 @@ pub(in crate::windows::tool_limits::web) fn workbuddy(
             return Err(Error::Invalid);
         }
         let status = field(package, &["Status", "status"]);
-        if !status.is_null() && number(status).ok_or(Error::Invalid)? != 0.0 {
-            continue;
-        }
+        // A used-up package keeps counting until it expires. Otherwise the meter would drop.
+        let used_up = !status.is_null()
+            && match number(status).ok_or(Error::Invalid)? {
+                0.0 => false,
+                3.0 if package_end(package).is_none_or(|end| end >= now) => true,
+                _ => continue,
+            };
         if let Some(value) = account_candidate(package) {
             let id = verified_provider_id(value);
             if id.is_some() && id == first_response_id {
@@ -187,6 +214,12 @@ pub(in crate::windows::tool_limits::web) fn workbuddy(
         ))
         .filter(|value| *value >= 0.0)
         .ok_or(Error::Invalid)?;
+        if used_up {
+            active = true;
+            total_credits += total;
+            used_credits += total;
+            continue;
+        }
         let remaining = number(field(
             package,
             &["CycleCapacityRemainPrecise", "cycleCapacityRemainPrecise"],

@@ -46,7 +46,7 @@ The replay provides two generated cards together. A regular balance check reads 
 
 ### WorkBuddy account labels
 
-A successful WorkBuddy Personal quota check can use a shared label when an active package confirms the account ID. China and International keep separate labels even when their quota replies carry the same ID. A new access token keeps the label for the same verified account. A reading can still display credits when there is no confirmed label.
+A successful WorkBuddy Personal quota check can use a shared label when a package that still counts confirms the account ID. China and International keep separate labels even when their quota replies carry the same ID. A new access token keeps the label for the same verified account. A reading can still display credits when there is no confirmed label.
 
 I used the same generated response in both regions and rotated the access tokens. Javis v0.109.0 returned a different key for each region and kept both keys after rotation. The Rust desktop matched the keys against the Rust and Javis Hubs, applied a changed order, replayed a saved edit after restarting, and cleared the label. The pending edit file used the hashed key. Neither the fixture account ID nor the credentials appeared in that file.
 

@@ -620,7 +620,7 @@ impl Provider {
                     }))
                     .map_err(|_| Error::Invalid)?;
                     let body = post("/v2/billing/meter/get-user-resource", &payload, &headers)?;
-                    parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE, international)?
+                    parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE, international, observed)?
                 }
             }
             Self::Zed => {
