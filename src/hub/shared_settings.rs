@@ -195,6 +195,12 @@ impl Store {
         )
     }
 
+    /// The names and plans of the accounts in the limits.
+    pub(super) fn accounts(&self) -> &Value {
+        let document = self.records.get(&Kind::LimitAccountPresentation);
+        document.map_or(&Value::Null, |document| &document.value)
+    }
+
     fn get(&self, kind: Kind) -> Result<Document, Fault> {
         if self.damaged {
             return Err(Fault::SaveFailed);
@@ -373,7 +379,7 @@ fn account_key(key: &str) -> bool {
 }
 
 /// A letter, a mark or a digit of any script.
-fn word(ch: char) -> bool {
+pub(super) fn word(ch: char) -> bool {
     use GeneralCategory::*;
     matches!(
         get_general_category(ch),
@@ -406,7 +412,7 @@ fn account_name(name: &str) -> Option<String> {
     (email && raw.chars().count() <= 64).then_some(raw)
 }
 
-fn account_label(label: &str) -> Option<String> {
+pub(super) fn account_label(label: &str) -> Option<String> {
     if label.encode_utf16().count() > 256 {
         return None;
     }

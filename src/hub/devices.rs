@@ -1,5 +1,6 @@
 use super::Published;
 use super::history::{self, HistoryDocument, HistoryUpdate, Source};
+use super::limits;
 use super::projects::{self, ProjectInfo, ProjectReport};
 use super::tracked;
 #[cfg(windows)]
@@ -10,7 +11,7 @@ use std::collections::BTreeSet;
 
 const PERIODS: [&str; 3] = ["today", "month", "allTime"];
 const MAX_TOTAL: u64 = i64::MAX as u64;
-const DEFAULT_STALE_MS: i64 = 10 * 60 * 1000;
+pub(super) const DEFAULT_STALE_MS: i64 = 10 * 60 * 1000;
 const COMPONENTS: &[(&str, &str)] = &[
     ("cacheReadTokens", "cache_read_tokens"),
     ("cacheWriteTokens", "cache_write_tokens"),
@@ -60,6 +61,9 @@ pub(super) struct Device {
     history_cutoff: Option<NaiveDate>,
     project_info: ProjectInfo,
     tracked: Option<BTreeSet<String>>,
+    /// The app that sent this.
+    app: Option<String>,
+    limits: Option<limits::Summary>,
 }
 
 impl Device {
@@ -118,6 +122,8 @@ impl Device {
             history_cutoff: None,
             project_info,
             tracked: tracked::read(raw),
+            app: display_text(&raw["agentRuntime"], 40),
+            limits: raw.get("limits").map(limits::Summary::read),
         }
     }
 
@@ -129,6 +135,12 @@ impl Device {
         if let Some(previous) = previous {
             self.project_info.preserve_disabled(&previous.project_info);
             self.fixed_watermark = self.fixed_watermark.max(previous.fixed_watermark);
+            match (&mut self.limits, &previous.limits) {
+                (Some(limits), Some(earlier)) => {
+                    limits.keep_saved(earlier, [&previous.app, &self.app].map(Option::as_deref));
+                }
+                (limits, earlier) => *limits = limits.take().or_else(|| earlier.clone()),
+            }
         }
         if self.limits_only
             && let Some(previous) = previous
@@ -257,6 +269,15 @@ impl Device {
         self.received = now;
     }
 
+    pub(super) fn limits(&self, now: DateTime<Utc>) -> Option<limits::Source<'_>> {
+        self.limits.as_ref().map(|limits| limits::Source {
+            device: &self.id,
+            stale: self.stale(now),
+            interval_ms: self.interval_ms,
+            limits,
+        })
+    }
+
     pub(super) fn stale(&self, now: DateTime<Utc>) -> bool {
         (now - self.received).num_milliseconds() > DEFAULT_STALE_MS.max(self.interval_ms * 2)
     }
@@ -267,12 +288,18 @@ impl Device {
                 self.active_period(idx, earlier).is_some() != self.active_period(idx, now).is_some()
             })
             || self.history_day(earlier) != self.history_day(now)
+            || self
+                .limits
+                .as_ref()
+                .is_some_and(|limits| limits.aged(self.interval_ms, [earlier, now]))
     }
 
     pub(super) fn projection_size(&self) -> usize {
         // Include inactive periods, since an explicit producer window can use a
         // different time zone and a corrected clock may make a period visible.
-        self.period_bytes + self.history.encoded_size() + 2048
+        // The limits are in the device and again among those of all devices.
+        let limits = self.limits.as_ref().map_or(0, limits::Summary::size);
+        self.period_bytes + self.history.encoded_size() + 2 * limits + 2048
     }
 
     pub(super) fn recovery_projection_size(&self, history: &HistoryDocument) -> Option<usize> {

@@ -762,6 +762,7 @@ pub(super) mod tests {
             amp_exports: root.join("amp"),
             amp_mirror: Default::default(),
             untracked: [Tool::CatPaw].into(),
+            codex_work: Default::default(),
             hide_titles: Default::default(),
             scan_wsl: true,
             wsl_sources: Default::default(),

@@ -9,7 +9,7 @@ mod sqlite;
 
 use crate::session_activity::{Reading, Setup, claude_setup, effort};
 use crate::usage::wsl::RunningDistributions;
-use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
+use crate::usage::{Config, Session, Tokens, Tool, codex_work, shared_model_label};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -497,6 +497,7 @@ impl TitleCache {
             &RunningDistributions::default(),
             cancelled,
         );
+        codex_work::add_titles(config, &mut catalog.sources);
         retained
     }
 
@@ -518,6 +519,7 @@ impl TitleCache {
             running,
             &cancelled,
         );
+        codex_work::add_titles(config, &mut catalog.sources);
         let complete = self.scan_roots(
             config.roots().filter(|(tool, _)| tool.is_core()),
             &mut catalog,
@@ -1117,9 +1119,9 @@ fn working_folder(source: &Transcript) -> io::Result<Option<String>> {
     Ok(folder)
 }
 
-fn transcript_id(tool: Tool, stem: &str) -> &str {
+pub(crate) fn transcript_id(tool: Tool, stem: &str) -> &str {
     if tool == Tool::Codex
-        && stem.starts_with("rollout-")
+        && (stem.starts_with("rollout-") || stem.starts_with(codex_work::PREFIX))
         && let Some(id) = stem
             .len()
             .checked_sub(36)
@@ -1390,7 +1392,10 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
 #[cfg(test)]
 pub(crate) use sqlite::write_fixture;
-pub(crate) use sqlite::{ClaudeSession, claude_sessions, claude_sessions_of, opencode_credentials};
+pub(crate) use sqlite::{
+    ClaudeSession, Unread, claude_sessions, claude_sessions_of, opencode_credentials,
+    tasks_started_here,
+};
 
 pub struct Turns {
     pub canonical_session_id: Option<String>,

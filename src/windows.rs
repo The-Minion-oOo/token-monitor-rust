@@ -76,6 +76,7 @@ mod session_settings;
 mod sessions;
 mod settings;
 mod setup;
+mod shared_limits;
 mod shortcuts;
 mod startup;
 mod subscriptions;
@@ -434,6 +435,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             amp_exports,
             amp_mirror: Default::default(),
             untracked: [Tool::CatPaw].into(),
+            codex_work: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -2245,6 +2247,7 @@ struct TrayApp {
     limit_list: limits_view::list::List,
     /// The accounts of the enabled providers, as the Limits page and Home show them.
     limit_accounts: Vec<limits_view::Account>,
+    shared_limits: shared_limits::Shared,
     /// A background check has another state.
     limits_read: Arc<AtomicBool>,
     readings_at: Option<Instant>,
@@ -2498,6 +2501,7 @@ impl TrayApp {
             limit_reports: Default::default(),
             limit_list: Default::default(),
             limit_accounts: Vec::new(),
+            shared_limits: Default::default(),
             limits_read,
             readings_at: None,
             reported_accounts: Vec::new(),
@@ -2776,16 +2780,29 @@ impl TrayApp {
             let fixtures = fixtures.map(|state| state.provider.entry());
             shown.extend(fixtures.filter(|entry| !self.limit_providers.enabled(entry.id)));
         }
-        let mut states = limit_readings::arrange(shown, states);
-        for state in &mut states {
-            self.limit_providers.trim(state);
-        }
-        states
+        limit_readings::arrange(shown, states)
     }
 
     /// Reads the limits again for every view and surface.
     fn read_limits(&mut self) -> Vec<Quota> {
         let states = self.limit_states();
+        let computer = self.hub_receiver.computer();
+        let interval = self.limit_settings.saved().interval();
+        let changed = self.shared_limits.update(&states, computer, interval);
+        if changed {
+            self.hub_usage_version = self.hub_usage_version.wrapping_add(1);
+        }
+        self.shared_limits.host(self.hub.as_mut(), changed);
+        let own_hub = self.hub.as_ref().map(|hub| hub.address);
+        let mut states = self.shared_limits.add_others(
+            states,
+            self.hub.as_ref(),
+            self.hub_receiver.limits(own_hub),
+            computer,
+        );
+        for state in &mut states {
+            self.limit_providers.trim(state);
+        }
         let hub = &self.hub_receiver;
         let accounts = limits_view::accounts(states.clone(), |slot, key| {
             let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
@@ -3534,6 +3551,9 @@ impl TrayApp {
                 );
                 let untracked = self.collection_settings.config().untracked;
                 crate::hub_wire::name_tracked(&mut summary, |tool| !untracked.contains(&tool));
+                if let Some(limits) = self.shared_limits.upload() {
+                    summary["limits"] = limits;
+                }
                 let days = self
                     .hub_session_days
                     .as_ref()

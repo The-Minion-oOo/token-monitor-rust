@@ -41,7 +41,7 @@ impl StreamUpdate {
                 }
                 let (event, update) = if is_freshness(&patch) {
                     let device = &stats["devices"][0];
-                    let clocks = json!({
+                    let mut clocks = json!({
                         "updatedAt": stats["updatedAt"],
                         "devices": [{
                             "deviceId": device["deviceId"],
@@ -49,6 +49,9 @@ impl StreamUpdate {
                             "receivedAt": device["receivedAt"],
                         }],
                     });
+                    if let Some(at) = stats["limits"].get("updatedAt") {
+                        clocks["limits"]["updatedAt"] = at.clone();
+                    }
                     ("freshness", json!({"type": "freshness", "stats": clocks}))
                 } else {
                     ("delta", json!({"type": "delta", "patch": patch}))
@@ -97,7 +100,12 @@ fn is_freshness(patch: &[Value]) -> bool {
         op["op"] == "replace"
             && matches!(
                 op["path"].as_str(),
-                Some("/updatedAt" | "/devices/0/updatedAt" | "/devices/0/receivedAt")
+                Some(
+                    "/updatedAt"
+                        | "/limits/updatedAt"
+                        | "/devices/0/updatedAt"
+                        | "/devices/0/receivedAt"
+                )
             )
     })
 }

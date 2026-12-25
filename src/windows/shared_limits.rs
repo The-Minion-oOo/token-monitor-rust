@@ -1,0 +1,688 @@
+//! The limits this computer shares through a Hub, and those the Hub has from the others.
+//! A reading goes out without a credential, an address or a name someone typed.
+
+use super::currency;
+use super::hub_receiver::{AccountIdentity, AccountProvider};
+use super::limit_readings::{Account, Kind, Origin, Provider, Quota, State, Status, Window};
+use crate::hub::limits::SharedLimits;
+use crate::hub::{Hub, LOCAL_DEVICE_ID};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
+
+/// A Hub takes a reading for old after ten minutes, so it hears again before that.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How long a reading counts after the Hub last called it current.
+const MAX_AGE: TimeDelta = TimeDelta::minutes(60);
+const SOURCES: [&str; 6] = ["OAuth", "CLI", "Web", "RPC", "Local", "API"];
+/// The checks of third-party services, here and in the desktop app.
+const SERVICES: [(&str, &str); 4] = [
+    ("newapi-account", "newapi-account"),
+    ("newapi-key", "newapi-token"),
+    ("sub2api", "sub2api"),
+    ("custom-balance", "custom"),
+];
+
+#[derive(Default)]
+pub(super) struct Shared {
+    own: Option<Vec<State>>,
+    written: Value,
+    hosted: Feed,
+    connected: Feed,
+}
+
+/// The limits of one Hub.
+#[derive(Default)]
+struct Feed {
+    limits: SharedLimits,
+    rows: Vec<State>,
+}
+
+impl Feed {
+    fn follow(&mut self, limits: Option<&SharedLimits>, own: &[&str]) {
+        let none = SharedLimits::default();
+        let limits = limits.unwrap_or(&none);
+        if self.limits != *limits {
+            self.limits = limits.clone();
+            self.rows = read(limits, own);
+        }
+    }
+}
+
+impl Shared {
+    /// Takes over what this computer read. Returns whether that changed.
+    pub(super) fn update(&mut self, own: &[State], computer: &str, interval: Duration) -> bool {
+        if self.own.as_deref() == Some(own) {
+            return false;
+        }
+        self.own = Some(own.to_vec());
+        let written = write(own, computer, interval);
+        let changed = self.written != written;
+        self.written = written;
+        changed
+    }
+
+    /// The limits for an upload. A computer that read none yet doesn't say that it has none.
+    pub(super) fn upload(&self) -> Option<Value> {
+        self.own.as_ref()?;
+        let mut limits = self.written.clone();
+        limits["updatedAt"] = stamp(Utc::now()).into();
+        Some(limits)
+    }
+
+    /// Gives them to the Hub of this app when they changed or it needs them again.
+    pub(super) fn host(&self, hub: Option<&mut Hub>, changed: bool) {
+        let due = |hub: &Hub| hub.limits_at.is_none_or(|at| at.elapsed() >= AGAIN);
+        if let Some(hub) = hub.filter(|hub| changed || due(hub))
+            && let Some(limits) = self.upload()
+        {
+            hub.share_limits(limits);
+            hub.limits_at = Some(Instant::now());
+        }
+    }
+
+    /// Adds the accounts of the other computers. `states` are this computer's.
+    pub(super) fn add_others(
+        &mut self,
+        states: Vec<State>,
+        hub: Option<&Hub>,
+        connected: Option<&SharedLimits>,
+        computer: &str,
+    ) -> Vec<State> {
+        self.hosted
+            .follow(hub.map(Hub::limits).as_ref(), &[computer, LOCAL_DEVICE_ID]);
+        // Another computer with this app calls itself by the same name in its own Hub.
+        self.connected.follow(connected, &[computer]);
+        let others = self.hosted.rows.iter().chain(&self.connected.rows);
+        combine(states, others, Utc::now())
+    }
+}
+
+fn stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Text that is safe to share: short and without an address.
+fn plain(text: &str, limit: usize) -> &str {
+    if text.contains('@') || text.chars().count() > limit {
+        return "";
+    }
+    text
+}
+
+fn write(states: &[State], computer: &str, interval: Duration) -> Value {
+    let mut rows = Vec::new();
+    let mut several = Vec::new();
+    for own in states.chunk_by(|a, b| a.provider.entry().id == b.provider.entry().id) {
+        let id = own[0].provider.entry().id;
+        let first = rows.len();
+        for state in own {
+            let quotas: Vec<_> = state.quota.iter().flat_map(Quota::by_account).collect();
+            let missing = quotas.is_empty().then_some(None);
+            for (index, quota) in quotas.iter().map(Some).chain(missing).enumerate() {
+                let Some(mut row) = write_account(state, quota) else {
+                    continue;
+                };
+                // Which account it is isn't known, only that it is one of this computer.
+                let place = format!("{:?}/{index}", state.account);
+                let parts = ["device", id, computer, state.provider.id(), &place];
+                row["ownKey"] = own_key(&parts).into();
+                rows.push(row);
+            }
+        }
+        let own = &mut rows[first..];
+        let many = own.len() > 1;
+        for row in own {
+            let key = row
+                .as_object_mut()
+                .and_then(|row| row.shift_remove("ownKey"));
+            if many && row["accountKey"] == "" && row["status"] != "notConfigured" {
+                row["accountKey"] = key.unwrap_or_default();
+            }
+        }
+        if many {
+            several.push(id);
+        }
+    }
+    json!({
+        "refreshMs": interval.as_millis() as u64,
+        "multiAccountProviders": several,
+        "providers": rows,
+    })
+}
+
+fn own_key(parts: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    format!("sha256:{:x}", hash.finalize())
+}
+
+fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
+    let status = match state.status {
+        // The last good reading stays until it is too old.
+        _ if quota.is_some() => "ok",
+        Status::Ready | Status::Idle | Status::Pending => return None,
+        Status::SignedOut | Status::Rejected => "unauthorized",
+        Status::NotSetUp => "notConfigured",
+        Status::RateLimited => "rateLimited",
+        Status::Unavailable => "unavailable",
+    };
+    let id = state.provider.id();
+    let account = quota.and_then(|quota| quota.accounts.first());
+    let key = account.and_then(|account| account.key.as_ref());
+    let plan = account.and_then(|account| account.plan.as_deref());
+    let mut windows: Vec<_> = quota
+        .iter()
+        .flat_map(|quota| quota.windows.iter().map(write_window))
+        .collect();
+    if let Some(credits) = account.and_then(|account| account.credits.as_deref()) {
+        let mut window = json!({
+            "kind":"billing", "metric":"credits", "label":"Credits", "currency":"CREDITS",
+            "showMeter":false,
+        });
+        amount(&mut window, credits);
+        windows.push(window);
+    }
+    let mut row = json!({
+        "provider": state.provider.entry().id,
+        "accountKey": key.map_or("", |key| &key.key),
+        "accountLabel": plain(plan.unwrap_or_default(), 64),
+        "status": status,
+        "source": state.provider.source().to_lowercase(),
+        "windows": windows,
+    });
+    if let Some(quota) = quota {
+        row["updatedAt"] = stamp(quota.checked).into();
+    }
+    if let Some(resets) = account.and_then(|account| account.reset_credits) {
+        row["resetCredits"] = json!({"availableCount": resets});
+    }
+    if id.ends_with("-cn") {
+        row["region"] = "cn".into();
+    }
+    if let Some((_, adapter)) = SERVICES.iter().find(|(own, _)| *own == id) {
+        row["adapterId"] = (*adapter).into();
+    }
+    Some(row)
+}
+
+fn amount(window: &mut Value, text: &str) {
+    match text.parse::<f64>() {
+        Ok(amount) => window["remaining"] = json!(amount),
+        Err(_) if text == "∞" => window["detail"] = "Unlimited".into(),
+        Err(_) => (),
+    }
+}
+
+fn write_window(window: &Window) -> Value {
+    let kind = match window.kind {
+        Kind::Session => "session",
+        Kind::Daily => "daily",
+        Kind::Weekly => "weekly",
+        Kind::Billing | Kind::Other => "billing",
+    };
+    // The kind names a usual window of Codex or Claude, and its pool comes before that.
+    let usual = matches!(window.minutes, 300 | 1440 | 10080 | 43200);
+    let period = crate::tray_quota::duration_label(window.minutes);
+    let label = match window.label.strip_suffix(&period) {
+        Some(pool) if usual => pool.trim_end(),
+        _ => &window.label,
+    };
+    // A Hub drops a longer name, so the start of it is better.
+    let label: String = label.replace(" · ", " ").chars().take(32).collect();
+    let mut row = json!({"kind": kind, "label": plain(&label, 32)});
+    if let Some(used) = window.used {
+        row["usedPercent"] = json!(used);
+    }
+    if let Some(reset) = window.reset {
+        row["resetsAt"] = stamp(reset).into();
+    }
+    if let Some(length) = window.length {
+        row["windowMinutes"] = json!(length.num_seconds() as f64 / 60.0);
+    }
+    if let Some(detail) = &window.detail {
+        row["detail"] = plain(detail, 96).into();
+    }
+    if window.extra {
+        row["additional"] = true.into();
+    }
+    if let Some((currency, total)) = &window.money {
+        row["metric"] = "credits".into();
+        row["currency"] = currency.to_uppercase().into();
+        amount(&mut row, total);
+    } else if let Some(text) = &window.amount {
+        amount(&mut row, text);
+    }
+    row
+}
+
+/// The readings of all devices but `own`, which are this computer.
+fn read(limits: &SharedLimits, own: &[&str]) -> Vec<State> {
+    let rows = limits.rows.as_array().into_iter().flatten();
+    let others = rows.filter(|row| {
+        let device = row["sourceDeviceId"].as_str().unwrap_or_default();
+        !own.contains(&device)
+    });
+    others.filter_map(|row| read_account(row, limits)).collect()
+}
+
+fn time(value: &Value) -> Option<DateTime<Utc>> {
+    let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    Some(time.with_timezone(&Utc))
+}
+
+fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
+    let text = |key: &str| row[key].as_str().filter(|text| !text.is_empty());
+    let id = text("provider")?;
+    let service = SERVICES
+        .iter()
+        .find(|(_, adapter)| Some(*adapter) == text("adapterId"));
+    let provider = Provider::find(id).filter(|provider| provider.entry().id == id);
+    let provider = match service {
+        Some((own, _)) if id == "thirdparty" => Provider::find(own),
+        _ => provider.or_else(|| {
+            let entry = super::limit_providers::find(id).filter(|entry| entry.id == id)?;
+            Provider::find(entry.adapters.first()?)
+        }),
+    }?;
+    let mut account = Account {
+        key: text("accountKey").and_then(|key| {
+            Some(AccountIdentity {
+                provider: AccountProvider::find(id)?,
+                key: key.to_owned(),
+            })
+        }),
+        plan: text("planLabel")
+            .or_else(|| text("accountLabel"))
+            .map(Into::into),
+        credits: None,
+        reset_credits: row["resetCredits"]["availableCount"].as_u64(),
+        origin: None,
+    };
+    let mut windows = Vec::new();
+    for window in row["windows"].as_array().into_iter().flatten() {
+        if window["currency"] == "CREDITS" && window["label"] == "Credits" && id == "codex" {
+            let left = remaining(window);
+            account.credits = left.map(|left| left.replace("Credits ", ""));
+        } else {
+            windows.extend(read_window(provider, window));
+        }
+    }
+    if windows.is_empty() && account.credits.is_none() {
+        return None;
+    }
+    let source = text("source").unwrap_or_default();
+    let source = SOURCES
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(source));
+    let device = text("sourceDeviceId").unwrap_or_default();
+    account.origin = Some(Origin {
+        key: text("accountKey").map(Into::into),
+        name: text("accountEmail")
+            .or_else(|| text("accountName"))
+            .map(Into::into),
+        device: limits.devices.get(device).cloned(),
+        source,
+    });
+    let age = if row["stale"] == true {
+        TimeDelta::zero()
+    } else {
+        MAX_AGE
+    };
+    let mut quota = Quota::read(provider, time(&row["updatedAt"])?, age, windows);
+    quota.accounts.push(account);
+    Some(State {
+        provider,
+        status: match text("status") {
+            Some("ok") => Status::Ready,
+            Some("rateLimited" | "sourceRateLimited") => Status::RateLimited,
+            Some("unauthorized") => Status::SignedOut,
+            Some("notConfigured" | "disabled") => return None,
+            _ => Status::Unavailable,
+        },
+        quota: Some(quota),
+        account: None,
+    })
+}
+
+fn money(window: &Value, amount: f64) -> String {
+    let currency = window["currency"].as_str().unwrap_or_default();
+    match currency::price_digits(currency) {
+        Some(digits) => currency::written(currency, &format!("{amount:.0$}", digits as usize)),
+        None if currency == "CREDITS" => format!("Credits {amount}"),
+        None => format!("{currency} {amount}").trim_start().to_owned(),
+    }
+}
+
+/// What is left of a balance.
+fn remaining(window: &Value) -> Option<String> {
+    match window["remaining"].as_f64() {
+        Some(amount) => Some(money(window, amount)),
+        None => (window["detail"] == "Unlimited").then(|| "∞".into()),
+    }
+}
+
+fn read_window(provider: Provider, window: &Value) -> Option<Window> {
+    let kind = match window["kind"].as_str()? {
+        "session" => Kind::Session,
+        "daily" => Kind::Daily,
+        "weekly" => Kind::Weekly,
+        _ => Kind::Billing,
+    };
+    let label = window["label"].as_str().unwrap_or_default();
+    let used = window["usedPercent"].as_f64();
+    let reset = time(&window["resetsAt"]);
+    let length = window["windowMinutes"].as_f64().filter(|m| *m > 0.0);
+    let whole = length.filter(|minutes| minutes.fract() == 0.0 && *minutes < 1.0e6);
+    let timed = matches!(provider, Provider::CODEX | Provider::CLAUDE);
+    let extra = window["additional"] == true;
+    let [spent, limit] = ["used", "limit"].map(|key| window[key].as_f64());
+    let spend = spent.map(|spent| match limit.filter(|limit| *limit > 0.0) {
+        Some(limit) => format!("{} / {}", money(window, spent), money(window, limit)),
+        None => money(window, spent),
+    });
+    let mut read = if let (true, Some(minutes), Some(used)) = (timed, whole, used)
+        && (label.is_empty() || extra)
+    {
+        let pool = Some(label).filter(|label| !label.is_empty());
+        Window::timed(minutes as u32, used, reset).pool(pool)
+    } else {
+        let label = match kind {
+            _ if !label.is_empty() => label,
+            Kind::Session => "Session",
+            Kind::Daily => "Daily",
+            Kind::Weekly => "Weekly",
+            _ => "Monthly",
+        };
+        let left = remaining(window);
+        let amount = if window["metric"] == "spend" {
+            spend.clone().or(left)
+        } else {
+            left.or_else(|| spend.clone())
+        };
+        let amount = amount.filter(|_| used.is_none());
+        if used.is_none() && amount.is_none() {
+            return None;
+        }
+        let balance = amount.is_some();
+        let mut read = Window::named(label.into(), length, used, amount, reset);
+        read.kind = if balance { Kind::Other } else { kind };
+        read
+    };
+    read.extra |= extra;
+    let detail = window["detail"]
+        .as_str()
+        .filter(|detail| !detail.is_empty());
+    read.detail = detail
+        .map(Into::into)
+        .or_else(|| spend.filter(|_| used.is_some() && limit.is_some()));
+    Some(read)
+}
+
+fn key_of(state: &State) -> Option<&str> {
+    let account = state.quota.as_ref()?.accounts.first()?;
+    let origin = account.origin.as_ref();
+    let own = account.key.as_ref().map(|key| key.key.as_str());
+    own.or_else(|| origin?.key.as_deref())
+}
+
+/// One account is shown once, with its newest reading. An account that only another computer
+/// has comes after those of this one.
+fn combine<'a>(
+    states: Vec<State>,
+    others: impl Iterator<Item = &'a State>,
+    now: DateTime<Utc>,
+) -> Vec<State> {
+    let others: Vec<_> = others.collect();
+    if others.is_empty() {
+        return states;
+    }
+    let mut shown = Vec::new();
+    for own in states.chunk_by(|a, b| a.provider.entry().id == b.provider.entry().id) {
+        let id = own[0].provider.entry().id;
+        let mut own: Vec<State> = own.iter().flat_map(by_account).collect();
+        // The only reading here doesn't say whose it is, so it can be any of the others.
+        let unknown = own
+            .iter()
+            .any(|state| state.quota.is_some() && key_of(state).is_none());
+        let of_provider = others
+            .iter()
+            .filter(|other| other.provider.entry().id == id);
+        for other in of_provider {
+            let key = key_of(other);
+            let same = own
+                .iter_mut()
+                .find(|state| key.is_some() && key_of(state) == key);
+            let known = own_reading(same, other, now);
+            if !known && !unknown && (key.is_some() || own.iter().all(|own| own.quota.is_none())) {
+                own.push((*other).clone());
+            }
+        }
+        // Why there is no reading here doesn't matter beside one from another computer. A
+        // saved account that needs attention stays.
+        let found = own.iter().any(|state| state.quota.is_some());
+        own.retain(|state| {
+            let quiet = matches!(state.status, Status::Idle | Status::Pending);
+            !found || state.quota.is_some() || state.account.is_some() && !quiet
+        });
+        shown.extend(own);
+    }
+    shown
+}
+
+/// Gives the account the other reading when that is newer. Returns whether it is one.
+fn own_reading(own: Option<&mut State>, other: &State, now: DateTime<Utc>) -> bool {
+    let Some(own) = own else {
+        return false;
+    };
+    let current = |quota: &Quota| (quota.expires() > now, quota.checked);
+    let [mine, theirs] = [&*own, other].map(|state| state.quota.as_ref().map(current));
+    if theirs > mine {
+        own.quota = other.quota.clone();
+        own.status = other.status;
+        own.provider = other.provider;
+    }
+    true
+}
+
+fn by_account(state: &State) -> Vec<State> {
+    let quotas = state.quota.iter().flat_map(Quota::by_account);
+    let states: Vec<_> = quotas
+        .map(|quota| State {
+            quota: Some(quota),
+            ..state.clone()
+        })
+        .collect();
+    if states.is_empty() {
+        return vec![state.clone()];
+    }
+    states
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PC: &str = "this-computer";
+
+    fn provider(id: &str) -> Provider {
+        Provider::find(id).unwrap()
+    }
+
+    fn state(id: &str, status: Status, windows: Vec<Window>, minutes: i64) -> State {
+        let checked = Utc::now() - TimeDelta::minutes(minutes);
+        let checked = time(&stamp(checked).into()).unwrap();
+        let quota = Quota::read(provider(id), checked, MAX_AGE, windows);
+        State {
+            provider: provider(id),
+            status,
+            quota: (!quota.windows.is_empty()).then_some(quota),
+            account: None,
+        }
+    }
+
+    fn session(used: f64) -> Vec<Window> {
+        vec![Window::timed(300, used, None)]
+    }
+
+    fn keyed(mut state: State, account: &str) -> State {
+        let key = AccountIdentity::from_verified_parts(AccountProvider::Codex, &[account]);
+        state.quota.as_mut().unwrap().accounts = vec![Account {
+            key: Some(key),
+            ..Default::default()
+        }];
+        state
+    }
+
+    /// What another computer gets from a Hub that has these.
+    fn received(states: &[State], stale: bool) -> Vec<State> {
+        let mut rows = write(states, "laptop", MAX_AGE.to_std().unwrap())["providers"].clone();
+        for row in rows.as_array_mut().unwrap() {
+            row["sourceDeviceId"] = "laptop".into();
+            row["stale"] = stale.into();
+        }
+        let devices = json!([{"deviceId":"laptop", "hostname":"Laptop"}]);
+        read(
+            &SharedLimits::read(&json!({"providers":rows}), &devices),
+            &[PC],
+        )
+    }
+
+    fn used(states: &[State]) -> Vec<Option<f64>> {
+        let quotas = states.iter().map(|state| state.quota.as_ref());
+        quotas.map(|quota| quota?.windows[0].used).collect()
+    }
+
+    #[test]
+    fn a_reading_looks_the_same_on_another_computer() {
+        let reset = time(&"2026-12-24T15:00:00.000Z".into());
+        let mut balance = Window::named("Balance".into(), None, None, Some("¥12.50".into()), None);
+        balance.money = Some(("CNY".into(), "12.50".into()));
+        let mut spend = Window::named("On-demand".into(), None, Some(25.0), None, reset);
+        spend.detail = Some("$5.00 used of $20.00".into());
+        let mut codex = state(
+            "codex",
+            Status::Ready,
+            vec![
+                Window::timed(300, 40.0, reset),
+                Window::timed(10080, 12.5, None).pool(Some("Spark")),
+            ],
+            1,
+        );
+        codex.quota.as_mut().unwrap().accounts = vec![Account {
+            plan: Some("Pro 200".into()),
+            credits: Some("12.5".into()),
+            reset_credits: Some(2),
+            ..Default::default()
+        }];
+        let own = [
+            codex,
+            state("cursor", Status::Ready, vec![spend, balance], 1),
+        ];
+        let rows = received(&own, false);
+        assert_eq!(rows.len(), 2);
+        for (own, row) in own.iter().zip(&rows) {
+            let [own, row] = [own, row].map(|state| state.quota.as_ref().unwrap());
+            assert_eq!(own.checked, row.checked);
+            let shown = |quota: &Quota| {
+                let shown = quota.windows.iter().map(|window| {
+                    let language = crate::desktop_locale::Language::English;
+                    let title = window.title(language, false);
+                    (
+                        title,
+                        window.value(false),
+                        window.reset,
+                        window.detail.clone(),
+                    )
+                });
+                shown.collect::<Vec<_>>()
+            };
+            assert_eq!(shown(own), shown(row));
+        }
+        let account = &rows[0].quota.as_ref().unwrap().accounts[0];
+        assert_eq!(account.plan.as_deref(), Some("Pro 200"));
+        assert_eq!(account.credits.as_deref(), Some("12.5"));
+        assert_eq!(account.reset_credits, Some(2));
+        let origin = account.origin.as_ref().unwrap();
+        assert_eq!(origin.device.as_deref(), Some("Laptop"));
+        assert_eq!(origin.source, Some("RPC"));
+    }
+
+    #[test]
+    fn nothing_that_names_a_person_or_a_saved_account_is_shared() {
+        let mut one = state("deepseek", Status::Ready, session(10.0), 1);
+        let quota = one.quota.as_mut().unwrap();
+        quota.windows[0].detail = Some("Paid by person@example.com".into());
+        quota.accounts = vec![Account {
+            plan: Some("person@example.com".into()),
+            ..Default::default()
+        }];
+        one.account = Some(1);
+        let alone = write(std::slice::from_ref(&one), PC, AGAIN);
+        assert_eq!(alone["providers"][0]["accountKey"], "");
+        let mut two = one.clone();
+        two.account = Some(2);
+        let missing = state("kimi", Status::NotSetUp, vec![], 0);
+        let pending = state("zed", Status::Pending, vec![], 0);
+        let both = write(&[one, two, missing, pending], PC, AGAIN);
+        assert!(!both.to_string().contains('@'), "{both}");
+        let rows = both["providers"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["status"], "notConfigured");
+        // Two accounts stay two on the Hub, though it can't know whose they are.
+        assert_ne!(rows[0]["accountKey"], rows[1]["accountKey"]);
+        assert_eq!(both["multiAccountProviders"], json!(["deepseek"]));
+    }
+
+    #[test]
+    fn one_account_on_two_computers_is_shown_once() {
+        let codex = |used, minutes| state("codex", Status::Ready, session(used), minutes);
+        let show = |own: Vec<State>, other: &[State], stale| {
+            combine(own, received(other, stale).iter(), Utc::now())
+        };
+        let (old, new) = (keyed(codex(10.0, 9), "a"), keyed(codex(30.0, 1), "a"));
+        let shown = show(vec![old.clone()], std::slice::from_ref(&new), false);
+        assert_eq!(used(&shown), [Some(30.0)]);
+        let shown = show(vec![new.clone()], std::slice::from_ref(&old), false);
+        assert_eq!(used(&shown), [Some(30.0)]);
+        // An offline computer has nothing newer to say.
+        let shown = show(vec![old.clone()], std::slice::from_ref(&new), true);
+        assert_eq!(used(&shown), [Some(10.0)]);
+        let second = keyed(codex(50.0, 1), "b");
+        let shown = show(vec![old.clone()], std::slice::from_ref(&second), false);
+        assert_eq!(used(&shown), [Some(10.0), Some(50.0)]);
+        // A reading without an account can be the same one.
+        let shown = show(vec![codex(20.0, 1)], std::slice::from_ref(&second), false);
+        assert_eq!(used(&shown), [Some(20.0)]);
+        // Signed out here, the other computer still knows.
+        let missing = state("codex", Status::NotSetUp, vec![], 0);
+        let shown = show(vec![missing.clone()], std::slice::from_ref(&second), true);
+        assert_eq!(used(&shown), [Some(50.0)]);
+        assert!(shown[0].quota.as_ref().unwrap().expires() <= Utc::now());
+        // A provider that is off here stays off.
+        assert!(show(vec![], &[second], false).is_empty());
+        assert_eq!(
+            show(vec![missing.clone()], std::slice::from_ref(&missing), false),
+            [missing]
+        );
+    }
+
+    #[test]
+    fn a_computer_does_not_take_its_own_reading_for_another() {
+        let mut limits = SharedLimits::default();
+        let mut rows = Vec::new();
+        for device in [PC, LOCAL_DEVICE_ID, "laptop"] {
+            let own = [state("codex", Status::Ready, session(10.0), 1)];
+            let mut row = write(&own, device, AGAIN)["providers"][0].clone();
+            row["sourceDeviceId"] = device.into();
+            rows.push(row);
+        }
+        limits.rows = rows.into();
+        assert_eq!(read(&limits, &[PC, LOCAL_DEVICE_ID]).len(), 1);
+        assert_eq!(read(&limits, &[PC]).len(), 2);
+    }
+}

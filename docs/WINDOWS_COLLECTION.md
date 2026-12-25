@@ -22,6 +22,19 @@ Every control saves as soon as it changes, and only the edited setting changes i
 
 If the saved settings can’t be read when the app starts, Collection uses the defaults and leaves the file alone. The next change tries the file again. If it opens, the app loads your saved settings and asks you to make the change again. If its contents are damaged, the app keeps it beside the new file as `collection.unreadable-1.json`. AI Tool Limits and the export schedule work the same way.
 
+## Tasks from ChatGPT
+
+ChatGPT can run tasks of its Chat and Work tabs on this computer. Codex keeps no log of them, so I can only count what OpenAI’s server reports while a task runs. **Collect local Codex Work usage** turns that on. It is experimental and starts off, and it needs Codex to be tracked and signed in with ChatGPT.
+
+- **What is sent where.** While ChatGPT has a process here that can run tasks, the app connects to `codex-cloud-backend.chatgpt.com` with the sign-in in Codex’s `auth.json`, through the proxy of the app. It lists these tasks and subscribes to the running ones. It reads names, models, folders, states and token counts, and it never sends a prompt, a file, an approval or your usage. The sign-in is only read, never renewed or saved again.
+- **What counts.** A task counts only when the server says it runs in the environment of a `codex exec-server` process on this computer. Tasks in the cloud or on another computer stay out.
+- **What can be missing.** The first reading after each connection only sets the starting point, because the server can repeat an old one. A task with a single reading, or one that ran while the app was closed, isn’t counted and can’t be recovered.
+- **No session twice.** Each task becomes a small log in the app’s own `usage\codex-work` folder, which the scanner reads like a Codex session. It holds token counts, the model, the folder and the task’s name. Once Codex writes a log for the same task, that log counts alone, also on the days that are already saved.
+
+**Collect Codex cloud usage** does the same for cloud tasks of Codex that you start in ChatGPT’s app on this computer. It has its own switch and starts off too. The server lists the cloud tasks of your whole account, so the app looks in ChatGPT’s saved state, `.codex-global-state.sqlite` in the Codex folder, to see which of them were started here. That file is only read, and what it holds is sent nowhere. Each cloud task then counts on one computer. As soon as that file names a task, the app stays connected to the same server, also while nothing runs. A cloud task keeps the name of its folder in the cloud as its project, and nothing is looked up at that path on this computer.
+
+**Show local Codex Work and cloud task usage** takes the recorded tasks out of every total without deleting them. Turning it back on brings them back.
+
 ## Compare with Javis
 
 I ran the packaged Javis v0.108.0 build and the Rust build with the same generated Codex and Claude Code logs. Even with the same Codex folder listed twice and its child folder listed separately, both apps counted each turn once. In the five-minute mode, a new turn stayed pending through a five-second observation and appeared after a manual refresh. Javis’s **Collect trend data** setting stayed on during the retention checks.

@@ -196,6 +196,19 @@ pub(super) struct Account {
     /// A prepaid balance, or `∞`.
     pub(super) credits: Option<String>,
     pub(super) reset_credits: Option<u64>,
+    /// Only for a reading of another computer.
+    pub(super) origin: Option<Origin>,
+}
+
+/// What a Hub says about the reading of another computer.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Origin {
+    /// Tells its account from the others of the provider.
+    pub(super) key: Option<String>,
+    /// The address or the name of the account.
+    pub(super) name: Option<String>,
+    pub(super) device: Option<String>,
+    pub(super) source: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,7 +230,9 @@ pub(super) struct Window {
     pub(super) extra: bool,
     pub(super) used: Option<f64>,
     /// A balance or another reading without a percentage.
-    amount: Option<String>,
+    pub(super) amount: Option<String>,
+    /// The currency and the number of a balance.
+    pub(super) money: Option<(String, String)>,
     pub(super) reset: Option<DateTime<Utc>>,
 }
 
@@ -277,6 +292,7 @@ impl Window {
             extra: false,
             used: Some(used.clamp(0.0, 100.0)),
             amount: None,
+            money: None,
             reset: reset.filter(plausible),
         }
     }
@@ -318,6 +334,7 @@ impl Window {
             length: lasting(minutes.unwrap_or(usual)),
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
+            money: None,
             reset: reset.filter(plausible),
         }
     }

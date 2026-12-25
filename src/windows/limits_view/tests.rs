@@ -574,6 +574,45 @@ fn every_language_fits_a_narrow_window() {
 }
 
 #[test]
+fn a_reading_of_another_computer_says_where_it_comes_from() {
+    let mut own = state(
+        "cursor",
+        Status::Ready,
+        vec![Window::timed(300, 40.0, None)],
+    );
+    own.quota.as_mut().unwrap().accounts = vec![limit_readings::Account {
+        origin: Some(limit_readings::Origin {
+            key: None,
+            name: Some("person@example.com".into()),
+            device: Some("Laptop".into()),
+            source: Some("OAuth"),
+        }),
+        ..Default::default()
+    }];
+    let here = state(
+        "cursor",
+        Status::Ready,
+        vec![Window::timed(300, 10.0, None)],
+    );
+    let accounts = accounts(vec![here, own], |_, _| (None, None));
+    let mut screen = Screen::new(420.0);
+    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    assert!(
+        screen.text.contains("person@example.com"),
+        "{}",
+        screen.text
+    );
+    assert!(!screen.text.contains("Laptop"), "{}", screen.text);
+    limit_settings::tests::mask(&screen.ctx);
+    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    assert!(!screen.text.contains("person@"), "{}", screen.text);
+    limit_settings::tests::name_sources(&screen.ctx);
+    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    assert!(screen.text.contains(" · Web\n"), "{}", screen.text);
+    assert!(screen.text.contains(" · OAuth · Laptop"), "{}", screen.text);
+}
+
+#[test]
 fn accounts_follow_the_hub_and_checks_of_one_provider_have_names() {
     let key = |key: &str| {
         Some(AccountIdentity {

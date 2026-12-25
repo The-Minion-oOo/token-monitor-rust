@@ -9,6 +9,7 @@ mod sync_view;
 mod title_sharing;
 
 use crate::hub::LOCAL_DEVICE_ID;
+use crate::hub::limits::SharedLimits;
 use crate::hub::subscriptions::Exchange;
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
@@ -250,6 +251,14 @@ impl Receiver {
             published_at: snapshot.published_at,
             ready: self.state.status == Status::Connected,
         })
+    }
+
+    /// The limits from the other computers. The Hub this app runs itself has them already.
+    pub(super) fn limits(&self, own_hub: Option<SocketAddr>) -> Option<&SharedLimits> {
+        let connection = self.connection.as_ref()?;
+        let own = own_hub.is_some_and(|address| connection.sends_to(address));
+        let snapshot = self.state.snapshot.as_ref().filter(|_| !own)?;
+        Some(&snapshot.limits)
     }
 
     pub(super) fn dashboard_history(

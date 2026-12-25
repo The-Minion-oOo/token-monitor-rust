@@ -18,6 +18,7 @@ unsafe extern "C" {
         flags: c_int,
         vfs: *const c_char,
     ) -> c_int;
+    fn sqlite3_errcode(db: *mut c_void) -> c_int;
     fn sqlite3_close(db: *mut c_void) -> c_int;
     fn sqlite3_prepare_v2(
         db: *mut c_void,
@@ -277,6 +278,45 @@ pub(crate) fn opencode_credentials<const N: usize>(
             });
             value
         })
+    })
+}
+
+pub(crate) enum Unread {
+    /// Another program was writing.
+    Locked,
+    Failed,
+}
+
+/// The tasks that ChatGPT's app started on this computer, from its saved state. It leaves no such
+/// row for a task that was started elsewhere and only opened here.
+pub(crate) fn tasks_started_here(path: &Path) -> Result<BTreeSet<String>, Unread> {
+    const KEY: &str = "thread-client-id-v1:";
+    let db = Database::open(path).ok_or(Unread::Failed)?;
+    let mut tasks = BTreeSet::new();
+    let query = db.prepare(c"SELECT key, value FROM settings WHERE key LIKE ?1 || '%'");
+    let complete = query.is_some_and(|mut rows| {
+        rows.scan(KEY, |row| {
+            let key = row.text(0).and_then(|key| key.strip_prefix(KEY));
+            let key = key.map(|key| percent_encoding::percent_decode_str(key).decode_utf8_lossy());
+            let task = key.as_ref().and_then(|key| key.strip_prefix("local:"));
+            let client = row
+                .text(1)
+                .and_then(|value| serde_json::from_str(value).ok());
+            if let (Some(task), Some(Value::String(client))) = (task, client)
+                && client.starts_with("client-new-thread:")
+            {
+                tasks.insert(task.to_owned());
+            }
+            true
+        })
+    });
+    if complete {
+        return Ok(tasks);
+    }
+    // SQLITE_BUSY and SQLITE_LOCKED, also with the details in the higher bits.
+    Err(match unsafe { sqlite3_errcode(db.0.as_ptr()) } & 0xff {
+        5 | 6 => Unread::Locked,
+        _ => Unread::Failed,
     })
 }
 

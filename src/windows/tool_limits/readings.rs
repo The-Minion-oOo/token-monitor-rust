@@ -37,13 +37,17 @@ impl Reading {
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
             Amount::Balance { currency, total } => (None, Some(written(currency, total))),
         };
-        Window::named(
+        let mut window = Window::named(
             self.label.clone(),
             self.minutes,
             used,
             amount,
             self.resets_at,
-        )
+        );
+        if let Amount::Balance { currency, total } = &self.amount {
+            window.money = Some((currency.clone(), total.clone()));
+        }
+        window
     }
 }
 
