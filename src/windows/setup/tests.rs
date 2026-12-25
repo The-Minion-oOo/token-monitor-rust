@@ -54,6 +54,7 @@ fn draw(
     time: f64,
     events: Vec<Input>,
 ) -> (Option<Event>, Vec<(String, Rect, bool)>, bool) {
+    install_sans(ctx);
     let mut event = None;
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, view::SIZE)),
