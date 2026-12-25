@@ -1722,6 +1722,55 @@ fn run_scanner(
         .map_err(|_| UNREADABLE_OUTPUT)
 }
 
+/// What the catalogs on this computer say about a model, in USD per token.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KnownPrice {
+    #[serde(default)]
+    pub(crate) matched_key: String,
+    #[serde(default)]
+    pub(crate) source: String,
+    pricing: KnownRates,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KnownRates {
+    input_cost_per_token: Option<f64>,
+    output_cost_per_token: Option<f64>,
+    cache_read_input_token_cost: Option<f64>,
+    cache_creation_input_token_cost: Option<f64>,
+}
+
+impl KnownPrice {
+    /// Reads the saved catalogs without a connection.
+    pub(crate) fn find(config: &Config, model: &str) -> Option<Self> {
+        const LONGEST: Duration = Duration::from_secs(15);
+        let mut command = Command::new(&config.scanner);
+        command.args(["--offline", "pricing", model, "--json", "--no-spinner"]);
+        let start = Instant::now();
+        let late = || start.elapsed() >= LONGEST;
+        let found = run_scanner(config, command, &wsl::Roots::default(), late).ok()?;
+        serde_json::from_slice(&found).ok()
+    }
+
+    /// Input, output, cache read and cache write in USD per million tokens. The scanner
+    /// doesn't say what a cache write for one hour costs.
+    pub(crate) fn per_million(&self) -> [Option<f64>; 4] {
+        let rates = &self.pricing;
+        [
+            rates.input_cost_per_token,
+            rates.output_cost_per_token,
+            rates.cache_read_input_token_cost,
+            rates.cache_creation_input_token_cost,
+        ]
+        .map(|rate| {
+            let rate = rate.filter(|rate| rate.is_finite() && *rate >= 0.0)?;
+            Some((rate * 1e12).round() / 1e6)
+        })
+    }
+}
+
 /// The scanner opens the folders that these variables name, and that starts a stopped
 /// distribution. It gets a missing folder instead, because without the variable it would read
 /// the default one.
