@@ -166,6 +166,12 @@ pub(super) struct Composer<'a> {
     pub(super) marks: Vec<Mark>,
 }
 
+/// A button beside the name of the chosen item.
+enum Press {
+    Remove,
+    Duplicate,
+}
+
 impl Composer<'_> {
     /// `add` lists what can be added and returns the choice. Returns whether Reset was pressed.
     pub(super) fn show<T>(
@@ -173,6 +179,19 @@ impl Composer<'_> {
         ui: &mut Ui,
         items: &mut Vec<T>,
         name: impl Fn(&T) -> &'static str,
+        options: impl FnOnce(&mut Ui, &mut T),
+        add: impl FnOnce(&mut Ui) -> Option<T>,
+    ) -> bool {
+        self.show_with(ui, items, name, None, options, add)
+    }
+
+    /// `copy` makes the second of two equal items, where a list can have them.
+    pub(super) fn show_with<T>(
+        &self,
+        ui: &mut Ui,
+        items: &mut Vec<T>,
+        name: impl Fn(&T) -> &'static str,
+        copy: Option<fn(&T) -> T>,
         options: impl FnOnce(&mut Ui, &mut T),
         add: impl FnOnce(&mut Ui) -> Option<T>,
     ) -> bool {
@@ -195,11 +214,19 @@ impl Composer<'_> {
                 }
             }
             Some(Open::Item(index)) => rows::frame(ui, |ui| {
-                if self.head(ui, index, names[index]) {
-                    items.remove(index);
-                    *open = None;
-                } else {
-                    ui.push_id(index, |ui| options(ui, &mut items[index]));
+                let copy = copy.filter(|_| items.len() < self.limit);
+                match self.head(ui, index, names[index], copy.is_some()) {
+                    Some(Press::Remove) => {
+                        items.remove(index);
+                        *open = None;
+                    }
+                    Some(Press::Duplicate) => {
+                        items.extend(copy.map(|copy| copy(&items[index])));
+                        *open = Some(Open::Item(items.len() - 1));
+                    }
+                    None => {
+                        ui.push_id(index, |ui| options(ui, &mut items[index]));
+                    }
                 }
             }),
             None if self.down => rows::frame(ui, |ui| rows::note(ui, self.empty)),
@@ -278,12 +305,16 @@ impl Composer<'_> {
         pressed
     }
 
-    /// The name of the chosen item. Returns whether Remove was pressed.
-    fn head(&self, ui: &mut Ui, index: usize, name: &str) -> bool {
+    /// The name of the chosen item and its buttons.
+    fn head(&self, ui: &mut Ui, index: usize, name: &str, copies: bool) -> Option<Press> {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let color = Palette::active(ui.ctx()).error;
-                let pressed = small_button(ui, "Remove", color);
+                let mut pressed = small_button(ui, "Remove", color).then_some(Press::Remove);
+                let accent = Look::of(ui).accent;
+                if copies && small_button(ui, "Duplicate", accent) {
+                    pressed = Some(Press::Duplicate);
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if self.down
                         && let Some(Mark::Picture(texture, _)) = self.marks.get(index)

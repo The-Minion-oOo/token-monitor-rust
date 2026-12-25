@@ -115,6 +115,18 @@ impl Account {
         self.quota.as_ref()?.accounts.first()
     }
 
+    /// The same number after a restart, which doesn't say whose account it is.
+    fn id(&self) -> u64 {
+        use sha2::{Digest, Sha256};
+        let details = self.details();
+        let key = details.and_then(|own| own.key.as_ref().map(|key| key.key.clone()));
+        let key = key.or_else(|| details?.origin.as_ref()?.key.clone());
+        let key = key.unwrap_or_else(|| format!("{:?}", self.slot));
+        let hash = Sha256::digest(key.as_bytes());
+        let (first, _) = hash.split_first_chunk().expect("a hash has 32 bytes");
+        u64::from_be_bytes(*first)
+    }
+
     /// What tells it from the other accounts of its provider.
     pub(super) fn title(&self, ui: &Ui) -> String {
         if let Some(name) = &self.name {
@@ -339,6 +351,20 @@ pub(super) fn billing_accounts(
         })
     });
     named.collect()
+}
+
+/// The readings of the accounts for the surfaces outside the window, which can show one of them.
+pub(super) fn owned(accounts: &[Account]) -> impl Iterator<Item = Quota> {
+    accounts.iter().filter_map(|account| {
+        let mut quota = account.quota.clone()?;
+        let other = |other: &Account| other.provider == account.provider && other.signed_in;
+        quota.owner = limit_readings::Owner {
+            id: account.id(),
+            name: account.name.clone(),
+            away: !account.signed_in && accounts.iter().any(other),
+        };
+        Some(quota)
+    })
 }
 
 /// The text beside a provider without a current reading.

@@ -366,7 +366,7 @@ fn saved_items_drop_unknown_styles_and_keep_known_choices() {
     let items = saved.items.unwrap();
     assert_eq!(items.len(), 3);
     assert_eq!(items[0].rows[0].provider, Some(Provider::CLAUDE));
-    assert_eq!(items[0].rows[0].decimals, Some(2));
+    assert_eq!(items[0].rows[0].decimals, Some(4));
     assert_eq!(items[0].typeface, Typeface::Normal);
     assert_eq!(items[1].rows[0].text, "ab".repeat(20));
     assert_eq!(items[2].size, Size::Regular);
@@ -393,6 +393,82 @@ fn only_shown_readings_are_wanted() {
     let mut fixed = Item::new(Style::ToolIcon);
     fixed.rows[0].provider = Some(Provider::CODEX);
     assert_eq!(Drawn::Custom.wants(&[fixed]), [true, false, false]);
+    let mut busy = Item::new(Style::ToolIcon);
+    busy.rule = Rule::Tokens;
+    assert_eq!(Drawn::Custom.wants(&[busy]), [false; 3]);
+}
+
+#[test]
+fn an_icon_and_a_count_follow_the_tool_in_use() {
+    let shown = |item: Item| resolved(Drawn::Custom, &[item], false, true, None).parts;
+    let icon = |rule, period| {
+        let mut item = Item::new(Style::ToolIcon);
+        (item.rule, item.rows[0].period) = (rule, period);
+        shown(item)
+    };
+    let of = |provider| vec![Part::Icon(Mark::Tool(provider))];
+    let (claude, codex) = (of(Provider::CLAUDE), of(Provider::CODEX));
+    assert_eq!(icon(Rule::Recent, TokenPeriod::Today), claude);
+    assert_eq!(icon(Rule::Tokens, TokenPeriod::Today), claude);
+    assert_eq!(icon(Rule::Tokens, TokenPeriod::AllTime), codex);
+    assert_eq!(icon(Rule::Cost, TokenPeriod::AllTime), codex);
+
+    let count = |style, period| {
+        let mut item = Item::new(style);
+        (item.rows[0].recent, item.rows[0].period) = (true, period);
+        text(item)
+    };
+    assert_eq!(count(Style::Tokens, TokenPeriod::Today), "260");
+    assert_eq!(count(Style::Cost, TokenPeriod::AllTime), "$2.34");
+    let mut both = Item::new(Style::DoubleInfo);
+    (both.rows[0].metric, both.rows[0].recent) = (Metric::Tokens, true);
+    let parts = shown(both);
+    assert!(
+        matches!(&parts[..], [Part::Stack { icon: Some(Mark::Tool(tool)), .. }] if *tool == Provider::CLAUDE)
+    );
+
+    // A tool without limits has its own logo as well.
+    let tools = Tool::ALL.into_iter().map(Mark::of);
+    let other = tools.filter(|mark| matches!(mark, Mark::Usage(_)));
+    for mark in other.take(3) {
+        let picture = fit(&[Part::Icon(mark)], 16, look(true)).unwrap();
+        assert!(picture.pixels.iter().any(|pixel| pixel[3] > 0));
+    }
+}
+
+#[test]
+fn an_item_reads_the_chosen_account() {
+    let account = |id, left: f64, away| {
+        let mut quota = quota(
+            Provider::CODEX,
+            vec![Window::timed(300, 100.0 - left, None)],
+        );
+        quota.owner = limit_readings::Owner {
+            id,
+            name: (id == 7).then(|| "ada@example.com".into()),
+            away,
+        };
+        quota
+    };
+    let quotas = [account(7, 80.0, false), account(8, 20.0, true)];
+    let read = |choice| {
+        let mut item = Item::new(Style::Percent);
+        item.rows[0].provider = Some(Provider::CODEX);
+        item.rows[0].account = choice;
+        let copy: Item = serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        assert_eq!(copy, item);
+        let labels = drawn(|ui| item.clone().options(ui, &quotas));
+        assert!(labels.contains_key("Specific account"));
+        assert_eq!(
+            labels.contains_key("Choose account"),
+            matches!(choice, AccountChoice::One(_))
+        );
+        texts(&resolved(Drawn::Custom, &[item], false, true, Some(&quotas)).parts).remove(0)
+    };
+    assert_eq!(read(AccountChoice::Lowest), "20%");
+    assert_eq!(read(AccountChoice::Current), "80%");
+    assert_eq!(read(AccountChoice::One(8)), "20%");
+    assert_eq!(read(AccountChoice::One(9)), "--");
 }
 
 #[test]
@@ -548,6 +624,20 @@ impl Typed {
     fn texts(&self) -> Vec<&str> {
         self.items.iter().map(|item| &*item.rows[0].text).collect()
     }
+}
+
+#[test]
+fn an_item_can_be_duplicated_until_the_list_is_full() {
+    let mut list = Typed::new();
+    list.click("Custom text", 1);
+    list.click("Duplicate", 0);
+    assert_eq!(list.texts(), ["one", "two", "three", "two"]);
+    // The copy is open now.
+    list.click("Remove", 0);
+    assert_eq!(list.texts(), ["one", "two", "three"]);
+    list.items = vec![list.items[0].clone(); MAX_ITEMS];
+    list.click("Custom text", 0);
+    assert!(list.frame(vec![], "Duplicate").is_empty());
 }
 
 /// A context whose text field has the focus.
