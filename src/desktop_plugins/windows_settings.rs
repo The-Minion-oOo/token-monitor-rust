@@ -280,7 +280,8 @@ impl Plugins {
                     });
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(self.saved.plugins_enabled, |ui| {
+                    let ready = self.saved.plugins_enabled && self.known(plugin);
+                    ui.add_enabled_ui(ready, |ui| {
                         let mut enabled = self.enabled(plugin);
                         let label = named(ui, "Enable {name}", plugin);
                         if rows::switch(ui, &label, &mut enabled) {
@@ -299,11 +300,16 @@ impl Plugins {
         ui.label(RichText::new(phrase(ui, plugin.about())).color(look.muted));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            note(ui, format!("v{}", self.installed_version(plugin)));
+            if self.known(plugin) {
+                note(ui, format!("v{}", self.installed_version(plugin)));
+            }
             let (kind, color) = plugin.kind(ui.visuals().dark_mode);
             let kind = phrase(ui, TYPES[kind]);
             ui.label(RichText::new(kind).small().color(color));
         });
+        if !self.known(plugin) {
+            note(ui, "This version of the plugin isn't supported yet.");
+        }
         if plugin == Plugin::ModelIntelligence && self.view.consent == Some(Consent::Enable) {
             ui.add_space(6.0);
             let answer = consent_ui(ui, &mut self.view.usage);
@@ -789,6 +795,46 @@ mod tests {
         assert!(draw(&mut plugins).contains_key("v0.1.1"));
         // The older package doesn't replace the newer one.
         assert!(!plugins.update_available());
+    }
+
+    #[test]
+    fn an_unknown_package_only_turns_off_its_own_plugin() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("plugins.json");
+        let newer = "f".repeat(64);
+        let saved = serde_json::json!({
+            "version": 1, "revision": 4,
+            "quotaAlerts": {"digest": newer, "placement": "settings", "enabled": true},
+            "modelIntelligence": {"digest": MODEL_INTELLIGENCE[0].digest, "placement": "dashboardPage", "enabled": true},
+            "preferences": {"lowQuota": true, "threshold": 22, "recovery": false},
+            "windowsQuotaDelivery": true, "pluginsEnabled": true,
+        });
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert!(plugins.settings_error.is_none());
+        assert!(plugins.running(Plugin::ModelIntelligence));
+        assert!(plugins.installed() && !plugins.running(Plugin::QuotaAlerts));
+        let labels = drawn(|ui| {
+            plugins.windows_settings(ui);
+        });
+        assert!(labels.contains_key("This version of the plugin isn't supported yet."));
+        assert!(!labels["Enable Quota alerts"] && labels["Enable Model Intelligence"]);
+
+        // Its switch can't be pressed, and another change keeps what was saved for it.
+        plugins.enable(Plugin::QuotaAlerts, false);
+        plugins.enable_all(false);
+        plugins.enable_all(true);
+        let saved = load(&file).unwrap();
+        let alerts = saved.quota_alerts.unwrap();
+        assert!(alerts.enabled && alerts.digest == newer);
+        assert_eq!(saved.preferences.threshold, 22);
+        assert!(saved.windows_quota_delivery);
+
+        // The package that this version has takes its place.
+        plugins.preview = Some(package("quota-alerts", QUOTA_ALERTS[1].digest));
+        assert!(plugins.update_available());
+        plugins.update();
+        assert!(plugins.running(Plugin::QuotaAlerts));
     }
 
     #[test]

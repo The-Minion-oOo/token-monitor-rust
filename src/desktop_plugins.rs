@@ -111,6 +111,15 @@ struct Installation {
     enabled: bool,
 }
 
+#[cfg(windows)]
+impl Installation {
+    /// Whether this version of the app has the plugin of the package. A newer version, or a copied
+    /// settings file, can name another one. It stays saved, but it doesn't run.
+    fn known(&self, plugin: Plugin) -> bool {
+        plugin.revision(&self.digest).is_some() && self.placement == plugin.placement()
+    }
+}
+
 /// Files saved before the enable switches had every plugin on.
 fn on() -> bool {
     true
@@ -190,12 +199,6 @@ fn load(path: &Path) -> io::Result<Saved> {
         || !(1..=99).contains(&saved.preferences.threshold)
         || saved.windows_quota_delivery && saved.quota_alerts.is_none()
         || (saved.model_updates || saved.model_usage) && saved.model_intelligence.is_none()
-        || Plugin::ALL.iter().any(|plugin| {
-            saved.installation(*plugin).is_some_and(|installed| {
-                plugin.revision(&installed.digest).is_none()
-                    || installed.placement != plugin.placement()
-            })
-        })
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -536,6 +539,7 @@ impl Plugins {
             self.edit(|saved| {
                 if let Some(installed) = saved.installation_mut(plugin) {
                     installed.digest = package.digest.into();
+                    installed.placement = plugin.placement();
                 }
             });
         }
@@ -595,9 +599,15 @@ impl Plugins {
     }
 
     #[cfg(windows)]
+    fn known(&self, plugin: Plugin) -> bool {
+        let installed = self.saved.installation(plugin);
+        installed.is_some_and(|installed| installed.known(plugin))
+    }
+
+    #[cfg(windows)]
     fn enabled(&self, plugin: Plugin) -> bool {
         let installed = self.saved.installation(plugin);
-        installed.is_some_and(|installed| installed.enabled)
+        installed.is_some_and(|installed| installed.enabled && installed.known(plugin))
     }
 
     #[cfg(windows)]
@@ -631,7 +641,7 @@ impl Plugins {
 
     #[cfg(windows)]
     fn enable(&mut self, plugin: Plugin, enabled: bool) {
-        if self.saved.plugins_enabled {
+        if self.saved.plugins_enabled && self.known(plugin) {
             self.edit(|saved| {
                 if let Some(installed) = saved.installation_mut(plugin) {
                     installed.enabled = enabled;
