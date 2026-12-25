@@ -551,11 +551,12 @@ pub(crate) fn outline(ctx: &Context, text: &str) -> (Vec<[Pos2; 2]>, f32) {
         a.lerp(b, t).lerp(b.lerp(c, t), t)
     }
 
-    let family = named(ctx, DISPLAY);
     let data = ctx.fonts(|fonts| {
         let fonts = fonts.definitions();
-        let name = fonts.families.get(&family)?.first()?;
-        fonts.font_data.get(name).cloned()
+        let family = |name: &str| fonts.families.get(&FontFamily::Name(name.into()));
+        let names = [HEAVY, SANS_BOLD, DISPLAY].into_iter().find_map(family);
+        let names = names.or_else(|| fonts.families.get(&FontFamily::Proportional))?;
+        fonts.font_data.get(names.first()?).cloned()
     });
     let mut pen = Pen::default();
     let font = data
