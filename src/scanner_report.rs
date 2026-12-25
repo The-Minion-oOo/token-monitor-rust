@@ -194,7 +194,6 @@ impl Tool {
         Self::Augment,
     ];
 
-    #[cfg(windows)]
     pub const fn index(self) -> usize {
         self as usize
     }
@@ -897,7 +896,6 @@ impl GraphRow {
     }
 
     /// The tokens and verified cost of this row.
-    #[cfg(windows)]
     pub(crate) fn usage(&self) -> Result<ModelUsage, &'static str> {
         let tokens = self.tokens.counts(self.client.tool)?;
         let cost = self.known_cost();

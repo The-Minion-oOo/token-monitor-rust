@@ -554,10 +554,10 @@ pub(crate) fn keep_local_preview_attribution(stats: &mut Value, history: &Value)
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn local(daily: Vec<Value>, today: NaiveDate) -> Value {
+/// The daily rows of one device with the months that they cover completely.
+pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
     let mut months = BTreeMap::<String, (Map<String, Value>, usize)>::new();
-    for row in &daily {
+    for row in daily {
         let Some(day) = row_key(row, "date") else {
             continue;
         };
