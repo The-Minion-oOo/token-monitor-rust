@@ -49,6 +49,7 @@ mod edge_dock;
 mod export;
 pub(crate) mod file_picker;
 mod footer;
+mod glass;
 mod home;
 mod http;
 mod hub_receiver;

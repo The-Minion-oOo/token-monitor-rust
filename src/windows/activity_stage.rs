@@ -653,6 +653,7 @@ impl View {
             subtitle: &day.day.to_string(),
             tall: true,
             form: false,
+            sheet: false,
         };
         let shown = self.drawer.show(ui, head, |ui| {
             let days = day::details(day, frame.trends.as_deref(), &frame.aliases, palette);

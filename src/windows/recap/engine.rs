@@ -87,10 +87,72 @@ struct Field {
     arrays: [glow::VertexArray; 2],
 }
 
-struct Target {
-    texture: glow::Texture,
-    frame: glow::Framebuffer,
-    size: [i32; 2],
+pub(in crate::windows) struct Target {
+    pub(in crate::windows) texture: glow::Texture,
+    pub(in crate::windows) frame: glow::Framebuffer,
+    pub(in crate::windows) size: [i32; 2],
+}
+
+impl Target {
+    pub(in crate::windows) fn new(
+        gl: &glow::Context,
+        [width, height]: [i32; 2],
+        format: u32,
+        kind: u32,
+    ) -> Result<Self, String> {
+        // SAFETY: See `program`.
+        unsafe {
+            let texture = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                format as i32,
+                width,
+                height,
+                0,
+                glow::RGBA,
+                kind,
+                PixelUnpackData::Slice(None),
+            );
+            for (key, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
+            }
+            let frame = gl.create_framebuffer()?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(frame));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            let target = Self {
+                texture,
+                frame,
+                size: [width, height],
+            };
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
+                Ok(target)
+            } else {
+                target.delete(gl);
+                Err("The graphics card can't keep a picture to draw on".into())
+            }
+        }
+    }
+
+    pub(in crate::windows) fn delete(&self, gl: &glow::Context) {
+        // SAFETY: See `program`. Nothing else has these.
+        unsafe {
+            gl.delete_texture(self.texture);
+            gl.delete_framebuffer(self.frame);
+        }
+    }
 }
 
 /// The buffers and programs of one window. They go when this does.
@@ -112,10 +174,13 @@ pub(super) struct Engine {
 }
 
 /// Sets values of a program in use.
-struct Values<'a>(&'a glow::Context, glow::Program);
+pub(in crate::windows) struct Values<'a>(
+    pub(in crate::windows) &'a glow::Context,
+    pub(in crate::windows) glow::Program,
+);
 
 impl Values<'_> {
-    fn set<const N: usize>(&self, name: &str, value: [f64; N]) {
+    pub(in crate::windows) fn set<const N: usize>(&self, name: &str, value: [f64; N]) {
         self.list(name, &[value.map(|v| v as f32)]);
     }
 
@@ -136,7 +201,7 @@ impl Values<'_> {
         }
     }
 
-    fn texture(&self, name: &str, unit: u32, texture: glow::Texture) {
+    pub(in crate::windows) fn texture(&self, name: &str, unit: u32, texture: glow::Texture) {
         // SAFETY: As above, with a texture of the same context.
         unsafe {
             self.0.active_texture(glow::TEXTURE0 + unit);
@@ -149,7 +214,7 @@ impl Values<'_> {
 
 // SAFETY: Every call in here happens on the thread and in the context that egui draws with,
 // with buffers and programs made by the same context.
-unsafe fn program(
+pub(in crate::windows) unsafe fn program(
     gl: &glow::Context,
     vertex: &[&str],
     pixel: &str,
@@ -388,71 +453,15 @@ impl Engine {
         Ok(())
     }
 
-    fn target(&self, [width, height]: [i32; 2], format: u32, kind: u32) -> Result<Target, String> {
-        let gl = &self.gl;
-        // SAFETY: See `program`.
-        unsafe {
-            let texture = gl.create_texture()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                format as i32,
-                width,
-                height,
-                0,
-                glow::RGBA,
-                kind,
-                PixelUnpackData::Slice(None),
-            );
-            for (key, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
-            }
-            let frame = gl.create_framebuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(frame));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(texture),
-                0,
-            );
-            let target = Target {
-                texture,
-                frame,
-                size: [width, height],
-            };
-            if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
-                Ok(target)
-            } else {
-                self.drop_target(&target);
-                Err("The graphics card can't keep the recap's light".into())
-            }
-        }
-    }
-
-    fn drop_target(&self, target: &Target) {
-        // SAFETY: See `program`. Nothing else has these.
-        unsafe {
-            self.gl.delete_texture(target.texture);
-            self.gl.delete_framebuffer(target.frame);
-        }
-    }
-
     fn make_targets(&mut self, mut size: [i32; 2]) -> Result<(), String> {
         if (self.targets.first()).is_some_and(|target| target.size == size) {
             return Ok(());
         }
         for target in std::mem::take(&mut self.targets) {
-            self.drop_target(&target);
+            target.delete(&self.gl);
         }
         while self.targets.len() <= BLOOM_LEVELS && size.iter().all(|&side| side > 2) {
-            let target = self.target(size, glow::RGBA16F, glow::HALF_FLOAT)?;
+            let target = Target::new(&self.gl, size, glow::RGBA16F, glow::HALF_FLOAT)?;
             self.targets.push(target);
             size = size.map(|side| (side + 1) / 2);
         }
@@ -596,7 +605,7 @@ impl Engine {
     /// One finished picture as rows of premultiplied pixels, from the top.
     fn still(&mut self, frame: &Frame) -> Result<Vec<u8>, String> {
         let [width, height] = frame.size;
-        let sheet = self.target(frame.size, glow::RGBA8, glow::UNSIGNED_BYTE)?;
+        let sheet = Target::new(&self.gl, frame.size, glow::RGBA8, glow::UNSIGNED_BYTE)?;
         let row = width as usize * 4;
         let mut pixels = vec![0; row * height as usize];
         // SAFETY: See `program`. The rows fill the pixels exactly.
@@ -619,7 +628,7 @@ impl Engine {
             );
             drawn
         };
-        self.drop_target(&sheet);
+        sheet.delete(&self.gl);
         drawn?;
         let rows = pixels.chunks_exact(row).rev();
         Ok(rows.flatten().copied().collect())
@@ -646,7 +655,7 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.drop_field();
         for target in std::mem::take(&mut self.targets) {
-            self.drop_target(&target);
+            target.delete(&self.gl);
         }
         // SAFETY: See `program`. Nothing else has these.
         unsafe {
