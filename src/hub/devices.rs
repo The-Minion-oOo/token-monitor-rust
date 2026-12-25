@@ -482,7 +482,7 @@ pub(crate) struct DeviceSummary {
     pub name: String,
     pub system: String,
     /// What sort of computer it is, for the icon beside its name.
-    #[allow(dead_code)]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub kind: Kind,
     pub today: Option<u64>,
     pub received_at: Option<DateTime<Utc>>,

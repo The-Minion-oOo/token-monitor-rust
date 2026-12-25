@@ -12,6 +12,7 @@ use super::motion;
 use super::theme;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, Look, bold, bold_font, heavy_font, icons, marks, rows, scaled};
+use crate::device_kind::Kind;
 use crate::usage::Tool;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 
@@ -20,7 +21,10 @@ pub(super) enum Mark {
     Logo(marks::Mark<'static>),
     Swatch(Color32),
     Workspace,
+    /// This computer.
     Device,
+    /// Another one.
+    Peer(Kind),
 }
 
 impl Mark {
@@ -50,6 +54,7 @@ impl Mark {
             Self::Device => {
                 device_icons::paint(ui, device_icons::this(ui.ctx()), center, size, text)
             }
+            Self::Peer(kind) => device_icons::paint(ui, kind, center, size, text),
         }
     }
 }
