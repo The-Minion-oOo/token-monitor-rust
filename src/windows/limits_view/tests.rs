@@ -912,7 +912,7 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
 }
 
 #[test]
-fn a_subscription_is_offered_every_account_but_no_address() {
+fn a_subscription_is_offered_every_account_but_no_name() {
     let kimi = |slot| State {
         account: Some(slot),
         ..state("kimi", Status::Ready, vec![Window::timed(300, 1.0, None)])
@@ -937,21 +937,26 @@ fn a_subscription_is_offered_every_account_but_no_address() {
     let known = accounts(states, |slot, key| {
         (None, name(slot).or(key.map(|_| "you@example.com".into())))
     });
-    let offered = billing_accounts(&known);
+    let offered = billing_accounts(&known, "desk");
     let found: Vec<_> = offered
         .iter()
         .map(|account| {
             let binding = &account.binding;
-            assert!(binding.account_email.is_empty() && !binding.profile_name.contains('@'));
-            let keyed = !binding.account_key.is_empty();
-            (&*account.service, keyed, &*binding.profile_name)
+            assert!(binding.account_email.is_empty() && binding.profile_name.is_empty());
+            (&*account.service, !binding.account_key.is_empty())
         })
         .collect();
     let expected = [
-        ("workbuddy", true, ""),
-        ("kimi", false, "Work"),
-        ("deepseek", false, ""),
+        ("workbuddy", true),
+        ("kimi", true),
+        ("kimi", true),
+        ("kimi", true),
+        ("deepseek", false),
     ];
     assert_eq!(found, expected);
     assert_eq!(offered[0].shown.as_deref(), Some("you@example.com"));
+    assert_eq!(offered[1].shown.as_deref(), Some("Work"));
+    assert_ne!(offered[1].binding, offered[2].binding);
+    // It stays the same when this computer gets another name.
+    assert_eq!(billing_accounts(&known, "laptop"), offered);
 }

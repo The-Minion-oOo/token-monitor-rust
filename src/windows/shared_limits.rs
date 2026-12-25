@@ -179,7 +179,7 @@ fn write(states: &[State], computer: &str, interval: Duration) -> Value {
 /// Accounts of WorkBuddy in China and elsewhere are told apart by their region.
 const WORKBUDDY: [(&str, &str); 2] = [("workbuddy", "cn"), ("workbuddy-international", "ai")];
 
-fn own_key(parts: &[&str]) -> String {
+pub(super) fn own_key(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update(part.as_bytes());
