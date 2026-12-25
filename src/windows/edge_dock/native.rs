@@ -17,6 +17,7 @@ use crate::windows::{
     },
 };
 use eframe::egui::Color32;
+use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -46,6 +47,52 @@ const DRAG_START: i32 = 4;
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
     popup: Popup<State>,
+}
+
+/// One timer for all docks. It runs as often as the dock that needs it most.
+#[derive(Default)]
+struct PointerCheck {
+    timer: usize,
+    every: u32,
+    docks: Vec<(HWND, u32)>,
+}
+
+thread_local! {
+    static POINTER_CHECK: RefCell<PointerCheck> = RefCell::default();
+}
+
+/// Has a dock look for the pointer again and again, `every` so many milliseconds. `None` ends it for this dock.
+fn check_pointer(window: HWND, every: Option<u32>) {
+    POINTER_CHECK.with_borrow_mut(|check| {
+        check.docks.retain(|(dock, _)| *dock != window);
+        check.docks.extend(every.map(|every| (window, every)));
+        let every = check.docks.iter().map(|(_, every)| *every).min();
+        match every {
+            None if check.timer != 0 => {
+                unsafe { KillTimer(null_mut(), check.timer) };
+                check.timer = 0;
+            }
+            Some(every) if check.timer == 0 || check.every != every => {
+                let due = Some(pointer_due as _);
+                check.timer = unsafe { SetTimer(null_mut(), check.timer, every, due) };
+                check.every = every;
+            }
+            _ => (),
+        }
+    });
+}
+
+unsafe extern "system" fn pointer_due(_: HWND, _: u32, _: usize, _: u32) {
+    let docks = POINTER_CHECK.with_borrow(|check| check.docks.clone());
+    for (dock, _) in docks {
+        unsafe {
+            if IsWindow(dock) == 0 {
+                check_pointer(dock, None);
+            } else {
+                SendMessageW(dock, WM_TIMER, HOVER_TIMER, 0);
+            }
+        }
+    }
 }
 
 /// A press on the rail that is or can become a drag.
@@ -372,13 +419,10 @@ impl State {
     }
 
     fn schedule_hover(&self, window: HWND, now: Instant) {
-        unsafe {
-            KillTimer(window, HOVER_TIMER);
-            if self.geometry.is_none() || self.suppressed() || self.dragging() {
-                return;
-            }
-            let wait = self
-                .hover
+        let wait = if self.geometry.is_none() || self.suppressed() || self.dragging() {
+            None
+        } else {
+            self.hover
                 .wait(now)
                 .map(|wait| (wait.as_millis().max(1) as u32).min(OPEN_POLL_MS))
                 .or(match self.hover.view {
@@ -386,11 +430,9 @@ impl State {
                     View::Card(_) => Some(OPEN_POLL_MS),
                     View::Rail if self.hover.auto_hides() => Some(OPEN_POLL_MS),
                     View::Rail => None,
-                });
-            if let Some(wait) = wait {
-                SetTimer(window, HOVER_TIMER, wait, None);
-            }
-        }
+                })
+        };
+        check_pointer(window, wait);
     }
 
     fn pointer(&self) -> Pointer {
@@ -1130,6 +1172,45 @@ mod tests {
         };
         dock.update(&layout, readouts);
         assert!(dock.popup.state.borrow().drag.is_none() && !held());
+    }
+
+    #[test]
+    fn one_timer_looks_for_the_pointer_for_every_dock() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let docks = ["DISPLAY1", "DISPLAY2"].map(|home| {
+            let dock = Window::new(false, Some(home.into()), |_| {}, |_| {}).unwrap();
+            keep_off_screen(dock.popup.window);
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = two_displays();
+            state.layout.all_displays = true;
+            state.reflow(dock.popup.window, false);
+            assert!(state.geometry.is_some() && state.hover.auto_hides());
+            state.schedule_hover(dock.popup.window, Instant::now());
+            drop(state);
+            dock
+        });
+        let timers = || {
+            let mut timers = std::collections::BTreeSet::new();
+            let end = Instant::now() + std::time::Duration::from_millis(400);
+            while Instant::now() < end {
+                let mut message = MSG::default();
+                let filter = (WM_TIMER, WM_TIMER);
+                while unsafe {
+                    PeekMessageW(&mut message, null_mut(), filter.0, filter.1, PM_REMOVE)
+                } != 0
+                {
+                    timers.insert((message.hwnd as usize, message.wParam));
+                    unsafe { DispatchMessageW(&message) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            timers.len()
+        };
+        assert_eq!(timers(), 1);
+        drop(docks);
+        // It ends with the last dock.
+        timers();
+        assert_eq!(timers(), 0);
     }
 
     #[test]

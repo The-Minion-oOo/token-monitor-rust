@@ -5512,6 +5512,15 @@ mod tests {
         // days and a session from five hours ago.
         let limits = r#"{"codex":false,"claude":true}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
+        // Nobody is signed in to Codex, so its tasks are waited for without a request.
+        let tasks = r#"{"codex_work":true,"codex_cloud":true}"#;
+        std::fs::write(state.join("collection.json"), tasks).unwrap();
+        // The app runs a Hub that an agent on this computer already sends to.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        drop(port);
+        let name = crate::this_computer::hub_here(address.port());
+        let agent = crate::this_computer::claim(&state, &name).unwrap();
         // Home with every section.
         let layout = serde_json::json!({
             "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),
@@ -5531,7 +5540,7 @@ mod tests {
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,
-            hub: None,
+            hub: Some(HubSettings::new(&address.to_string(), "generated-secret".into()).unwrap()),
             isolated_profile: true,
             new_profile: true,
             scanner_override: None,
@@ -5821,6 +5830,23 @@ mod tests {
                 "{page:?}: {wait:?}"
             );
         }
+
+        assert!(app.collection_settings.config().codex_work.collect);
+        assert!(app.usage_senders[0].elsewhere());
+        app.open_setup(&ctx);
+        assert!(
+            app.setup.shown() && rests(&mut app, true, &rarely).is_some(),
+            "the setup"
+        );
+        app.handle_setup(setup::Event::Skip, &ctx);
+        // The app takes over once the agent has ended.
+        drop(agent);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !app.usage_senders[0].sends() {
+            assert!(Instant::now() < end, "nobody sends the usage");
+            assert!(rests(&mut app, true, &rarely).is_some());
+        }
+        assert!(rests(&mut app, true, &rarely).is_some(), "the Hub");
 
         app.set_visible(&ctx, false);
         // The benchmark waits for a window that this test doesn't have.

@@ -29,6 +29,8 @@ const SERVICES: [(&str, &str); 4] = [
 pub(super) struct Shared {
     own: Option<Vec<State>>,
     written: Value,
+    /// When a change was last reported.
+    told: Option<Instant>,
     hosted: Feed,
     connected: Feed,
 }
@@ -52,15 +54,20 @@ impl Feed {
 }
 
 impl Shared {
-    /// Takes over what this computer read. Returns whether that changed.
+    /// Takes over what this computer read. Returns whether a Hub has to hear of it, which is after
+    /// a change or before the last reading gets old there.
     pub(super) fn update(&mut self, own: &[State], computer: &str, interval: Duration) -> bool {
         if self.own.as_deref() == Some(own) {
             return false;
         }
         self.own = Some(own.to_vec());
         let written = write(own, computer, interval);
-        let changed = self.written != written;
+        let told = self.told.filter(|told| told.elapsed() < AGAIN);
+        let changed = told.is_none() || timeless(&self.written) != timeless(&written);
         self.written = written;
+        if changed {
+            self.told = Some(Instant::now());
+        }
         changed
     }
 
@@ -98,6 +105,16 @@ impl Shared {
         let others = self.hosted.rows.iter().chain(&self.connected.rows);
         combine(states, others, Utc::now())
     }
+}
+
+/// The limits without the times they were read at.
+fn timeless(limits: &Value) -> Value {
+    let mut limits = limits.clone();
+    let rows = limits["providers"].as_array_mut().into_iter().flatten();
+    for row in rows.filter_map(Value::as_object_mut) {
+        row.shift_remove("updatedAt");
+    }
+    limits
 }
 
 fn stamp(at: DateTime<Utc>) -> String {
@@ -779,6 +796,21 @@ mod tests {
             assert_eq!(super::super::limit_readings::codex_plan(name), None);
         }
         assert_eq!(plain("Pro 200", 64), "Pro 200");
+    }
+
+    #[test]
+    fn a_check_that_found_nothing_new_is_sent_only_before_the_hub_forgets_the_last() {
+        let mut shared = Shared::default();
+        let mut update = |used, minutes| {
+            let states = [state("codex", Status::Ready, session(used), minutes)];
+            shared.update(&states, "here", Duration::from_secs(60))
+        };
+        assert!(update(20.0, 5));
+        assert!(!update(20.0, 4) && !update(20.0, 3));
+        assert!(update(21.0, 2) && !update(21.0, 1));
+        shared.told = Instant::now().checked_sub(AGAIN);
+        let states = [state("codex", Status::Ready, session(21.0), 0)];
+        assert!(shared.update(&states, "here", AGAIN));
     }
 
     #[test]
