@@ -162,6 +162,13 @@ struct Manifest {
     id: String,
     version: String,
     name: Localized,
+    #[serde(default)]
+    description: Value,
+    #[serde(default)]
+    author: Value,
+    #[cfg(windows)]
+    #[serde(default)]
+    identity_icon: Value,
     ui: Option<String>,
     backend: Option<String>,
     #[serde(default)]
@@ -297,6 +304,12 @@ pub struct Report {
     pub(crate) id: String,
     pub(crate) version: String,
     pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) author: String,
+    /// The picture of the plugin as a data URL.
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub(crate) icon: Option<String>,
     tm_api: u8,
     ui: Option<String>,
     backend: Option<String>,
@@ -316,6 +329,13 @@ pub struct Report {
     required_javis_version: Option<String>,
     sha256: String,
     pub(crate) content_digest: String,
+}
+
+/// A text that is only shown. One of another kind is left out.
+fn shown(value: Value, limit: usize) -> String {
+    let text = serde_json::from_value::<Localized>(value).ok();
+    text.and_then(|text| text.english(limit))
+        .unwrap_or_default()
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -607,6 +627,10 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         id: manifest.id,
         version: manifest.version,
         name,
+        description: shown(manifest.description, 240),
+        author: shown(manifest.author, 80),
+        #[cfg(windows)]
+        icon: manifest.identity_icon.as_str().map(ToOwned::to_owned),
         tm_api: 1,
         background_capable: manifest.background && manifest.backend.is_some(),
         background_default: manifest.defaults.background,
