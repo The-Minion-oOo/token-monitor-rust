@@ -1,17 +1,13 @@
 use super::Config;
+use crate::platform::FileStamp;
 use crate::transcripts::ordinary;
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx,
-};
 
 const MARKER: &str = ".token-monitor-rust";
 
@@ -70,52 +66,15 @@ fn files(root: &Path) -> io::Result<BTreeMap<OsString, PathBuf>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    volume: u32,
-    index: (u32, u32),
-    size: u64,
-    modified: std::time::SystemTime,
-    changed: i64,
-}
-
-impl Stamp {
-    fn read(file: &File) -> io::Result<Self> {
-        let mut identity = BY_HANDLE_FILE_INFORMATION::default();
-        let mut basic = FILE_BASIC_INFO::default();
-        // Both calls borrow an open handle and write to stack buffers of the documented sizes.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut identity) } == 0
-            || unsafe {
-                GetFileInformationByHandleEx(
-                    file.as_raw_handle(),
-                    FileBasicInfo,
-                    (&mut basic as *mut FILE_BASIC_INFO).cast::<c_void>(),
-                    std::mem::size_of_val(&basic) as u32,
-                )
-            } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let meta = file.metadata()?;
-        Ok(Self {
-            volume: identity.dwVolumeSerialNumber,
-            index: (identity.nFileIndexHigh, identity.nFileIndexLow),
-            size: meta.len(),
-            modified: meta.modified()?,
-            changed: basic.ChangeTime,
-        })
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct Mirrored {
-    source: Stamp,
-    staged: Stamp,
+    source: FileStamp,
+    staged: FileStamp,
 }
 
 #[derive(Default)]
 pub(crate) struct Mirror(Mutex<BTreeMap<OsString, Mirrored>>);
 
-fn replace_thread(mut source: File, destination: &Path, stamp: Stamp) -> io::Result<()> {
+fn replace_thread(mut source: File, destination: &Path, stamp: FileStamp) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let temporary = destination.with_file_name(format!(".import-{}-{id}.tmp", std::process::id()));
@@ -125,7 +84,7 @@ fn replace_thread(mut source: File, destination: &Path, stamp: Stamp) -> io::Res
         .open(&temporary)?;
     let result = (|| {
         io::copy(&mut source, &mut output)?;
-        if Stamp::read(&source)? != stamp {
+        if FileStamp::read(&source)? != stamp {
             return Err(io::ErrorKind::Interrupted.into());
         }
         output.set_times(FileTimes::new().set_modified(stamp.modified))
@@ -230,10 +189,10 @@ impl Mirror {
         stamped.retain(|name, _| incoming.contains_key(name));
         for (name, path) in incoming {
             let file = File::open(path)?;
-            let stamp = Stamp::read(&file)?;
+            let stamp = FileStamp::read(&file)?;
             let destination = target.join(&name);
             let staged = File::open(&destination)
-                .and_then(|file| Stamp::read(&file))
+                .and_then(|file| FileStamp::read(&file))
                 .ok();
             let unchanged = stamped
                 .get(&name)
@@ -242,7 +201,7 @@ impl Mirror {
                 // Tokscale uses this cache location and the original mtime
                 // to reconcile the same thread in the legacy directory.
                 replace_thread(file, &destination, stamp)?;
-                let staged = Stamp::read(&File::open(destination)?)?;
+                let staged = FileStamp::read(&File::open(destination)?)?;
                 stamped.insert(
                     name,
                     Mirrored {
@@ -270,8 +229,8 @@ impl Mirror {
             incoming
                 .into_iter()
                 .map(|(name, path)| {
-                    let source = Stamp::read(&File::open(path)?)?;
-                    let staged = Stamp::read(&File::open(&copies[&name])?)?;
+                    let source = FileStamp::read(&File::open(path)?)?;
+                    let staged = FileStamp::read(&File::open(&copies[&name])?)?;
                     Ok((name, Mirrored { source, staged }))
                 })
                 .collect::<io::Result<BTreeMap<_, _>>>()

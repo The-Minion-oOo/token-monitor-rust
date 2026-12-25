@@ -13,7 +13,6 @@ mod agent_sources;
 mod amp_cache;
 mod claude_activity;
 pub(crate) mod codex_work;
-pub(crate) use claude_activity::local_directory;
 mod dashboard_work;
 mod home_sessions;
 mod live_totals;
@@ -30,12 +29,12 @@ pub(crate) mod wsl;
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
 use crate::live_rate::ModelCounters;
+use crate::platform::{ROAMING_FOLDER, child_job, in_background, path_units, roaming_app_data};
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::recap;
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
-use crate::windows::child_job::ChildJob;
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
 pub(crate) use home_sessions::{
@@ -48,7 +47,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, BufReader, Read};
-use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -57,10 +55,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub(crate) use crate::platform::{known_folder, local_directory};
 pub(crate) use agent_sources::pi_header;
 pub(crate) use source_paths::{
-    buddy_roots, codebuddy_extension_roots, dsh_sessions, installed_tools, known_folder, personal,
-    reasonix_state,
+    buddy_roots, codebuddy_extension_roots, dsh_sessions, installed_tools, personal, reasonix_state,
 };
 
 /// The worker's waits. Its tests run them 100 times faster.
@@ -92,7 +91,6 @@ const REPORT_LIMIT: u64 = if cfg!(test) {
 /// Session history covers seven ranges in one report, which is read as it arrives.
 const SESSION_REPORT_LIMIT: u64 = 7 * REPORT_LIMIT;
 const UNREADABLE_OUTPUT: &str = "Could not read the scanner output.";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
@@ -886,8 +884,8 @@ pub struct Config {
 
 impl Config {
     pub(crate) fn default_tokscale_config(home: &std::path::Path) -> PathBuf {
-        source_paths::roaming_app_data()
-            .unwrap_or_else(|| home.join("AppData/Roaming"))
+        roaming_app_data()
+            .unwrap_or_else(|| home.join(ROAMING_FOLDER))
             .join("tokscale")
     }
 
@@ -996,7 +994,7 @@ impl Config {
             .map(|(_, path)| path)
             .chain([self.home.clone(), self.cache.clone()])
             .chain((self.scanner_home != self.home).then(|| self.scanner_home.clone()))
-            .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
+            .map(|path| path_units(&path))
             .collect();
         if self.scan_wsl {
             serde_json::to_string(&(paths, &self.extra_roots, "wsl"))
@@ -1698,14 +1696,13 @@ fn read_scanner<T: Output + Send + 'static>(
         &wsl::RunningDistributions::default(),
     );
     let arguments = command.get_args().map(ToOwned::to_owned).collect();
-    let mut child = command
+    let mut child = in_background(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "Could not start Tokscale. Check the scanner path.")?;
-    let mut job = ChildJob::attach(child.as_raw_handle());
+    let mut job = child_job(&child);
     let stdout = child.stdout.take().expect("scanner output is piped");
     let read_report = thread::spawn(move || {
         let mut report = stdout.take(limit + 1);
@@ -3342,37 +3339,20 @@ fn scanner_key(config: &Config) -> Option<String> {
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
-    let path: Vec<_> = config.scanner.as_os_str().encode_wide().collect();
-    let cursor = config.cursor_ready().then(|| {
-        config
-            .cursor_cache
-            .as_os_str()
-            .encode_wide()
-            .collect::<Vec<_>>()
-    });
     serde_json::to_string(&(
-        path,
+        path_units(&config.scanner),
         meta.len(),
         modified.as_nanos(),
         scanner_clients(config, config.cursor_ready()),
         config.codex_work_logs().is_some(),
-        cursor,
-        config.antigravity_cache_ready.then(|| {
-            config
-                .antigravity_cache
-                .as_os_str()
-                .encode_wide()
-                .collect::<Vec<_>>()
-        }),
         config
-            .amp_exports
-            .as_os_str()
-            .encode_wide()
-            .collect::<Vec<_>>(),
-        source_paths::amp_legacy(&config.scanner_home)
-            .as_os_str()
-            .encode_wide()
-            .collect::<Vec<_>>(),
+            .cursor_ready()
+            .then(|| path_units(&config.cursor_cache)),
+        config
+            .antigravity_cache_ready
+            .then(|| path_units(&config.antigravity_cache)),
+        path_units(&config.amp_exports),
+        path_units(&source_paths::amp_legacy(&config.scanner_home)),
     ))
     .ok()
 }
