@@ -22,6 +22,7 @@ use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
 use crate::this_computer;
+use axum::body::Bytes;
 use chrono::{Local, NaiveDate};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
@@ -858,22 +859,32 @@ async fn upload(
     body: &Value,
 ) -> io::Result<()> {
     let rejected = || io::Error::other("The Hub did not accept the usage update.");
-    let bytes = serde_json::to_vec(body)?;
+    let mut bytes = endpoint.upload_limit.fit(serde_json::to_vec(body)?.into());
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(io::Error::other(
             "The usage update exceeds the Hub upload limit.",
         ));
     }
-    let mut response = client
-        .post(endpoint.resource(&["ingest"]))
-        .header(AUTHORIZATION, endpoint.authorization.clone())
-        .header(ACCEPT, "application/json")
-        .header(CONTENT_TYPE, "application/json")
-        .header("x-token-monitor-response", "minimal")
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|_| rejected())?;
+    let post = async |bytes| {
+        client
+            .post(endpoint.resource(&["ingest"]))
+            .header(AUTHORIZATION, endpoint.authorization.clone())
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-token-monitor-response", "minimal")
+            .body::<Bytes>(bytes)
+            .send()
+            .await
+            .map_err(|_| rejected())
+    };
+    let mut response = post(bytes.clone()).await?;
+    // Without days nothing can be left out, so this ends.
+    while response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE
+        && let Some(smaller) = endpoint.upload_limit.refused(&bytes)
+    {
+        bytes = smaller;
+        response = post(bytes.clone()).await?;
+    }
     match response.status() {
         reqwest::StatusCode::UNAUTHORIZED => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -1167,6 +1178,32 @@ mod tests {
             let result = upload(&client, &endpoint, "generated", &Value::Null).await;
             assert_eq!(result.unwrap_err().kind(), kind);
             server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_refuses_a_large_update_gets_fewer_days_from_then_on() {
+        let body = crate::hub_wire::large_update("generated");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // The second Hub has no room for any day.
+        for (limit, room) in [(1024 * 1024, true), (720 * 1024, false)] {
+            let (address, mut received) = crate::hub_wire::small_hub(limit).await;
+            let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let sent = upload(&client, &endpoint, "generated", &body).await;
+                sent.unwrap();
+            }
+            while let Ok(update) = received.try_recv() {
+                seen.push(update);
+            }
+            assert_eq!(seen[0].1, 366);
+            assert_eq!(
+                seen.iter().filter(|(size, _)| *size > limit).count(),
+                if room { 1 } else { 2 }
+            );
+            let (size, days) = *seen.last().unwrap();
+            assert!(size <= limit && (days > 30) == room, "{size} {days}");
         }
     }
 
