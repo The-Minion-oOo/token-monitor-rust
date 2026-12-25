@@ -55,7 +55,7 @@ impl Route {
     }
 }
 
-fn active() -> SavedRoute {
+pub(super) fn active() -> SavedRoute {
     ACTIVE
         .read()
         .unwrap_or_else(PoisonError::into_inner)

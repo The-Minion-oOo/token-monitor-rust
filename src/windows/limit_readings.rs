@@ -668,9 +668,29 @@ pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -
         let found = own.iter().any(|state| !missing(state));
         let mut first = true;
         own.retain(|state| !missing(state) || (!found && std::mem::take(&mut first)));
+        if entry.id == limit_providers::CODEX {
+            own = once(own);
+        }
         own
     };
     shown.into_iter().flat_map(own).collect()
+}
+
+/// Two Codex folders can be signed in to the same account and workspace, which counts once.
+fn once(states: Vec<State>) -> Vec<State> {
+    let key = |state: &State| state.quota.as_ref()?.accounts.first()?.key.clone();
+    let mut kept: Vec<State> = Vec::new();
+    for state in states {
+        let same = key(&state);
+        match kept
+            .iter_mut()
+            .find(|own| same.is_some() && key(own) == same)
+        {
+            Some(own) => own.signed_in |= state.signed_in,
+            None => kept.push(state),
+        }
+    }
+    kept
 }
 
 /// The current reading of each account. The last one of another computer stands in for a
@@ -981,6 +1001,45 @@ pub(super) mod tests {
             missing,
         ];
         assert_eq!(shown(states), accounts);
+
+        // The active Codex profile stands for another folder with the same account.
+        let codex = |account: Option<u64>, key: Option<&str>, signed_in| {
+            let key = key.map(|key| AccountIdentity {
+                provider: crate::windows::hub_receiver::AccountProvider::Codex,
+                key: key.into(),
+            });
+            let mut quota = quota(Provider::CODEX, vec![Window::timed(300, 1.0, None)]);
+            quota.accounts = vec![Account {
+                key,
+                ..Account::default()
+            }];
+            State {
+                quota: Some(quota),
+                signed_in,
+                ..state("codex", Status::Ready, account)
+            }
+        };
+        let states = vec![
+            codex(Some(2), Some("one"), false),
+            codex(Some(1), Some("one"), true),
+            codex(Some(3), Some("two"), false),
+            codex(Some(4), None, false),
+            codex(Some(5), None, false),
+        ];
+        let kept = arrange(vec![limit_providers::find("codex").unwrap()], states);
+        let kept: Vec<_> = kept
+            .iter()
+            .map(|own| (own.account, own.signed_in))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (Some(2), true),
+                (Some(3), false),
+                (Some(4), false),
+                (Some(5), false)
+            ]
+        );
     }
 
     #[test]

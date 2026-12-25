@@ -1,6 +1,7 @@
 //! Checks the enabled limits away from the UI thread: signed-in CLIs, saved credentials and
 //! sign-ins that are already on this computer.
 
+use super::codex_limits::accounts::Beside;
 use super::limit_credentials::{Record, vault};
 use super::limit_readings::{Provider, Quota, State, Status};
 use super::limit_settings::Saved;
@@ -37,6 +38,8 @@ pub(super) enum Origin {
     /// Another app's file or an environment variable.
     SignIn,
     Saved(Record),
+    /// A Codex profile beside the active one.
+    Codex(Beside),
 }
 
 /// One background check of an enabled tool. A replaced credential makes it another check.
@@ -393,15 +396,18 @@ impl Lanes {
             .iter()
             .filter(|lane| lane.wanted)
             .filter_map(|lane| {
+                let default =
+                    matches!(&lane.check.origin, Origin::Codex(profile) if profile.is_default());
                 Some(State {
                     provider: Provider::find(lane.check.check)?,
                     status: lane.status,
                     quota: lane.quota.clone(),
                     account: match &lane.check.origin {
                         Origin::Saved(record) => Some(record.id),
+                        Origin::Codex(profile) => Some(profile.slot()),
                         _ => None,
                     },
-                    signed_in: false,
+                    signed_in: default && lane.status == Status::Ready,
                 })
             })
             .collect()

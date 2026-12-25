@@ -433,7 +433,14 @@ impl Providers {
         [codex, claude]: [&mut Limits; 2],
     ) {
         let wanted = if background {
-            self.background(credentials)
+            let mut wanted = self.background(credentials);
+            let beside = self.enabled(CODEX).then(|| codex.beside());
+            wanted.extend(beside.into_iter().flatten().map(|profile| Wanted {
+                tool: CODEX,
+                check: CODEX,
+                origin: Origin::Codex(profile),
+            }));
+            wanted
         } else {
             Vec::new()
         };
@@ -557,7 +564,7 @@ mod tests {
     fn checks(providers: &Providers, credentials: &Credentials) -> Vec<String> {
         let checks = providers.background(credentials).into_iter();
         let name = |wanted: Wanted| match wanted.origin {
-            Origin::Cli => wanted.check.into(),
+            Origin::Cli | Origin::Codex(_) => wanted.check.into(),
             Origin::SignIn => format!("{}?", wanted.check),
             Origin::Saved(record) => format!("{}#{}", wanted.check, record.id),
         };
