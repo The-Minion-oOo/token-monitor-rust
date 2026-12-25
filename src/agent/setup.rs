@@ -175,7 +175,7 @@ impl<A: Ask> Questions<'_, A> {
 
 /// Asks for everything the role needs and saves it. Returns whether anything was saved.
 pub(super) fn run(ask: &mut impl Ask, folder: &Path, computer: &Computer<'_>) -> io::Result<bool> {
-    let mut settings = Settings::open(folder)?;
+    let (mut settings, more) = Settings::open_to_change(folder)?;
     let mut questions = Questions {
         ask,
         language: settings.shown_in(),
@@ -212,6 +212,11 @@ pub(super) fn run(ask: &mut impl Ask, folder: &Path, computer: &Computer<'_>) ->
     if !questions.yes(Text::Save, true)? {
         questions.say(Text::NothingSaved);
         return Ok(false);
+    }
+    if more {
+        let copy = Settings::keep_copy(folder)?.display().to_string();
+        let kept = Text::CopyKept.with(questions.language, &copy);
+        questions.ask.say(&kept);
     }
     settings.save(folder)?;
     let file = path(folder).display().to_string();
@@ -609,5 +614,30 @@ mod tests {
         assert!(!saved.unwrap());
         assert!(shown.contains("the Hub rejected the secret"));
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_damaged_file_or_one_from_a_newer_version_is_kept_beside_the_new_one() {
+        let root = tempfile::tempdir().unwrap();
+        let never = |_: &str, _: &str| -> Result<(), Text> { panic!("no Hub to check") };
+        let newer = r#"{"role":"mirror","language":"fr","bind":"127.0.0.1:4711","ownSecret":null}"#;
+        for (number, old) in ["{", newer].into_iter().enumerate() {
+            std::fs::write(path(root.path()), old).unwrap();
+            let start = ["en", "3", "", "", "generated-secret", "", "", "", "", ""];
+            // Leaving early changes nothing.
+            assert!(answer(root.path(), &start, &never).0.is_err());
+            assert_eq!(std::fs::read_to_string(path(root.path())).unwrap(), old);
+
+            let (saved, shown) = answer(root.path(), &[&start[..], &["y"]].concat(), &never);
+            assert!(saved.unwrap(), "{shown}");
+            let copy = root
+                .path()
+                .join(format!("agent.unreadable-{}.json", number + 1));
+            assert!(shown.contains(&copy.display().to_string()), "{shown}");
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), old);
+            let settings = Settings::open(root.path()).unwrap();
+            assert_eq!(settings.role, Some(Role::Both));
+            assert_eq!(settings.bind.ends_with(":4711"), old == newer);
+        }
     }
 }

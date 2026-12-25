@@ -7,7 +7,9 @@ use crate::language::{Language, preferred_languages};
 use crate::profile_json;
 use crate::standalone;
 use crate::this_computer;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -82,6 +84,9 @@ impl Secret {
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Settings {
     pub(super) role: Option<Role>,
+    /// The file has a role that this version doesn't know.
+    #[serde(skip)]
+    pub(super) newer_role: bool,
     /// The Hub that gets the usage of this computer, with its secret.
     pub(super) hub: String,
     pub(super) secret: Option<Secret>,
@@ -102,6 +107,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             role: None,
+            newer_role: false,
             hub: format!("http://{DEFAULT_BIND}"),
             secret: None,
             bind: DEFAULT_BIND.to_owned(),
@@ -138,15 +144,70 @@ pub(super) fn environment_secret() -> Option<String> {
         .filter(|secret| !secret.is_empty())
 }
 
+/// Removes a value that this version can't read, and returns whether it did.
+fn remove_unknown<T: DeserializeOwned>(saved: &mut Map<String, Value>, name: &str) -> bool {
+    let unknown = saved
+        .get(name)
+        .is_some_and(|value| T::deserialize(value).is_err());
+    unknown && saved.remove(name).is_some()
+}
+
 impl Settings {
     pub(super) fn open(folder: &Path) -> io::Result<Self> {
-        profile_json::read(&path(folder)).map_err(|error| {
-            let file = path(folder);
-            io::Error::new(
-                error.kind(),
-                format!("Could not read {}. {error}", file.display()),
-            )
+        Self::read(folder).map(|(settings, _)| settings)
+    }
+
+    /// What setup starts from, and whether the file has more than that.
+    pub(super) fn open_to_change(folder: &Path) -> io::Result<(Self, bool)> {
+        match Self::read(folder) {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok((Self::default(), true)),
+            result => result,
+        }
+    }
+
+    /// A role or a language from a newer version doesn't make the rest unreadable. Also returns
+    /// whether the file has anything that this version can't use.
+    fn read(folder: &Path) -> io::Result<(Self, bool)> {
+        let file = path(folder);
+        let failed = |error: io::Error| {
+            let name = file.display().to_string();
+            let message = if error.kind() == io::ErrorKind::InvalidData {
+                Text::Unreadable.with(Self::default().shown_in(), &name)
+            } else {
+                format!("Could not read {name}. {error}")
+            };
+            io::Error::new(error.kind(), message)
+        };
+        let mut saved: Map<String, Value> = profile_json::read(&file).map_err(failed)?;
+        let newer_role = remove_unknown::<Option<Role>>(&mut saved, "role");
+        let newer_language = remove_unknown::<Language>(&mut saved, "language");
+        let names: Vec<_> = saved.keys().cloned().collect();
+        let mut settings: Self = serde_json::from_value(Value::Object(saved))
+            .map_err(|_| failed(io::ErrorKind::InvalidData.into()))?;
+        settings.newer_role = newer_role;
+        let known = serde_json::to_value(&settings)?;
+        let more =
+            newer_role || newer_language || names.iter().any(|name| known.get(name).is_none());
+        Ok((settings, more))
+    }
+
+    /// The saved role. Nothing starts in place of one that this version doesn't know.
+    pub(super) fn chosen(&self) -> io::Result<Role> {
+        self.role.ok_or_else(|| {
+            self.problem(if self.newer_role {
+                Text::NewerRole
+            } else {
+                Text::NoRole
+            })
         })
+    }
+
+    /// Keeps the file beside the one that replaces it, with the same access.
+    pub(super) fn keep_copy(folder: &Path) -> io::Result<PathBuf> {
+        let file = path(folder);
+        let copy = profile_json::unreadable(&file)?;
+        std::fs::copy(file, &copy)?;
+        Ok(copy)
     }
 
     pub(super) fn save(&self, folder: &Path) -> io::Result<()> {
@@ -245,6 +306,40 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_from_a_newer_version_keeps_what_is_known_and_starts_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = |text: &str| {
+            std::fs::write(path(root.path()), text).unwrap();
+            Settings::open(root.path())
+        };
+        let settings = saved(r#"{"role":"hub","language":"fr","bind":"127.0.0.1:1"}"#).unwrap();
+        assert_eq!(settings.chosen().unwrap(), Role::Hub);
+        assert_eq!(settings.language, Language::System);
+        assert_eq!(settings.bind, "127.0.0.1:1");
+        assert!(Settings::open_to_change(root.path()).unwrap().1);
+
+        let settings = saved(r#"{"role":"mirror","language":"en","name":"generated"}"#).unwrap();
+        let problem = settings.chosen().unwrap_err().to_string();
+        assert!(problem.contains("newer version"), "{problem}");
+        assert!(settings.newer_role && settings.name == "generated");
+
+        for text in ["{", "", "[]", r#"{"interval":"soon"}"#] {
+            let problem = saved(text).err().unwrap();
+            assert_eq!(problem.kind(), io::ErrorKind::InvalidData, "{text}");
+            assert!(problem.to_string().contains("token-monitor-agent setup"));
+            let (settings, more) = Settings::open_to_change(root.path()).unwrap();
+            assert!(settings.role.is_none() && more);
+        }
+        // Setup leaves no copy of a file that it can read.
+        Settings::default().save(root.path()).unwrap();
+        assert!(!Settings::open_to_change(root.path()).unwrap().1);
+        // Something else than the content is wrong, so nothing is replaced.
+        std::fs::remove_file(path(root.path())).unwrap();
+        std::fs::create_dir(path(root.path())).unwrap();
+        assert!(Settings::open_to_change(root.path()).is_err());
+    }
 
     #[test]
     fn a_saved_secret_is_only_readable_by_its_user_and_goes_to_its_own_hub() {

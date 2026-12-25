@@ -237,9 +237,26 @@ impl Command {
     }
 }
 
+impl Command {
+    /// Before there was a setup, a service started without arguments and with the secret in its
+    /// environment. It goes on in the same way, whatever setup saved.
+    fn is_older_service(&self, secret: bool, interactive: bool) -> bool {
+        let bare = Self::Start {
+            role: None,
+            plain: false,
+        };
+        *self == bare && secret && !interactive
+    }
+}
+
 pub(crate) fn run() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (role, plain) = match Command::parse(&args)? {
+    let command = Command::parse(&args)?;
+    let environment = environment_secret();
+    if command.is_older_service(environment.is_some(), term::interactive()) {
+        return start_with(args.into_iter());
+    }
+    let (role, plain) = match command {
         Command::Options => return start_with(args.into_iter()),
         Command::Setup => return set_up(&settings::folder()?).map(|_| ()),
         Command::Status => return status::run(&settings::folder()?),
@@ -249,7 +266,9 @@ pub(crate) fn run() -> io::Result<()> {
     };
     let folder = settings::folder()?;
     let mut saved = Settings::open(&folder)?;
-    let environment = environment_secret();
+    if role.is_none() && saved.newer_role {
+        saved.chosen()?;
+    }
     if saved.role.is_none() && role.is_none() {
         // This is how an agent started before there was a setup.
         if environment.is_some() && !plain {
@@ -363,22 +382,19 @@ fn beside_this_program() -> Option<PathBuf> {
 fn start_once(preview: bool) -> io::Result<()> {
     let folder = settings::folder()?;
     let saved = Settings::open(&folder)?;
-    let options = match saved.role {
-        None => {
-            return Err(saved.problem(Text::NoRole));
-        }
-        Some(Role::Hub) => {
+    let options = match saved.chosen()? {
+        Role::Hub => {
             return Err(invalid(
                 "This computer is a Hub and reads no usage itself. Setup can change that.",
             ));
         }
-        Some(_) if preview => saved.collector(&folder)?,
-        Some(Role::Both) => {
+        _ if preview => saved.collector(&folder)?,
+        Role::Both => {
             return Err(invalid(
                 "This computer sends its usage to its own Hub, which only runs with token-monitor-agent run.",
             ));
         }
-        Some(Role::Agent) => {
+        Role::Agent => {
             let environment = environment_secret();
             note_environment(&saved, Role::Agent, environment.as_deref());
             saved.sender(&folder, Role::Agent, environment.as_deref())?
@@ -756,6 +772,20 @@ async fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_from_before_setup_needs_no_saved_role() {
+        let command = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            Command::parse(&args).unwrap()
+        };
+        assert!(command(&[]).is_older_service(true, false));
+        assert!(!command(&[]).is_older_service(true, true));
+        assert!(!command(&[]).is_older_service(false, false));
+        for named in [&["run"][..], &["run", "agent"], &["agent"], &["status"]] {
+            assert!(!command(named).is_older_service(true, false), "{named:?}");
+        }
+    }
 
     #[test]
     fn a_missing_option_value_cannot_consume_dry_run() {

@@ -7,9 +7,7 @@ use std::fs::{self, File, OpenOptions};
 #[cfg(not(windows))]
 use std::io::Write;
 use std::io::{self, Read};
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -65,7 +63,6 @@ pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
 }
 
 /// The next free name for what couldn't be read from a file.
-#[cfg(windows)]
 pub(crate) fn unreadable(path: &Path) -> io::Result<PathBuf> {
     let mut number = 1;
     loop {

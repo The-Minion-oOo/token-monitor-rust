@@ -26,9 +26,7 @@ struct Row {
 
 pub(super) fn run(folder: &Path) -> io::Result<()> {
     let settings = Settings::open(folder)?;
-    let role = settings
-        .role
-        .ok_or_else(|| settings.problem(Text::NoRole))?;
+    let role = settings.chosen()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
