@@ -441,10 +441,9 @@ impl TrayApp {
             Section::Sync => self.sync_ui(ui),
             Section::Subscriptions => {
                 let rates = self.currency.billing_rates();
-                let open_top_ups = self.billing.lock().expect("Billing").settings_ui(ui, rates);
-                if open_top_ups {
-                    self.set_page(Page::TopUps, ui.ctx());
-                }
+                let mut billing = self.billing.lock().expect("Billing");
+                billing.settings_ui(ui, rates);
+                drop(billing);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(phrase(ui, "Open subscriptions")).clicked() {
                         self.set_page(Page::Subscriptions, ui.ctx());

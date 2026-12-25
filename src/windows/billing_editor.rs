@@ -454,7 +454,7 @@ pub(super) struct Editor {
     choosing_account: bool,
     /// The colour the service had when the record was opened.
     color: String,
-    armed: Armed<String>,
+    pub armed: Armed<String>,
     /// The draft before anything was typed.
     start: Draft,
     /// The way out that waits for a second press, as in [`Editor::may_leave`].

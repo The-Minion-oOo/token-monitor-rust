@@ -1,6 +1,6 @@
 # Subscriptions on Windows
 
-The **Subscriptions** tab of the Dashboard and **Home → Subscriptions** show what each AI service costs and what its usage would have cost at API prices. **Settings → Subscriptions** lists the same records in small cards that can be edited or deleted there.
+The **Subscriptions** tab of the Dashboard and **Home → Subscriptions** show what each AI service costs and what its usage would have cost at API prices. **Settings → Subscriptions** lists the same records under their services. Click one to change or delete it, or choose **+** beside a service to add another account.
 
 ## Services
 
