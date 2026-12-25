@@ -1,4 +1,4 @@
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::bold;
 use crate::desktop_look::rows::{card_with, fold_row, menu_with, note, row_end, text_width};
 use crate::outbound::Policy;
@@ -13,13 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{env, thread, time::Duration};
 
+mod notes;
+
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 const FEED: &str = "https://api.github.com/repos/The-Minion-oOo/token-monitor-rust/releases";
 const RELEASES: &str = "https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag";
 const PAGE_SIZE: u8 = 30;
 const PAGES: u8 = 8;
 const PAGE_LIMIT: usize = 4 * 1024 * 1024;
-const NOTES_CHARS: usize = 1_200;
+/// Without notes for the app, this much of the page is shown.
+const PREVIEW_CHARS: usize = 1_200;
+const BODY_CHARS: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -80,7 +84,7 @@ fn prefer(latest: &mut Option<Release>, releases: Vec<Entry>, channel: Channel) 
             .unwrap_or_default()
             .trim()
             .chars()
-            .take(NOTES_CHARS)
+            .take(BODY_CHARS)
             .collect();
         *latest = Some(Release {
             version,
@@ -328,7 +332,7 @@ impl Settings {
                 note(ui, fill(ui, message, &[("tag", &latest.tag)]));
                 if !latest.notes.is_empty() {
                     fold_row(ui, "Release notes preview", "", None, |ui| {
-                        note(ui, &latest.notes);
+                        notes_ui(ui, &latest.notes);
                     });
                 }
                 ui.hyperlink_to(
@@ -337,6 +341,20 @@ impl Settings {
                 );
             }
         }
+    }
+}
+
+fn notes_ui(ui: &mut Ui, body: &str) {
+    let groups = notes::read(body, language(ui));
+    if groups.is_empty() {
+        note(ui, body.chars().take(PREVIEW_CHARS).collect::<String>());
+    }
+    for group in groups {
+        ui.label(bold(ui, group.title));
+        for item in group.items {
+            note(ui, format!("• {item}"));
+        }
+        ui.add_space(4.0);
     }
 }
 
