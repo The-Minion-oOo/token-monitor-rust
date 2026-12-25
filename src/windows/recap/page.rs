@@ -572,6 +572,7 @@ impl Page {
         let current = self.film.as_deref().is_some_and(|film| {
             film.frame.data.key.scope == frame.data.key.scope
                 && film.frame.data.key.today == frame.data.key.today
+                && film.frame.data.key.language == frame.data.key.language
                 && self.range == Some(film.snap.range)
                 && !self.from_start
                 && (Arc::ptr_eq(&film.seen_data, &frame.data)
