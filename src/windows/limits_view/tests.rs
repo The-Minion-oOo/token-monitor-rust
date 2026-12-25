@@ -40,6 +40,9 @@ impl Screen {
         let mut output = self.ctx.run_ui(input, |ui| add(ui));
         output.textures_delta.clear();
         self.nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        // They come in no fixed order, and the first of a name is the upper one.
+        let top = |node: &Node| node.bounds().map_or(0.0, |bounds| bounds.y0);
+        self.nodes.sort_by(|a, b| top(&a.1).total_cmp(&top(&b.1)));
         self.repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         self.text.clear();
         for shape in &output.shapes {
