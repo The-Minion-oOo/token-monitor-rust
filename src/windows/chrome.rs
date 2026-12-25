@@ -615,13 +615,7 @@ fn control(
         let resting = ui.visuals().widgets.inactive;
         (resting.weak_bg_fill, resting.bg_stroke.color)
     };
-    painter.rect(
-        rect,
-        7,
-        fill,
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    crate::desktop_look::bordered(painter, rect, 7, fill, egui::Stroke::new(1.0, border));
     painter.add(look.inset(rect, 7.0, 0.08));
     if focused {
         let ring = egui::Stroke::new(1.5, look.accent);

@@ -6,7 +6,7 @@ use crate::windows::theme::hex;
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{
     Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Shadow, Shape, Stroke,
-    StrokeKind, Vec2, vec2,
+    Vec2, vec2,
 };
 use std::f32::consts::FRAC_PI_2;
 
@@ -183,8 +183,7 @@ impl Scene<'_> {
     fn panel(&self, place: [f32; 4], offset: [i8; 2], rim: bool) {
         let rect = self.at(place);
         self.shadow(rect, 10, offset);
-        self.painter
-            .rect(rect, 10.0, self.glass, self.edge(), StrokeKind::Inside);
+        crate::desktop_look::bordered(self.painter, rect, 10.0, self.glass, self.edge());
         if rim {
             let rim = Color32::from_white_alpha(if self.dark { 66 } else { 242 });
             let [x, y, width, _] = place;
@@ -389,7 +388,7 @@ pub(super) fn surface(
             scene.hairline([0.0, 296.0], 113.0);
             let pill = scene.at([186.0, 117.5, 56.0, 16.0]);
             let line = Stroke::new(0.75, scene.tone(0.2));
-            painter.rect(pill, 5.0, scene.tone(0.1), line, StrokeKind::Inside);
+            crate::desktop_look::bordered(painter, pill, 5.0, scene.tone(0.1), line);
             scene.mark(194.0, 128.5, "Σ", 9.0, family);
             scene.bars(&[
                 ([206.0, 123.5, 26.0, 3.6], 0.9),
@@ -433,7 +432,7 @@ pub(super) fn material(painter: &Painter, area: Rect, material: Background) {
         let to = Color32::from_rgba_unmultiplied(20, 26, 38, 97);
         gradient(painter, window, [6.0; 2], from, to);
     }
-    painter.rect(window, 6.0, shade, line, StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, window, 6.0, shade, line);
 }
 
 /// A light window, a dark one or half of each.
@@ -448,7 +447,7 @@ pub(super) fn theme(painter: &Painter, area: Rect, theme: Choice) {
         gradient(&painter, area, [8.0; 2], from, to);
         let window = area.shrink2(vec2(9.0, 8.0));
         let line = Stroke::new(0.75, ink.gamma_multiply(0.16));
-        painter.rect(window, 5.0, fill, line, StrokeKind::Inside);
+        crate::desktop_look::bordered(&painter, window, 5.0, fill, line);
         for (y, width, strength) in [(9.0, 0.62, 0.72), (17.0, 0.86, 0.33)] {
             let size = vec2((window.width() - 16.0) * width, 3.0);
             let bar = Rect::from_min_size(window.min + vec2(8.0, y), size);

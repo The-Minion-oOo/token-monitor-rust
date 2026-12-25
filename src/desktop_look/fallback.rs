@@ -2,7 +2,7 @@
 //! session title. egui asks once for each such character and remembers the answer, so nothing
 //! here is opened for a window that only shows Latin text.
 
-use super::fonts::{Face, LOWERED, TRANSLATIONS, font_data, intact, latin_is_lowered, usable};
+use super::fonts::{Chosen, Face, LOWERED, TRANSLATIONS, font_data, intact, usable};
 use crate::desktop_locale::Language;
 use eframe::egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontProvider, Plugin, Ui};
 use memmap2::Mmap;
@@ -158,12 +158,18 @@ pub(super) struct Fallback {
     /// A shared character was needed, and the reader's own font isn't the first that has some.
     unordered: AtomicBool,
     ordered: AtomicBool,
+    chosen: Arc<Chosen>,
 }
 
 impl Fallback {
     /// The fonts in `folder`, with those of the reader's own `languages` before other languages
     /// that share characters with them.
-    pub fn new(folder: PathBuf, languages: &[Language], translated: bool) -> Self {
+    pub fn new(
+        folder: PathBuf,
+        languages: &[Language],
+        translated: bool,
+        chosen: Arc<Chosen>,
+    ) -> Self {
         let mut order = Vec::new();
         for language in languages.iter().chain(&SHARED) {
             if !order.contains(language) {
@@ -185,6 +191,7 @@ impl Fallback {
             translated,
             unordered: AtomicBool::new(false),
             ordered: AtomicBool::new(false),
+            chosen,
         }
     }
 
@@ -198,7 +205,7 @@ impl Fallback {
         let mut font = self.font(index)?.clone();
         let face = self.fonts[index].0;
         let mut name = format!("{} {}", face.0, face.1);
-        if latin_is_lowered(family) {
+        if self.chosen.latin_is_lowered(family) {
             font.tweak.y_offset_factor = LOWERED;
             name.push_str(" lowered");
         }
@@ -346,10 +353,15 @@ mod tests {
     /// A window whose installed fonts are the files in `folder`.
     fn window(folder: &Path, translations: Option<&'static [u8]>) -> (Context, Arc<Fallback>) {
         let languages = [Language::SimplifiedChinese];
-        let fallback = Fallback::new(folder.into(), &languages, translations.is_some());
+        let fallback = Fallback::new(
+            folder.into(),
+            &languages,
+            translations.is_some(),
+            Arc::default(),
+        );
         let fallback = Arc::new(fallback);
         let ctx = Context::default();
-        ctx.set_fonts(definitions_in(folder, translations));
+        ctx.set_fonts(definitions_in(folder, translations, &Chosen::default()));
         ctx.set_font_providers(vec![fallback.clone()]);
         ctx.add_plugin(Order(fallback.clone()));
         (ctx, fallback)
@@ -365,14 +377,14 @@ mod tests {
         // A folder of its own, as on Linux.
         let folder = root.path().join("opentype/noto");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut fallback = Fallback::new(root.path().into(), &[], false);
+        let mut fallback = Fallback::new(root.path().into(), &[], false, Arc::default());
         fallback.fonts = vec![(Face("Some-Regular.ttf", 0, None), OnceLock::new())];
         fallback.shared = 0..1;
         std::fs::write(folder.join("Some[wght].ttf"), SC).unwrap();
 
         let fallback = Arc::new(fallback);
         let ctx = Context::default();
-        ctx.set_fonts(definitions_in(root.path(), None));
+        ctx.set_fonts(definitions_in(root.path(), None, &Chosen::default()));
         ctx.set_font_providers(vec![fallback.clone()]);
         show(&ctx, "Fix the login page · 12%");
         assert!(fallback.folders.get().is_none());
@@ -387,7 +399,11 @@ mod tests {
         let asked = Arc::new(AtomicUsize::new(0));
         let count = asked.clone();
         let ctx = Context::default();
-        ctx.set_fonts(definitions_in(Path::new("missing"), None));
+        ctx.set_fonts(definitions_in(
+            Path::new("missing"),
+            None,
+            &Chosen::default(),
+        ));
         ctx.set_font_providers(vec![Arc::new(move |_: &FallbackRequest<'_>| {
             count.fetch_add(1, Relaxed);
             None
@@ -500,11 +516,13 @@ mod tests {
     #[test]
     fn the_readers_languages_order_the_shared_characters() {
         let first = |languages: &[Language]| {
-            let fallback = Fallback::new(PathBuf::new(), languages, false);
+            let fallback = Fallback::new(PathBuf::new(), languages, false, Arc::default());
             let faces = &fallback.fonts[fallback.shared.clone()];
             assert_eq!(
                 faces.len(),
-                Fallback::new(PathBuf::new(), &[], false).shared.len()
+                Fallback::new(PathBuf::new(), &[], false, Arc::default())
+                    .shared
+                    .len()
             );
             (faces[0].0.0, faces[0].0.1)
         };

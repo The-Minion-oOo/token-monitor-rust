@@ -423,13 +423,7 @@ pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
     let (left, right) = rect.split_left_right_at_x(middle);
     let border = egui::Stroke::new(1.0, look.line(0.18));
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        7,
-        look.overlay(0.04),
-        border,
-        egui::StrokeKind::Inside,
-    );
+    crate::desktop_look::bordered(painter, rect, 7, look.overlay(0.04), border);
     let mut pressed = None;
     for (option, (name, text)) in [false, true].into_iter().zip(names) {
         let area = if option { right } else { left };

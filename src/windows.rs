@@ -5525,9 +5525,14 @@ fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
 
 fn data_card_frame(ui: &Ui) -> egui::Frame {
     let look = Look::of(ui);
+    let (fill, line) = if ui.visuals().dark_mode {
+        (0.0117, 0.068)
+    } else {
+        (0.0208, 0.085)
+    };
     egui::Frame::new()
-        .fill(look.overlay(0.0208))
-        .stroke(egui::Stroke::new(1.0, look.line(0.085)))
+        .fill(look.overlay(fill))
+        .stroke(egui::Stroke::new(1.0, look.line(line)))
         .corner_radius(14)
         .inner_margin(egui::Margin::symmetric(
             if ui.ctx().viewport_rect().width() > 420.0 {

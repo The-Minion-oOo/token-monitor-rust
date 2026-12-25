@@ -94,6 +94,17 @@ impl Language {
         date.format(format).to_string()
     }
 
+    /// How a date is typed into a field, as chrono writes it.
+    #[cfg(windows)]
+    pub(crate) fn typed_date(self) -> &'static str {
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => "%Y/%m/%d",
+            Self::Korean => "%Y. %m. %d.",
+            Self::Portuguese | Self::Spanish => "%d/%m/%Y",
+            _ => "%m/%d/%Y",
+        }
+    }
+
     /// A day this year or next, as in "Sat, Dec 26".
     #[cfg(windows)]
     pub(crate) fn weekday_date(self, date: NaiveDate) -> String {

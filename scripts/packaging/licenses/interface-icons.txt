@@ -6,6 +6,9 @@ circle, the two window mode arrows, the arrows that switch the rate unit and tho
 Monitor. The appearance icon is palette, from the copy in Token Monitor. The subscriptions icon
 is credit-card with a second line that Token Monitor added.
 
+T3 Code: https://github.com/pingdotgg/t3code
+The Mini PC and workstation icons of a device, from the copies in Token Monitor.
+
 Tabler Icons: https://github.com/tabler/tabler-icons
 app-window, for the window icon.
 
@@ -16,7 +19,8 @@ copy in Token Monitor.
 Token Monitor: https://github.com/Javis603/token-monitor
 The limits gauge, redrawn as lines from its settings icon, the sync method and connection
 icons, the refresh arrow and spinner, the folder beside a project's name (project-row), the
-bell of the Quota alerts plugin, and the arrow, lock, pulse, coin and power icons of the setup.
+bell of the Quota alerts plugin, the arrow, lock, pulse, coin and power icons of the
+setup, and the layers and coins beside the totals of a session.
 Its license is in the Token Monitor notice.
 
 The plain circle, the two window mode arrows and the arrows that switch the rate unit were
@@ -76,6 +80,30 @@ Tabler Icons license:
 MIT License
 
 Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+T3 Code license:
+
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

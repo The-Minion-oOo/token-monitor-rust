@@ -47,9 +47,9 @@ macro_rules! logos {
 logos! {
     "alibaba" "amp" "antigravity" "catpaw" "cherrystudio" "claude" "cline" "codebuddy" "codex"
     "cohere" "commandcode" "copilot" "cursor" "deepseek" "devin" "doubao" "droid" "ernie" "fx"
-    "gemini" "gemini-cli" "goose" "grok" "hark" "hermes-agent" "hunyuan" "jcode" "junie" "kilo"
-    "kimi" "kiro" "lmstudio" "longcat" "manus" "meta" "minimax" "mistral" "newapi" "notion"
-    "nvidia" "ollama" "omp" "openclaw" "opencode" "opencodereview" "opendesign" "openrouter" "pi"
+    "gemini" "gemini-cli" "github" "goose" "grok" "hark" "hermes-agent" "hunyuan" "jcode" "junie"
+    "kilo" "kimi" "kiro" "lmstudio" "longcat" "manus" "meta" "minimax" "mistral" "newapi" "notion"
+    "nvidia" "ollama" "omp" "openclaw" "opencode" "opencodereview" "opendesign" "openrouter" "os-apple" "os-linux" "pi"
     "prime-agent" "proma" "qoder" "qwen" "raven" "reasonix" "stepfun" "sub2api"
     "thinkingmachines" "thirdparty" "tray-claude" "tray-codex" "trae" "typesafe" "unsloth"
     "volcengine" "workbuddy" "xai" "xiaomi" "zai" "zed"
@@ -128,6 +128,13 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, center: Pos2, size: f32, color: Col
         "zed" => Color32::WHITE,
         _ => color,
     };
+    paint_logo(ui, logo, center, pixels, false, color);
+}
+
+/// Paints one of the logos that belong to no tool, vendor or provider.
+pub(crate) fn paint_named(ui: &Ui, name: &str, center: Pos2, size: f32, color: Color32) {
+    let pixels = (size * ui.pixels_per_point()).round().max(1.0);
+    let logo = logo(name).expect("Logo");
     paint_logo(ui, logo, center, pixels, false, color);
 }
 
