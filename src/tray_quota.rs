@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-const MAX_AGE: TimeDelta = TimeDelta::minutes(15);
+pub const MAX_AGE: TimeDelta = TimeDelta::minutes(15);
 const MAX_FILES: usize = 8;
 const MAX_TAIL: u64 = 192 * 1024;
 
@@ -82,15 +82,6 @@ pub struct Window {
 impl Window {
     pub fn reset_at(self) -> Option<DateTime<Utc>> {
         DateTime::from_timestamp(self.resets_at, 0)
-    }
-
-    pub fn label(self, show_used: bool) -> String {
-        let duration = duration_label(self.window_minutes);
-        if show_used {
-            format!("{duration} {:.0}% used", self.used_percent)
-        } else {
-            format!("{duration} {:.0}% left", 100.0 - self.used_percent)
-        }
     }
 }
 
@@ -315,10 +306,8 @@ mod tests {
         let mut event = quota(now, "codex");
         event["payload"]["rate_limits"]["primary"]["used_percent"] = json!(101.5);
         let reading = parse(event).unwrap();
-        assert_eq!(
-            reading.current(now).0.next().unwrap().label(false),
-            "5h 0% left"
-        );
+        let used = reading.current(now).0.next().unwrap().used_percent;
+        assert!((100.0..=101.5).contains(&used));
     }
 
     #[test]

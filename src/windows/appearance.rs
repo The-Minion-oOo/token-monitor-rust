@@ -1758,10 +1758,12 @@ mod tests {
             });
             let mut dock = edge_dock::Dock::open(path, sender.clone(), true);
             check("dock", &mut |ui| {
-                dock.ui(ui, None);
+                dock.ui(ui, &[]);
             });
             let mut bubble = bubble::Bubble::open(path, sender.clone(), true);
-            check("bubble", &mut |ui| bubble.ui(ui));
+            check("bubble", &mut |ui| {
+                bubble.ui(ui, &[]);
+            });
             let mut money = currency::Settings::open(path);
             check("currency", &mut |ui| money.ui(ui));
             let mut billing = billing::Billing::open(path);

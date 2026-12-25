@@ -1365,11 +1365,28 @@ I compared every control in the four tabs with the Javis v0.108.0 source. Change
 | Tab | Matches Javis | Still different in Rust |
 | --- | --- | --- |
 | Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. Keep above taskbar is open. Windows-key shortcuts and F12 aren't accepted |
-| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours | Three fixed items, with no item composer, running indicator, or glass style. Low-limit colours apply to the Quota value |
-| Floating bubble | Click or hover, icon, tokens, cost, or both for three periods, hidden in tray-only and Desktop Pinned | No live rate, limit bars, or custom layout |
-| Tray | Show or hide the icon, ten display choices and Custom, tray-only mode, Hide taskbar icon | Rows appear in the tooltip and menu. No drawn tray bitmap, provider badge, live rate, or limit bars |
+| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours | No **Show on all displays**, running indicator, or glass style. Low-limit colours apply to the Quota value |
+| Floating bubble | Click or hover, icon, tokens, cost, limits, live rate, or a custom layout, hidden in tray-only and Desktop Pinned | A partial cost shows as **--** |
+| Tray | Show or hide the icon, the display choices, a custom icon, tray-only mode, Hide taskbar icon | No Token Monitor badge on provider icons. The rows of the tooltip and menu have their own choices |
 
 Rust also keeps its display picker, **Hide during fullscreen**, **Reset position**, and local Codex quota rows. The new labels are in English. Existing settings files load with their previous choices.
+
+### Custom layouts
+
+The Edge Dock, the floating bubble, and the tray icon can each show items I choose. I drag an item or move it with the arrow keys, and click it for its options. [Edge Dock](WINDOWS_EDGE_DOCK.md) · [Floating bubble](WINDOWS_FLOATING_BUBBLE.md) · [Tray icon](WINDOWS_TRAY_READOUTS.md#custom-icon)
+
+I used the same generated usage and the same six items in both apps, in Dark at 460 × 1000 and 100% scaling. Javis ran v0.109.0, and I gave its window the same generated limits.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis tray settings with a custom icon](assets/windows-matched/window-tray-custom-javis.jpg) | ![Rust tray settings with a custom icon](assets/windows-matched/window-tray-custom-rust.jpg) |
+
+These parts are still different:
+
+- Rust shows a provider’s first letter where Javis has its logo.
+- The icon has no room to mark a partial cost, so Rust shows **--** there. Javis shows the priced amount.
+- Rust leaves a little more space between the items.
+- Rust keeps the rows of the tooltip and the menu under **Tooltip and menu**, and notes that one to three items work best in the tray.
 
 The tests cover defaults, reopening, older files, and which rows appear or are disabled. Native captures and pointer checks are still open.
 

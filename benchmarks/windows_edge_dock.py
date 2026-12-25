@@ -59,6 +59,12 @@ def verify_placement(event, count, edge, primary, auto_hide):
         assert x + width == left + work_width, event
 
 
+def by_item(event):
+    # Readouts follow the rail order.
+    rows = [dict(zip(event['order'], event[name])) for name in ('rail', 'cards')]
+    return [[values.get(item) for item in ('Today', 'Sessions', 'Quota')] for values in rows]
+
+
 def check_rust(root, command, displays, secondary, check_order):
     cases = [('left', None, True, True), ('right', None, True, False)]
     if displays > 1:
@@ -73,25 +79,32 @@ def check_rust(root, command, displays, secondary, check_order):
 
             def initial_state(item):
                 name = item['event']
-                if name == 'dockplacement' or (
-                    name == 'dockreadouts' and item['rail'] == ['400', '2', '65%']
-                    and len(item['cards'][0]) == 4
-                ):
+                if name == 'dockreadouts':
+                    rail, cards = by_item(item)
+                    if rail == ['400', '2', '65%'] and len(cards[0]) == 4:
+                        initial[name] = item
+                elif name == 'dockplacement':
                     initial[name] = item
                 return len(initial) == 2
 
             wait_event(process, events, None, initial_state)
             placed, readings = initial['dockplacement'], initial['dockreadouts']
             verify_placement(placed, displays, edged, primary, auto_hide)
-            assert readings['cards'][0] == ['400 tokens', 'Codex · 140 tokens', 'Claude Code · 260 tokens', '$0.0030']
-            assert readings['cards'][2] == ['5h 65% left', '7d 80% left'] and len(readings['cards'][1]) == 2
+            cards = by_item(readings)[1]
+            assert cards[0] == ['400 tokens', 'Codex · 140 tokens', 'Claude Code · 260 tokens', '$0.0030']
+            assert [row.split(' · resets ')[0] for row in cards[2]] == ['5h 65% left', '7d 80% left'] and len(cards[1]) == 2
             if check_order:
                 assert readings['order'] == order, readings
             mark = time.perf_counter()
             send_command(process, 'hide')
             events.wait(mark, hidden={})
             append_turn(prior)
-            updated = wait_event(process, events, 'dockreadouts', lambda item: item['rail'] == ['660', '2', '65%'] and item['cards'][0][-1] == '$0.0048')
+
+            def refreshed(item):
+                rail, cards = by_item(item)
+                return rail == ['660', '2', '65%'] and cards[0][-1] == '$0.0048'
+
+            updated = wait_event(process, events, 'dockreadouts', refreshed)
             if check_order:
                 assert updated['order'] == order, updated
             send_command(process, 'quit')

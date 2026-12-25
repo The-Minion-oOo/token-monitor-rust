@@ -205,6 +205,33 @@ impl Display {
         })
     }
 
+    /// The cost in about six characters for the Edge Dock rail.
+    pub(super) fn short_cost(self, usd: f64) -> String {
+        let amount = usd * self.rate;
+        let digits = match amount {
+            a if a >= 100.0 => 0,
+            a if a >= 10.0 => 1,
+            _ => 2,
+        };
+        let text = if amount >= 10_000.0 {
+            super::compact_tokens(amount as u128)
+        } else {
+            fixed(amount, self.currency.digits.min(digits))
+        };
+        format!("{}{text}", self.currency.symbol)
+    }
+
+    /// The cost in a composed readout.
+    pub(super) fn layout_cost(self, usd: f64, full: bool, digits: Option<u8>) -> String {
+        let amount = usd * self.rate;
+        match digits {
+            _ if !full && amount >= 1_000.0 => self.short_cost(usd),
+            Some(digits) => format!("{}{}", self.currency.symbol, fixed(amount, digits.into())),
+            None if full => self.dashboard_cost(Language::English, usd),
+            None => self.short_cost(usd),
+        }
+    }
+
     pub(super) fn compact_dashboard_cost(
         self,
         language: Language,

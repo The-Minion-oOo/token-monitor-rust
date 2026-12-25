@@ -8,7 +8,7 @@ mod tests;
 mod third_party;
 mod web;
 
-use chrono::{Local, Utc};
+use chrono::{Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, Ui};
 use std::sync::{
     Arc,
@@ -21,6 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
+use super::limit_readings::{self, Quota};
 use super::{BenchmarkEvent, appearance::Palette, emit_benchmark, limit_settings, usage_bar};
 use readings::{Amount, Reading, Snapshot};
 
@@ -91,6 +92,14 @@ impl Provider {
                 .map_or(self.id, |(vendor, _)| vendor),
         }
     }
+}
+
+/// The id, label and Vendor Colors row of a provider.
+pub(super) fn provider(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    PROVIDERS
+        .iter()
+        .find(|provider| provider.id == id)
+        .map(|provider| (provider.id, provider.label, provider.vendor()))
 }
 
 const PROVIDERS: &[Provider] = &[
@@ -405,6 +414,8 @@ pub(super) struct Limits {
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
     reported_accounts: Option<Vec<String>>,
+    /// The latest reading of each provider for the desktop surfaces. It outlives the page.
+    recent: Vec<Quota>,
 }
 
 struct Task {
@@ -506,9 +517,40 @@ impl Limits {
             Err(TryRecvError::Disconnected) => Err(Error::Unavailable),
         };
         if !task.cancelled.load(Ordering::Relaxed) {
-            self.result = Some(result);
+            self.finish(result);
         }
         self.task = None;
+    }
+
+    fn finish(&mut self, result: Result<Snapshot, Error>) {
+        let provider = limit_readings::Provider::find(PROVIDERS[self.selected].id);
+        if let Some(provider) = provider {
+            match &result {
+                Ok(snapshot) => self.remember(provider, snapshot),
+                Err(Error::Unauthorized | Error::CliSignedOut) => {
+                    self.recent.retain(|quota| quota.provider != provider);
+                }
+                Err(_) => (),
+            }
+        }
+        self.result = Some(result);
+    }
+
+    fn remember(&mut self, provider: limit_readings::Provider, snapshot: &Snapshot) {
+        let windows = snapshot.rows.iter().map(Reading::window);
+        let quota = Quota::new(
+            provider,
+            snapshot.observed,
+            TimeDelta::from_std(FRESH_FOR).unwrap(),
+            windows,
+            Utc::now(),
+        );
+        self.recent.retain(|quota| quota.provider != provider);
+        self.recent.extend(quota);
+    }
+
+    pub(super) fn recent(&self) -> &[Quota] {
+        &self.recent
     }
 
     pub fn finishing_on_quit(&mut self, ctx: &Context) -> bool {
@@ -572,7 +614,12 @@ impl Limits {
         hub: &mut HubReceiver,
         benchmark: bool,
     ) {
+        let checking = self.task.is_some();
         self.collect();
+        if checking && self.task.is_none() {
+            // The other surfaces read it on the next pass.
+            ui.ctx().request_repaint();
+        }
         egui::ScrollArea::vertical()
             .id_salt("tool-quota-page")
             .show(ui, |ui| self.form(ui, checks_enabled, hub, benchmark));
@@ -713,11 +760,12 @@ impl Limits {
             if import_report {
                 let report = Zeroizing::new(std::mem::take(&mut self.key));
                 let observed = Utc::now();
-                self.result = Some(if provider.source == Source::TypeSafeReport {
+                self.finish(if provider.source == Source::TypeSafeReport {
                     readings::typesafe_report(&report, observed)
                 } else {
                     kiro::import(&report, observed)
                 });
+                ui.ctx().request_repaint();
             } else {
                 self.begin(ui.ctx().clone(), custom);
             }

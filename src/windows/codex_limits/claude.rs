@@ -1,5 +1,6 @@
 use super::history::Account;
 use super::rpc::{Error, Snapshot, Window};
+use crate::windows::limit_readings::{self, Provider, Quota};
 use crate::windows::profile_json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,13 @@ impl DashboardQuota {
         [(self.five_hour, 300), (self.seven_day, 10080)]
             .into_iter()
             .filter_map(|(reading, minutes)| reading?.window(minutes))
+    }
+
+    pub(in crate::windows) fn quota(&self, now: DateTime<Utc>) -> Option<Quota> {
+        let windows = self
+            .windows()
+            .map(|window| limit_readings::Window::timed(window.minutes, window.used, window.reset));
+        Quota::new(Provider::CLAUDE, self.checked, super::MAX_AGE, windows, now)
     }
 
     pub(in crate::windows) fn current(

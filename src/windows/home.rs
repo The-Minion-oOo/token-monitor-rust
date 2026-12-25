@@ -3,8 +3,8 @@ pub(super) mod model_rows;
 pub(super) mod session_rows;
 
 use super::{
-    Period, activity_stage::Metric, appearance::Palette, atomic_file, limit_settings, ordered_rows,
-    overflow_text, profile_json,
+    Period, activity_stage::Metric, appearance::Palette, atomic_file, limit_readings::Quota,
+    limit_settings, ordered_rows, overflow_text, profile_json,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
@@ -12,7 +12,7 @@ use crate::desktop_look::{Look, bold, icons, paint};
 use crate::live_rate::RateUnit;
 use crate::{
     desktop_locale::{self, Text},
-    tray_quota::{Observation, Window, duration_label},
+    tray_quota::duration_label,
     usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS},
 };
 use chrono::{DateTime, TimeDelta, Utc};
@@ -25,7 +25,7 @@ use std::time::Duration;
 
 const FILE_LIMIT: u64 = 8 * 1024;
 
-pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisplay) -> bool {
+pub(super) fn limits(ui: &mut Ui, quota: Option<&Quota>, display: LimitDisplay) -> bool {
     let palette = Palette::workspace(ui);
     let rows = limit_rows(ui, quota);
     let populated = rows[0].is_some();
@@ -82,18 +82,27 @@ pub(super) fn limits_heading(ui: &Ui) -> Text {
     }
 }
 
-pub(super) fn limit_rows(ui: &Ui, quota: Option<Observation>) -> [Option<LimitRow>; 2] {
-    let Some(quota) = quota else {
+pub(super) fn limit_rows(ui: &Ui, quota: Option<&Quota>) -> [Option<LimitRow>; 2] {
+    let now = Utc::now();
+    let Some(quota) = quota.and_then(|quota| quota.current(now)) else {
         return [None, None];
     };
-    let now = Utc::now();
-    let (mut windows, next) = quota.current(now);
-    if let Some(wait) = next {
+    if let Ok(wait) = (quota.until - now).to_std() {
         ui.ctx()
             .request_repaint_after(wait.min(Duration::from_secs(30)));
     }
     let show_used = limit_settings::show_used(ui.ctx());
-    [windows.next(), windows.next()].map(|window| window.map(|w| LimitRow::new(w, show_used, now)))
+    let mut rows = quota.account().filter_map(|window| {
+        let used = window.used?;
+        Some(LimitRow::from_window(
+            window.minutes,
+            used,
+            window.reset,
+            show_used,
+            now,
+        ))
+    });
+    [rows.next(), rows.next()]
 }
 
 pub(super) fn draw_limit_rows(
@@ -229,16 +238,6 @@ pub(super) struct LimitMarker {
 }
 
 impl LimitRow {
-    fn new(window: Window, show_used: bool, now: DateTime<Utc>) -> Self {
-        Self::from_window(
-            window.window_minutes,
-            window.used_percent,
-            window.reset_at(),
-            show_used,
-            now,
-        )
-    }
-
     pub(super) fn from_window(
         minutes: u32,
         used: f64,
@@ -538,23 +537,26 @@ pub(super) enum LimitDisplay {
 struct Layout {
     order: [Section; 5],
     hidden: [bool; 5],
-    #[serde(deserialize_with = "read_known")]
+    #[serde(deserialize_with = "profile_json::read_known")]
     default_range: Period,
-    #[serde(default = "default_middle_range", deserialize_with = "read_known")]
+    #[serde(
+        default = "default_middle_range",
+        deserialize_with = "profile_json::read_known"
+    )]
     middle_range: Period,
     #[serde(default, deserialize_with = "date_tabs::deserialize_order")]
     date_tabs: Vec<Period>,
     #[serde(default)]
     show_live_rate: bool,
-    #[serde(default, deserialize_with = "read_known")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     rate_unit: RateUnit,
     #[serde(default)]
     limit_display: LimitDisplay,
     #[serde(default)]
     show_exact_trend_tokens: bool,
-    #[serde(default, deserialize_with = "read_known")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     active_days_range: ActiveDaysRange,
-    #[serde(default, deserialize_with = "read_known")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     heatmap_metric: Metric,
     #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
     model_rows: u8,
@@ -568,15 +570,6 @@ fn default_middle_range() -> Period {
 
 fn default_row_count() -> u8 {
     HOME_DEFAULT_ROWS
-}
-
-/// A choice from a newer version falls back instead of making the whole layout unreadable.
-fn read_known<'de, D, T>(input: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    Ok(serde_json::from_value(Value::deserialize(input)?).unwrap_or_default())
 }
 
 fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
@@ -1244,18 +1237,14 @@ mod tests {
     #[test]
     fn home_quota_rounds_remaining_and_keeps_short_reset_labels() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-        let window = serde_json::from_value(serde_json::json!({
-            "used_percent": 35.5,
-            "window_minutes": 300,
-            "resets_at": now.timestamp() + 8_099,
-        }))
-        .unwrap();
-        let used = LimitRow::new(window, true, now);
+        let reset = Some(now + TimeDelta::seconds(8_099));
+        let row = |show_used| LimitRow::from_window(300, 35.5, reset, show_used, now);
+        let used = row(true);
         assert_eq!(
             (used.reading.as_str(), used.remaining_percent),
             ("36%", 64.5)
         );
-        let row = LimitRow::new(window, false, now);
+        let row = row(false);
         assert_eq!(used.pace.unwrap(), 1.0 - row.pace.unwrap());
         assert_eq!(row.name, "Session");
         assert_eq!(row.reading, "65%");

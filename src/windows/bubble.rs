@@ -1,34 +1,60 @@
 mod native;
 
 use super::{
-    Action, BenchmarkEvent, Period, UsageView,
+    Action, BenchmarkEvent, Period,
     appearance::Palette,
-    compact_tokens, currency, dispatch, emit_benchmark, profile_json,
+    compact_tokens,
+    composition::{self, Drawn, Part, Reader, Typing},
+    currency, dispatch, emit_benchmark,
+    limit_readings::Quota,
+    limit_settings, profile_json,
     surface::{Rect, px},
+    surface_facts::Facts,
     tray::DISPLAY_LABELS,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, surface};
+use chrono::Utc;
 use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Layout {
     enabled: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     trigger: Trigger,
     show_tokens: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "profile_json::read_known",
+        skip_serializing_if = "Option::is_none"
+    )]
     content: Option<Content>,
+    #[serde(deserialize_with = "profile_json::read_known")]
     period: TokenPeriod,
     position: Option<Position>,
+    /// Replaces the text with a drawing.
+    #[serde(
+        deserialize_with = "composition::known_drawn",
+        skip_serializing_if = "Option::is_none"
+    )]
+    drawn: Option<Drawn>,
+    #[serde(
+        deserialize_with = "composition::read_items",
+        skip_serializing_if = "Option::is_none"
+    )]
+    items: Option<Vec<composition::Item>>,
 }
 
 impl Layout {
     fn content(&self) -> Content {
+        if self.drawn.is_some() {
+            return Content::Drawn;
+        }
         self.content.unwrap_or(if self.show_tokens {
             Content::Tokens
         } else {
@@ -36,31 +62,55 @@ impl Layout {
         })
     }
 
-    /// The matching entry in `DISPLAY_LABELS`.
+    fn items(&self) -> Vec<composition::Item> {
+        self.items.clone().unwrap_or_else(composition::first_items)
+    }
+
+    /// The matching entry in `displays`.
     fn display(&self) -> usize {
         let content = match self.content() {
+            Content::Icon => return 0,
             Content::Tokens => 0,
             Content::Cost => 1,
             Content::Both => 2,
-            Content::Icon => return ICON_DISPLAY,
+            Content::Drawn => {
+                let mut presets = Drawn::PRESETS.iter();
+                let preset = presets.position(|(drawn, _)| Some(*drawn) == self.drawn);
+                return FIRST_DRAWN + preset.unwrap_or(Drawn::PRESETS.len());
+            }
         };
-        3 * self.period as usize + content
+        1 + 3 * self.period as usize + content
     }
 
     fn set_display(&mut self, index: usize) {
-        let content = if index == ICON_DISPLAY {
-            Content::Icon
-        } else {
+        self.drawn = index.checked_sub(FIRST_DRAWN).map(|index| {
+            let preset = Drawn::PRESETS.get(index);
+            preset.map_or(Drawn::Custom, |(drawn, _)| *drawn)
+        });
+        if self.drawn.is_some() {
+            return;
+        }
+        let content = if let Some(index) = index.checked_sub(1) {
             self.period = TokenPeriod::CHOICES[index / 3];
             [Content::Tokens, Content::Cost, Content::Both][index % 3]
+        } else {
+            Content::Icon
         };
         self.content = Some(content);
         self.show_tokens = content.shows_tokens();
     }
 }
 
-const ICON_DISPLAY: usize = 9;
-const DISPLAYS: [usize; 10] = [ICON_DISPLAY, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+/// The icon and the nine usage texts come first.
+const FIRST_DRAWN: usize = 10;
+
+/// The tray's choices, with the icon first.
+fn displays() -> Vec<&'static str> {
+    let mut labels = DISPLAY_LABELS.to_vec();
+    let icon = labels.remove(FIRST_DRAWN - 1 + Drawn::PRESETS.len());
+    labels.insert(0, icon);
+    labels
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,9 +142,17 @@ enum Content {
     Tokens,
     Cost,
     Both,
+    /// See `Layout::drawn`.
+    #[serde(skip)]
+    Drawn,
 }
 
 impl Content {
+    /// Its width follows what it shows.
+    fn grows(self) -> bool {
+        self.shows_cost() || self == Self::Drawn
+    }
+
     fn shows_tokens(self) -> bool {
         matches!(self, Self::Tokens | Self::Both)
     }
@@ -106,7 +164,7 @@ impl Content {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum TokenPeriod {
+pub(super) enum TokenPeriod {
     #[default]
     Today,
     Month,
@@ -114,9 +172,9 @@ enum TokenPeriod {
 }
 
 impl TokenPeriod {
-    const CHOICES: [Self; 3] = [Self::Today, Self::Month, Self::AllTime];
+    pub(super) const CHOICES: [Self; 3] = [Self::Today, Self::Month, Self::AllTime];
 
-    fn usage_period(self) -> Period {
+    pub(super) fn usage_period(self) -> Period {
         match self {
             Self::Today => Period::Today,
             Self::Month => Period::Month,
@@ -154,7 +212,7 @@ const ICON_SIZE: i32 = 34;
 
 fn dimensions(work: Rect, dpi: u32, content: Content, cost_width: Option<i32>) -> (i32, i32) {
     let default_width = px(
-        if content == Content::Icon {
+        if matches!(content, Content::Icon | Content::Drawn) {
             ICON_SIZE
         } else {
             78
@@ -194,6 +252,7 @@ struct Readout {
     period: Option<Period>,
     tokens: Option<u128>,
     cost: Option<CostReadout>,
+    parts: Vec<Part>,
 }
 
 #[derive(PartialEq)]
@@ -215,7 +274,7 @@ impl Readout {
     fn text(&self, content: Content) -> String {
         let tokens = || self.tokens.map_or_else(|| "—".into(), compact_tokens);
         match content {
-            Content::Icon | Content::Tokens => tokens(),
+            Content::Icon | Content::Tokens | Content::Drawn => tokens(),
             Content::Cost => self.cost_text().unwrap_or_else(|| "—".into()),
             Content::Both => {
                 let cost = self.cost_text();
@@ -231,7 +290,12 @@ pub(super) struct Bubble {
     message: Option<&'static str>,
     unreadable: bool,
     unavailable: bool,
+    /// The window mode allows a bubble.
+    available: bool,
+    typing: Typing,
     window: Option<native::Window>,
+    /// What the preview in Settings shows.
+    parts: Vec<Part>,
     sender: Sender<Action>,
     benchmark: bool,
 }
@@ -248,7 +312,10 @@ impl Bubble {
             message: None,
             unreadable,
             unavailable: false,
+            available: true,
+            typing: Typing::default(),
             window: None,
+            parts: Vec::new(),
             sender,
             benchmark,
         }
@@ -258,23 +325,37 @@ impl Bubble {
         self.saved.enabled
     }
 
+    /// The Codex quota, the Claude quota and the live rate, when it shows them.
+    pub(super) fn wants(&self) -> [bool; 3] {
+        let shown = self.enabled() && self.available && !self.unavailable;
+        let drawn = self.saved.drawn.filter(|_| shown);
+        drawn.map_or([false; 3], |drawn| drawn.wants(&self.saved.items()))
+    }
+
     fn save(&mut self, layout: Layout) -> bool {
-        let result = profile_json::save(
+        self.typing.take();
+        let result = profile_json::save_items(
             &self.path,
             &layout,
             &mut self.unreadable,
             profile_json::read,
         );
-        let Ok(saved) = result else {
+        let Ok((loaded, message)) = result else {
             self.message = Some("Could not save floating bubble settings.");
             return false;
         };
-        let (loaded, message) = saved.outcome();
         let written = loaded.is_none();
         self.message = message;
         self.saved = loaded.unwrap_or(layout);
         self.unavailable = false;
         written
+    }
+
+    /// Writes the text typed since the last save.
+    pub(super) fn flush(&mut self) {
+        if self.typing.take() {
+            self.save(self.saved.clone());
+        }
     }
 
     pub(super) fn move_to(&mut self, position: Position) {
@@ -293,10 +374,13 @@ impl Bubble {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    /// Returns whether the bubble now needs other readings.
+    pub(super) fn ui(&mut self, ui: &mut Ui, quotas: &[Quota]) -> bool {
+        let wanted = self.wants();
         let mut next = self.saved.clone();
         let mut chosen = false;
-        let label = DISPLAY_LABELS[next.display()];
+        let displays = displays();
+        let label = displays[next.display()];
         let title = desktop_locale::text(ui, Text::FloatingBubble);
         hero(
             ui,
@@ -311,10 +395,18 @@ impl Bubble {
             card(ui, "Display & trigger", |ui| {
                 let triggers = [Trigger::Click, Trigger::Hover].map(|item| (item, item.label()));
                 chosen |= choices(ui, "Open on", &mut next.trigger, &triggers);
-                let displays = DISPLAYS.map(|index| DISPLAY_LABELS[index]);
                 if let Some(index) = menu(ui, "Bubble display", label, displays.into_iter()) {
                     chosen = true;
-                    next.set_display(DISPLAYS[index]);
+                    next.set_display(index);
+                }
+                if next.drawn == Some(Drawn::Custom)
+                    && let Some(items) =
+                        composition::editor(ui, "bubble-items", &next.items(), &self.parts, quotas)
+                {
+                    next.items = Some(items);
+                }
+                if next.enabled && next.drawn.is_some_and(|drawn| drawn != Drawn::Custom) {
+                    composition::preview(ui, "bubble", &self.parts, composition::picture);
                 }
                 if ui
                     .add_enabled(
@@ -328,7 +420,11 @@ impl Bubble {
             });
         });
         if next != self.saved || (self.unreadable && chosen) {
-            self.save(next);
+            if !self.unreadable && next.items != self.saved.items && self.typing.wait(ui.ctx()) {
+                self.saved = next;
+            } else {
+                self.save(next);
+            }
             ui.ctx().request_repaint();
         }
         if let Some(message) = if self.unavailable {
@@ -340,6 +436,7 @@ impl Bubble {
         } {
             ui.label(phrase(ui, message));
         }
+        self.wants() != wanted
     }
 
     pub(super) fn update<'a>(
@@ -347,9 +444,30 @@ impl Bubble {
         ctx: &Context,
         currency: currency::Display,
         available: bool,
-        usage: impl FnOnce() -> UsageView<'a>,
+        facts: impl Fn() -> Facts<'a>,
     ) {
-        if !self.saved.enabled || !available {
+        if self.typing.due(ctx) {
+            self.save(self.saved.clone());
+        }
+        self.available = available;
+        if !self.saved.enabled {
+            self.window = None;
+            return;
+        }
+        // The preview in Settings shows a drawing even without the bubble.
+        let drawing = self.saved.drawn.map(|drawn| {
+            let reader = Reader {
+                facts: &facts(),
+                currency,
+                show_used: limit_settings::show_used(ctx),
+                now: Utc::now(),
+            };
+            reader.resolve(drawn, &self.saved.items(), true)
+        });
+        if let Some(drawing) = &drawing {
+            self.parts.clone_from(&drawing.parts);
+        }
+        if !available {
             self.window = None;
             return;
         }
@@ -368,8 +486,29 @@ impl Bubble {
         }
         if let Some(window) = &mut self.window {
             let content = self.saved.content();
+            if let Some(drawing) = drawing {
+                if let Some(next) = drawing.next {
+                    ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+                }
+                let data = Readout {
+                    palette: Palette::active(ctx),
+                    period: None,
+                    tokens: None,
+                    cost: None,
+                    parts: drawing.parts,
+                };
+                window.update(&self.saved, data);
+                return;
+            }
             let period = (content != Content::Icon).then_some(self.saved.period.usage_period());
-            let usage = period.map(|period| usage().for_period(period));
+            let usage = period.map(|period| {
+                let facts = facts();
+                let mut usage = facts.usage;
+                if !facts.fresh.recent {
+                    usage.recent = None;
+                }
+                usage.for_period(period)
+            });
             let tokens = usage
                 .as_ref()
                 .and_then(|usage| usage.totals)
@@ -390,6 +529,7 @@ impl Bubble {
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
                     cost,
+                    parts: Vec::new(),
                 },
             );
         }
@@ -443,6 +583,7 @@ mod tests {
             period: Some(Period::Month),
             tokens: Some(660),
             cost: None,
+            parts: Vec::new(),
         };
         assert_eq!(reading.text(layout.content()), "660 · —");
     }
@@ -475,12 +616,12 @@ mod tests {
     fn hover_trigger_and_each_display_reopen_with_older_settings_intact() {
         let old: Layout = serde_json::from_str(r#"{"enabled":true,"showTokens":true}"#).unwrap();
         assert_eq!(old.trigger, Trigger::Click);
-        assert_eq!(DISPLAY_LABELS[old.display()], "Tokens Today");
-        assert_eq!(DISPLAY_LABELS[Layout::default().display()], "Icon only");
+        assert_eq!(displays()[old.display()], "Tokens Today");
+        assert_eq!(displays()[Layout::default().display()], "Icon only");
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();
         let mut bubble = Bubble::open(root.path(), sender.clone(), false);
-        for index in DISPLAYS {
+        for index in 0..displays().len() {
             let mut next = Layout {
                 trigger: Trigger::Hover,
                 ..old.clone()
@@ -490,6 +631,112 @@ mod tests {
             let reopened = Bubble::open(root.path(), sender.clone(), false);
             assert_eq!(reopened.saved, next);
             assert_eq!(reopened.saved.display(), index);
+        }
+    }
+
+    #[test]
+    fn a_custom_drawing_reopens_and_older_files_keep_their_text() {
+        let old = r#"{"enabled":true,"showTokens":true,"content":"both","period":"month"}"#;
+        let layout: Layout = serde_json::from_str(old).unwrap();
+        assert_eq!(displays()[layout.display()], "Tokens + Cost This Month");
+        let written = serde_json::to_string(&layout).unwrap();
+        assert!(!written.contains("drawn") && !written.contains("items"));
+
+        let newer = r#"{"enabled":true,"trigger":"shake","content":"map","period":"decade"}"#;
+        let layout: Layout = serde_json::from_str(newer).unwrap();
+        let kept = Layout {
+            enabled: true,
+            ..Layout::default()
+        };
+        assert_eq!(layout, kept);
+        let newer = r#"{"content":"cost","drawn":"hologram","items":[{"style":"hologram"}]}"#;
+        let layout: Layout = serde_json::from_str(newer).unwrap();
+        assert_eq!(displays()[layout.display()], "Cost Today ($1.23)");
+        assert!(layout.items().is_empty());
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut bubble = Bubble::open(root.path(), sender.clone(), false);
+        assert_eq!(bubble.wants(), [false; 3]);
+        assert!(bubble.save(Layout {
+            enabled: true,
+            drawn: Some(Drawn::Custom),
+            items: Some(composition::tests::every_style()[..12].to_vec()),
+            ..Layout::default()
+        }));
+        assert_eq!(bubble.wants(), [true; 3]);
+        let reopened = Bubble::open(root.path(), sender, false);
+        assert_eq!(reopened.saved, bubble.saved);
+        let labels = crate::desktop_look::rows::drawn(|ui| {
+            let mut bubble = Bubble::open(root.path(), std::sync::mpsc::channel().0, false);
+            assert!(!bubble.ui(ui, &[]));
+        });
+        assert!(labels.contains_key("Add display item") && labels.contains_key("Live preview"));
+    }
+
+    #[test]
+    fn a_drag_keeps_the_items_of_a_newer_version_beside_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("floating-bubble.json");
+        let newer = r#"{"enabled":true,"drawn":"custom","items":[{"style":"hologram"}]}"#;
+        std::fs::write(&path, newer).unwrap();
+        let mut bubble = Bubble::open(root.path(), std::sync::mpsc::channel().0, false);
+        for x in [100, 200] {
+            bubble.move_to(Position {
+                display: "display".into(),
+                x,
+                y: 500,
+            });
+            assert_eq!(bubble.message.is_some(), x == 100);
+        }
+        let kept = |number| {
+            root.path()
+                .join(format!("floating-bubble.newer-{number}.json"))
+        };
+        assert_eq!(std::fs::read_to_string(kept(1)).unwrap(), newer);
+        assert!(!kept(2).exists());
+        let saved = profile_json::read::<Layout>(&path).unwrap();
+        assert_eq!(saved.position.unwrap().x, 200);
+    }
+
+    #[test]
+    fn an_unavailable_bubble_reads_nothing_and_still_saves_and_previews() {
+        use crate::windows::surface_facts::tests::with_facts;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("floating-bubble.json");
+        let mut bubble = Bubble::open(root.path(), std::sync::mpsc::channel().0, false);
+        assert!(bubble.save(Layout {
+            enabled: true,
+            drawn: Some(Drawn::Custom),
+            items: Some(composition::tests::every_style()[..12].to_vec()),
+            ..Layout::default()
+        }));
+        let ctx = composition::tests::typing();
+        let currency = currency::Settings::open(root.path()).display();
+        let update = |bubble: &mut Bubble| {
+            with_facts(None, |facts| {
+                bubble.update(&ctx, currency, false, || Facts { ..*facts });
+            });
+        };
+        update(&mut bubble);
+        assert_eq!(bubble.wants(), [false; 3]);
+        assert!(!bubble.parts.is_empty());
+
+        // Typed text is written after a pause or on the way out.
+        let written = || profile_json::read::<Layout>(&path).unwrap().items;
+        for leaving in [false, true] {
+            let ctx = composition::tests::typing();
+            assert!(bubble.typing.wait(&ctx));
+            bubble.saved.items.as_mut().unwrap().pop();
+            update(&mut bubble);
+            assert_ne!(written(), bubble.saved.items);
+            if leaving {
+                bubble.flush();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(550));
+                update(&mut bubble);
+            }
+            assert_eq!(written(), bubble.saved.items);
         }
     }
 

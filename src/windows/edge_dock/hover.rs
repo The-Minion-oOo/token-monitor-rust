@@ -1,4 +1,3 @@
-use super::geometry::Card;
 use std::time::{Duration, Instant};
 
 const HANDLE_DELAY: Duration = Duration::from_millis(60);
@@ -10,11 +9,12 @@ const HIDE_DELAY: Duration = Duration::from_millis(320);
 pub(super) enum View {
     Peek,
     Rail,
-    Card(Card),
+    /// The card of the item at this place in the list.
+    Card(usize),
 }
 
 impl View {
-    pub(super) fn card(self) -> Option<Card> {
+    pub(super) fn card(self) -> Option<usize> {
         match self {
             Self::Card(card) => Some(card),
             _ => None,
@@ -28,7 +28,7 @@ pub(super) enum Pointer {
     Handle,
     WakeZone,
     Rail,
-    Cell(Card),
+    Cell(usize),
     Card,
 }
 
@@ -138,7 +138,7 @@ impl Hover {
         None
     }
 
-    pub(super) fn click(&mut self, pointer: Pointer) -> Option<Card> {
+    pub(super) fn click(&mut self, pointer: Pointer) -> Option<usize> {
         match (self.view, pointer) {
             (View::Peek, Pointer::Handle) => self.set_view(View::Rail),
             (View::Rail | View::Card(_), Pointer::Cell(card)) => self.set_view(View::Card(card)),
@@ -182,29 +182,23 @@ mod tests {
     fn first_card_waits_for_a_stable_cell_then_switches_immediately() {
         let t = Instant::now();
         let mut hover = Hover::new(false);
-        hover.update(Pointer::Cell(Card::Usage), t);
-        hover.update(Pointer::Cell(Card::Sessions), t + Duration::from_millis(68));
+        hover.update(Pointer::Cell(0), t);
+        hover.update(Pointer::Cell(1), t + Duration::from_millis(68));
         assert!(
             hover
-                .update(
-                    Pointer::Cell(Card::Sessions),
-                    t + Duration::from_millis(137)
-                )
+                .update(Pointer::Cell(1), t + Duration::from_millis(137))
                 .is_none()
         );
         assert!(matches!(
-            hover.update(
-                Pointer::Cell(Card::Sessions),
-                t + Duration::from_millis(138)
-            ),
+            hover.update(Pointer::Cell(1), t + Duration::from_millis(138)),
             Some(Change::FirstCard(_))
         ));
-        assert_eq!(hover.view, View::Card(Card::Sessions));
+        assert_eq!(hover.view, View::Card(1));
         assert!(matches!(
-            hover.update(Pointer::Cell(Card::Limits), t + Duration::from_millis(139)),
+            hover.update(Pointer::Cell(2), t + Duration::from_millis(139)),
             Some(Change::SwitchCard)
         ));
-        assert_eq!(hover.view, View::Card(Card::Limits));
+        assert_eq!(hover.view, View::Card(2));
     }
 
     #[test]
@@ -261,8 +255,8 @@ mod tests {
                 assert_eq!(hover.click(Pointer::Handle), None);
                 assert_eq!(hover.view, View::Rail);
             }
-            assert_eq!(hover.click(Pointer::Cell(Card::Usage)), None);
-            assert_eq!(hover.click(Pointer::Card), Some(Card::Usage));
+            assert_eq!(hover.click(Pointer::Cell(0)), None);
+            assert_eq!(hover.click(Pointer::Card), Some(0));
             hover.update(Pointer::Away, t);
             hover.update(Pointer::Card, t + Duration::from_millis(319));
             hover.update(Pointer::Away, t + Duration::from_millis(320));

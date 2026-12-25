@@ -509,3 +509,89 @@ fn every_vendor_color_row_is_used() {
         palette.vendor("default")
     );
 }
+
+#[test]
+fn every_named_window_can_be_chosen() {
+    use limit_readings::{Choice, Provider};
+    let tools = fixture();
+    let coding: Value = serde_json::from_str(include_str!(
+        "../../../benchmarks/coding_plan_quota_fixtures.json"
+    ))
+    .unwrap();
+    let choices = [
+        Choice::Session,
+        Choice::Daily,
+        Choice::Weekly,
+        Choice::Billing,
+    ];
+    for (source, body, expected) in [
+        (
+            Source::OpenCode,
+            &tools["opencode"],
+            [true, false, true, true],
+        ),
+        (
+            Source::Factory,
+            &tools["factory"],
+            [true, false, true, true],
+        ),
+        (
+            Source::MiniMax,
+            &tools["minimax"],
+            [true, false, true, false],
+        ),
+        (
+            Source::Antigravity,
+            &tools["antigravity"],
+            [true, false, true, false],
+        ),
+        (
+            Source::Kimi,
+            &coding["kimi_legacy"],
+            [true, false, true, false],
+        ),
+        (
+            Source::Kimi,
+            &coding["kimi_current"],
+            [true, false, false, true],
+        ),
+    ] {
+        let snapshot = parse(source, body).unwrap();
+        let labels: Vec<_> = snapshot.rows.iter().map(|row| &row.label).collect();
+        let windows = snapshot.rows.iter().map(Reading::window);
+        let now = snapshot.observed;
+        let quota = Quota::new(Provider::CODEX, now, TimeDelta::minutes(5), windows, now).unwrap();
+        let shown = choices.map(|choice| quota.window(choice).is_some());
+        assert_eq!(shown, expected, "{labels:?}");
+    }
+}
+
+#[test]
+fn surfaces_keep_a_reading_until_the_provider_refuses_the_sign_in() {
+    let report = include_str!("../../../benchmarks/typesafe_billing_fixtures.json");
+    let report: Value = serde_json::from_str(report).unwrap();
+    let import = || readings::typesafe_report(&report["account"].to_string(), Utc::now());
+    let index = |source| {
+        PROVIDERS
+            .iter()
+            .position(|provider| provider.source == source)
+    };
+    let mut view = Limits {
+        selected: index(Source::TypeSafeReport).unwrap(),
+        ..Limits::default()
+    };
+    view.finish(import());
+    assert_eq!(view.recent().len(), 1);
+    view.close();
+    view.finish(Err(Error::Timeout));
+    assert_eq!(view.recent().len(), 1);
+    view.selected = index(Source::DeepSeek).unwrap();
+    view.finish(Err(Error::Unauthorized));
+    assert_eq!(view.recent().len(), 1, "Another provider keeps its reading");
+    view.selected = index(Source::TypeSafeReport).unwrap();
+    for error in [Error::Unauthorized, Error::CliSignedOut] {
+        view.finish(import());
+        view.finish(Err(error));
+        assert!(view.recent().is_empty());
+    }
+}

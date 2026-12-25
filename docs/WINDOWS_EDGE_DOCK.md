@@ -1,6 +1,6 @@
 # Windows Edge Dock
 
-Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. Each change is saved right away. Click Today or Quota for Home, or Sessions for Session history.
+Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. Each change is saved right away. Click Sessions for Session history, or any other item for Home.
 
 | Visibility | What the dock does |
 | --- | --- |
@@ -8,9 +8,9 @@ Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen e
 | Always visible | The rail stays open and the cards close after you leave. |
 | Fullscreen auto-hide | The rail stays open, then folds to its handle while an app is fullscreen on that display. |
 
-The dock uses the same usage and pricing reports as Home. The quota card shows recent local Codex readings and follows the tray's expiration rules. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
+The dock uses the same usage and pricing reports as Home. Limits items show readings the app already has from Home, the limits pages, or local Codex and Claude Code files, and drop them once they expire. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
 
-**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest local Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
+**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
 
 ![Windows Edge Dock with the Today usage card open.](assets/windows-edge-dock.jpg)
 
@@ -22,20 +22,20 @@ The dock uses the same usage and pricing reports as Home. The quota card shows r
 
 I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
 
-Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers left and right docking, the three visibility modes, sizes, and three fixed cards.
+Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a choice between accounts, provider artwork, floating placement, or the glass style.
 
 ### Rail placement
 
-The Windows rail is 64 DIPs wide and sits 30% of the usable vertical travel down the selected display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep all three rows aligned at fractional scaling.
+The Windows rail is 64 DIPs wide and sits 30% of the usable vertical travel down the selected display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep the rows aligned at fractional scaling.
 
 ```mermaid
 flowchart LR
     Display["Selected display work area"] --> Position["30% of usable vertical travel"]
     Position --> Rail["64 DIP rail at the chosen edge"]
-    Rail --> Card["Usage, Sessions, or Quota card"]
+    Rail --> Card["Card for the item"]
 ```
 
-I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three fixed Rust rows used 174 DIPs. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
+I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three Rust rows used 174 DIPs. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
 The Today card lists up to seven tools and grows to keep the cost above the hint. With more than seven, it shows the six largest and adds the rest together in one row. The rail stays in place while the card grows. Javis also shows six tools before its list scrolls. [Javis card list](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/edgeDock/dock.js#L2286)
 
@@ -43,7 +43,7 @@ The Today card lists up to seven tools and grows to keep the cost above the hint
 
 **Size** scales the rail to 85%, 100%, or 125%. **Custom** goes from 75% to 150% in steps of 5. **Detail window size** scales the cards and follows the rail until I choose another size. A large rail stops growing when it fills the usable screen height. The dock follows a slider while I drag it and the size is saved when I let go.
 
-**Reveal trigger area** sets where the pointer opens a hidden dock. **Dock span** uses the screen edge beside the whole rail, and **Near the handle only** uses the handle. **Highlight low limits in colour** is off by default. It marks the Quota value at 25% remaining and again at 10%.
+**Reveal trigger area** sets where the pointer opens a hidden dock. **Dock span** uses the screen edge beside the whole rail, and **Near the handle only** uses the handle. **Highlight low limits in colour** is off by default. It marks a limit at 25% remaining and again at 10%.
 
 The names, defaults, ranges, and percentages match Javis v0.108.0. Tests cover older saved settings, reopening each choice, and separate rail and card scaling. I haven't checked them with a pointer on a real screen edge yet.
 
@@ -60,11 +60,25 @@ flowchart LR
 
 The timing tests use the same pointer states and elapsed times as Javis v0.109.0's intent function. They cover interrupted dwell, moving between rows, and returning to the rail during hide grace. Native pointer delivery, mixed-DPI movement, and updated captures remain open. [Javis reveal timing](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
-### Rail item order
+### Items
 
-Move Today, Sessions, and Quota up or down in Edge Dock settings. The new order applies to the visible rail and to the matching hover and click row.
+A new dock starts with Today, Sessions, and Quota. **Items & indicators** shows them as a small rail with the options of the chosen item beside it. Click **+** for more, and drag an item or press the up and down arrow keys to reorder. **Reset** goes back to the first three.
 
-The Javis v0.109.0 reorder function and Rust setting keep unnamed items at the end and skip duplicate and unknown items. The Rust test checked all six orders against the painted row bounds at 100%, 125%, and 150%. On two extended displays at 100%, the generated replay kept Quota, Today, and Sessions in that order while Today refreshed from 400 to 660 with Home hidden. [Focused replay](../benchmarks/windows_edge_dock.py)
+| Item | Rail | Card | Options |
+| --- | --- | --- | --- |
+| Usage for any Home period | Tokens and cost | Tokens for each tool and the cost | Show cost on the rail |
+| Live rate | Tokens per second or minute | Both rates | Rate |
+| Sessions | A count, with the working tools or live rate below | Recent sessions | Running only, group by tool, what the rail shows |
+| Cache hit rate | Today's rate | Tokens from the cache and the rest | None |
+| Limits for a provider | One quota window with a bar | Each window, its reset, recent sessions, and usage | Quota window, usage, sessions |
+
+Percentages follow the Used or Remaining choice in AI Tool Limits. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
+
+Rows shrink from 58 to 46 DIPs to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
+
+Docks saved before this change keep their three rows and order. I skip items from a newer version that this one doesn't know. The next edit saves the list without them and copies the original file beside it with `.newer-1` in its name. Tests cover up to 24 items from 100% to 300% scaling and draw the rail and every card off screen. I haven't scrolled or edited the rail with a pointer on a real desktop yet.
+
+The Javis v0.109.0 reorder function and Rust setting keep unnamed items at the end and skip duplicate and unknown items. On two extended displays at 100%, an earlier generated replay kept Quota, Today, and Sessions in that order while Today refreshed from 400 to 660 with Home hidden. I updated the replay for the item list but haven't run it again. [Focused replay](../benchmarks/windows_edge_dock.py)
 
 Direct pointer movement, native keyboard control of the editor, and the paired window captures remain open.
 

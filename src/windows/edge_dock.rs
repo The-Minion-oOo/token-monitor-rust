@@ -1,22 +1,23 @@
 mod geometry;
 mod hover;
+mod items;
 mod native;
 
 use super::{
     Action,
     appearance::{Palette, TextSize},
-    compact_tokens, currency, dispatch, format_tokens, limit_settings, ordered_rows, profile_json,
-    snapshot_totals,
+    currency, dispatch,
+    limit_readings::{self, Provider, Quota},
+    limit_settings, profile_json,
     surface::{Display, Rect, displays},
+    surface_facts::{self, Facts},
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
-use crate::tray_quota::Observation;
-use crate::usage::{ByTool, ModelReport, Snapshot, Tool};
-use chrono::{Local, Utc};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, RAIL_HEIGHT, Scales};
+use items::{Cell, Item};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -26,22 +27,36 @@ use std::time::Instant;
 #[serde(default, rename_all = "camelCase")]
 struct Layout {
     enabled: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     edge: Edge,
     display: Option<String>,
     auto_hide: bool,
     /// Older settings only have `auto_hide`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "profile_json::read_known",
+        skip_serializing_if = "Option::is_none"
+    )]
     mode: Option<Visibility>,
+    #[serde(deserialize_with = "profile_json::read_known")]
     trigger_range: TriggerRange,
     hide_on_fullscreen: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     size: Size,
     custom_scale: u8,
     /// `None` follows the rail.
+    #[serde(deserialize_with = "profile_json::read_known")]
     detail_size: Option<Size>,
     detail_custom_scale: u8,
     warn_colors: bool,
+    /// The three rows of a dock whose items were never edited.
     #[serde(deserialize_with = "read_order")]
     order: [Card; 3],
+    /// `None` keeps the rows in `order`.
+    #[serde(
+        deserialize_with = "read_items",
+        skip_serializing_if = "Option::is_none"
+    )]
+    items: Option<Vec<Item>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -135,11 +150,23 @@ impl Default for Layout {
             detail_custom_scale: 100,
             warn_colors: false,
             order: Card::ALL,
+            items: None,
         }
     }
 }
 
 impl Layout {
+    fn items(&self) -> Vec<Item> {
+        let first = |card| match card {
+            Card::Usage => Item::TODAY,
+            Card::Sessions => Item::RECENT,
+            Card::Limits => Item::QUOTA,
+        };
+        self.items
+            .clone()
+            .unwrap_or_else(|| self.order.map(first).to_vec())
+    }
+
     fn visibility(&self) -> Visibility {
         self.mode.unwrap_or(if self.auto_hide {
             Visibility::AutoHide
@@ -181,6 +208,12 @@ impl Layout {
     }
 }
 
+fn read_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Item>>, D::Error> {
+    Ok(surface_facts::known_items(deserializer)?.map(items::normalized))
+}
+
 fn read_order<'de, D>(deserializer: D) -> Result<[Card; 3], D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -206,52 +239,10 @@ where
 
 #[derive(Clone, Debug, PartialEq)]
 struct Readouts {
-    rail: [String; 3],
-    cards: [Vec<String>; 3],
-    quota_left: Option<f64>,
+    cells: Vec<Cell>,
     palette: Palette,
     text_size: TextSize,
 }
-
-/// Today's total and cost surround the tools on the tallest card.
-#[cfg(test)]
-const MAX_CARD_ROWS: usize = MAX_TOOL_ROWS + 2;
-const MAX_TOOL_ROWS: usize = 7;
-
-fn tool_rows(counts: ByTool<u64>) -> Vec<String> {
-    let mut tools: Vec<_> = Tool::ALL
-        .into_iter()
-        .zip(counts)
-        .filter(|&(tool, count)| tool.is_core() || count > 0)
-        .collect();
-    if tools.len() > MAX_TOOL_ROWS {
-        tools.retain(|&(_, count)| count > 0);
-    }
-    let mut rest = Vec::new();
-    if tools.len() > MAX_TOOL_ROWS {
-        tools.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
-        rest = tools.split_off(MAX_TOOL_ROWS - 1);
-    }
-    let mut rows: Vec<_> = tools
-        .into_iter()
-        .map(|(tool, count)| format!("{} · {} tokens", tool.name(), format_tokens(count)))
-        .collect();
-    if !rest.is_empty() {
-        let total: u64 = rest.iter().map(|(_, count)| count).sum();
-        rows.push(format!(
-            "{} other tools · {} tokens",
-            rest.len(),
-            format_tokens(total)
-        ));
-    }
-    rows
-}
-
-type Usage<'a> = (
-    Option<&'a Snapshot>,
-    Option<&'a ModelReport>,
-    Option<Observation>,
-);
 
 pub(super) struct Dock {
     path: PathBuf,
@@ -264,7 +255,7 @@ pub(super) struct Dock {
     displays: Option<Vec<Display>>,
     window: Option<native::Window>,
     sender: Sender<Action>,
-    last_style: Option<(Palette, TextSize, currency::Display)>,
+    last_style: Option<(Palette, TextSize, currency::Display, bool)>,
     expiry: Option<Instant>,
     dirty: bool,
     benchmark: bool,
@@ -296,6 +287,21 @@ impl Dock {
 
     pub(super) fn enabled(&self) -> bool {
         self.saved.enabled
+    }
+
+    /// The Codex quota, the Claude quota and the live rate, when an item shows it.
+    pub(super) fn wants(&self) -> [bool; 3] {
+        let items = if self.enabled() && !self.unavailable {
+            self.saved.items()
+        } else {
+            Vec::new()
+        };
+        let limits = |provider| items.iter().any(|item| item.is_limits(provider));
+        [
+            limits(Provider::CODEX),
+            limits(Provider::CLAUDE),
+            items.iter().any(|item| item.shows_rate()),
+        ]
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -333,20 +339,19 @@ impl Dock {
     fn save_layout(&mut self, layout: Layout) -> bool {
         let before_drag = self.before_drag.take();
         self.invalidate();
-        let result = profile_json::save(
+        let result = profile_json::save_items(
             &self.path,
             &layout,
             &mut self.unreadable,
             profile_json::read,
         );
-        let Ok(saved) = result else {
+        let Ok((loaded, message)) = result else {
             if let Some(layout) = before_drag {
                 self.saved = layout;
             }
             self.message = Some(SAVE_FAILED);
             return false;
         };
-        let (loaded, message) = saved.outcome();
         let written = loaded.is_none();
         self.message = message;
         self.saved = loaded.unwrap_or(layout);
@@ -354,8 +359,9 @@ impl Dock {
         written
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, quota: Option<Observation>) -> bool {
-        let enabled = self.enabled();
+    /// Returns whether the dock now needs other readings.
+    pub(super) fn ui(&mut self, ui: &mut Ui, quotas: &[Quota]) -> bool {
+        let wanted = self.wants();
         let mut next = self.saved.clone();
         let mut mode = next.visibility();
         let mut chosen = false;
@@ -390,9 +396,9 @@ impl Dock {
                 }
             });
             card(ui, "Items & indicators", |ui| {
-                if let Some((from, to)) = ordered_rows::edit(ui, next.order.map(Card::label), None)
-                {
-                    next.order.swap(from, to);
+                let automatic = next.items.is_none();
+                if let Some(items) = items::editor(ui, &next.items(), automatic, quotas) {
+                    next.items = items;
                 }
                 switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
             });
@@ -428,20 +434,18 @@ impl Dock {
             ui.label(phrase(ui, "Could not open the Edge Dock window."));
         }
         if self.enabled() {
-            card(ui, "Local Codex quota", |ui| {
-                let mut windows = quota
-                    .iter()
-                    .flat_map(|quota| quota.current(Utc::now()).0)
-                    .peekable();
+            card(ui, "Codex quota", |ui| {
+                let quota = limit_readings::find(quotas, Provider::CODEX);
+                let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
                 if windows.peek().is_none() {
-                    ui.label("No recent local quota reading.");
+                    ui.label(phrase(ui, "No recent quota reading."));
                 }
                 for window in windows {
-                    ui.label(window.label(limit_settings::show_used(ui.ctx())));
+                    ui.label(window.brief(limit_settings::show_used(ui.ctx())));
                 }
             });
         }
-        self.enabled() != enabled
+        self.wants() != wanted
     }
 
     fn display_menu(&mut self, ui: &mut Ui, selected: &mut Option<String>) -> bool {
@@ -475,7 +479,7 @@ impl Dock {
         ctx: &Context,
         currency: currency::Display,
         text_size: TextSize,
-        usage: impl FnOnce() -> Usage<'a>,
+        facts: impl FnOnce() -> Facts<'a>,
     ) {
         if !self.enabled() {
             self.window = None;
@@ -484,7 +488,8 @@ impl Dock {
         }
         let now = Instant::now();
         let palette = Palette::active(ctx);
-        let style = (palette, text_size, currency);
+        let show_used = limit_settings::show_used(ctx);
+        let style = (palette, text_size, currency, show_used);
         if !self.dirty
             && self.last_style == Some(style)
             && self.expiry.is_none_or(|when| now < when)
@@ -496,69 +501,24 @@ impl Dock {
         }
         self.dirty = false;
         self.last_style = Some(style);
-        let (snapshot, model_report, quota) = usage();
-        let snapshot = snapshot.filter(|snapshot| snapshot.day == Local::now().date_naive());
-        let (windows, expiration) = quota.as_ref().map_or((None, None), |quota| {
-            let (windows, expiration) = quota.current(Utc::now());
-            (Some(windows), expiration)
-        });
-        self.expiry = expiration.map(|delay| now + delay);
-        if let Some(delay) = expiration {
-            ctx.request_repaint_after(delay);
-        }
-        let mut cards = [vec![], vec![], vec![]];
-        let mut rail = ["—".into(), "—".into(), "—".into()];
-        if let Some(snapshot) = snapshot {
-            rail[0] = compact_tokens(snapshot.total);
-            cards[0].push(format!("{} tokens", format_tokens(snapshot.total)));
-            cards[0].extend(tool_rows(snapshot_totals(snapshot)));
-            if let Some(report) = model_report.filter(|report| report.matches_today(snapshot)) {
-                let (label, _, unpriced) =
-                    super::estimated_cost(report, currency, super::Language::English);
-                cards[0].push(if unpriced > 0 && unpriced < u128::from(snapshot.total) {
-                    format!("{label} (partial)")
-                } else {
-                    label
-                });
-            }
-            rail[1] = snapshot.sessions.len().to_string();
-            for session in snapshot.sessions.iter().take(3) {
-                let time = session
-                    .last_active_ms
-                    .and_then(chrono::DateTime::from_timestamp_millis)
-                    .map(|time| format!("{} · ", time.with_timezone(&Local).format("%H:%M")))
-                    .unwrap_or_default();
-                cards[1].push(format!(
-                    "{time}{} · {} tokens",
-                    session.tool.name(),
-                    format_tokens(session.total())
-                ));
-            }
-            if cards[1].is_empty() {
-                cards[1].push("No sessions today".into());
-            }
-        } else {
-            cards[0].push("Usage unavailable".into());
-            cards[1].push("Sessions unavailable".into());
-        }
-        let show_used = limit_settings::show_used(ctx);
-        let mut lowest: Option<f64> = None;
-        for window in windows.into_iter().flatten() {
-            let remaining = 100.0 - window.used_percent;
-            lowest = Some(lowest.map_or(remaining, |old| old.min(remaining)));
-            cards[2].push(window.label(show_used));
-        }
-        if let Some(lowest) = lowest {
-            rail[2] = format!("{:.0}%", if show_used { 100.0 - lowest } else { lowest });
-        } else {
-            cards[2].push("No recent local quota reading".into());
+        let items = self.saved.items();
+        let style = items::Style {
+            currency,
+            show_used,
+            palette,
+            automatic: self.saved.items.is_none(),
+        };
+        let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
+        self.expiry = next;
+        if let Some(when) = next {
+            ctx.request_repaint_after(when.saturating_duration_since(now));
         }
 
         if self.window.is_none() && !self.unavailable {
             let wake = ctx.clone();
             let sender = self.sender.clone();
-            self.window = native::Window::new(self.benchmark, move |card| {
-                let action = if card == Card::Sessions {
+            self.window = native::Window::new(self.benchmark, move |item| {
+                let action = if matches!(item, Item::Sessions { .. }) {
                     Action::Sessions
                 } else {
                     Action::Show
@@ -571,9 +531,7 @@ impl Dock {
             window.update(
                 &self.saved,
                 Readouts {
-                    rail,
-                    cards,
-                    quota_left: lowest,
+                    cells,
                     palette,
                     text_size,
                 },
@@ -702,7 +660,7 @@ mod tests {
             dock.saved.size = size;
             dock.saved.detail_size = detail_size;
             let labels = drawn(|ui| {
-                dock.ui(ui, None);
+                dock.ui(ui, &[]);
             });
             rows.map(|row| labels.contains_key(row))
         };
@@ -747,7 +705,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                dock.ui(ui, None);
+                dock.ui(ui, &[]);
             });
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
@@ -835,7 +793,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                dock.ui(ui, None);
+                dock.ui(ui, &[]);
             });
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()
@@ -891,35 +849,6 @@ mod tests {
     }
 
     #[test]
-    fn today_lists_every_tool_until_the_smallest_share_one_row() {
-        let mut counts = crate::usage::core_counts(140, 260);
-        for extra in 0..=Tool::ALL.len() - 2 {
-            if extra > 0 {
-                counts[extra + 1] = extra as u64;
-            }
-            let rows = tool_rows(counts);
-            assert_eq!(rows.len(), (extra + 2).min(MAX_TOOL_ROWS));
-            if extra + 2 <= MAX_TOOL_ROWS {
-                assert_eq!(
-                    rows[..2],
-                    ["Codex · 140 tokens", "Claude Code · 260 tokens"]
-                );
-                assert!(!rows.iter().any(|row| row.contains("other tools")));
-            } else {
-                assert_eq!(rows[0], "Claude Code · 260 tokens");
-                let hidden = extra as u64 - 4;
-                assert_eq!(
-                    rows[MAX_TOOL_ROWS - 1],
-                    format!(
-                        "{hidden} other tools · {} tokens",
-                        format_tokens(hidden * (hidden + 1) / 2)
-                    )
-                );
-            }
-        }
-    }
-
-    #[test]
     fn saved_layouts_gain_fullscreen_hiding_and_allow_opt_out() {
         let previous: Layout =
             serde_json::from_str(r#"{"enabled":true,"edge":"left","autoHide":false}"#).unwrap();
@@ -927,6 +856,28 @@ mod tests {
         assert!(!previous.auto_hide);
         let opted_out: Layout = serde_json::from_str(r#"{"hideOnFullscreen":false}"#).unwrap();
         assert!(!opted_out.hide_on_fullscreen);
+    }
+
+    #[test]
+    fn a_choice_from_a_newer_version_keeps_the_rest_of_the_layout() {
+        let layout: Layout = serde_json::from_value(json!({
+            "enabled": true,
+            "autoHide": false,
+            "edge": "top",
+            "mode": "sometimes",
+            "triggerRange": "corner",
+            "size": "huge",
+            "detailSize": "huge",
+            "items": [{"type": "weather"}, {"type": "cacheHit"}, {"type": "limits", "provider": "later"}]
+        }))
+        .unwrap();
+        let kept = Layout {
+            enabled: true,
+            auto_hide: false,
+            items: Some(vec![Item::CacheHit]),
+            ..Layout::default()
+        };
+        assert_eq!(layout, kept);
     }
 
     #[test]

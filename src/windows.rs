@@ -19,6 +19,7 @@ mod chrome;
 mod codex_limits;
 mod collection_settings;
 mod color_picker;
+mod composition;
 mod currency;
 mod dashboard;
 mod dashboard_attribution;
@@ -47,6 +48,7 @@ mod http;
 mod hub_receiver;
 mod installed_tools;
 mod launch;
+mod limit_readings;
 mod limit_settings;
 mod model_chart;
 mod model_settings;
@@ -69,6 +71,7 @@ mod startup;
 mod subscriptions;
 mod support_report;
 mod surface;
+mod surface_facts;
 mod sync_settings;
 mod theme;
 mod token_rate;
@@ -104,6 +107,7 @@ use appearance::{Palette, TextSize, muted};
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
+use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use search_field::SearchField;
@@ -1138,9 +1142,9 @@ enum BenchmarkEvent {
         rows: Vec<String>,
     },
     DockReadouts {
-        rail: [String; 3],
-        cards: [Vec<String>; 3],
-        order: [&'static str; 3],
+        rail: Vec<String>,
+        cards: Vec<Vec<String>>,
+        order: Vec<&'static str>,
     },
     DockPlacement {
         bounds: [i32; 4],
@@ -2186,6 +2190,10 @@ struct TrayApp {
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
+    /// The local Claude Code reading while a dashboard or a desktop surface uses it.
+    claude_quota: Option<codex_limits::claude::DashboardQuota>,
+    /// The limits and live rate the desktop surfaces last drew.
+    surface_readings: (Vec<Quota>, Option<live_rate::Reading>),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
     codex_limits: codex_limits::Limits,
@@ -2355,7 +2363,10 @@ impl TrayApp {
             move || wake.request_repaint_of(eframe::egui::ViewportId::ROOT),
         );
         let quota_enabled = limits.codex
-            && (home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled());
+            && (home_settings.show_limits()
+                || tray.wants()[0]
+                || edge_dock.wants()[0]
+                || bubble.wants()[0]);
         if quota_enabled {
             collector.set_tray_quota(true);
         }
@@ -2369,6 +2380,8 @@ impl TrayApp {
             shortcuts,
             startup,
             quota: None,
+            claude_quota: None,
+            surface_readings: Default::default(),
             quota_enabled,
             limit_settings,
             codex_limits,
@@ -2569,6 +2582,44 @@ impl TrayApp {
         }
     }
 
+    /// Whether the dock, the bubble or the tray shows the Codex quota, the
+    /// Claude quota or the live rate.
+    fn surface_wants(&self) -> [bool; 3] {
+        let surfaces = [
+            self.edge_dock.wants(),
+            self.bubble.wants(),
+            self.tray.wants(),
+        ];
+        std::array::from_fn(|index| surfaces.iter().any(|wanted| wanted[index]))
+    }
+
+    /// The limits already read by the limits pages or from a local file, in the
+    /// order of the Dashboard's Limits panel when one is set.
+    fn limit_readings(&self) -> Vec<Quota> {
+        let now = Utc::now();
+        let codex = self.quota.as_ref();
+        let codex = codex.and_then(|quota| Quota::local_codex(quota, now));
+        let claude = self.claude_quota.and_then(|quota| quota.quota(now));
+        let mut first = [
+            self.codex_limits.choose(codex, now),
+            self.claude_limits.choose(claude, now),
+        ];
+        if self.dashboard_window.preferred_limits() == Some(dashboard_limits::Provider::Claude) {
+            first.reverse();
+        }
+        let tools = self.tool_limits.recent().iter();
+        first
+            .into_iter()
+            .flatten()
+            .chain(tools.filter_map(|quota| quota.current(now)))
+            .collect()
+    }
+
+    /// The Codex limits as every surface shows them.
+    fn codex_quota(&self) -> Option<&Quota> {
+        limit_readings::find(&self.surface_readings.0, limit_readings::Provider::CODEX)
+    }
+
     fn usage_freshness(&self) -> export::Freshness {
         export::Freshness {
             snapshot: !self.snapshot_saved && !self.hub_stale,
@@ -2711,6 +2762,8 @@ impl TrayApp {
         self.claude_limits.close();
         self.tool_limits.close();
         self.plugins.close_quota_alert();
+        self.bubble.flush();
+        self.tray.flush();
         self.quitting = true;
         if self.export.in_progress() {
             self.message = Some("Finishing the export before quitting.");
@@ -2844,6 +2897,7 @@ impl TrayApp {
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
             || self.dashboard_window.needs_flow_rate()
+            || self.surface_wants()[2]
             || (visible && overview);
         if live_rate != self.live_rate_enabled {
             self.live_rate_enabled = live_rate;
@@ -3320,6 +3374,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
+        let codex = limit_readings::find(&self.surface_readings.0, limit_readings::Provider::CODEX);
         let limit_display = self.home_settings.limit_display();
         let active_days_range = self.home_settings.active_days_range();
         let lifetime = dashboard::verified_lifetime_overview(
@@ -3369,7 +3424,7 @@ impl TrayApp {
                     previous = Some(section);
                     match section {
                         home::Section::Limits => {
-                            if home::limits(ui, self.quota, limit_display) {
+                            if home::limits(ui, codex, limit_display) {
                                 destination = Some(Page::CodexLimits);
                             }
                         }
@@ -3567,8 +3622,7 @@ impl TrayApp {
     fn sync_quota_demand(&mut self) {
         let enabled = self.limit_settings.saved().codex
             && (self.home_settings.show_limits()
-                || self.tray.shows_quota()
-                || self.edge_dock.enabled()
+                || self.surface_wants()[0]
                 || self.dashboard_window.show_limits());
         if enabled != self.quota_enabled {
             self.quota_enabled = enabled;
@@ -4423,8 +4477,11 @@ impl eframe::App for TrayApp {
             );
         }
         self.sync_detail_visibility(ctx);
-        self.dashboard_window
-            .sync_claude_limits(ctx, self.limit_settings.saved().claude);
+        self.claude_quota = self.dashboard_window.sync_claude_limits(
+            ctx,
+            self.limit_settings.saved().claude,
+            self.surface_wants()[1],
+        );
         if !self.quitting
             && self.view_visible(ctx)
             && let Some(limits) = self.limits(self.page)
@@ -4488,6 +4545,17 @@ impl eframe::App for TrayApp {
                         || billing,
                 ),
         );
+        let fresh = self.usage_freshness();
+        let readings = (
+            self.limit_readings(),
+            self.live_rate.reading(Instant::now()),
+        );
+        if self.surface_readings != readings {
+            self.surface_readings = readings;
+            self.edge_dock.invalidate();
+            self.tray.invalidate();
+        }
+        let (quotas, rate) = &self.surface_readings;
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
@@ -4502,26 +4570,23 @@ impl eframe::App for TrayApp {
         // A pinned or tray-only window never collapses into the bubble.
         let collapsible = !self.tray.presence().tray_only
             && self.chrome.window_mode() != chrome::WindowMode::Desktop;
-        self.bubble.update(ctx, currency, collapsible, || {
-            let mut readout = usage();
-            if !self.recent_reconciled {
-                readout.recent = None;
-            }
-            readout
-        });
+        let facts = || surface_facts::Facts {
+            usage: usage(),
+            fresh,
+            retained_days: &self.retained_history_days,
+            quotas,
+            rate: *rate,
+        };
+        self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
-            .update(ctx, currency, self.appearance.text_size(), || {
-                (
-                    snapshot,
-                    self.recent_models.as_ref().map(|reports| &reports.today),
-                    self.quota,
-                )
-            });
-        if self.tray.update(ctx, currency, self.quota, usage) && self.benchmark {
+            .update(ctx, currency, self.appearance.text_size(), facts);
+        if self.tray.update(ctx, currency, facts) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
             });
         }
+        // A surface can appear or go away with the window mode or the icon.
+        self.sync_quota_demand();
         self.publish_dashboard_window(ctx);
     }
 
@@ -4598,6 +4663,10 @@ impl eframe::App for TrayApp {
                             &mut self.claude_limits
                         };
                         let received = limits.poll(self.benchmark);
+                        if received {
+                            // The other surfaces read it on the next pass.
+                            ui.ctx().request_repaint();
+                        }
                         if page == Page::CodexLimits {
                             let now = Utc::now();
                             let quota = if self.quitting

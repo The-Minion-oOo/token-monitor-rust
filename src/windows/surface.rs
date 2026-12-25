@@ -265,6 +265,60 @@ pub(super) fn paint(window: HWND, draw: impl FnOnce(HDC)) {
     unsafe { EndPaint(window, &paint) };
 }
 
+/// A picture in memory for the same drawing code as a window.
+pub(super) struct Canvas {
+    pub dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    pub fn new(width: i32, height: i32) -> Option<Self> {
+        let info = bitmap_info(width, height);
+        let mut pixels = null_mut();
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                previous: SelectObject(dc, bitmap),
+                pixels: pixels.cast(),
+                width,
+                height,
+            })
+        }
+    }
+
+    /// Blue, green, red and an unused byte for each pixel, from the top row.
+    pub fn pixels(&self) -> &[u8] {
+        unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(self.pixels, (self.width * self.height * 4) as usize)
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
 fn colorref(color: Color32) -> COLORREF {
     u32::from_le_bytes([color.r(), color.g(), color.b(), 0])
 }
@@ -285,14 +339,100 @@ pub(super) fn fill(dc: HDC, bounds: RECT, color: Color32) {
     }
 }
 
+/// Copies blue, green, red and unused bytes to the surface.
+pub(super) fn pixels(dc: HDC, x: i32, y: i32, width: i32, pixels: &[[u8; 4]]) {
+    let height = pixels.len() as i32 / width.max(1);
+    let info = bitmap_info(width, height);
+    unsafe {
+        SetDIBitsToDevice(
+            dc,
+            x,
+            y,
+            width as u32,
+            height as u32,
+            0,
+            0,
+            0,
+            height as u32,
+            pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+        );
+    }
+}
+
+fn bitmap_info(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative for rows from the top.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A typeface and how wide its letters are.
+#[derive(Clone, Copy)]
+pub(super) struct Face {
+    name: PCWSTR,
+    width: f32,
+}
+
+impl Face {
+    pub fn plain(width: f32) -> Self {
+        let name = w!("Segoe UI");
+        Self { name, width }
+    }
+
+    pub fn mono() -> Self {
+        let name = w!("Consolas");
+        Self { name, width: 1.0 }
+    }
+}
+
 pub(super) struct Font(HFONT);
 
 impl Font {
     pub fn new(height: i32, weight: i32) -> Self {
+        Self::create(height, 0, weight, CLEARTYPE_QUALITY, Face::plain(1.0))
+    }
+
+    /// Text with grey edges, for pictures with transparency.
+    pub fn smooth(height: i32, weight: i32, face: Face) -> Self {
+        let font = Self::create(height, 0, weight, ANTIALIASED_QUALITY, face);
+        if face.width == 1.0 {
+            return font;
+        }
+        let Some(average) = font.average_width() else {
+            return font;
+        };
+        let width = (average as f32 * face.width).round().max(1.0) as i32;
+        Self::create(height, width, weight, ANTIALIASED_QUALITY, face)
+    }
+
+    fn average_width(&self) -> Option<i32> {
+        let mut metrics = TEXTMETRICW::default();
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let previous = SelectObject(dc, self.0);
+            let read = GetTextMetricsW(dc, &mut metrics) != 0;
+            SelectObject(dc, previous);
+            DeleteDC(dc);
+            read.then_some(metrics.tmAveCharWidth)
+        }
+    }
+
+    fn create(height: i32, width: i32, weight: i32, quality: FONT_QUALITY, face: Face) -> Self {
         Self(unsafe {
             CreateFontW(
                 -height,
-                0,
+                width,
                 0,
                 0,
                 weight,
@@ -302,9 +442,9 @@ impl Font {
                 DEFAULT_CHARSET.into(),
                 0,
                 0,
-                CLEARTYPE_QUALITY.into(),
+                quality.into(),
                 0,
-                w!("Segoe UI"),
+                face.name,
             )
         })
     }
@@ -376,8 +516,47 @@ pub(super) fn text(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Draws off screen and returns RGB pixels. Set `TOKEN_MONITOR_PICTURES` to
+    /// a folder to keep the picture as well.
+    pub(in crate::windows) fn picture(
+        name: &str,
+        (width, height): (i32, i32),
+        draw: impl FnOnce(HDC),
+    ) -> Vec<[u8; 3]> {
+        let canvas = Canvas::new(width, height).unwrap();
+        draw(canvas.dc);
+        let pixels: Vec<_> = canvas
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[b, g, r, _]| [r, g, b])
+            .collect();
+        if let Some(folder) = std::env::var_os("TOKEN_MONITOR_PICTURES") {
+            let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+            image::save_buffer(
+                path,
+                pixels.as_flattened(),
+                width as u32,
+                height as u32,
+                image::ColorType::Rgb8,
+            )
+            .unwrap();
+        }
+        pixels
+    }
+
+    /// GDI and USER objects held by this process.
+    pub(in crate::windows) fn handles() -> [u32; 2] {
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        [GR_GDIOBJECTS, GR_USEROBJECTS]
+            .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) })
+    }
 
     #[test]
     fn saved_display_follows_the_target_through_source_renumbering() {

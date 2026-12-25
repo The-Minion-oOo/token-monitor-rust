@@ -1,6 +1,8 @@
 #[cfg(windows)]
 use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
+#[cfg(windows)]
+use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 #[cfg(not(windows))]
 use std::io::Write;
@@ -43,6 +45,17 @@ pub(super) fn read_limited<T: DeserializeOwned>(path: &Path, limit: u64) -> io::
         return Err(io::ErrorKind::InvalidData.into());
     }
     serde_json::from_slice(&data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// A choice from a newer version falls back instead of making the whole file unreadable.
+#[cfg(windows)]
+pub(crate) fn read_known<'de, D, T>(input: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value: Value = serde::Deserialize::deserialize(input)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// Keeps an unreadable file beside its replacement as `name.unreadable-1.json`.
@@ -126,6 +139,65 @@ pub(crate) fn save<T: Serialize>(
     write(path, value)?;
     *unreadable = false;
     Ok(saved)
+}
+
+/// Like `save`, for settings that drop the drawings and items they don't know. A file that has
+/// some is first copied beside the new one as `name.newer-1.json`. Returns `Saved::outcome`.
+#[cfg(windows)]
+pub(crate) fn save_items<T: Serialize>(
+    path: &Path,
+    value: &T,
+    unreadable: &mut bool,
+    load: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(Option<T>, Option<&'static str>)> {
+    let kept = !*unreadable && keep_newer(path, &load)?;
+    let (loaded, message) = save(path, value, unreadable, load)?.outcome();
+    let newer = "Saved. The settings from a newer version were kept beside the new file.";
+    Ok((loaded, message.or(kept.then_some(newer))))
+}
+
+#[cfg(windows)]
+fn keep_newer<T: Serialize>(
+    path: &Path,
+    load: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<bool> {
+    /// Whether `known` still has everything in `raw`.
+    fn covers(known: &Value, raw: &Value) -> bool {
+        match (known, raw) {
+            (_, Value::Null) => true,
+            (Value::Object(known), Value::Object(raw)) => raw
+                .iter()
+                .all(|(key, raw)| covers(known.get(key).unwrap_or(&Value::Null), raw)),
+            (Value::Array(known), Value::Array(raw)) => {
+                known.len() == raw.len() && known.iter().zip(raw).all(|(a, b)| covers(a, b))
+            }
+            _ => known == raw,
+        }
+    }
+    let raw = match read_limited::<Value>(path, FILE_LIMIT) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        raw => raw?,
+    };
+    let known = serde_json::to_value(load(path)?)?;
+    if ["drawn", "items"]
+        .iter()
+        .all(|key| covers(&known[*key], &raw[*key]))
+    {
+        return Ok(false);
+    }
+    let bytes = fs::read(path)?;
+    let mut number = 1;
+    loop {
+        let kept = path.with_extension(format!("newer-{number}.json"));
+        match fs::read(&kept) {
+            Ok(old) if old == bytes => return Ok(true),
+            Ok(_) => number += 1,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return atomic_file::write(&kept, &bytes).map(|()| true);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
@@ -247,5 +319,47 @@ mod tests {
         unreadable = true;
         assert_eq!(try_save(4, &mut unreadable), Ok(Saved::Written));
         assert!(!unreadable);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_newer_file_is_kept_once_before_its_items_are_dropped() {
+        /// Knows the items that are numbers.
+        fn load(path: &Path) -> io::Result<Value> {
+            let mut value: Value = read_limited(path, FILE_LIMIT)?;
+            if let Some(items) = value["items"].as_array_mut() {
+                items.retain(Value::is_number);
+            }
+            value.as_object_mut().unwrap().remove("later");
+            Ok(value)
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("layout.json");
+        let kept = |number| root.path().join(format!("layout.newer-{number}.json"));
+        let save = |text: &str| {
+            fs::write(&path, text).unwrap();
+            let next = serde_json::json!({"items": [1]});
+            let (loaded, message) = save_items(&path, &next, &mut false, load).unwrap();
+            assert!(loaded.is_none());
+            assert_eq!(load(&path).unwrap(), next);
+            message.is_some()
+        };
+        // Older files, and settings that never held items, leave no copy.
+        for text in [
+            "{}",
+            r#"{"items":null,"later":2}"#,
+            r#"{"items":[1,2],"later":2}"#,
+        ] {
+            assert!(!save(text), "{text}");
+        }
+        assert!(!kept(1).exists());
+
+        let newer = r#"{"items":[1,{"style":"hologram"}]}"#;
+        assert!(save(newer) && save(newer));
+        assert_eq!(fs::read_to_string(kept(1)).unwrap(), newer);
+        assert!(!kept(2).exists());
+        assert!(save(r#"{"items":["other"]}"#));
+        assert_eq!(fs::read_to_string(kept(1)).unwrap(), newer);
+        assert!(kept(2).exists());
     }
 }

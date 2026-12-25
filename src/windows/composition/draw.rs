@@ -1,0 +1,375 @@
+//! Draws a composed readout into a picture with transparency.
+
+use super::{Mark, Part, Size, Text, Typeface};
+use crate::windows::{
+    appearance::Palette,
+    icon_pixels,
+    surface::{Canvas, Face, Font, text},
+};
+use eframe::egui::Color32;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
+
+/// The colour of text and bars, and how strong they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::windows) struct Look {
+    pub ink: Color32,
+    pub strength: f32,
+    pub track: f32,
+    pub palette: Palette,
+}
+
+impl Look {
+    /// On the app's own card colour.
+    pub fn on_card(palette: Palette) -> Self {
+        Self {
+            ink: palette.text,
+            strength: 0.92,
+            track: 0.22,
+            palette,
+        }
+    }
+
+    pub fn on_taskbar(palette: Palette, light: bool) -> Self {
+        Self {
+            ink: if light {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            },
+            strength: 1.0,
+            track: 0.32,
+            palette,
+        }
+    }
+}
+
+/// Red, green, blue and alpha for each pixel, from the top row.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::windows) struct Picture {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<[u8; 4]>,
+}
+
+impl Picture {
+    fn new(width: i32, height: i32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        Self {
+            width,
+            height,
+            pixels: vec![[0; 4]; (width * height) as usize],
+        }
+    }
+
+    fn blend(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
+        if !(0..self.width).contains(&x) || !(0..self.height).contains(&y) || alpha <= 0.0 {
+            return;
+        }
+        let pixel = &mut self.pixels[(y * self.width + x) as usize];
+        let below = f32::from(pixel[3]) / 255.0 * (1.0 - alpha);
+        let total = alpha + below;
+        for (channel, color) in pixel.iter_mut().zip([r, g, b]) {
+            let mixed = (f32::from(color) * alpha + f32::from(*channel) * below) / total;
+            *channel = mixed.round() as u8;
+        }
+        pixel[3] = (total * 255.0).round().min(255.0) as u8;
+    }
+
+    fn put(&mut self, other: &Self, left: i32, top: i32) {
+        for (index, &[r, g, b, a]) in other.pixels.iter().enumerate() {
+            let (x, y) = (index as i32 % other.width, index as i32 / other.width);
+            self.blend(left + x, top + y, [r, g, b], f32::from(a) / 255.0);
+        }
+    }
+
+    /// A shape with round ends, filled up to `end`.
+    fn pill(&mut self, bounds: [f32; 4], end: f32, color: Color32, alpha: f32) {
+        let [left, top, width, height] = bounds;
+        let radius = width.min(height) / 2.0;
+        for y in top.floor() as i32..(top + height).ceil() as i32 {
+            for x in left.floor() as i32..(left + width).min(end).ceil() as i32 {
+                let (center_x, center_y) = (x as f32 + 0.5, y as f32 + 0.5);
+                // Rounding can put the lower bound past the upper one, which `clamp` rejects.
+                let near_x = center_x.max(left + radius).min(left + width - radius);
+                let near_y = center_y.max(top + radius).min(top + height - radius);
+                let distance = (center_x - near_x).hypot(center_y - near_y);
+                let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
+                self.blend(x, y, rgb(color), alpha * cover);
+            }
+        }
+    }
+
+    /// Draws the picture on a plain background.
+    pub fn paint(&self, dc: HDC, x: i32, y: i32, background: Color32) {
+        let mixed: Vec<[u8; 4]> = self
+            .pixels
+            .iter()
+            .map(|&[r, g, b, a]| {
+                let color = Color32::from_rgba_unmultiplied(r, g, b, a);
+                let [r, g, b, _] = background.blend(color).to_array();
+                [b, g, r, 0]
+            })
+            .collect();
+        crate::windows::surface::pixels(dc, x, y, self.width, &mixed);
+    }
+}
+
+fn rgb(color: Color32) -> [u8; 3] {
+    [color.r(), color.g(), color.b()]
+}
+
+fn scaled(height: i32, share: f32) -> i32 {
+    (height as f32 * share).round() as i32
+}
+
+/// One line of parts at this height.
+pub(in crate::windows) fn picture(parts: &[Part], height: i32, look: Look) -> Option<Picture> {
+    let parts: Vec<_> = parts.iter().map(|part| draw(part, height, look)).collect();
+    (!parts.is_empty()).then(|| line(&parts.iter().collect::<Vec<_>>(), height))
+}
+
+fn gap(height: i32) -> i32 {
+    scaled(height, 0.03).max(1)
+}
+
+fn line_width(parts: &[&Picture], height: i32) -> i32 {
+    let gaps = gap(height) * (parts.len() as i32 - 1).max(0);
+    parts.iter().map(|part| part.width).sum::<i32>() + gaps
+}
+
+fn line(parts: &[&Picture], height: i32) -> Picture {
+    let mut whole = Picture::new(line_width(parts, height), height);
+    let mut x = 0;
+    for part in parts {
+        whole.put(part, x, 0);
+        x += part.width + gap(height);
+    }
+    whole
+}
+
+/// Splits parts over lines no wider than `limit`, if they can be.
+fn wrap(parts: &[Picture], height: i32, limit: i32) -> Vec<Vec<&Picture>> {
+    let mut lines: Vec<Vec<&Picture>> = Vec::new();
+    for part in parts {
+        if let Some(line) = lines.last_mut() {
+            line.push(part);
+            if line_width(line, height) <= limit {
+                continue;
+            }
+            line.pop();
+        }
+        lines.push(vec![part]);
+    }
+    lines
+}
+
+/// The parts in a square, on up to three lines and as large as they fit.
+pub(in crate::windows) fn fit(parts: &[Part], size: i32, look: Look) -> Option<Picture> {
+    let size = size.max(1);
+    let at = |height| -> Vec<_> { parts.iter().map(|part| draw(part, height, look)).collect() };
+    let mut best = None;
+    for height in (4.min(size)..=size).rev() {
+        let drawn = at(height);
+        let lines = wrap(&drawn, height, size);
+        let widest = lines.iter().map(|parts| line_width(parts, height)).max()?;
+        let fits = widest <= size && lines.len() <= 3 && lines.len() as i32 * height <= size;
+        if fits || height == 4.min(size) {
+            let lines: Vec<_> = lines.iter().map(|parts| line(parts, height)).collect();
+            best = Some((height, lines));
+            break;
+        }
+    }
+    let (height, lines) = best?;
+    let mut whole = Picture::new(size, size);
+    let mut y = (size - height * lines.len() as i32) / 2;
+    for line in lines {
+        whole.put(&line, (size - line.width).max(0) / 2, y.max(0));
+        y += height;
+    }
+    Some(whole)
+}
+
+fn draw(part: &Part, height: i32, look: Look) -> Picture {
+    match part {
+        Part::Icon(mark) => icon(*mark, height, look),
+        Part::Bars { icon, rows } => bars(*icon, rows, height, look),
+        Part::Text(content, typeface) => {
+            let pad = scaled(height, 0.04).max(1);
+            let font = font(scaled(height, 0.68).max(1), 500, *typeface);
+            let mut picture = Picture::new(width(&font, content) + 2 * pad, height);
+            letters(&mut picture, &font, content, pad, 0, look);
+            picture
+        }
+        Part::Stack {
+            icon: mark,
+            rows,
+            typeface,
+            right,
+        } => {
+            let size = scaled(height, 0.43).max(8).min((height / 2).max(1));
+            let font = font(size, 600, *typeface);
+            let start = mark.map_or(0, |_| height + scaled(height, 0.08).max(2));
+            let widths = rows.each_ref().map(|row| width(&font, row));
+            let widest = widths[0].max(widths[1]);
+            let mut picture = Picture::new(start + widest, height);
+            if let Some(mark) = mark {
+                picture.put(&icon(*mark, height, look), 0, 0);
+            }
+            for ((row, width), center) in rows.iter().zip(widths).zip([0.28, 0.72]) {
+                let x = start + if *right { widest - width } else { 0 };
+                letters(
+                    &mut picture,
+                    &font,
+                    row,
+                    x,
+                    scaled(height, center - 0.5),
+                    look,
+                );
+            }
+            picture
+        }
+        Part::Space(size) => Picture::new(space(height, *size, [0.07, 0.14, 0.27]), height),
+        Part::Dot(size) => {
+            let mut picture = Picture::new(space(height, *size, [0.18, 0.24, 0.34]), height);
+            let side = (height as f32 * 0.11).max(1.0);
+            let left = (picture.width as f32 - side) / 2.0;
+            let bounds = [left, (height as f32 - side) / 2.0, side, side];
+            picture.pill(bounds, f32::INFINITY, look.ink, look.strength);
+            picture
+        }
+    }
+}
+
+fn space(height: i32, size: Size, shares: [f32; 3]) -> i32 {
+    let share = match size {
+        Size::Narrow => shares[0],
+        Size::Regular => shares[1],
+        Size::Wide => shares[2],
+    };
+    scaled(height, share).max(2)
+}
+
+fn bars(mark: Option<Mark>, rows: &[Option<f64>], height: i32, look: Look) -> Picture {
+    let start = height + scaled(height, 0.14);
+    let width = (scaled(height, 2.06) - start).max(1);
+    let start = mark.map_or(0, |_| start);
+    let mut picture = Picture::new(start + width, height);
+    if let Some(mark) = mark {
+        picture.put(&icon(mark, height, look), 0, 0);
+    }
+    let thick = scaled(height, 0.24).max(1);
+    let gap = scaled(height, 0.13).max(1);
+    let count = rows.len() as i32;
+    let mut y = (height - thick * count - gap * (count - 1)) / 2;
+    for row in rows {
+        let bounds = [start, y, width, thick].map(|value| value as f32);
+        picture.pill(bounds, f32::INFINITY, look.ink, look.track);
+        if let Some(percent) = row.filter(|percent| *percent > 0.0) {
+            let filled = (f64::from(width) * percent / 100.0).round().max(1.0) as i32;
+            picture.pill(bounds, (start + filled) as f32, look.ink, look.strength);
+        }
+        y += thick + gap;
+    }
+    picture
+}
+
+fn icon(mark: Mark, height: i32, look: Look) -> Picture {
+    match mark {
+        Mark::App => app_icon(height),
+        Mark::Tool(provider) => {
+            let mut picture = Picture::new(height, height);
+            let font = font(scaled(height, 0.8).max(1), 700, Typeface::Normal);
+            let letter = Text::known(provider.label().chars().take(1).collect::<String>());
+            let x = (height - width(&font, &letter)) / 2;
+            let color = Look {
+                ink: provider.color(look.palette),
+                strength: 1.0,
+                ..look
+            };
+            letters(&mut picture, &font, &letter, x, 0, color);
+            picture
+        }
+    }
+}
+
+/// Averages the source pixels below each new one.
+fn app_icon(size: i32) -> Picture {
+    const SOURCE: usize = 32;
+    let source = icon_pixels();
+    let mut picture = Picture::new(size, size);
+    let step = SOURCE as f32 / size as f32;
+    let spans = |index: i32| {
+        let (start, end) = (index as f32 * step, (index + 1) as f32 * step);
+        (start as usize..(end.ceil() as usize).min(SOURCE)).map(move |at| {
+            let cover = end.min(at as f32 + 1.0) - start.max(at as f32);
+            (at, cover.max(0.0))
+        })
+    };
+    for (index, pixel) in picture.pixels.iter_mut().enumerate() {
+        let (mut color, mut alpha) = ([0.0; 3], 0.0);
+        for (y, tall) in spans(index as i32 / size) {
+            for (x, wide) in spans(index as i32 % size) {
+                let at = &source[(y * SOURCE + x) * 4..][..4];
+                let weight = tall * wide * f32::from(at[3]) / 255.0;
+                alpha += weight;
+                for (sum, channel) in color.iter_mut().zip(at) {
+                    *sum += weight * f32::from(*channel);
+                }
+            }
+        }
+        if alpha > 0.0 {
+            let [r, g, b] = color.map(|sum| (sum / alpha).round() as u8);
+            *pixel = [r, g, b, (alpha / (step * step) * 255.0).round() as u8];
+        }
+    }
+    picture
+}
+
+fn font(size: i32, weight: i32, typeface: Typeface) -> Font {
+    let (weight, face) = match typeface {
+        Typeface::Normal => (weight, Face::plain(1.0)),
+        Typeface::Condensed => (weight, Face::plain(0.86)),
+        Typeface::MenuBar => (700, Face::plain(0.92)),
+        Typeface::Mono => (600, Face::mono()),
+    };
+    Font::smooth(size, weight, face)
+}
+
+fn width(font: &Font, content: &Text) -> i32 {
+    font.measure_width(&content.text).unwrap_or(0).max(1)
+}
+
+/// Draws white on black, then uses the brightness as coverage.
+fn letters(picture: &mut Picture, font: &Font, content: &Text, x: i32, y: i32, look: Look) {
+    let width = width(font, content) + 2;
+    let height = picture.height;
+    let Some(canvas) = Canvas::new(width, height) else {
+        return;
+    };
+    let bounds = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    unsafe { SetBkMode(canvas.dc, TRANSPARENT as i32) };
+    text(
+        canvas.dc,
+        font,
+        bounds,
+        &content.text,
+        Color32::WHITE,
+        false,
+    );
+    let strength = if content.known {
+        look.strength
+    } else {
+        look.track
+    };
+    for (index, pixel) in canvas.pixels().as_chunks::<4>().0.iter().enumerate() {
+        let (left, top) = (index as i32 % width, index as i32 / width);
+        let cover = f32::from(pixel[1]) / 255.0;
+        picture.blend(x + left, y + top, rgb(look.ink), cover * strength);
+    }
+}
