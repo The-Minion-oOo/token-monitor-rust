@@ -1,16 +1,19 @@
 //! The dashboard of this computer's own usage.
 
-use super::draw::{DANGER, Event, Header, Look, MINT, bold, ink, pair, percent, plain};
+use super::draw::{DANGER, Event, Header, Look, MINT, WARNING, bold, ink, pair, percent, plain};
+use super::limits::Row as Limit;
 use super::scan::SessionUse;
 use super::screen::{Line, Style, cells, cut, middle, right};
-use super::summary::{Period, Usage, model_name, tool_color};
+use super::summary::{Period, Usage, color, model_name, tool_color};
 use super::words::Word;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, TimeDelta, Utc};
+use std::cell::Cell;
 
 /// What this computer's own usage and its way to the Hub look like now.
 #[derive(Clone, Default)]
 pub(super) struct AgentState {
     pub(super) usage: Option<Usage>,
+    pub(super) limits: Vec<Limit>,
     pub(super) events: Vec<Event>,
     pub(super) scan_failed: bool,
     pub(super) sync_failed: bool,
@@ -93,7 +96,13 @@ pub(super) fn draw(
     let plan = panels.then(|| {
         let trend = usage.and_then(|usage| usage.trend.as_ref());
         (
-            Plan::new(rows, period, trend.is_some(), state.events.len()),
+            Plan::new(
+                rows,
+                period,
+                trend.is_some(),
+                state.limits.len(),
+                state.events.len(),
+            ),
             trend,
         )
     });
@@ -147,9 +156,20 @@ pub(super) fn draw(
         let rows = &period.sessions[..plan.sessions];
         body.extend(sessions(look, rows, width, plan.expanded));
     }
-    if plan.log > 0 {
+    let activity = |width, count| {
         let title = look.heading(look.say(Word::Activity), false);
-        body.extend(look.panel(title, "", width, look.events(&state.events, plan.log, true)));
+        let events = look.events(&state.events, count, width >= 44);
+        look.panel(title, "", width, events)
+    };
+    if plan.side > 0 {
+        body.extend(pair(
+            width,
+            |half| limits(look, &state.limits, half, plan.side),
+            |half| activity(half, plan.side.min(3)),
+        ));
+    }
+    if plan.log > 0 {
+        body.extend(activity(width, plan.log));
     }
     if plan.lines > 0 {
         let events = look.events(&state.events, plan.lines, true);
@@ -207,19 +227,27 @@ struct Plan {
     ranks: usize,
     sessions: usize,
     expanded: bool,
+    /// The limits, with the events beside them.
+    side: usize,
     /// Events in a box of their own, or as bare lines.
     log: usize,
     lines: usize,
 }
 
 impl Plan {
-    fn new(rows: usize, period: Option<&Period>, trend: bool, events: usize) -> Self {
+    fn new(
+        rows: usize,
+        period: Option<&Period>,
+        trend: bool,
+        limits: usize,
+        events: usize,
+    ) -> Self {
         let used = period.is_some_and(|period| period.total > 0);
-        let mut left = (rows - 3).saturating_sub(if used { 5 } else { 3 });
-        let mut take = |cost: usize, wanted: bool| {
-            let fits = wanted && left >= cost;
+        let left = Cell::new((rows - 3).saturating_sub(if used { 5 } else { 3 }));
+        let take = |cost: usize, wanted: bool| {
+            let fits = wanted && left.get() >= cost;
             if fits {
-                left -= cost;
+                left.set(left.get() - cost);
             }
             fits
         };
@@ -241,8 +269,21 @@ impl Plan {
         if take(5, trend) {
             plan.chart = 3;
         }
-        if take(sessions.min(2) + 2, sessions > 0) {
-            plan.sessions = sessions.min(2);
+        // One session less leaves room for the limits.
+        let scarce = limits > 0 && plan.chart > 0 && left.get() < 7;
+        let first = sessions.min(if scarce { 1 } else { 2 });
+        if take(first + 2, sessions > 0) {
+            plan.sessions = first;
+        }
+        if take(4 - plan.lines, limits > 0) {
+            plan.lines = 0;
+            plan.side = 2;
+            if take(1, plan.chart > 0) {
+                plan.chart += 1;
+            }
+            if take(1, true) {
+                plan.side += 1;
+            }
         }
         while plan.chart > 0 && plan.chart < 7 && take(1, true) {
             plan.chart += 1;
@@ -260,6 +301,9 @@ impl Plan {
         plan.expanded = plan.sessions > 0 && take(plan.sessions, true);
         while plan.ranks > 0 && plan.ranks < ranked.min(5) && take(1, true) {
             plan.ranks += 1;
+        }
+        while plan.side > 0 && plan.side < limits.min(5) && take(1, true) {
+            plan.side += 1;
         }
         while plan.chart > 0 && plan.chart < 10 && take(1, true) {
             plan.chart += 1;
@@ -320,6 +364,78 @@ fn usage_lines(look: &Look, period: Option<&Period>, empty: &str, width: usize) 
     let mut lines = vec![start.beside(end, width)];
     lines.extend(look.anatomy(period, width));
     lines
+}
+
+/// The time until a window starts again, as in 1d 4h.
+fn remaining(time: TimeDelta) -> String {
+    let minutes = time.num_minutes();
+    match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        _ if time <= TimeDelta::zero() => String::new(),
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, minutes) => format!("{hours}h {minutes}m"),
+        (days, hours, _) => format!("{days}d {hours}h"),
+    }
+}
+
+/// What is left of each limit. When they don't all fit, those with the least left stay.
+fn limits(look: &Look, all: &[Limit], width: usize, count: usize) -> Vec<Line> {
+    let mut tightest: Vec<_> = (0..all.len()).collect();
+    tightest.sort_by(|a, b| all[*a].left.total_cmp(&all[*b].left));
+    tightest.truncate(count);
+    tightest.sort_unstable();
+    let shown: Vec<_> = tightest.into_iter().map(|index| &all[index]).collect();
+    let widest = |most: usize, text: fn(&Limit) -> &str| {
+        let widths = shown.iter().map(|limit| cells(text(limit)));
+        widths.max().unwrap_or(0).min(most) + 1
+    };
+    let name = widest(12, |limit| limit.name);
+    let window = widest(10, |limit| &limit.window);
+    let inner = width.saturating_sub(4);
+    let space = inner.saturating_sub(2 + name + window);
+    let bar = space.saturating_sub(14).min(24);
+    let now = Utc::now();
+    let mut body = Vec::new();
+    for (index, limit) in shown.iter().enumerate() {
+        let tone = match limit.left {
+            left if left > 30.0 => MINT,
+            left if left > 10.0 => WARNING,
+            _ => DANGER,
+        };
+        let mut line = if index > 0 && shown[index - 1].name == limit.name {
+            Line::default().space(2 + name)
+        } else {
+            let name = cut(limit.name, name - 1);
+            look.swatch(color(limit.vendor)).and(&name, Style::PLAIN)
+        };
+        line = line.fill(2 + name);
+        line = line.then(look.muted(&cut(&limit.window, window - 1)).fill(window));
+        if bar >= 4 {
+            line = line.then(look.meter(limit.left / 100.0, bar, Some(tone)));
+        }
+        let mut end = ink(&format!("{:.0}%", limit.left), tone);
+        let reset = limit
+            .reset
+            .map_or_else(String::new, |at| remaining(at - now));
+        if space >= 12 {
+            end = end.then(look.muted(&right(&reset, 8)));
+        } else if space >= 8 {
+            let reset = reset.split(' ').next().unwrap_or_default();
+            end = end.then(look.muted(&right(reset, 4)));
+        }
+        body.push(line.beside(end, inner));
+    }
+    body.resize(count, Line::default());
+    let left = look.say(Word::Remaining);
+    let hint = match all.len() - shown.len() {
+        0 => left.to_owned(),
+        more => Word::CountMore.with(look.language, &more.to_string()),
+    };
+    look.panel(
+        look.heading(look.say(Word::Limits), false),
+        &hint,
+        width,
+        body,
+    )
 }
 
 /// The latest sessions, with every figure in a column of its own.
@@ -606,6 +722,59 @@ pub(super) mod tests {
         }
     }
 
+    fn limited(count: usize) -> AgentState {
+        let limit = |(name, window, left, minutes): (_, &str, _, _)| Limit {
+            vendor: "codex",
+            name,
+            window: window.into(),
+            left,
+            reset: Some(Utc::now() + TimeDelta::minutes(minutes) + TimeDelta::seconds(30)),
+        };
+        let all = [
+            ("Codex", "Session", 64.0, 200),
+            ("Codex", "Weekly", 9.6, 1_700),
+            ("Claude", "Session", 100.0, 45),
+            ("Kiro", "Monthly", 30.0, 20_000),
+            ("生成されたツール名", "とても長い期間の名前", 80.0, 5),
+            ("Muse", "Weekly", 0.0, 600),
+        ];
+        AgentState {
+            limits: all.into_iter().take(count).map(limit).collect(),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_limits_with_the_least_left_stay_when_there_is_little_room() {
+        let large = text(&draw(&LOOK, &limited(6), 0, false, (120, 60)));
+        for part in [
+            "╭─ Limits ",
+            "+1 more",
+            "╭─ Activity ",
+            "■ Codex",
+            "64%  3h 20m",
+            "10%   1d 4h",
+            "30% 13d 21h",
+            "0%  10h 0m",
+        ] {
+            assert!(large.contains(part), "{part}\n{large}");
+        }
+        assert!(!large.contains("100%"), "{large}");
+        let small = text(&draw(&LOOK, &limited(6), 0, false, (80, 25)));
+        assert!(small.contains("+4 more"), "{small}");
+        assert!(
+            small.contains("10%") && small.contains("0%  10h 0m"),
+            "{small}"
+        );
+        assert!(!small.contains("64%  3h"), "{small}");
+        let few = text(&draw(&LOOK, &limited(1), 0, false, (120, 60)));
+        assert!(
+            few.contains(" Remaining ") && few.contains("64%  3h 20m"),
+            "{few}"
+        );
+        assert!(!text(&draw(&LOOK, &state(), 0, false, (120, 60))).contains("Limits"));
+    }
+
     #[test]
     fn every_size_and_language_fits_and_ends_with_the_way_out() {
         let full = state();
@@ -620,6 +789,8 @@ pub(super) mod tests {
                 waiting: true,
                 ..AgentState::default()
             },
+            limited(1),
+            limited(6),
             full,
         ];
         for (index, state) in states.iter().enumerate() {

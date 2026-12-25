@@ -9,6 +9,7 @@ use super::limit_readings::{
 use super::tool_limits::OPENCODE_LOCAL;
 use crate::hub::limits::{SharedLimits, instant};
 use crate::hub::shared_settings::has_address;
+#[cfg(windows)]
 use crate::hub::{Hub, LOCAL_DEVICE_ID};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -83,6 +84,7 @@ impl Shared {
     }
 
     /// Gives them to the Hub of this app when they changed or it needs them again.
+    #[cfg(windows)]
     pub(super) fn host(&self, hub: Option<&mut Hub>, changed: bool) {
         let due = |hub: &Hub| hub.limits_at.is_none_or(|at| at.elapsed() >= AGAIN);
         if let Some(hub) = hub.filter(|hub| changed || due(hub))
@@ -94,6 +96,7 @@ impl Shared {
     }
 
     /// Adds the accounts of the other computers. `states` are this computer's.
+    #[cfg(windows)]
     pub(super) fn add_others(
         &mut self,
         states: Vec<State>,
@@ -576,6 +579,7 @@ fn by_account(state: &State) -> Vec<State> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::LOCAL_DEVICE_ID;
 
     const PC: &str = "this-computer";
 

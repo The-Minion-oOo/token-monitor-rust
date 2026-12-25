@@ -557,6 +557,11 @@ impl Checks {
         self.states.lock().expect("Limit checks").0.clone()
     }
 
+    /// Whether the thread that asks hasn't taken the first checks yet.
+    pub(super) fn begins(&self) -> bool {
+        !self.configured.0.is_empty() && self.states().is_empty()
+    }
+
     /// Whether any tool could be read, once the checks of the last refresh have ended.
     pub(super) fn outcome(&self) -> Option<bool> {
         let shown = self.states.lock().expect("Limit checks");

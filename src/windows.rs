@@ -2,6 +2,7 @@ mod activity;
 mod activity_home;
 mod activity_stage;
 mod advanced_settings;
+pub(crate) mod agent_limits;
 mod android_sync;
 mod appearance;
 mod background_image;
