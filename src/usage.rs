@@ -2061,10 +2061,6 @@ enum Request {
         revision: u64,
         view: Option<DetailView>,
     },
-    Turns {
-        revision: u64,
-        transcript: Transcript,
-    },
     Titles,
     Changed,
     Stop,
@@ -2244,6 +2240,8 @@ pub enum Update {
 pub struct Collector {
     requests: Sender<Request>,
     pub updates: Receiver<Update>,
+    /// Where the threads that read a conversation send it.
+    turns: (Sender<Update>, Arc<dyn Fn() + Send + Sync>),
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
     refresh_revision: Arc<AtomicU64>,
@@ -2261,7 +2259,7 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn start(config: Config, live_rate: bool, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(config: Config, live_rate: bool, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::start_after(config, live_rate, wake, None, false)
     }
 
@@ -2271,7 +2269,7 @@ impl Collector {
         config: Config,
         live_rate: bool,
         clear_archive: bool,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) {
         self.stop();
         self._codex_work = None;
@@ -2283,12 +2281,14 @@ impl Collector {
     fn start_after(
         config: Config,
         live_rate: bool,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
         previous: Option<(Worker, Receiver<Update>)>,
         clear_archive: bool,
     ) -> Self {
         let (requests, incoming) = mpsc::channel();
         let (publish, updates) = mpsc::channel();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let turns = (publish.clone(), Arc::clone(&wake));
         let stopping = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stopping);
         let refresh_pending = Arc::new(AtomicBool::new(false));
@@ -2298,7 +2298,6 @@ impl Collector {
         let detail_revisions = Arc::new(std::array::from_fn(|_| AtomicU64::new(0)));
         let worker_detail_revisions = Arc::clone(&detail_revisions);
         let turn_revision = Arc::new(AtomicU64::new(0));
-        let turn_revision_worker = Arc::clone(&turn_revision);
         let watching_sessions = Arc::new(AtomicBool::new(false));
         let watch_titles = Arc::clone(&watching_sessions);
         let watching_home = Arc::new(AtomicU8::new(0));
@@ -2483,7 +2482,6 @@ impl Collector {
                 let mut project_roots = ProjectRoots::new(&config);
                 let mut home = HomeSessions::default();
                 let mut next_home = None;
-                let mut turns_request = None;
                 let mut refresh_prices = false;
                 let mut first_today = true;
                 let mut force_today = true;
@@ -2532,12 +2530,6 @@ impl Collector {
                                     view,
                                 }) => {
                                     details[surface.index()].select(view, revision, now);
-                                }
-                                Ok(Request::Turns {
-                                    revision,
-                                    transcript,
-                                }) => {
-                                    turns_request = Some((revision, transcript));
                                 }
                                 Ok(Request::Titles) => {
                                     title_pending.store(false, Ordering::Relaxed);
@@ -2806,19 +2798,6 @@ impl Collector {
                                 next_shared_titles = Some(Instant::now() + delay);
                             }
                         }
-                    }
-                    if let Some((revision, transcript)) = turns_request.take() {
-                        let cancelled = || {
-                            stop_worker.load(Ordering::Relaxed)
-                                || turn_revision_worker.load(Ordering::Relaxed) != revision
-                        };
-                        if !cancelled() {
-                            let result = transcripts::read_turns(&transcript, cancelled);
-                            if !cancelled() {
-                                send(Update::Turns { revision, result });
-                            }
-                        }
-                        continue;
                     }
                     if refresh_prices && event_limit.is_none() && !interrupted() {
                         let mut command = Command::new(&config.scanner);
@@ -3272,12 +3251,6 @@ impl Collector {
                         }) => {
                             details[surface.index()].select(view, revision, Instant::now());
                         }
-                        Ok(Request::Turns {
-                            revision,
-                            transcript,
-                        }) => {
-                            turns_request = Some((revision, transcript));
-                        }
                         Ok(Request::Titles) => {
                             title_pending.store(false, Ordering::Relaxed);
                             if share_titles.load(Ordering::Relaxed) != 0 {
@@ -3310,6 +3283,7 @@ impl Collector {
         Self {
             requests,
             updates,
+            turns,
             stopping,
             refresh_pending,
             refresh_revision,
@@ -3440,15 +3414,23 @@ impl Collector {
         revision
     }
 
+    /// Reads a conversation on a thread of its own, since a long one would hold up the usage.
     pub fn watch_turns(&self, transcript: Option<Transcript>) -> u64 {
         let revision = self
             .turn_revision
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
         if let Some(transcript) = transcript {
-            let _ = self.requests.send(Request::Turns {
-                revision,
-                transcript,
+            let (publish, wake) = self.turns.clone();
+            let (stopping, current) = (self.stopping.clone(), self.turn_revision.clone());
+            thread::spawn(move || {
+                let cancelled = || {
+                    stopping.load(Ordering::Relaxed) || current.load(Ordering::Relaxed) != revision
+                };
+                let result = transcripts::read_turns(&transcript, cancelled);
+                if !cancelled() && publish.send(Update::Turns { revision, result }).is_ok() {
+                    wake();
+                }
             });
         }
         revision
@@ -4098,6 +4080,51 @@ exec cat "${0%/*}/$kind.json""#;
             }
         }
         seen
+    }
+
+    #[test]
+    fn a_conversation_is_read_while_the_worker_is_busy() {
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let id = "12345678-abcd-4abc-8234-000000000001";
+        let logs = config.scanner_home.join(".claude/projects/shop");
+        fs::create_dir_all(&logs).unwrap();
+        let reply = serde_json::json!({"type":"assistant","message":{"id":"one","usage":{"input_tokens":7}}});
+        fs::write(logs.join(format!("{id}.jsonl")), format!("{reply}\n")).unwrap();
+        let key = (Tool::Claude, id.to_owned());
+        let mut found = TitleCache::default().scan_home(
+            &config,
+            [key.clone()].into_iter(),
+            &Default::default(),
+            || false,
+        );
+        let transcript = found.sources.remove(&key).unwrap().transcript;
+        assert!(transcript.is_some());
+
+        let collector = Collector::start(config, false, || ());
+        // A worker that ended takes no requests at all.
+        collector.requests.send(Request::Stop).unwrap();
+        let worker = &collector.worker.as_ref().unwrap().thread;
+        let end = Instant::now() + Duration::from_secs(60);
+        while !worker.is_finished() {
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let wanted = collector.watch_turns(transcript);
+        let read = || {
+            collector
+                .updates
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap()
+        };
+        loop {
+            if let Update::Turns { revision, result } = read() {
+                assert_eq!((revision, result.unwrap().total), (wanted, 7));
+                break;
+            }
+        }
     }
 
     fn write_report(root: &std::path::Path, kind: &str, group: &str) {

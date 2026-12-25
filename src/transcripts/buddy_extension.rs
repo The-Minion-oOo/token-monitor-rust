@@ -69,7 +69,7 @@ fn messages(
         .into_iter()
         .flatten()
         .flatten()
-        .take(super::TURN_LIMIT)
+        .take(10_000)
     {
         if cancelled() {
             break;
@@ -266,7 +266,9 @@ pub(super) fn read_turns(
         .path
         .parent()
         .ok_or("CodeBuddy request is unavailable.")?;
-    let messages = messages(directory, &source.root, &cancelled);
+    let room = super::Room::new();
+    let messages = messages(directory, &source.root, &|| cancelled() || room.is_full(0));
+    room.check()?;
     let request = requests(&index)
         .find(|request| {
             message_ids(request).any(|id| {

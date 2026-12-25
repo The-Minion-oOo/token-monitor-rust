@@ -332,21 +332,22 @@ fn typed(text: &str) -> String {
         "<memory-compiler-execution>",
         "</memory-compiler-execution>",
     ];
-    let mut text = text.to_owned();
-    while let Some(start) = text.find(PLAN[0]) {
-        let plan = &text[start + PLAN[0].len()..];
-        let Some(end) = plan.find(PLAN[1]) else {
-            text.truncate(start);
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some((before, plan)) = rest.split_once(PLAN[0]) {
+        kept.push_str(before);
+        let Some((plan, after)) = plan.split_once(PLAN[1]) else {
+            rest = "";
             break;
         };
-        let plan_end = start + PLAN[0].len() + end + PLAN[1].len();
-        let plan: Value = serde_json::from_str(&plan[..end]).unwrap_or_default();
+        let plan: Value = serde_json::from_str(plan).unwrap_or_default();
         let event = string(&[&plan["planner_ir"], &plan], &["source_event"]);
         // One inside the event itself isn't opened again.
-        let event = event.unwrap_or_default().replace(PLAN[0], "");
-        text.replace_range(start..plan_end, &event);
+        kept.push_str(&event.unwrap_or_default().replace(PLAN[0], ""));
+        rest = after;
     }
-    let mut text = after_blocks(&text, &CONTEXT).trim();
+    kept.push_str(rest);
+    let mut text = after_blocks(&kept, &CONTEXT).trim();
     while let Some(start) = ["delivery-runtime", "memory-recall"]
         .iter()
         .find_map(|tag| {
@@ -515,87 +516,93 @@ pub(super) fn read_turns(
     let mut snapshot = Vec::new();
     let mut legacy = Legacy::default();
     let mut records = 0;
-    let scan = for_reader(file, 0, &cancelled, |line| {
-        records += 1;
-        if room.is_full(records / 10) {
-            return false;
-        }
-        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-        if line.iter().all(u8::is_ascii_whitespace) {
-            return true;
-        }
-        let Ok(record) = serde_json::from_slice::<Value>(line) else {
-            return false;
-        };
-        let payload = [&record["payload"], &record["data"]]
-            .into_iter()
-            .find(|value| value.is_object())
-            .unwrap_or(&record);
-        let fields = ["event_type", "eventType", "kind", "type"];
-        let root_kind = string(&[&record], &fields).unwrap_or_default();
-        let kind = if root_kind == "event" || root_kind.is_empty() {
-            string(&[payload], &fields).unwrap_or_default()
-        } else {
-            root_kind
-        };
-        let version = record
-            .get("schema_version")
-            .or_else(|| record.get("schemaVersion"));
-        let incoming = if matches!(root_kind, "replace" | "append")
-            && version.and_then(Value::as_u64) == Some(1)
-        {
-            Format::Snapshot
-        } else if version.is_none()
-            && payload
-                .get("schema_version")
-                .or_else(|| payload.get("schemaVersion"))
-                .is_none()
-            && (matches!(
-                kind,
-                "user.message"
-                    | "user_message"
-                    | "model.final"
-                    | "model_final"
-                    | "model.turn.started"
-            ) || kind.starts_with("tool."))
-        {
-            Format::Legacy
-        } else {
-            return false;
-        };
-        if format.as_ref().is_some_and(|format| *format != incoming) {
-            return false;
-        }
-        format = Some(incoming);
-        if format == Some(Format::Snapshot) {
-            let messages = match record.get("messages") {
-                Some(Value::Array(messages)) => messages.as_slice(),
-                None => &[],
-                _ => return false,
+    let scan = for_reader(
+        file,
+        0,
+        || cancelled() || room.is_full(0),
+        |line| {
+            records += 1;
+            if room.is_full(records / 10) {
+                return false;
+            }
+            let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+            if line.iter().all(u8::is_ascii_whitespace) {
+                return true;
+            }
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                return false;
             };
-            if root_kind == "replace" {
-                snapshot.clear();
-            } else if record["message_index"].as_u64() != Some(snapshot.len() as u64) {
+            let payload = [&record["payload"], &record["data"]]
+                .into_iter()
+                .find(|value| value.is_object())
+                .unwrap_or(&record);
+            let fields = ["event_type", "eventType", "kind", "type"];
+            let root_kind = string(&[&record], &fields).unwrap_or_default();
+            let kind = if root_kind == "event" || root_kind.is_empty() {
+                string(&[payload], &fields).unwrap_or_default()
+            } else {
+                root_kind
+            };
+            let version = record
+                .get("schema_version")
+                .or_else(|| record.get("schemaVersion"));
+            let incoming = if matches!(root_kind, "replace" | "append")
+                && version.and_then(Value::as_u64) == Some(1)
+            {
+                Format::Snapshot
+            } else if version.is_none()
+                && payload
+                    .get("schema_version")
+                    .or_else(|| payload.get("schemaVersion"))
+                    .is_none()
+                && (matches!(
+                    kind,
+                    "user.message"
+                        | "user_message"
+                        | "model.final"
+                        | "model_final"
+                        | "model.turn.started"
+                ) || kind.starts_with("tool."))
+            {
+                Format::Legacy
+            } else {
+                return false;
+            };
+            if format.as_ref().is_some_and(|format| *format != incoming) {
                 return false;
             }
-            if room.is_full((snapshot.len() + messages.len()).saturating_sub(1)) {
-                return false;
+            format = Some(incoming);
+            if format == Some(Format::Snapshot) {
+                let messages = match record.get("messages") {
+                    Some(Value::Array(messages)) => messages.as_slice(),
+                    None => &[],
+                    _ => return false,
+                };
+                if root_kind == "replace" {
+                    snapshot.clear();
+                } else if record["message_index"].as_u64() != Some(snapshot.len() as u64) {
+                    return false;
+                }
+                if room.is_full((snapshot.len() + messages.len()).saturating_sub(1)) {
+                    return false;
+                }
+                let time = (root_kind == "append").then(|| date(&[&record])).flatten();
+                snapshot.extend(
+                    messages
+                        .iter()
+                        .map(|message| snapshot_message(message, time)),
+                );
+            } else {
+                if room.is_full(legacy.messages.len()) {
+                    return false;
+                }
+                legacy.push(kind, &record, payload);
             }
-            let time = (root_kind == "append").then(|| date(&[&record])).flatten();
-            snapshot.extend(
-                messages
-                    .iter()
-                    .map(|message| snapshot_message(message, time)),
-            );
-        } else {
-            if room.is_full(legacy.messages.len()) {
-                return false;
-            }
-            legacy.push(kind, &record, payload);
-        }
-        true
-    })
+            true
+        },
+    )
     .map_err(|_| "Could not read the Reasonix session transcript.")?;
+    room.check()?;
     let messages = if format == Some(Format::Snapshot) {
         snapshot
     } else {
@@ -610,9 +617,7 @@ pub(super) fn read_turns(
             Message::Ignored => (),
         }
     }
-    let mut turns = finish_turns(rows, parser.prompts, scan.complete, true);
-    turns.cut = room.cut.get();
-    Ok(turns)
+    Ok(finish_turns(rows, parser.prompts, scan.complete, true))
 }
 
 #[cfg(test)]
