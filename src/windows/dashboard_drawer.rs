@@ -140,10 +140,7 @@ impl Drawer {
             spread: 0,
             color: Color32::from_black_alpha(92),
         };
-        let frame = egui::Frame::new()
-            .inner_margin(4)
-            .corner_radius(14)
-            .shadow(shadow);
+        let frame = egui::Frame::new().inner_margin(4);
         let glass = Glass {
             tint: palette.panel.gamma_multiply(0.46),
             light: look.overlay(1.0),
@@ -196,6 +193,11 @@ impl Drawer {
                 ));
                 let back_of = vec![glass.unwrap_or_else(solid), outline];
                 ui.painter().set(back, egui::Shape::Vec(back_of));
+                // Inside the panel, the shadow would show through the glass.
+                for around in around(rect) {
+                    let painter = ui.painter().with_clip_rect(around);
+                    painter.add(shadow.as_shape(rect, 14));
+                }
                 output
             });
         // A click that only closes a menu of the contents keeps the drawer open.
@@ -404,6 +406,18 @@ pub(super) fn live_chip(ui: &Ui, left: egui::Pos2, text: &str, color: Color32) {
     chip(ui, left, text, color, color.gamma_multiply(0.14), 14.0);
     ui.painter()
         .circle_filled(left + vec2(8.0, 0.0), 2.25, color);
+}
+
+/// Everything outside `rect`, in four parts.
+fn around(rect: Rect) -> [Rect; 4] {
+    let all = Rect::EVERYTHING;
+    let beside = Rect::from_x_y_ranges(all.x_range(), rect.y_range());
+    [
+        all.with_max_y(rect.top()),
+        all.with_min_y(rect.bottom()),
+        beside.with_max_x(rect.left()),
+        beside.with_min_x(rect.right()),
+    ]
 }
 
 fn chip(ui: &Ui, left: egui::Pos2, text: &str, color: Color32, fill: Color32, indent: f32) -> f32 {
