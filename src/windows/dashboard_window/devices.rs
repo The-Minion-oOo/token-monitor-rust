@@ -218,7 +218,7 @@ impl State {
         self.available() && self.scope != Scope::Local
     }
 
-    pub(super) fn generation(&self) -> u64 {
+    pub(in crate::windows) fn generation(&self) -> u64 {
         self.generation
     }
 
@@ -451,7 +451,7 @@ impl State {
         let mut rows = Vec::new();
         if all {
             match local() {
-                Answer::Ready(own) => rows = own,
+                Answer::Ready(own) => rows = own.to_vec(),
                 answer => return answer,
             }
         }
@@ -478,7 +478,7 @@ impl State {
         }
         // The order would tell which rows come from the same device.
         rows.sort_by(|a, b| (&a.name, a.tokens).cmp(&(&b.name, b.tokens)));
-        Answer::Ready(rows)
+        Answer::Ready(rows.into())
     }
 
     pub(super) fn label(&self, language: desktop_locale::Language) -> Option<&str> {
@@ -774,7 +774,7 @@ mod tests {
             cache_write: Some(0),
             unclassified: None,
         };
-        let local = || Answer::Ready(vec![own.clone()]);
+        let local = || Answer::Ready([own.clone()].into());
         let none = || Err(Answer::Missing);
         let ask = |state: &State, period| state.model_totals(period, local, none(), now());
         let mut good = state(&|_| {});
@@ -862,7 +862,7 @@ mod tests {
                 cache_write: None,
                 unclassified: None,
             };
-            let local = || Answer::Ready(vec![own]);
+            let local = || Answer::Ready([own].into());
             state.model_totals(period, local, Ok(&histories), now())
         };
         let sums = |answer| {
