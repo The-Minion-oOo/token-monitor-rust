@@ -178,11 +178,30 @@ impl<A: Ask> Questions<'_, A> {
 
 /// Asks for everything the role needs and saves it. Returns whether anything was saved.
 pub(super) fn run(ask: &mut impl Ask, folder: &Path, computer: &Computer<'_>) -> io::Result<bool> {
-    let (mut settings, more) = Settings::open_to_change(folder)?;
+    let (settings, more) = Settings::open_to_change(folder)?;
     let mut questions = Questions {
         ask,
         language: settings.shown_in(),
     };
+    let saved = choose(&mut questions, settings, more, folder, computer);
+    let left = [io::ErrorKind::Interrupted, io::ErrorKind::UnexpectedEof];
+    if saved
+        .as_ref()
+        .is_err_and(|error| left.contains(&error.kind()))
+    {
+        questions.say(Text::NothingSaved);
+        return Ok(false);
+    }
+    saved
+}
+
+fn choose<A: Ask>(
+    questions: &mut Questions<'_, A>,
+    mut settings: Settings,
+    more: bool,
+    folder: &Path,
+    computer: &Computer<'_>,
+) -> io::Result<bool> {
     questions.say(Text::Intro);
     let tags = Language::CHOICES.map(Language::tag).join(", ");
     settings.language = questions.value(
@@ -200,12 +219,12 @@ pub(super) fn run(ask: &mut impl Ask, folder: &Path, computer: &Computer<'_>) ->
     )?];
     settings.role = Some(role);
     if role.serves() {
-        own_hub(&mut questions, &mut settings, role, computer)?;
+        own_hub(questions, &mut settings, role, computer)?;
     } else {
-        remote_hub(&mut questions, &mut settings, computer)?;
+        remote_hub(questions, &mut settings, computer)?;
     }
     if role.sends() {
-        usage(&mut questions, &mut settings, computer)?;
+        usage(questions, &mut settings, computer)?;
     }
 
     questions.ask.say("");
@@ -648,8 +667,8 @@ mod tests {
             "n",
         ];
         for length in 0..answers.len() {
-            let (result, _) = answer(&folder, &answers[..length], &refuse);
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            let (saved, shown) = answer(&folder, &answers[..length], &refuse);
+            assert!(!saved.unwrap() && shown.ends_with("Nothing was saved.\n"));
         }
         let (saved, shown) = answer(&folder, &answers, &refuse);
         assert!(!saved.unwrap());
@@ -666,7 +685,8 @@ mod tests {
             std::fs::write(path(root.path()), old).unwrap();
             let start = ["en", "3", "", "", "", "", "", "", "", ""];
             // Leaving early changes nothing.
-            assert!(answer(root.path(), &start, &never).0.is_err());
+            let (saved, shown) = answer(root.path(), &start, &never);
+            assert!(!saved.unwrap() && shown.contains("Nothing was saved."));
             assert_eq!(std::fs::read_to_string(path(root.path())).unwrap(), old);
 
             let (saved, shown) = answer(root.path(), &[&start[..], &["y"]].concat(), &never);

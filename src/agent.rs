@@ -333,18 +333,7 @@ fn set_up(folder: &Path) -> io::Result<bool> {
         check: &check,
     };
     let _ending = restore_when_ended();
-    match setup::run(&mut setup::Terminal, folder, &computer) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::Interrupted | io::ErrorKind::UnexpectedEof
-            ) =>
-        {
-            say("Nothing was saved.")?;
-            Ok(false)
-        }
-        result => result,
-    }
+    setup::run(&mut setup::Terminal, folder, &computer)
 }
 
 /// While a secret is typed the terminal shows nothing. Gives it back also when the system ends
