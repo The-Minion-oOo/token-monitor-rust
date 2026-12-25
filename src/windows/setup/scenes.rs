@@ -27,25 +27,35 @@ fn fill(
         (rect.left_top(), vec2(1.0, 1.0), top),
         (rect.right_top(), vec2(-1.0, 1.0), top),
     ];
-    let mut edge: Vec<Pos2> = Vec::new();
+    // Each point has the half of its soft edge, which only the round parts have.
+    let mut edge: Vec<(Pos2, Vec2)> = Vec::new();
     for (quarter, (corner, inward, radius)) in corners.into_iter().enumerate() {
         for step in 0..=STEPS {
             let turn = quarter as f32 + step as f32 / STEPS as f32;
-            let at = corner + inward * radius + Vec2::angled(FRAC_PI_2 * turn) * radius;
-            if let (0, Some(&from)) = (step, edge.last()) {
-                edge.extend((1..STEPS).map(|part| from.lerp(at, part as f32 / STEPS as f32)));
+            let out = Vec2::angled(FRAC_PI_2 * turn);
+            let at = corner + (inward + out) * radius;
+            let soft = out * radius.min(0.5);
+            if let (0, Some(&(from, before))) = (step, edge.last()) {
+                edge.extend((1..STEPS).map(|part| {
+                    let part = part as f32 / STEPS as f32;
+                    (from.lerp(at, part), before + (soft - before) * part)
+                }));
             }
-            edge.push(at);
+            edge.push((at, soft));
         }
     }
     let middle = rect.min + middle * rect.size();
     let mut mesh = Mesh::default();
     mesh.colored_vertex(middle, color((middle - rect.min) / rect.size()));
     let count = edge.len() as u32;
-    for ring in 0..RINGS {
-        for (point, &end) in (0..count).zip(&edge) {
-            let at = middle.lerp(end, (ring + 1) as f32 / RINGS as f32);
-            mesh.colored_vertex(at, color((at - rect.min) / rect.size()));
+    for ring in 0..=RINGS {
+        for (point, &(end, soft)) in (0..count).zip(&edge) {
+            if ring == RINGS {
+                mesh.colored_vertex(end + soft, Color32::TRANSPARENT);
+            } else {
+                let at = middle.lerp(end - soft, (ring + 1) as f32 / RINGS as f32);
+                mesh.colored_vertex(at, color((at - rect.min) / rect.size()));
+            }
             let here = 1 + ring * count + point;
             let next = 1 + ring * count + (point + 1) % count;
             if let Some(inner) = here.checked_sub(count).filter(|_| ring > 0) {
