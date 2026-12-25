@@ -91,9 +91,9 @@ If you select Cursor, put its usage exports in `tokscale/cursor-cache` under the
 
 ## With the desktop app
 
-The app and the agent read the same logs, so only one of them sends the usage of a computer at a time. The agent stops with a message while the app shares its usage or runs a Hub, or while another agent is running. With both roles the Hub starts anyway, and its agent waits and sends within 15 seconds after the other program stops. If the agent was first, the app still opens and shows its own usage. It says under **Settings → Multi-device Sync** that the agent is sending, and takes over within 15 seconds after the agent stops.
+The app and the agent read the same logs, so only one of them sends the usage of a computer to a Hub at a time. The agent stops with a message while the app sends to the same Hub or runs it, or while another agent sends to it. With both roles the Hub starts anyway, and its agent waits and sends within 15 seconds after the other program stops. The app and agents can send to different Hubs side by side. If the agent reaches the app’s own Hub through another name, such as a proxy, the app can’t tell that it is the same one. If the agent was first, the app still opens and shows its own usage. It says under **Settings → Multi-device Sync** that the agent is sending, and takes over as soon as the agent stops.
 
-Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, remove the old device once under **Settings → Multi-device Sync**.
+Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub after the next upload.
 
 An agent inside WSL has its own user folder and can’t see the app. Leave out WSL sources in the app when that agent sends them.
 
