@@ -443,7 +443,7 @@ impl Settings {
             }
             let line = Stroke::new(1.0, look.line(0.16));
             painter.circle(center, 9.0, look.panel, line);
-            marks::paint(ui, Mark::Listed(tool), center, 10.0, look.muted);
+            marks::paint(ui, Mark::Tool(tool), center, 10.0, look.muted);
         }
     }
 }
@@ -575,7 +575,7 @@ impl Row<'_> {
         let color = if tracks { look.text } else { look.muted };
         logo(
             ui,
-            Mark::Listed(tool),
+            Mark::Tool(tool),
             rect.left_center() + vec2(7.0, 0.0),
             color,
         );
@@ -713,7 +713,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for (tool, y) in [(Tool::Codex, 20.0), (Tool::Zed, 60.0)] {
-                logo(ui, Mark::Listed(tool), pos2(20.0, y), Color32::WHITE);
+                logo(ui, Mark::Tool(tool), pos2(20.0, y), Color32::WHITE);
             }
         });
         output.textures_delta.clear();

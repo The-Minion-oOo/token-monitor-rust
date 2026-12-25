@@ -36,7 +36,6 @@ pub(super) struct Palette {
     pub(super) dark: bool,
     vendors: [Color32; theme::VENDOR_COUNT],
     models: [Color32; theme::FALLBACK_MODELS.len()],
-    gemini_cli: Color32,
 }
 
 fn with_alpha(color: Color32, alpha: u8) -> Color32 {
@@ -79,7 +78,6 @@ impl Palette {
             dark,
             vendors: vendors.map(|color| theme::readable(color, colors)),
             models: theme::FALLBACK_MODELS.map(|rgb| theme::readable(theme::hex(rgb), colors)),
-            gemini_cli: theme::readable(theme::hex(0x1e1e2e), colors),
         }
     }
 
@@ -110,12 +108,7 @@ impl Palette {
     }
 
     pub(super) fn tool_color(self, tool: Tool) -> Color32 {
-        // Gemini CLI has its own mark. The Gemini vendor colour covers its models.
-        if tool == Tool::Gemini {
-            self.gemini_cli
-        } else {
-            self.vendor(tool.id())
-        }
+        self.vendor(tool.id())
     }
 
     /// The colour for a tool's display name. Rust may not know a tool from another device.

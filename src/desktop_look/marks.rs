@@ -17,8 +17,6 @@ use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Mark<'a> {
     Tool(Tool),
-    /// A tool in a settings list, where every logo has the color of the text.
-    Listed(Tool),
     /// A model's vendor. An unknown one shows the app's own Σ.
     Vendor(Option<&'a str>),
     /// The account or plan a quota belongs to.
@@ -48,16 +46,11 @@ macro_rules! logos {
 logos! {
     "alibaba" "amp" "antigravity" "cherrystudio" "claude" "cline" "codebuddy" "codex" "cohere"
     "commandcode" "copilot" "cursor" "deepseek" "devin" "doubao" "ernie" "gemini" "gemini-cli"
-    "goose" "grok" "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "manus" "meta"
+    "goose" "grok" "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "longcat" "manus" "meta"
     "minimax" "mistral" "newapi" "notion" "nvidia" "ollama" "openclaw" "opencode" "openrouter"
     "pi" "qoder" "qwen" "raven" "stepfun" "sub2api" "thirdparty" "tray-claude" "tray-codex" "trae" "unsloth" "volcengine" "workbuddy"
     "xai" "xiaomi" "zai"
 }
-
-/// The one logo that keeps its own colors.
-const FULL_COLOR: &str = "gemini-cli";
-/// The same logo in the color of the text.
-const ONE_COLOR: &str = "gemini-cli-ink";
 
 /// Xiaomi's logo is two lines of text, which can't be read below this many pixels.
 const SMALLEST_XIAOMI: f32 = 28.0;
@@ -66,14 +59,10 @@ impl Mark<'_> {
     /// The logo at a size in pixels, or the letter shown in its place.
     pub(crate) fn logo(self, pixels: f32) -> Result<Logo, char> {
         let id = match self {
-            Self::Tool(Tool::Gemini) => FULL_COLOR,
+            Self::Tool(Tool::Gemini) => "gemini-cli",
             Self::Tool(Tool::Grok) | Self::Provider("grok") => "xai",
             Self::Vendor(Some("xai")) => "grok",
             Self::Vendor(None) => return Err('Σ'),
-            Self::Listed(Tool::Gemini) => {
-                return logo(FULL_COLOR).map(|(_, svg)| (ONE_COLOR, svg)).ok_or('G');
-            }
-            Self::Listed(tool) => return Self::Tool(tool).logo(pixels),
             Self::Tool(tool) => tool.id(),
             Self::Tray("claude") => "tray-claude",
             Self::Tray("codex") => "tray-codex",
@@ -146,13 +135,8 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, center: Pos2, size: f32, color: Col
         ui.data_mut(|data| data.insert_temp(key, texture.clone()));
         texture
     });
-    let tint = if logo.0 == FULL_COLOR {
-        Color32::from_white_alpha(color.a())
-    } else {
-        color
-    };
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    ui.painter().image(texture.id(), place, whole, tint);
+    ui.painter().image(texture.id(), place, whole, color);
 }
 
 fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
@@ -185,24 +169,13 @@ pub(crate) fn pixels((name, svg): Logo, size: u16, ink: Color32, own: bool) -> V
     let mut canvas = RenderContext::new_with(size, size, settings);
     let shift = Affine::translate((-corner[0], -corner[1]));
     canvas.set_transform(Affine::scale(f64::from(size) / extent) * shift);
-    let linear = |[start, end]: [(f64, f64); 2], stops: [(f32, u32); 3]| {
-        let stops = stops.map(|(at, rgb)| {
+    let gradient = (own && name == "tray-codex").then(|| {
+        let stops = [(0.0, 0xb1a7ff_u32), (0.5, 0x7a9dff), (1.0, 0x3941ff)].map(|(at, rgb)| {
             let [_, red, green, blue] = rgb.to_be_bytes();
             (at, Color::from_rgb8(red, green, blue))
         });
-        Some(Gradient::new_linear(start, end).with_stops(stops))
-    };
-    let gradient = match name {
-        FULL_COLOR => linear(
-            [(24.0, 6.587), (0.0, 16.494)],
-            [(0.0, 0xee4d5d), (0.328, 0xb381dd), (0.476, 0x207cfe)],
-        ),
-        "tray-codex" if own => linear(
-            [(12.0, 3.0), (12.0, 21.0)],
-            [(0.0, 0xb1a7ff), (0.5, 0x7a9dff), (1.0, 0x3941ff)],
-        ),
-        _ => None,
-    };
+        Gradient::new_linear((12.0, 3.0), (12.0, 21.0)).with_stops(stops)
+    });
     let lines = attribute(root, "stroke").is_some();
     for element in shapes.split('<').filter(|part| part.starts_with("path")) {
         let path = BezPath::from_svg(attribute(element, "d").expect("Logo")).expect("Logo");
@@ -285,17 +258,13 @@ mod tests {
     }
 
     #[test]
-    fn only_gemini_cli_keeps_its_own_colors_outside_the_settings() {
-        let own = |logo| {
-            let red = Color32::from_rgb(200, 30, 30);
-            let image = pixels(logo, 24, red, false);
-            let mut dots = image.as_chunks::<4>().0.iter();
-            dots.any(|pixel| pixel[2] > pixel[0])
-        };
+    fn every_logo_takes_the_color_of_the_text() {
+        let red = Color32::from_rgb(200, 30, 30);
         for &name in LOGOS {
-            assert_eq!(own(logo(name).unwrap()), name == FULL_COLOR, "{name}");
+            let image = pixels(logo(name).unwrap(), 24, red, false);
+            let mut dots = image.as_chunks::<4>().0.iter();
+            assert!(dots.all(|pixel| pixel[2] <= pixel[0]), "{name}");
         }
-        assert!(!own(Mark::Listed(Tool::Gemini).logo(24.0).unwrap()));
     }
 
     #[test]
@@ -303,6 +272,7 @@ mod tests {
         let name = |mark: Mark<'_>| mark.logo(48.0).map(|logo| logo.0);
         assert_eq!(name(Mark::Tool(Tool::Gemini)), Ok("gemini-cli"));
         assert_eq!(name(Mark::Vendor(Some("gemini"))), Ok("gemini"));
+        assert_eq!(name(Mark::Vendor(Some("longcat"))), Ok("longcat"));
         assert_eq!(name(Mark::Tool(Tool::Grok)), Ok("xai"));
         assert_eq!(name(Mark::Vendor(Some("xai"))), Ok("grok"));
         assert_eq!(name(Mark::Provider("grok")), Ok("xai"));
@@ -321,7 +291,7 @@ mod tests {
         assert_eq!(name(Mark::Tray("kiro")), Ok("kiro"));
         assert_eq!(name(Mark::Tray("minimax")), Ok("minimax"));
         assert_eq!(Mark::Tray("minimax").logo(16.0).err(), Some('M'));
-        assert_eq!(name(Mark::Listed(Tool::Droid)), Err('F'));
+        assert_eq!(name(Mark::Tool(Tool::Droid)), Err('F'));
         assert_eq!(name(Mark::Vendor(None)), Err('Σ'));
         let letters: Vec<_> = Tool::ALL
             .into_iter()
