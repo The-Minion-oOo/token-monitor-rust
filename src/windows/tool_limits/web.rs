@@ -964,6 +964,13 @@ struct Session {
     device: Option<String>,
 }
 
+/// The value of the session cookie that a pasted Cursor sign-in holds.
+pub(super) fn cursor_token(raw: &str) -> Option<Zeroizing<String>> {
+    let session = session(Provider::Cursor, raw)?;
+    let (_, value) = session.header.split_once('=')?;
+    Some(secret(&[value]))
+}
+
 /// Text with a secret in it, written once into the only copy.
 fn secret(parts: &[&str]) -> Zeroizing<String> {
     Zeroizing::new(parts.concat())

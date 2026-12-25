@@ -8,6 +8,7 @@ use crate::dpapi;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
@@ -86,6 +87,11 @@ impl Record {
             name: None,
             ..self.clone()
         }
+    }
+
+    /// Tells this credential from the one that replaces it, and nothing about either.
+    pub(super) fn mark(&self) -> String {
+        format!("{:x}", Sha256::digest(&self.protected))
     }
 
     /// The credential, if it was saved here for the host it goes to. Only `InvalidData` is

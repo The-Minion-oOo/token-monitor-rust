@@ -622,6 +622,11 @@ impl Credential {
         credential
     }
 
+    /// What the usage sync gives the scanner, if this is a sign-in for Cursor.
+    pub(super) fn cursor_token(&self) -> Option<Zeroizing<String>> {
+        web::cursor_token(&self.key)
+    }
+
     fn fits(&self, source: Source) -> bool {
         match source {
             Source::Web(web) => web.configured(&self.key, &self.workspace),
