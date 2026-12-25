@@ -41,7 +41,7 @@ The setup is in `agent.json`, in one of these folders:
 - Linux: `~/.local/state/token-monitor-rust/agent`
 - macOS: `~/Library/Application Support/Token Monitor Rust/agent`
 
-If that file is damaged or has a role from a newer version, the agent says so and starts nothing. Setup then starts with what it can read, or from defaults, and keeps the old file as `agent.unreadable-1.json`. That copy still has the old secret, so delete it when you don’t need it. A language from a newer version falls back to the one of the system.
+If that file is damaged or has a role from a newer version, the agent says so and starts nothing. Setup then starts with what it can read, or from defaults, and keeps the old file as `agent.unreadable-1.json`. Setup names that copy at the end. It can hold the old secret as plain text, so delete it when you don’t need it. A language from a newer version falls back to the one of the system.
 
 Nothing starts by itself when I sign in. To have that, I give `token-monitor-agent run` to the service manager of the system. On Linux, a user service in `~/.config/systemd/user/token-monitor-agent.service` can look like this. `systemctl --user enable --now token-monitor-agent` turns it on.
 

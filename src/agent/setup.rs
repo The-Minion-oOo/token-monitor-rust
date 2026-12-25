@@ -694,7 +694,8 @@ mod tests {
             let copy = root
                 .path()
                 .join(format!("agent.unreadable-{}.json", number + 1));
-            assert!(shown.contains(&copy.display().to_string()), "{shown}");
+            let kept = format!("{}. It can hold an old secret", copy.display());
+            assert!(shown.contains(&kept), "{shown}");
             assert_eq!(std::fs::read_to_string(copy).unwrap(), old);
             let settings = Settings::open(root.path()).unwrap();
             assert_eq!(settings.role, Some(Role::Both));
