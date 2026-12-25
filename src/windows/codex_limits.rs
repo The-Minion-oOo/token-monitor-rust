@@ -755,7 +755,7 @@ impl Limits {
                     && status == Status::Ready
                     && quota.is_some(),
                 quota,
-                account: self.accounts.as_ref().and_then(Profiles::active_slot),
+                account: self.accounts.as_ref().map(Profiles::active_slot),
             }
         })
     }

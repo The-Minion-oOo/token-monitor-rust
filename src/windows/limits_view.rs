@@ -177,10 +177,10 @@ impl Account {
 }
 
 /// The accounts behind the states, in their order. `identify` gives the place an account
-/// has on the paired Hub and its name.
+/// has here or on the paired Hub and its name.
 pub(super) fn accounts(
     states: Vec<State>,
-    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Option<usize>, Option<String>),
+    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Option<(u8, usize)>, Option<String>),
 ) -> Vec<Account> {
     let mut accounts = Vec::new();
     for state in states {
@@ -203,10 +203,10 @@ pub(super) fn accounts(
                 signed_in: state.signed_in,
                 quota,
             };
-            accounts.push((rank.unwrap_or(usize::MAX), account));
+            accounts.push((rank.unwrap_or((u8::MAX, 0)), account));
         }
     }
-    let same = |a: &(usize, Account), b: &(usize, Account)| a.1.entry().id == b.1.entry().id;
+    let same = |a: &(_, Account), b: &(_, Account)| a.1.entry().id == b.1.entry().id;
     for own in accounts.chunk_by_mut(same) {
         own.sort_by_key(|(rank, _)| *rank);
         let count = own.len();

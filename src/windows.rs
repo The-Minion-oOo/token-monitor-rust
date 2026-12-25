@@ -2798,6 +2798,7 @@ impl TrayApp {
         states.extend(self.limit_checks.states());
         states.extend(self.limit_reports.states());
         let mut shown = self.limit_providers.shown();
+        shown.retain(|entry| !self.limit_providers.rests(entry, &self.limit_credentials));
         if self.benchmark {
             let fixtures = self.limit_reports.states();
             let fixtures = fixtures.map(|state| state.provider.entry());
@@ -2832,10 +2833,14 @@ impl TrayApp {
             let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
             let named = named.or_else(|| self.limit_credentials.name(slot?));
             let named = named.or_else(|| self.codex_limits.profile_name(slot?));
-            (
-                key.and_then(|key| hub.provider_rank(key)),
-                named.map(Into::into),
-            )
+            // An order of this computer comes before that of the Hub.
+            let own = slot.and_then(|slot| self.limit_providers.account_place(slot));
+            let shared = key.and_then(|key| hub.provider_rank(key));
+            let rank = match (own, shared) {
+                (Some(own), _) => Some((0, own)),
+                (None, shared) => shared.map(|rank| (1, rank)),
+            };
+            (rank, named.map(Into::into))
         });
         if self.limit_accounts != accounts {
             self.limit_accounts = accounts;
