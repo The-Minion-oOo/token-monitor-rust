@@ -487,7 +487,12 @@ fn commit_reply(
                 ack["fixedRangeRevision"] = json!(revision);
             }
         }
-        let changed = refresh && latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+        let changed = refresh
+            && if options.minimal {
+                latest.take_upload(uploads)
+            } else {
+                latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+            };
         if !options.minimal
             && let Some(frame) = latest.current()
         {

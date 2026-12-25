@@ -2,7 +2,7 @@ use super::{ServerState, authorized, reply, titles, unauthorized};
 use axum::body::to_bytes;
 use axum::extract::{Query, Request, State};
 use axum::response::Response;
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -607,7 +607,7 @@ pub(super) async fn put(
             {
                 Ok(Admission::Ready(complete)) => {
                     response = reply(StatusCode::OK, json!({"complete":complete}));
-                    complete && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+                    complete && latest.take_upload(uploads)
                 }
                 Ok(Admission::Daily(snapshot)) => {
                     pending = Some(snapshot);
@@ -641,7 +641,7 @@ pub(super) async fn put(
                 ) {
                     Ok(()) => {
                         response = reply(StatusCode::OK, json!({"complete":true}));
-                        latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+                        latest.take_upload(uploads)
                     }
                     Err(error) => {
                         response = error.response();
