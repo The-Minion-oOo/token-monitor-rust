@@ -20,6 +20,8 @@ Each other profile has an **Also show** switch under the selected one. While it 
 
 For several workspaces, prepare one folder for each and choose the workspace while signing in. When two folders are signed in to the same account and workspace, it is shown once. Each check runs the app server of Codex with that folder, like the check of the selected profile. Token Monitor never writes `auth.json`, and a folder that is switched off is not opened.
 
+Once several accounts are shown, drag one by its grip in the Codex settings to change their order, or focus the grip and use the arrow keys.
+
 Alerts and the switch confirmation still follow the selected profile.
 
 ## Windows replay

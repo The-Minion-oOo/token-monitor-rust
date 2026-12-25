@@ -163,6 +163,10 @@ struct Saved {
     dashboard_order: Vec<String>,
     /// The usage items that are left out everywhere, as `provider/item`.
     hidden_items: Vec<String>,
+    /// The saved accounts that aren't checked for now.
+    paused: Vec<u64>,
+    /// The accounts of this computer the user placed. The others follow.
+    account_order: Vec<u64>,
 }
 
 /// Which list an order belongs to.
@@ -389,12 +393,15 @@ impl Providers {
                 check,
                 origin,
             };
-            let before = checks.len();
-            for &check in entry.adapters {
-                let saved = credentials.accounts(check).map(Record::unnamed);
-                checks.extend(saved.map(|record| wanted(check, Origin::Saved(record))));
-            }
-            if checks.len() > before {
+            let mut saved = accounts(entry, credentials).peekable();
+            if saved.peek().is_some() {
+                // Paused accounts don't bring back the sign-in they took the place of.
+                let active = saved.filter(|record| !self.is_paused(record.id));
+                checks.extend(active.filter_map(|record| {
+                    let mut adapters = entry.adapters.iter();
+                    let check = adapters.find(|check| **check == record.check)?;
+                    Some(wanted(check, Origin::Saved(record.unnamed())))
+                }));
                 continue;
             }
             if entry.background {
@@ -406,6 +413,46 @@ impl Providers {
             checks.extend(local.map(|check| wanted(check, Origin::SignIn)));
         }
         checks
+    }
+
+    pub(super) fn is_paused(&self, account: u64) -> bool {
+        self.saved.value.paused.contains(&account)
+    }
+
+    /// Whether every saved account of a provider is paused, so nothing is shown of it.
+    pub(super) fn rests(&self, entry: &Entry, credentials: &Credentials) -> bool {
+        let mut saved = accounts(entry, credentials).peekable();
+        saved.peek().is_some() && saved.all(|record| self.is_paused(record.id))
+    }
+
+    pub(super) fn set_paused(&mut self, account: u64, on: bool) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.paused.retain(|paused| *paused != account);
+        if on {
+            next.paused.push(account);
+        }
+        self.change(next)
+    }
+
+    /// Where the user put an account among the others of its provider.
+    pub(super) fn account_place(&self, account: u64) -> Option<usize> {
+        let mut order = self.saved.value.account_order.iter();
+        order.position(|placed| *placed == account)
+    }
+
+    /// Moves an account to another row of the accounts of its provider.
+    pub(super) fn move_account(
+        &mut self,
+        shown: &[u64],
+        account: u64,
+        row: usize,
+    ) -> Result<(), &'static str> {
+        let mut own: Vec<_> = shown.iter().copied().filter(|id| *id != account).collect();
+        own.insert(row.min(own.len()), account);
+        let mut next = self.saved.value.clone();
+        next.account_order.retain(|placed| !own.contains(placed));
+        next.account_order.extend(own);
+        self.change(next)
     }
 
     pub(super) fn codex_in_background(&self) -> bool {
@@ -528,6 +575,15 @@ impl Providers {
         next.placed_mut(place).clear();
         self.change(next)
     }
+}
+
+/// The saved accounts of a provider, one kind of credential after the other.
+fn accounts<'a>(
+    entry: &'a Entry,
+    credentials: &'a Credentials,
+) -> impl Iterator<Item = &'a Record> {
+    let checks = entry.adapters.iter();
+    checks.flat_map(|check| credentials.accounts(check))
 }
 
 /// The tools with usage here whose limits need no pasted credential. This looks at
@@ -744,6 +800,38 @@ mod tests {
             "minimax-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), expected);
+
+        // A paused account isn't checked, and the sign-in here doesn't stand in for it.
+        providers.set_paused(zai, true).unwrap();
+        providers.set_paused(first, true).unwrap();
+        let mut providers = Providers::open(root.path(), limits(true, true), None);
+        let active = [
+            "muse",
+            &format!("deepseek#{second}"),
+            "minimax?",
+            "minimax-cn?",
+        ];
+        assert_eq!(checks(&providers, &credentials), active);
+        let rests = |id| providers.rests(find(id).unwrap(), &credentials);
+        assert_eq!(
+            ["zai", "deepseek", "minimax"].map(rests),
+            [true, false, false]
+        );
+        for account in [zai, first] {
+            providers.set_paused(account, false).unwrap();
+        }
+        assert_eq!(checks(&providers, &credentials), expected);
+
+        // The order of one provider leaves the others alone.
+        let places =
+            |providers: &Providers| [first, second, zai].map(|id| providers.account_place(id));
+        assert_eq!(places(&providers), [None; 3]);
+        providers.move_account(&[first, second], second, 0).unwrap();
+        assert_eq!(places(&providers), [Some(1), Some(0), None]);
+        providers.move_account(&[zai], zai, 5).unwrap();
+        providers.move_account(&[second, first], second, 1).unwrap();
+        let [one, two, other] = places(&providers).map(Option::unwrap);
+        assert!(one < two && other < one);
         providers.set_enabled("deepseek", false).unwrap();
         credentials.remove(zai).unwrap();
         let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];

@@ -172,9 +172,8 @@ impl Profiles {
             .collect()
     }
 
-    /// The slot of the active profile, unless it is the one Codex itself uses.
-    pub fn active_slot(&self) -> Option<u64> {
-        (self.active() != Choice::Default).then(|| self.active().slot())
+    pub fn active_slot(&self) -> u64 {
+        self.active().slot()
     }
 
     /// The name the user gave the profile of a slot.
@@ -493,12 +492,12 @@ mod tests {
         };
         assert_eq!(slots(&profiles), [(3, false)]);
         assert_eq!(profiles.name(3), Some("Second"));
-        assert_eq!((profiles.name(1), profiles.active_slot()), (None, None));
+        assert_eq!((profiles.name(1), profiles.active_slot()), (None, 1));
 
         let account = Account::codex("user", "workspace").unwrap();
         profiles.activate(Choice::Saved(1), &account).unwrap();
         assert_eq!(slots(&profiles), [(1, true)]);
-        assert_eq!(profiles.active_slot(), Some(3));
+        assert_eq!(profiles.active_slot(), 3);
         profiles.set_beside(Choice::Saved(0), true).unwrap();
         let restarted = Profiles::open(path, default);
         assert_eq!(slots(&restarted), [(1, true), (2, false)]);
