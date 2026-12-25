@@ -1432,6 +1432,11 @@ mod tests {
         assert_eq!(unsafe { KillTimer(window, TURN_TIMER) }, 0);
     }
 
+    /// A dock from before new ones began with the limits.
+    fn three_rows() -> Layout {
+        serde_json::from_str("{}").unwrap()
+    }
+
     /// Draws the rail with the card of `active` open, and the history of its first row.
     fn dock(
         name: &str,
@@ -1611,12 +1616,12 @@ mod tests {
             items: Some(every_item()),
             ..Layout::default()
         };
-        dock("dock-first-rows", Layout::default(), 96, [2, 0], None);
+        dock("dock-first-rows", three_rows(), 96, [2, 0], None);
         for name in ["dock-history", "dock-history-light"] {
-            let open = dock(name, Layout::default(), 144, [2, 0], Some(true));
+            let open = dock(name, three_rows(), 144, [2, 0], Some(true));
             assert_ne!(
                 open,
-                dock("dock-shut", Layout::default(), 144, [2, 0], Some(false))
+                dock("dock-shut", three_rows(), 144, [2, 0], Some(false))
             );
         }
         for (dpi, percent) in [(96, 100), (144, 150), (192, 200), (288, 300)] {
@@ -1639,7 +1644,7 @@ mod tests {
             let named = |card: &str| format!("dock-{card}-{}", language.tag());
             assert_ne!(top, dock(&named("top"), custom(), 288, [1, 0], None));
             let open = Some(true);
-            dock(&named("history"), Layout::default(), 96, [2, 0], open);
+            dock(&named("history"), three_rows(), 96, [2, 0], open);
         }
         let before = handles();
         for _ in 0..100 {

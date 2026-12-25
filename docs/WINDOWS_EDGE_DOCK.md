@@ -72,23 +72,23 @@ The timing tests use the same pointer states and elapsed times as Javis v0.109.0
 
 ### Items
 
-A new dock starts with Today, Sessions, and Quota. **Items & indicators** shows them as a small rail with the options of the chosen item beside it. Click **+** for more, and drag an item or press the up and down arrow keys to reorder. **Reset** goes back to the first three.
+A new dock starts with up to three connected limits, in the order of AI Tool Limits. It follows them until you edit the list. **Items & indicators** shows the items as a small rail with the options of the chosen item beside it. Click **+** for more, and drag an item or press the up and down arrow keys to reorder. **Reset** goes back to the connected limits.
 
 | Item | Rail | Card | Options |
 | --- | --- | --- | --- |
 | Usage for any Home period | Tokens and cost | Tokens for each tool and the cost | Show cost on the rail |
 | Live rate | Tokens per second or minute | Both rates | Rate |
-| Sessions | A count, with the working tools or live rate below | Recent sessions | Running only, group by tool, what the rail shows |
+| Sessions | A count, with the logos of the working tools or the live rate below | Recent sessions | Running only, group by tool, what the rail shows |
 | Cache hit rate | Today's rate | Tokens from the cache and the rest | None |
 | Limits for a provider | Its mark in a ring of what is left, and the percentage | Each window with its reset and history, recent sessions, and usage | Quota window, rail value for Codex, usage, sessions |
 
-Percentages follow the Used or Remaining choice in AI Tool Limits, and the card says which one it is. The ring always shows what is left. **Rail value** chooses between the current Codex account and the one with the least left. Only the selected Codex profile is read, so both show the same number for now. Other providers show the one with the least left. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
+Percentages follow the Used or Remaining choice in AI Tool Limits, and the card says which one it is. The ring always shows what is left. A thin arc turns inside it while a session of that tool was used within the last ten minutes. The arc makes ten steps a second and only while the rail is on the screen, and it stands still when animations are off in Windows. **Rail value** chooses between the current Codex account and the one with the least left. Only the selected Codex profile is read, so both show the same number for now. Other providers show the one with the least left. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
 
 A quota row takes 70 DIPs and any other row 56. They shrink to 54 and 48 to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
 
 **Quota history** opens the history of a quota in its card on hover, on click, or never. [Saved history](WINDOWS_QUOTA_HISTORY.md)
 
-Docks saved before this change keep their three rows and order. I skip items from a newer version that this one doesn't know. The next edit saves the list without them and copies the original file beside it with `.newer-1` in its name. Tests cover up to 24 items from 100% to 300% scaling and draw the rail and every card off screen. I haven't scrolled or edited the rail with a pointer on a real desktop yet.
+Docks saved by an earlier version keep Today, Sessions and Quota in their order. I skip items from a newer version that this one doesn't know. The next edit saves the list without them and copies the original file beside it with `.newer-1` in its name. Tests cover up to 24 items from 100% to 300% scaling and draw the rail and every card off screen. I haven't scrolled or edited the rail with a pointer on a real desktop yet.
 
 The Javis v0.109.0 reorder function and Rust setting keep unnamed items at the end and skip duplicate and unknown items. On two extended displays at 100%, an earlier generated replay kept Quota, Today, and Sessions in that order while Today refreshed from 400 to 660 with Home hidden. I updated the replay for the item list but haven't run it again. [Focused replay](../benchmarks/windows_edge_dock.py)
 
