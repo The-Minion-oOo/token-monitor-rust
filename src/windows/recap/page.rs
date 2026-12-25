@@ -136,6 +136,8 @@ fn outgrown(next: [f64; 5], last: [f64; 5]) -> bool {
 #[derive(Default)]
 pub(in crate::windows) struct Page {
     pub(super) range: Option<Range>,
+    /// The range that was on, picked or not.
+    shown: Option<Range>,
     from_start: bool,
     pub(super) chapter: Option<Chapter>,
     /// The chapters whose question was answered.
@@ -547,7 +549,13 @@ impl Page {
         film.stage.still = self.still();
         film.stage.resize(size);
         film.paint_with(ui, theme);
-        let same_range = self.range.is_none_or(|range| range == film.snap.range);
+        let range = Some(film.snap.range);
+        let same_range = self.shown == range;
+        self.shown = range;
+        // Only a pick is kept, so that the default can change with the calendar.
+        if self.range != range {
+            self.range = None;
+        }
         let at = self.chapter.filter(|at| film.snap.chapters.contains(at));
         let same = at.is_some() && same_range && !self.from_start;
         if !same {
@@ -555,7 +563,6 @@ impl Page {
             self.guess = None;
             self.chapter = Some(Chapter::Open);
         }
-        self.range = Some(film.snap.range);
         if same {
             film.beat = was.map_or(usize::MAX, |was| was.beat);
         }
@@ -573,7 +580,9 @@ impl Page {
             film.frame.data.key.scope == frame.data.key.scope
                 && film.frame.data.key.today == frame.data.key.today
                 && film.frame.data.key.language == frame.data.key.language
-                && self.range == Some(film.snap.range)
+                && self.range.is_none_or(|range| range == film.snap.range)
+                // Picking a range starts it, even the one that is on.
+                && self.chapter.is_some()
                 && !self.from_start
                 && (Arc::ptr_eq(&film.seen_data, &frame.data)
                     || !outgrown(weigh(&frame.data), film.weight))

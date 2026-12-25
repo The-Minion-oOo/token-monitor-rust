@@ -215,6 +215,59 @@ fn the_figures_stay_until_they_would_read_differently() {
     assert_eq!(window.page.chapter(), Chapter::Year);
 }
 
+/// Usage on each day from November 2026 until `today`.
+fn until(today: &str) -> Frame {
+    let today: NaiveDate = today.parse().unwrap();
+    let days: Vec<_> = NaiveDate::from_ymd_opt(2026, 11, 1)
+        .unwrap()
+        .iter_days()
+        .take_while(|day| *day <= today)
+        .map(|day| {
+            json!({"date": day, "tokens": 1000, "cost": 1.0,
+                "perClient": {"codex": {"tokens": 1000, "cost": 1.0}}})
+        })
+        .collect();
+    let summary = json!({"activeDaysComplete": true});
+    let history = json!({"daily": days, "dailyTotals": days, "summary": summary});
+    Frame::of(&history, Vec::new(), today)
+}
+
+#[test]
+fn only_a_picked_year_stays_when_the_default_changes() {
+    let [last, this] = [2026, 2027].map(Range::Year);
+    let mut window = Window::new(until("2027-01-10"));
+    window.draw(0.0, Vec::new());
+    window.key(Key::ArrowRight);
+    assert_eq!(window.film().snap.range, last);
+    // The same year goes on where it was.
+    window.page.rest();
+    window.frame = until("2027-01-11");
+    window.draw(0.1, Vec::new());
+    assert_eq!(window.film().snap.range, last);
+    assert_eq!(window.page.chapter(), Chapter::Year);
+    window.page.rest();
+    window.frame = until("2027-02-10");
+    window.draw(0.1, Vec::new());
+    assert_eq!(window.film().snap.range, this);
+    assert_eq!(window.page.chapter(), Chapter::Open);
+
+    window.key(Key::ArrowRight);
+    window.page.range = Some(last);
+    window.page.chapter = None;
+    window.draw(0.1, Vec::new());
+    assert_eq!(window.page.chapter(), Chapter::Open);
+    window.key(Key::ArrowRight);
+    window.page.rest();
+    window.frame = until("2027-03-10");
+    window.draw(0.1, Vec::new());
+    assert_eq!(window.film().snap.range, last);
+    assert_eq!(window.page.chapter(), Chapter::Year);
+    // The button of the year that is on starts it again.
+    window.page.chapter = None;
+    window.draw(0.1, Vec::new());
+    assert_eq!(window.page.chapter, Some(Chapter::Open));
+}
+
 #[test]
 fn this_device_is_named_in_the_language_of_the_window() {
     let mut window = Window::new(on_two_devices(Language::English));
