@@ -6,15 +6,12 @@ use super::texts::Text;
 use super::words::Word;
 use super::{parse_clients, term, valid_name};
 use crate::hub::HubSettings;
-use crate::hub_endpoint::Endpoint;
+use crate::hub_endpoint::{Endpoint, is_short_secret};
 use crate::language::Language;
 use crate::output::say;
 use std::io::{self, BufRead};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
-
-/// A typed secret with fewer characters gets a warning.
-const SHORT: usize = 16;
 
 /// Where the questions go and the answers come from.
 pub(super) trait Ask {
@@ -323,7 +320,7 @@ fn own_secret<A: Ask>(
         }
         _ => loop {
             let secret = questions.secret(false)?;
-            if secret.as_ref().is_some_and(|secret| secret.len() < SHORT) {
+            if secret.as_deref().is_some_and(is_short_secret) {
                 questions.say(Text::ShortSecret);
                 if !questions.yes(Text::UseAnyway, false)? {
                     continue;
