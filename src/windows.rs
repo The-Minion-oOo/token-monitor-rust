@@ -501,15 +501,6 @@ pub fn run() -> eframe::Result {
         }
         Err(error) => return Err(eframe::Error::AppCreation(Box::new(error))),
     }
-    options.config.cursor_error = collection_settings::configure_cursor(&options.config)
-        .err()
-        .map(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                "Cursor collection found more than one export folder."
-            } else {
-                "The scanner settings could not be saved for the Cursor export folder."
-            }
-        });
     options.config.antigravity_cache_ready =
         collection_settings::configure_antigravity(&options.config).is_ok();
     let mut viewport = egui::ViewportBuilder::default()
@@ -2989,6 +2980,7 @@ impl TrayApp {
         self.dashboard_window.close(ctx, self.benchmark);
         self.quitting = true;
         self.configure_limits();
+        self.collection_settings.stop_cursor_sync();
         self.codex_limits.close();
         self.claude_limits.close();
         self.limit_list.close();
@@ -4155,6 +4147,15 @@ impl eframe::App for TrayApp {
             self.appearance.glass_tint_alpha(),
         );
         self.currency.poll(ctx);
+        let wake = ctx.clone();
+        let next_sync = self.collection_settings.sync_cursor(
+            &self.limit_credentials,
+            !self.benchmark && !self.quitting,
+            move || wake.request_repaint_of(egui::ViewportId::ROOT),
+        );
+        if let Some(wait) = next_sync {
+            ctx.request_repaint_after(wait);
+        }
         self.retry_session_settings(ctx);
         self.release_check.poll();
         if let Some(result) = self.export.poll()
