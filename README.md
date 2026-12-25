@@ -49,22 +49,27 @@
   <img src="docs/assets/readme/desktop-light.webp" alt="Three Windows app screens with made-up data: Home with today’s total, limits and activity, Sessions with tokens per session, and Trends with the last 7 days of usage." width="100%">
 </picture>
 
-<p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show a build from after Preview 5, and some spacing has changed since.</sub></p>
+<p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show the current development build, which is newer than Preview 5.</sub></p>
 
 **Works with 44 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds read Codex and Claude Code for now. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
 
 ## Small and quick
 
-I ran Desktop Preview 5 and the original Token Monitor v0.108.0 on the same Windows PC, with the same 3,160 made-up sessions.
+I ran the original Token Monitor v0.109.0 and a Rust build from December 24, 2026 on the same Windows PC, with the same 3,160 made-up sessions.
 
-| Windows, median | Token Monitor v0.108.0 | Rust Preview 5 |
+| Windows | Token Monitor v0.109.0 | Rust development build |
 | --- | ---: | ---: |
-| Memory with the window open | 575 MiB | **141 MiB** |
+| Memory with the window open | 572 MiB | **152 MiB** |
+| Memory with the window hidden | 626 MiB | **154 MiB** |
 | Reopening the app to today’s total | 2.1 s | **0.2 s** |
-| First launch to today’s total | 4.9 s | **3.5 s** |
-| New reply to updated total | 2.8 s | **2.0 s** |
+| First launch to today’s total | 5.1 s | **3.4 s** |
+| New reply to updated total | 2.9 s | **2.2 s** |
+| CPU time per minute with the window hidden | 0.77 s | **0.03 s** |
+| CPU time in the first minute after launch | **1.0 s** | 4.7 s |
 
-These are small samples: three launches of each kind and one live replay per app. The open window was Home in Rust and the Dashboard in the original. On macOS and Linux, Rust also opened sooner and used less memory, but it checks for new usage once a minute, so live updates take longer than the original’s. [All results and how I measured them](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
+These are small samples: the median of three launches of each kind, two new replies, and one minute for each memory and CPU value. The open window was Home in Rust and the Dashboard in the original. Rust works harder right after a first launch, because it reads your whole history then. Raw results: [original](benchmarks/windows_december_2026_javis.json) · [Rust](benchmarks/windows_december_2026_rust.json)
+
+On macOS and Linux, I compared Desktop Preview 5. It also opened sooner and used less memory, but it checks for new usage once a minute, so live updates take longer than the original’s. [Results for all three systems](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
 
 I also compared the Dashboard’s Live Flow view with v0.109.0. I used a development build from after Preview 5, and the app has changed since, so the next preview may differ.
 
@@ -73,7 +78,7 @@ I also compared the Dashboard’s Live Flow view with v0.109.0. I used a develop
 | CPU, share of one core | 36.5% | **3.5%** |
 | Memory | 365–389 MiB | **106–114 MiB** |
 
-Both apps had the same made-up usage, the same window size, three running sessions and motion on. CPU is the median of 60-second runs, four for Rust and three for the original, which was set to keep drawing on the test desktop. With the window hidden, some earlier Rust builds used more CPU than the original, so I don’t claim a win there.
+Both apps had the same made-up usage, the same window size, three running sessions and motion on. CPU is the median of 60-second runs, four for Rust and three for the original, which was set to keep drawing on the test desktop.
 
 ## On your phone
 
