@@ -1422,6 +1422,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Reading shared sessions…", "正在讀取共享會話…", "正在读取共享会话…", "공유 세션을 읽는 중…", "共有セッションを読み取り中…", "Lendo as sessões compartilhadas…", "Leyendo las sesiones compartidas…"],
     ["Reading subscriptions…", "正在讀取訂閱…", "正在读取订阅…", "구독을 읽는 중…", "サブスクリプションを読み取り中…", "Lendo as assinaturas…", "Leyendo las suscripciones…"],
     ["Reading the local session transcript…", "正在讀取本機對話紀錄…", "正在读取本地对话记录…", "로컬 대화 기록을 읽는 중…", "ローカルの会話記録を読み取り中…", "Lendo a transcrição local da sessão…", "Leyendo la transcripción local de la sesión…"],
+    ["Reading this file takes too long. Choose a simpler drawing.", "讀取這個檔案太久了。請選擇較簡單的圖形。", "读取这个文件太久了。请选择较简单的图形。", "이 파일을 읽는 데 너무 오래 걸립니다. 더 단순한 그림을 선택하세요.", "このファイルの読み込みに時間がかかりすぎています。もっと単純な図を選んでください。", "A leitura deste arquivo está demorando demais. Escolha um desenho mais simples.", "Este archivo tarda demasiado en leerse. Elige un dibujo más sencillo."],
     ["Reading turn usage…", "正在讀取逐回合用量…", "正在读取逐回合用量…", "턴별 사용량을 읽는 중…", "ターンごとの使用量を読み取り中…", "Lendo o uso por turno…", "Leyendo el uso por turno…"],
     ["Reads export files on this computer and asks Cursor for nothing.", "讀取這台電腦上的匯出檔案，不會向 Cursor 查詢任何資料。", "读取这台电脑上的导出文件，不会向 Cursor 查询任何数据。", "이 컴퓨터의 내보내기 파일만 읽고 Cursor에는 아무것도 요청하지 않습니다.", "このコンピューター上のエクスポートファイルを読み取り、Cursor には何も問い合わせません。", "Lê os arquivos de exportação neste computador e não pede nada ao Cursor.", "Lee los archivos de exportación de este equipo y no le pide nada a Cursor."],
     ["Reasoning", "推理", "推理", "추론", "推論", "Raciocínio", "Razonamiento"],

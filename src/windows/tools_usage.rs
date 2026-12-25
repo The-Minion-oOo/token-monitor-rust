@@ -82,11 +82,11 @@ fn report_tools(
     }
 }
 
-/// Counts the Chinese version of Qoder in the row of the international one.
-fn join_qoder(totals: &mut ByTool<u128>, report: Option<&ModelReport>) -> Option<ModelReport> {
+/// The report with the Chinese version of Qoder in the row of the international one, unless the
+/// sum is too large.
+fn join_qoder(report: &ModelReport) -> Option<ModelReport> {
     let (one, other) = (Tool::Qoder, Tool::QoderCn);
-    totals[one.index()] += std::mem::take(&mut totals[other.index()]);
-    let mut report = report?.clone();
+    let mut report = report.clone();
     if let Some(usage) = report.tools.remove(&other) {
         report.tools.entry(one).or_default().add(usage).ok()?;
     }
@@ -126,8 +126,13 @@ impl TrayApp {
         let versions = [Tool::Qoder, Tool::QoderCn];
         if !Options::of(ui.ctx()).separate_qoder && versions.iter().all(|tool| tools.contains(tool))
         {
-            joined = join_qoder(&mut totals, usage.pricing);
-            tools = self.tool_list.listed(totals);
+            joined = usage.pricing.and_then(join_qoder);
+            // Both rows stay when their costs can't be added.
+            if joined.is_some() == usage.pricing.is_some() {
+                let [one, other] = versions.map(Tool::index);
+                totals[one] += std::mem::take(&mut totals[other]);
+                tools = self.tool_list.listed(totals);
+            }
         }
         if self.benchmark {
             report_tools(ui, period, &usage, &tools, &self.model_settings.aliases);
@@ -293,24 +298,18 @@ mod tests {
     #[test]
     fn both_versions_of_qoder_can_share_a_row() {
         let (one, other) = (Tool::Qoder, Tool::QoderCn);
-        let mut totals = [0; Tool::ALL.len()];
-        totals[one.index()] = 30;
-        totals[other.index()] = 12;
-        totals[Tool::Codex.index()] = 5;
         let models = |input, cost| BTreeMap::from([("auto".to_owned(), usage(input, cost))]);
-        let report = ModelReport {
+        let mut report = ModelReport {
             timing: Default::default(),
             day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
             tools: [(one, usage(30, 1.0)), (other, usage(12, 0.5))].into(),
             models: [(one, models(30, 1.0)), (other, models(12, 0.5))].into(),
         };
-        let joined = join_qoder(&mut totals, Some(&report)).unwrap();
-        assert_eq!(totals[one.index()], 42);
-        assert_eq!(totals[other.index()], 0);
-        assert_eq!(totals[Tool::Codex.index()], 5);
+        let joined = join_qoder(&report).unwrap();
         assert_eq!(joined.tools, [(one, usage(42, 1.5))].into());
         assert_eq!(joined.models, [(one, models(42, 1.5))].into());
-        assert!(join_qoder(&mut totals, None).is_none());
+        report.tools.insert(other, usage(u64::MAX, 0.5));
+        assert!(join_qoder(&report).is_none());
     }
 
     #[test]

@@ -254,26 +254,26 @@ pub(super) fn font_data(bytes: Blob, face: &Face) -> FontData {
 /// A font from its whole `file`, at this weight if it has several. In a collection it is the one
 /// with these `names`, the table of that kind.
 #[cfg(windows)]
-pub(crate) fn own(file: Vec<u8>, names: &[u8], weight: f32) -> Option<FontData> {
+pub(crate) fn own(file: eframe::epaint::text::Blob, names: &[u8], weight: f32) -> Option<FontData> {
     use skrifa::Tag;
 
+    let bytes = (*file).as_ref();
     let wanted = |font: &skrifa::FontRef<'_>| {
         let table = font.table_data(Tag::new(b"name"));
         table.is_some_and(|table| table.as_bytes() == names)
     };
-    let index = match skrifa::raw::FileRef::new(&file).ok()? {
+    let index = match skrifa::raw::FileRef::new(bytes).ok()? {
         skrifa::raw::FileRef::Font(_) => 0,
         skrifa::raw::FileRef::Collection(fonts) => {
             (0..fonts.len()).find(|index| fonts.get(*index).is_ok_and(|font| wanted(&font)))?
         }
     };
-    if !usable(&file, index, 'n') {
+    if !usable(bytes, index, 'n') {
         return None;
     }
-    let varies = skrifa::FontRef::from_index(&file, index)
+    let varies = skrifa::FontRef::from_index(bytes, index)
         .is_ok_and(|font| font.axes().get_by_tag(Tag::new(b"wght")).is_some());
-    let mut data = FontData::from_owned(file);
-    data.index = index;
+    let mut data = FontData::from_blob(file, index);
     if varies {
         data.tweak.coords = VariationCoords::new([(b"wght", weight)]);
     }

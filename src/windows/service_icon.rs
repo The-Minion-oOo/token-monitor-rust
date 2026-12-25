@@ -7,7 +7,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, Ui};
 use image::{ImageEncoder, RgbaImage, imageops};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_PNG_EDGE: u32 = 4096;
@@ -16,8 +19,63 @@ const PREFIX: &str = "data:image/png;base64,";
 /// The longest text a record may hold, as in Javis.
 const MAX_LENGTH: usize = 24 * 1024;
 
+/// A small drawing can repeat its shapes so often that it takes minutes.
+const PATIENCE: Duration = Duration::from_secs(5);
+pub(super) const REFUSED: &str =
+    "Choose a valid PNG or SVG up to 1 MB. PNG images can be at most 4,096 × 4,096 pixels.";
+const TOO_SLOW: &str = "Reading this file takes too long. Choose a simpler drawing.";
+
+/// A chosen file that is read on a thread of its own, so the window never waits for it.
+pub(super) struct Reading {
+    answer: Receiver<io::Result<String>>,
+    since: Instant,
+}
+
+impl Reading {
+    pub(super) fn start(path: PathBuf, ctx: &egui::Context) -> io::Result<Self> {
+        let (sender, answer) = channel();
+        let (viewport, ctx) = (ctx.viewport_id(), ctx.clone());
+        thread::Builder::new()
+            .name("service-icon".into())
+            // The library follows up to 1,024 levels of groups.
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let _ = sender.send(import(&path));
+                ctx.request_repaint_of(viewport);
+            })?;
+        let since = Instant::now();
+        Ok(Self { answer, since })
+    }
+
+    /// The icon once it is read, or what to say instead.
+    pub(super) fn poll(&self, ctx: &egui::Context) -> Option<Result<String, &'static str>> {
+        match self.answer.try_recv() {
+            Ok(icon) => Some(icon.map_err(|_| REFUSED)),
+            Err(TryRecvError::Disconnected) => Some(Err(REFUSED)),
+            Err(TryRecvError::Empty) => {
+                let left = PATIENCE.saturating_sub(self.since.elapsed());
+                if left.is_zero() {
+                    return Some(Err(TOO_SLOW));
+                }
+                ctx.request_repaint_after(left);
+                None
+            }
+        }
+    }
+
+    /// A file that has been read for this long.
+    #[cfg(test)]
+    pub(super) fn waiting(
+        elapsed: Duration,
+    ) -> (std::sync::mpsc::Sender<io::Result<String>>, Self) {
+        let (sender, answer) = channel();
+        let since = Instant::now() - elapsed;
+        (sender, Self { answer, since })
+    }
+}
+
 /// Reads a PNG or an SVG and returns it as the text for a record.
-pub(super) fn import(path: &Path) -> io::Result<String> {
+fn import(path: &Path) -> io::Result<String> {
     let bytes =
         desktop_import::read_local_file(path, MAX_SOURCE_BYTES)?.ok_or(io::ErrorKind::NotFound)?;
     let kind = path.extension().unwrap_or_default().to_ascii_lowercase();
@@ -166,6 +224,58 @@ mod tests {
         ] {
             assert!(read(icon).is_none(), "{icon}");
         }
+    }
+
+    #[test]
+    fn repeated_shapes_are_read_beside_the_window_up_to_a_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        // Every group holds the one before it several times.
+        let nested = |levels: usize, copies: usize| {
+            let mut shapes =
+                r##"<g id="g0"><rect width="32" height="16" fill="#00f"/></g>"##.to_owned();
+            for level in 1..=levels {
+                let below = format!(r##"<use href="#g{}"/>"##, level - 1).repeat(copies);
+                shapes += &format!(r##"<g id="g{level}">{below}</g>"##);
+            }
+            let head = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16">"#;
+            let path = folder.path().join(format!("{levels}-{copies}.svg"));
+            std::fs::write(&path, format!("{head}{shapes}</svg>")).unwrap();
+            path
+        };
+        let deep = folder.path().join("deep.svg");
+        let [open, close] = ["<g opacity=\"0.999\">", "</g>"].map(|tag| tag.repeat(1000));
+        let shapes = format!(r##"{open}<rect width="32" height="16" fill="#00f"/>{close}"##);
+        let head = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16">"#;
+        std::fs::write(&deep, format!("{head}{shapes}</svg>")).unwrap();
+        let ctx = egui::Context::default();
+        for (path, works) in [
+            (deep, true),
+            (nested(3, 3), true),
+            // Ten billion rectangles.
+            (nested(10, 10), false),
+            // More levels than the library follows.
+            (nested(5000, 1), false),
+        ] {
+            let reading = Reading::start(path.clone(), &ctx).unwrap();
+            let icon = reading
+                .answer
+                .recv_timeout(Duration::from_secs(300))
+                .unwrap();
+            assert_eq!(icon.is_ok(), works, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_file_that_takes_too_long_is_given_up() {
+        let ctx = egui::Context::default();
+        let (sender, reading) = Reading::waiting(Duration::ZERO);
+        assert!(reading.poll(&ctx).is_none());
+        sender.send(Ok("icon".into())).unwrap();
+        assert_eq!(reading.poll(&ctx), Some(Ok("icon".into())));
+        let (sender, reading) = Reading::waiting(PATIENCE);
+        assert_eq!(reading.poll(&ctx), Some(Err(TOO_SLOW)));
+        drop(sender);
+        assert_eq!(reading.poll(&ctx), Some(Err(REFUSED)));
     }
 
     #[test]

@@ -446,8 +446,10 @@ pub(super) struct Editor {
     picked: bool,
     search: String,
     choosing_account: bool,
-    /// The chosen file was no usable icon.
-    icon_refused: bool,
+    /// The chosen file while it is read.
+    icon: Option<service_icon::Reading>,
+    /// Why the chosen file is no icon.
+    icon_refused: Option<&'static str>,
     pub armed: Armed<String>,
     /// The draft before anything was typed.
     start: Draft,
@@ -488,7 +490,8 @@ impl Editor {
             saved,
             error: None,
             busy: false,
-            icon_refused: false,
+            icon: None,
+            icon_refused: None,
             start: (record.clone(), plans.clone(), entry.clone()),
             leaving: Armed(None),
             record,
@@ -568,6 +571,7 @@ impl Editor {
             ui.disable();
         }
         style(ui);
+        self.take_icon(ui.ctx());
         let outcome = match self.step {
             Step::Picker => {
                 self.picker(ui, data);
@@ -785,17 +789,29 @@ impl Editor {
             return;
         }
         if let Some(path) = file_picker::open(label, "PNG, SVG", "*.png;*.svg") {
-            let icon = service_icon::import(&path);
-            self.icon_refused = icon.is_err();
-            if let Ok(icon) = icon {
-                self.record.custom_icon = icon;
-            }
+            let reading = service_icon::Reading::start(path, ui.ctx());
+            self.icon_refused = reading.is_err().then_some(service_icon::REFUSED);
+            self.icon = reading.ok();
+        }
+    }
+
+    /// Takes over the chosen icon once it is read.
+    fn take_icon(&mut self, ctx: &egui::Context) {
+        let Some(icon) = self.icon.as_ref().and_then(|icon| icon.poll(ctx)) else {
+            return;
+        };
+        // An answer that comes after this one has nowhere to go.
+        self.icon = None;
+        self.icon_refused = icon.as_ref().err().copied();
+        if let Ok(icon) = icon
+            && self.record.is_custom()
+        {
+            self.record.custom_icon = icon;
         }
     }
 
     fn icon_rows(&mut self, ui: &mut Ui) {
-        if self.icon_refused {
-            let text = "Choose a valid PNG or SVG up to 1 MB. PNG images can be at most 4,096 × 4,096 pixels.";
+        if let Some(text) = self.icon_refused {
             let color = Palette::workspace(ui).error;
             ui.label(
                 RichText::new(phrase(ui, text))
@@ -811,6 +827,7 @@ impl Editor {
         rows::segments_row(ui, "Icon style", flat, &styles);
         rows::row(ui, "Icon", None, 28.0, |ui, _| {
             if rows::icon_button(ui, icons::REMOVE, phrase(ui, "Remove icon")).clicked() {
+                self.icon = None;
                 self.record.custom_icon.clear();
                 self.record.custom_icon_monochrome = false;
             }
@@ -1367,6 +1384,7 @@ impl Editor {
                 .clicked()
         };
         let accent = Look::of(ui).accent;
+        let ready = self.icon.is_none();
         ui.horizontal(|ui| {
             if let Some(saved) = self.saved.as_ref().filter(|_| self.step != Step::Picker) {
                 let id = saved.id.clone();
@@ -1384,7 +1402,11 @@ impl Editor {
             ui.with_layout(layout, |ui| {
                 let mut primary = |icon, label| {
                     let font = font(ui, 11.5);
-                    rows::outlined_button(ui, icon, label, font, Some(accent)).clicked()
+                    // A chosen icon that is still read would be missing from the record.
+                    ui.add_enabled_ui(ready, |ui| {
+                        rows::outlined_button(ui, icon, label, font, Some(accent)).clicked()
+                    })
+                    .inner
                 };
                 match self.step {
                     Step::Picker => {}
