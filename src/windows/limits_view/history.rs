@@ -1,7 +1,7 @@
 //! The card with the history of an account: a trend, two weeks of daily use and a window to
 //! choose.
 
-use super::super::edge_dock::QuotaHistory;
+use super::super::limit_settings::QuotaHistory;
 use super::{Account, DETAILS, ends, font, line};
 use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::rows::segment_button;

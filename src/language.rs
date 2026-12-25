@@ -180,6 +180,7 @@ impl Language {
     }
 
     /// A [`Self::named_date`] that always says the year.
+    #[cfg(desktop)]
     pub(crate) fn full_date(self, date: NaiveDate) -> String {
         self.named_date(date, NaiveDate::MIN)
     }

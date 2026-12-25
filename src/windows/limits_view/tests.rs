@@ -60,10 +60,13 @@ impl Screen {
             let label = self.nodes.iter().find(|(node, _)| node == id)?;
             label.1.label().or(label.1.value())
         };
-        self.nodes.iter().find(|(_, node)| {
+        let named = self.nodes.iter().filter(|(_, node)| {
             let own = node.label().or(node.labelled_by().first().and_then(label));
             own == Some(name) && node.role() != Role::Label && !node.is_disabled()
-        })
+        });
+        // The nodes have no order. The first one is the topmost.
+        let top = |node: &Node| node.bounds().map_or(0.0, |rect| rect.y0);
+        named.min_by(|(_, a), (_, b)| top(a).total_cmp(&top(b)))
     }
 
     fn click(&mut self, name: &str, mut add: impl FnMut(&mut Ui)) {

@@ -7,7 +7,6 @@ use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
 use super::{limit_providers, limit_settings, tool_limits};
 use crate::desktop_locale::{Language, language};
-#[cfg(windows)]
 use crate::desktop_look::rows::{choices, menu};
 use crate::hub::shared_settings::has_address;
 use crate::tray_quota::{self, Observation, duration_label};
