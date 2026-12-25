@@ -814,7 +814,7 @@ impl SessionView {
         let title = group_title(ui, &index.rows[head], group, aliases);
         let back = session_detail_heading(ui, &title, "Sessions", None);
         let mut opened = None;
-        let closed = back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let closed = back.clicked() || escape(ui);
         ui.horizontal(|ui| {
             let count = group.members.len();
             let caption = match kind {
@@ -933,7 +933,7 @@ impl SessionView {
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
         }
-        if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if back.clicked() || escape(ui) {
             if !back.clicked_by(egui::PointerButton::Primary) {
                 self.focus_result = Some((process_tool(id), id.clone()));
             }
@@ -1010,7 +1010,7 @@ impl SessionView {
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
         }
-        if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if back.clicked() || escape(ui) {
             if !back.clicked_by(egui::PointerButton::Primary) {
                 self.focus_result = Some((row.session.tool, row.session.id.clone()));
             }
@@ -1111,6 +1111,11 @@ impl SessionView {
             }
         }
     }
+}
+
+/// Whether Escape closes the details. Nothing else reacts to it then.
+fn escape(ui: &mut Ui) -> bool {
+    ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
 fn session_detail_heading(
