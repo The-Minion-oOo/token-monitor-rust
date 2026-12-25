@@ -340,15 +340,13 @@ impl WindowContent {
 fn settings_trigger(ui: &mut Ui, name: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::click());
     let color = super::header::action_background(ui, &response);
-    let painter = ui.painter();
-    let center = rect.center();
-    let stroke = egui::Stroke::new(1.0, color);
-    painter.circle_stroke(center, 4.6, stroke);
-    painter.circle_stroke(center, 1.9, stroke);
-    for step in 0..8 {
-        let radius = egui::Vec2::angled(step as f32 * std::f32::consts::FRAC_PI_4);
-        painter.line_segment([center + radius * 4.55, center + radius * 6.5], stroke);
-    }
+    let place = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0));
+    crate::desktop_look::paint(
+        ui.painter(),
+        crate::desktop_look::icons::SETTINGS,
+        place,
+        color,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     response.on_hover_text(name)
 }
@@ -390,12 +388,12 @@ fn checkbox_row(ui: &mut Ui, text: Text, value: &mut bool) -> Response {
         } else {
             palette.secondary.gamma_multiply(0.16)
         };
-        ui.painter().rect(
+        crate::desktop_look::bordered(
+            ui.painter(),
             track,
             10,
             background,
             egui::Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
         );
         let x = if *value {
             track.right() - 10.0

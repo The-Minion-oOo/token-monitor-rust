@@ -507,7 +507,7 @@ impl State {
         }
         Some(match &self.scope {
             Scope::All => language.text(Text::DashboardAllDevices),
-            Scope::Local => language.text(Text::DashboardThisDevice),
+            Scope::Local => crate::windows::devices::computer_name(),
             Scope::Peer(id) => &self.peer(id)?.name,
         })
     }
@@ -555,7 +555,7 @@ impl State {
                         let mut selected_index = 0;
                         for (index, key, name) in [
                             (0, Scope::All, language.text(Text::DashboardAllDevices)),
-                            (1, Scope::Local, language.text(Text::DashboardThisDevice)),
+                            (1, Scope::Local, crate::windows::devices::computer_name()),
                         ] {
                             let selected = self.scope == key;
                             let response = row(ui, name, selected);

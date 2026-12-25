@@ -167,7 +167,7 @@ pub(super) fn draw(
     let border = if response.has_focus() {
         palette.accent
     } else if active {
-        palette.panel.lerp_to_gamma(accent, 0.34)
+        look.line(0.066) + accent.gamma_multiply(0.34)
     } else if response.hovered() {
         look.line(0.22)
     } else {
@@ -178,14 +178,11 @@ pub(super) fn draw(
     } else {
         Color32::TRANSPARENT
     };
+    if active {
+        glow(ui, rect, accent);
+    }
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        10,
-        fill,
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    crate::desktop_look::bordered(painter, rect, 10, fill, Stroke::new(1.0, border));
     let inner = rect.shrink2(PADDING);
     let title = inner.top() + scaled(ui, 7.0);
     let (mark, size) = match &node.key {
@@ -283,6 +280,20 @@ pub(super) fn draw(
         bar(ui, node, tools, inner, limit, (accent, active));
     }
     response
+}
+
+/// A soft light around a card.
+fn glow(ui: &Ui, card: Rect, color: Color32) {
+    for (step, strength) in [0.19, 0.043, 0.035, 0.028, 0.021, 0.013]
+        .into_iter()
+        .enumerate()
+    {
+        let card = card.expand(step as f32);
+        let ring = Stroke::new(1.0, color.gamma_multiply(strength));
+        let radius = 10 + step as u8;
+        ui.painter()
+            .rect_stroke(card, radius, ring, egui::StrokeKind::Outside);
+    }
 }
 
 /// The share of the largest card, split between the tools.

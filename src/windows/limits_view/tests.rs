@@ -385,8 +385,7 @@ fn accounts_show_the_logo_of_the_service_behind_them() {
     assert_eq!(logos(&["grok"], true), ["xai"]);
     // These are the limits of the Gemini app, not of Gemini CLI.
     assert_eq!(logos(&["gemini"], false), ["gemini"]);
-    // A provider without a logo keeps a letter.
-    assert!(logos(&["zed"], false).is_empty());
+    assert_eq!(logos(&["zed"], false), ["zed"]);
 }
 
 #[test]

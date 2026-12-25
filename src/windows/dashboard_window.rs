@@ -578,7 +578,7 @@ impl Window {
                     if content.settings_error {
                         ui.small(desktop_locale::text(ui, Text::DashboardSettingsSaveFailed));
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     let activity_metric = content
                         .preferences
                         .activity_metric

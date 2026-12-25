@@ -3,7 +3,7 @@
 use super::scoped::{self, TrendAmount, TrendDays};
 use super::*;
 use crate::desktop_locale::{Language, Text, fill, phrase};
-use crate::desktop_look::{bold, bold_font, font, rows, scaled};
+use crate::desktop_look::{bold, font, heavy_font, rows, scaled};
 use crate::windows::dashboard_day::{self, DayDetail, cost, priced};
 use crate::windows::dashboard_drawer::{self as drawer, Head};
 use crate::windows::detail_tokens;
@@ -1074,7 +1074,7 @@ fn ghost_chart(ui: &mut Ui, query: Query, graph: Graph, today: NaiveDate) {
 }
 
 fn ledger_head(ui: &mut Ui, by_model: bool) {
-    let font = bold_font(ui, 10.0);
+    let font = heavy_font(ui, 10.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     let color = super::super::muted(ui);
     let names = [
@@ -1086,7 +1086,10 @@ fn ledger_head(ui: &mut Ui, by_model: bool) {
     ];
     for (index, (column, name)) in ledger_columns(rect).into_iter().zip(names).enumerate() {
         let align = if index < 2 { Align::Min } else { Align::Max };
-        cell(ui, column, &name.to_uppercase(), &font, color, align);
+        let anchor = Align2([align, Align::Center]);
+        let (at, name) = (anchor.pos_in_rect(&column), name.to_uppercase());
+        let font = (font.clone(), 0.06 * font.size);
+        drawer::spaced(ui, at, anchor, &name, font, color, column.width());
     }
     ui.painter().hline(
         rect.x_range(),
@@ -1142,6 +1145,7 @@ impl View {
             subtitle: &day.date.to_string(),
             tall: true,
             form: false,
+            sheet: false,
         };
         let days = std::slice::from_ref(day);
         let shown = self.drawer.show(ui, head, |ui| {
