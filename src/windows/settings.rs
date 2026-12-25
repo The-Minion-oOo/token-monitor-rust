@@ -507,7 +507,6 @@ impl TrayApp {
         self.export.ui(
             ui,
             super::frame_window(frame).unwrap_or_default(),
-            self.period,
             UsageView::current(
                 Local::now().date_naive(),
                 self.snapshot.as_ref(),
@@ -515,6 +514,7 @@ impl TrayApp {
                 self.recent_models.as_ref(),
                 self.lifetime.as_ref(),
             ),
+            (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
         );
     }
 

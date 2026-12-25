@@ -5146,6 +5146,7 @@ impl eframe::App for TrayApp {
                     self.recent_models.as_ref(),
                     self.lifetime.as_ref(),
                 ),
+                (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
                 freshness,
                 ctx,
             );

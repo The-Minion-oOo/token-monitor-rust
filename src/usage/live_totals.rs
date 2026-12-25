@@ -328,6 +328,13 @@ impl LifetimeOverview {
         if let Some(year) = &mut self.year {
             year.set(day, &today.tools);
         }
+        if let Some(days) = &mut self.days {
+            let models = today.models.iter().flat_map(|(&tool, rows)| {
+                rows.iter()
+                    .map(move |(model, row)| ((tool, model.clone()), *row))
+            });
+            days.insert(day, models.collect());
+        }
         let (usd, _) = today.pricing_totals();
         if usd > 0.0 {
             self.activity_prices.insert(
@@ -527,6 +534,7 @@ mod tests {
             favorite_model: None,
             activity_prices: BTreeMap::new(),
             year: Some(YearUsage::new(BTreeMap::new())),
+            days: None,
             recap_note: None,
         };
         let live = models(&[("gpt-5.4", usage(400, 4.0, 0))]);
