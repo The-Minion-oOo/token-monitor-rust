@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, ReadDir};
@@ -24,9 +25,32 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-const FILE_LIMIT: u64 = 128 * 1024 * 1024;
 const LINE_LIMIT: u64 = 16 * 1024 * 1024;
-const TURN_LIMIT: usize = 10_000;
+const TURN_LIMIT: usize = 100_000;
+
+/// How much of a session is read. Its log can be of any length, since it is read line by line.
+struct Room {
+    deadline: Instant,
+    cut: Cell<bool>,
+}
+
+impl Room {
+    fn new() -> Self {
+        // A busy PC can take much longer for the long logs of a test.
+        let seconds = if cfg!(test) { 600 } else { 10 };
+        Self {
+            deadline: Instant::now() + Duration::from_secs(seconds),
+            cut: Cell::new(false),
+        }
+    }
+
+    /// Whether the rest is left out, after this many replies.
+    fn is_full(&self, replies: usize) -> bool {
+        let full = replies >= TURN_LIMIT || Instant::now() >= self.deadline;
+        self.cut.set(self.cut.get() || full);
+        full
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transcript {
@@ -75,7 +99,7 @@ impl Transcript {
         let Ok(metadata) = fs::symlink_metadata(&self.path) else {
             return false;
         };
-        if !metadata.is_file() || !ordinary(&metadata) || metadata.len() > FILE_LIMIT {
+        if !metadata.is_file() || !ordinary(&metadata) {
             return false;
         }
         self.modified = metadata.modified().ok();
@@ -140,7 +164,7 @@ impl Transcript {
 fn open_local(path: &Path) -> io::Result<File> {
     let file = open_ordinary(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || !ordinary(&meta) || meta.len() > FILE_LIMIT {
+    if !meta.is_file() || !ordinary(&meta) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(file)
@@ -1336,10 +1360,10 @@ fn for_lines(
         file.rewind()?;
         let mut input = dsh::reader(file)?;
         io::copy(&mut input.by_ref().take(next), &mut io::sink())?;
-        return for_reader(input.take(FILE_LIMIT - next), next, cancelled, consume);
+        return for_reader(input, next, cancelled, consume);
     }
     file.seek(SeekFrom::Start(next))?;
-    for_reader(file.take(FILE_LIMIT - next), next, cancelled, consume)
+    for_reader(file, next, cancelled, consume)
 }
 
 fn for_reader(
@@ -1489,6 +1513,8 @@ pub struct Turns {
     pub rows: Vec<Turn>,
     pub groups: Vec<PromptGroup>,
     pub complete: bool,
+    /// The session is too long, so its end is missing.
+    pub cut: bool,
     pub total: u128,
 }
 
@@ -1953,14 +1979,14 @@ pub fn read_turns(
         io::ErrorKind::NotFound => "Transcript not found on this machine.",
         _ => "Could not read the transcript. Please try again.",
     })?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let room = Room::new();
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     let mut records_valid = true;
     let mut saw_session_meta = false;
     let mut canonical_session_id = None;
     let scan = for_lines(file, 0, &cancelled, |line| {
-        if rows.len() >= TURN_LIMIT || Instant::now() >= deadline {
+        if room.is_full(rows.len()) {
             return false;
         }
         let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
@@ -1992,6 +2018,7 @@ pub fn read_turns(
         source.tool.uses_pi_transcript(),
     );
     turns.canonical_session_id = canonical_session_id;
+    turns.cut = room.cut.get();
     Ok(turns)
 }
 
@@ -2037,6 +2064,7 @@ fn finish_turns(
         rows,
         groups,
         complete,
+        cut: false,
         total,
     }
 }
@@ -2946,6 +2974,46 @@ mod tests {
         assert_eq!(before, ("claude-opus-4-7".into(), "medium".into()));
         let after = settings(first + &second);
         assert_eq!(after, ("claude-sonnet-5".into(), "high".into()));
+    }
+
+    #[test]
+    fn a_long_log_is_read_as_far_as_there_is_room() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("long.jsonl");
+        let mut source = Transcript {
+            tool: Tool::Codex,
+            root: path.parent().unwrap().to_owned(),
+            path: path.clone(),
+            modified: None,
+            len: 0,
+            backing: Backing::Jsonl,
+        };
+        // More than 128 MiB, most of it between two replies.
+        let mut file = io::BufWriter::new(File::create(&path).unwrap());
+        let mut gap = vec![b' '; 1024 * 1024];
+        *gap.last_mut().unwrap() = b'\n';
+        writeln!(file, "{}", codex_reply(1)).unwrap();
+        for _ in 0..129 {
+            file.write_all(&gap).unwrap();
+        }
+        writeln!(file, "{}", codex_reply(2)).unwrap();
+        file.into_inner().unwrap();
+        assert!(source.refresh_stamp());
+        let turns = read_turns(&source, || false).unwrap();
+        assert_eq!((turns.total, turns.complete, turns.cut), (3, true, false));
+
+        let mut file = io::BufWriter::new(File::create(&path).unwrap());
+        let reply = codex_reply(1).to_string();
+        for _ in 0..=TURN_LIMIT {
+            writeln!(file, "{reply}").unwrap();
+        }
+        file.into_inner().unwrap();
+        let turns = read_turns(&source, || false).unwrap();
+        assert_eq!(
+            (turns.rows.len(), turns.complete, turns.cut),
+            (TURN_LIMIT, false, true)
+        );
     }
 
     #[test]

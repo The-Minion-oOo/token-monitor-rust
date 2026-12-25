@@ -16,6 +16,8 @@ Each reply keeps its token total and price on the right. OpenCode, Pi, OMP, and 
 
 Antigravity sessions open too when their conversation is stored on this computer, also those of its CLI, its IDE, Orca and T3 Code. I tested this with generated conversations. If the app can’t find one, the session still shows its totals.
 
+Logs of any size open, since the app reads them line by line. It shows up to 100,000 replies and reads for at most 10 seconds. When a session is longer than that, a line above the replies says that only its first part is shown.
+
 Open **Session totals** for the selected date range and the all-dates token categories. Partial and missing usage messages stay visible above the replies. [Matched captures](WINDOWS_MATCHED_PARITY.md#windows-session-totals-disclosure)
 
 ![Archived Codex session showing its prompt groups and the expanded first reply.](assets/windows-final-codex-replies.jpg)

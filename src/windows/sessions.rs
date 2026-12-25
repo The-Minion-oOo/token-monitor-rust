@@ -2357,7 +2357,12 @@ fn show_turns(
     let mismatch = session.usage_available()
         && !turns.rows.iter().any(|turn| turn.unavailable)
         && turns.total != u128::from(session.total());
-    if !turns.complete {
+    if turns.cut {
+        ui.label(phrase(
+            ui,
+            "This session is very long. Only its first part is shown.",
+        ));
+    } else if !turns.complete {
         ui.label(phrase(ui, "Some turn records could not be read."));
     } else if mismatch && groups.other.is_none() {
         ui.label(phrase(
@@ -3046,6 +3051,7 @@ mod tests {
                     started_at: None,
                 }],
                 complete: true,
+                cut: false,
                 total: 290,
             })),
             ..Default::default()
@@ -3141,6 +3147,7 @@ mod tests {
             rows: Vec::new(),
             groups: Vec::new(),
             complete: true,
+            cut: false,
             total: 120,
         };
         let append = |turns: &mut Turns, number: i64| {
@@ -3204,6 +3211,60 @@ mod tests {
         assert!((after - (before + pitch)).abs() < 1.0);
         let (steady, _) = frame(&turns, &mut groups, false);
         assert!((steady - after).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_session_that_is_too_long_says_that_its_end_is_missing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir().unwrap();
+        let currency = super::currency::Settings::open(root.path()).display();
+        let session = Session {
+            tool: Tool::Codex,
+            id: "generated-long-session".to_owned(),
+            last_active_ms: None,
+            tokens: Tokens::default(),
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+            metadata: Default::default(),
+        };
+        for (cut, notice) in [
+            (
+                true,
+                "This session is very long. Only its first part is shown.",
+            ),
+            (false, "Some turn records could not be read."),
+        ] {
+            let turns = Turns {
+                canonical_session_id: None,
+                rows: Vec::new(),
+                groups: Vec::new(),
+                complete: false,
+                cut,
+                total: 0,
+            };
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let mut groups = PromptRows::default();
+                show_turns(
+                    ui,
+                    &turns,
+                    &session,
+                    &Aliases::default(),
+                    currency,
+                    &mut groups,
+                );
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let shown = tree
+                .nodes
+                .iter()
+                .any(|(_, node)| [node.label(), node.value()].contains(&Some(notice)));
+            assert!(shown, "{notice}");
+        }
     }
 
     #[test]
@@ -4483,6 +4544,7 @@ mod tests {
                 started_at: None,
             }],
             complete: true,
+            cut: false,
         };
         let session = Session {
             tool: Tool::Pi,

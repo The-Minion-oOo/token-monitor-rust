@@ -1,6 +1,6 @@
 use super::{
-    Backing, DatabaseRevision, LINE_LIMIT, Operation, Sources, TURN_LIMIT, Transcript, Turn,
-    TurnParser, Turns, clean_title, finish_turns, is_conversation_uuid, ordinary, sqlite::Database,
+    Backing, DatabaseRevision, LINE_LIMIT, Operation, Room, Sources, Transcript, Turn, TurnParser,
+    Turns, clean_title, finish_turns, is_conversation_uuid, ordinary, sqlite::Database,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tool, shared_model_label};
@@ -333,9 +333,9 @@ pub(super) fn read_turns(
         // The tables must show the same moment of a conversation that goes on.
         .filter(Database::begin)
         .ok_or(UNREADABLE)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let stop = || cancelled() || Instant::now() >= deadline;
-    let (events, complete) = db.with_progress(&stop, || events(&db, changed.ok(), &stop))?;
+    let room = Room::new();
+    let stop = |replies: usize| cancelled() || room.is_full(replies);
+    let (events, complete) = db.with_progress(&|| stop(0), || events(&db, changed.ok(), &stop))?;
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     for event in events {
@@ -347,13 +347,15 @@ pub(super) fn read_turns(
             Event::Reply { .. } => (),
         }
     }
-    Ok(finish_turns(rows, parser.prompts, complete, false))
+    let mut turns = finish_turns(rows, parser.prompts, complete, false);
+    turns.cut = room.cut.get();
+    Ok(turns)
 }
 
 fn events(
     db: &Database,
     changed: Option<std::time::SystemTime>,
-    stop: &impl Fn() -> bool,
+    stop: &impl Fn(usize) -> bool,
 ) -> Result<(Vec<Event>, bool), &'static str> {
     let has = |name: &str| {
         let mut found = false;
@@ -399,7 +401,7 @@ fn events(
             {
                 generations.add(index, generation);
             }
-            !stop() && generations.all.len() < TURN_LIMIT
+            !stop(generations.all.len())
         });
     }
 
@@ -417,7 +419,7 @@ fn events(
     complete &= steps.rows(|row| {
         // Without a prompt, its replies would belong to the one before it.
         oversized = [2, 3].iter().any(|column| row.size(*column) > LINE_LIMIT);
-        if oversized || stop() || events.len() >= 2 * TURN_LIMIT {
+        if oversized || stop(events.len() / 2) {
             return false;
         }
         let payload = Fields::read(row.blob(2).unwrap_or_default());
