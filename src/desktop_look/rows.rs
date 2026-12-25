@@ -38,13 +38,28 @@ fn divider_id() -> Id {
     Id::unique("settings-row-divider")
 }
 
+/// Whether the rows are in a [`sheet`].
+fn sheet_id() -> Id {
+    Id::unique("rows-in-a-sheet")
+}
+
+fn in_sheet(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp(sheet_id()).unwrap_or(false))
+}
+
 /// Draws a hairline above every row of a card but the first.
 fn divider(ui: &mut Ui) {
     let follows = ui.data_mut(|data| *data.get_temp_mut_or(divider_id(), false)) && ui.is_visible();
     ui.data_mut(|data| data.insert_temp(divider_id(), true));
     if follows {
-        let color = Look::of(ui).line(0.08);
+        let (strength, wider) = if in_sheet(ui) {
+            (0.14, 10.0)
+        } else {
+            (0.08, 0.0)
+        };
+        let color = Look::of(ui).line(strength);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        let rect = rect.expand2(vec2(wider, 0.0));
         ui.painter().rect_filled(rect, 0, color);
     }
 }
@@ -130,7 +145,7 @@ pub(crate) fn tag(
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
     let line = Stroke::new(1.0, line);
     let painter = ui.painter();
-    painter.rect(rect, radius, fill, line, StrokeKind::Inside);
+    super::bordered(painter, rect, radius, fill, line);
     painter.galley(rect.min + vec2(6.0, 1.5), galley, color);
 }
 
@@ -208,7 +223,10 @@ pub(crate) fn sheet_with<R>(
     line: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    frame_with(ui, [10, 3, 3], line, add)
+    ui.data_mut(|data| data.insert_temp(sheet_id(), true));
+    let result = frame_with(ui, [10, 3, 4], line, add);
+    ui.data_mut(|data| data.insert_temp(sheet_id(), false));
+    result
 }
 
 /// A card with more room around it.
@@ -236,10 +254,15 @@ fn frame_with<R>(
     };
     let outer = ui.data(|data| data.get_temp::<bool>(divider_id()));
     ui.data_mut(|data| data.insert_temp(divider_id(), false));
+    let (fill, radius) = if in_sheet(ui) {
+        (look.overlay(0.02), 10)
+    } else {
+        (look.surface(0.22), 12)
+    };
     let result = egui::Frame::new()
-        .fill(look.surface(0.22))
+        .fill(fill)
         .stroke(Stroke::new(1.0, look.line(line)))
-        .corner_radius(12)
+        .corner_radius(radius)
         .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -318,7 +341,7 @@ pub(crate) fn switch_response(ui: &mut Ui, name: &str, on: &mut bool) -> Respons
         Stroke::new(1.0, line)
     };
     let painter = ui.painter();
-    painter.rect(rect, 10, fill, border, StrokeKind::Inside);
+    super::bordered(painter, rect, 10, fill, border);
     let x = if *on {
         rect.right() - 10.0
     } else {
@@ -392,7 +415,9 @@ fn row_as(
     };
     let title = phrase(ui, title);
     let heading = |ui: &mut Ui| {
-        let title = ui.label(title).id;
+        let quiet = in_sheet(ui).then(|| Look::of(ui).muted);
+        let color = quiet.unwrap_or_else(|| ui.visuals().text_color());
+        let title = ui.colored_label(color, title).id;
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         (title, pressed)
     };
@@ -488,7 +513,7 @@ pub(crate) fn field_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
         visuals.bg_stroke
     };
     let painter = ui.painter();
-    painter.rect(rect, 7, visuals.weak_bg_fill, border, StrokeKind::Inside);
+    super::bordered(painter, rect, 7, visuals.weak_bg_fill, border);
     paint(painter, icon, rect.shrink(8.0), Look::of(ui).text);
     response
 }
@@ -559,7 +584,7 @@ fn labeled_button(
     let painter = ui.painter();
     if let Some((fill, line)) = frame {
         let line = Stroke::new(1.0, line);
-        painter.rect(rect, 8, fill, line, StrokeKind::Inside);
+        super::bordered(painter, rect, 8, fill, line);
     }
     if response.hovered() {
         painter.rect_filled(rect, 6, look.overlay(0.07));
@@ -674,9 +699,9 @@ pub(crate) fn segment_width(ui: &Ui, size: f32, name: &str) -> f32 {
         ui,
         Some(TextWrapMode::Extend),
         f32::INFINITY,
-        super::font(ui, size),
+        super::bold_font(ui, size),
     );
-    galley.size().x.ceil() + 2.0 * segment(size).0
+    galley.size().x.ceil() + 2.0 * segment(size).0 + 2.0
 }
 
 /// The strip behind [`segment_button`]s.
@@ -684,7 +709,7 @@ pub(crate) fn segment_strip(ui: &Ui, rect: Rect) {
     let look = Look::of(ui);
     let line = Stroke::new(1.0, look.line(0.085));
     let painter = ui.painter();
-    painter.rect(rect, 9, look.overlay(0.045), line, StrokeKind::Inside);
+    super::bordered(painter, rect, 9, look.overlay(0.045), line);
 }
 
 /// One button of a strip, at most `width` wide.
@@ -703,7 +728,8 @@ pub(crate) fn segment_button(
         let painter = ui.painter();
         if selected {
             let line = Stroke::new(1.0, look.line(0.13));
-            painter.rect(rect, 6, look.overlay(0.11), line, StrokeKind::Inside);
+            super::bordered(painter, rect, 6, look.overlay(0.11), line);
+            painter.add(look.inset(rect, 6.0, 0.08));
         }
         if response.has_focus() {
             let line = Stroke::new(1.5, look.accent);
@@ -715,7 +741,9 @@ pub(crate) fn segment_button(
             _ => 0.62,
         };
         let color = look.text.gamma_multiply(strength);
-        let text = RichText::new(name).font(super::font(ui, size)).color(color);
+        let text = RichText::new(name)
+            .font(super::bold_font(ui, size))
+            .color(color);
         let galley = WidgetText::from(text).into_galley(
             ui,
             Some(TextWrapMode::Truncate),
@@ -935,7 +963,7 @@ pub(crate) fn value(ui: &mut Ui, text: &str, width: f32) {
     let line = ui.visuals().widgets.inactive.bg_stroke;
     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
     let fill = ui.visuals().extreme_bg_color;
-    ui.painter().rect(rect, 7, fill, line, StrokeKind::Inside);
+    super::bordered(ui.painter(), rect, 7, fill, line);
     let inside = egui::UiBuilder::new()
         .max_rect(rect.shrink2(vec2(8.0, 0.0)))
         .layout(Layout::left_to_right(Align::Center));
@@ -991,7 +1019,6 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
                 let number = egui::DragValue::new(value)
                     .range(range.clone())
                     .speed(step)
-                    .suffix("%")
                     .clamp_existing_to_range(false)
                     .update_while_editing(false);
                 ui.add(number)

@@ -126,7 +126,7 @@ impl Switcher {
             // The arrow's border is the only line between the two.
             let shape = part.with_max_x(part.right() + if part == left { 2.0 } else { 0.0 });
             let painter = painter.with_clip_rect(part.intersect(painter.clip_rect()));
-            painter.rect(shape, corners, fill, stroke, egui::StrokeKind::Inside);
+            crate::desktop_look::bordered(&painter, shape, corners, fill, stroke);
         }
         for (part, corners) in [&label, &arrow].into_iter().zip(sides) {
             if outlined(part) {
@@ -587,7 +587,7 @@ impl Refresh {
         };
         let painter = ui.painter();
         let stroke = Stroke::new(1.0, border);
-        painter.rect(rect, 7, fill, stroke, egui::StrokeKind::Inside);
+        crate::desktop_look::bordered(painter, rect, 7, fill, stroke);
         painter.add(look.inset(rect, 7.0, 0.08));
         if outlined(&response) {
             let ring = Stroke::new(1.5, look.accent);

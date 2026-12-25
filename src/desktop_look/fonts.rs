@@ -15,8 +15,11 @@ use std::sync::Arc;
 
 const BOLD: &str = "bold";
 const DISPLAY: &str = "display";
-/// The Dashboard's text. Its bold text uses the display face.
+/// The Dashboard's text.
 const SANS: &str = "sans";
+const SANS_BOLD: &str = "sans-bold";
+/// Heavier than the bold text of the Dashboard, for a few numbers and headings.
+const HEAVY: &str = "heavy";
 pub(super) const TRANSLATIONS: &str = "translations";
 /// Consolas keeps its line gap under the text, which would sit high in every row.
 pub(super) const LOWERED: f32 = 0.1;
@@ -87,6 +90,105 @@ const FACES: [(&str, &[Face]); 4] = [
     ),
 ];
 
+/// The font that someone chose for the text or for the large totals.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Source {
+    /// The one that this app was designed with.
+    #[default]
+    App,
+    System,
+    Mono,
+    /// For totals like the text around them.
+    Follow,
+    /// The regular and the bold face of another installed font.
+    Own([Arc<FontData>; 2]),
+}
+
+impl Source {
+    /// `sans` says what the app itself uses in this place.
+    fn load(&self, folder: &Path, sans: bool, bold: bool) -> Option<Arc<FontData>> {
+        let sans = match self {
+            Self::Own(faces) => return Some(faces[usize::from(bold)].clone()),
+            Self::System => true,
+            Self::Mono => false,
+            Self::App | Self::Follow => sans,
+        };
+        let name = match (sans, bold) {
+            (false, false) => "interface",
+            (false, true) => BOLD,
+            (true, false) => SANS,
+            (true, true) => DISPLAY,
+        };
+        let (_, faces) = FACES.into_iter().find(|(face, _)| *face == name)?;
+        let data = faces.iter().find_map(|face| load(folder, face))?;
+        Some(Arc::new(data))
+    }
+
+    fn is_mono(&self, app: bool) -> bool {
+        match self {
+            Self::Mono => true,
+            Self::App | Self::Follow => app,
+            Self::System | Self::Own(_) => false,
+        }
+    }
+}
+
+/// The fonts in use.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Chosen {
+    pub interface: Source,
+    pub display: Source,
+}
+
+impl Chosen {
+    fn of(ctx: &Context) -> Arc<Self> {
+        ctx.data(|data| data.get_temp(chosen_id()))
+            .unwrap_or_default()
+    }
+
+    /// The bold face of the large totals.
+    fn load_display(&self, folder: &Path) -> Option<Arc<FontData>> {
+        match &self.display {
+            Source::Follow => self.interface.load(folder, false, true),
+            display => display.load(folder, true, true),
+        }
+    }
+
+    /// Whether the Latin letters of `family` are Consolas.
+    pub(super) fn latin_is_lowered(&self, family: &FontFamily) -> bool {
+        let mono = match family {
+            FontFamily::Name(name) => match &**name {
+                SANS | SANS_BOLD | HEAVY => self.interface.is_mono(false),
+                DISPLAY if self.display != Source::Follow => self.display.is_mono(false),
+                _ => self.interface.is_mono(true),
+            },
+            _ => self.interface.is_mono(true),
+        };
+        cfg!(windows) && mono
+    }
+}
+
+fn chosen_id() -> eframe::egui::Id {
+    eframe::egui::Id::unique("chosen-fonts")
+}
+
+/// The glyphs and the languages of the last [`install`].
+type Installed = (Option<&'static [u8]>, Arc<[Language]>);
+
+/// Shows the text in other fonts.
+#[cfg(windows)]
+pub(crate) fn choose(ctx: &Context, chosen: Chosen) {
+    if *Chosen::of(ctx) == chosen {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(chosen_id(), Arc::new(chosen)));
+    let installed = ctx.data(|data| data.get_temp::<Installed>(chosen_id()));
+    if let Some((translations, languages)) = installed {
+        install(ctx, translations, &languages);
+    }
+}
+
 /// Larger than any of the faces above.
 const LIMIT: u64 = 32 << 20;
 
@@ -148,17 +250,49 @@ pub(super) fn font_data(bytes: Blob, face: &Face) -> FontData {
     data
 }
 
+/// A font from its whole `file`, at this weight if it has several. In a collection it is the one
+/// with these `names`, the table of that kind.
+#[cfg(windows)]
+pub(crate) fn own(file: Vec<u8>, names: &[u8], weight: f32) -> Option<FontData> {
+    use skrifa::Tag;
+
+    let wanted = |font: &skrifa::FontRef<'_>| {
+        let table = font.table_data(Tag::new(b"name"));
+        table.is_some_and(|table| table.as_bytes() == names)
+    };
+    let index = match skrifa::raw::FileRef::new(&file).ok()? {
+        skrifa::raw::FileRef::Font(_) => 0,
+        skrifa::raw::FileRef::Collection(fonts) => {
+            (0..fonts.len()).find(|index| fonts.get(*index).is_ok_and(|font| wanted(&font)))?
+        }
+    };
+    if !usable(&file, index, 'n') {
+        return None;
+    }
+    let varies = skrifa::FontRef::from_index(&file, index)
+        .is_ok_and(|font| font.axes().get_by_tag(Tag::new(b"wght")).is_some());
+    let mut data = FontData::from_owned(file);
+    data.index = index;
+    if varies {
+        data.tweak.coords = VariationCoords::new([(b"wght", weight)]);
+    }
+    Some(data)
+}
+
 /// Changes the fonts to those for `translations`, the glyphs of a language no other font covers.
 /// Other text falls back to installed fonts, those for the reader's own `languages` first.
 pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>, languages: &[Language]) {
-    let sans = has(ctx, SANS);
-    let mut fonts = definitions_in(&folder().unwrap_or_default(), translations);
-    if sans {
-        add_sans(&mut fonts, &folder().unwrap_or_default());
+    let installed: Installed = (translations, languages.into());
+    ctx.data_mut(|data| data.insert_temp(chosen_id(), installed));
+    let chosen = Chosen::of(ctx);
+    let folder = folder().unwrap_or_default();
+    let mut fonts = definitions_in(&folder, translations, &chosen);
+    if has(ctx, SANS) {
+        add_sans(&mut fonts, &folder, &chosen);
     }
     ctx.set_fonts(fonts);
-    let folder = folder().unwrap_or_default();
-    let fallback = Arc::new(Fallback::new(folder, languages, translations.is_some()));
+    let translated = translations.is_some();
+    let fallback = Arc::new(Fallback::new(folder, languages, translated, chosen));
     ctx.set_font_providers(vec![fallback.clone()]);
     ctx.add_plugin(Order(fallback.clone()));
     ctx.with_plugin(|order: &mut Order| order.0 = fallback);
@@ -169,7 +303,8 @@ pub(crate) fn install_sans(ctx: &Context) {
     if !has(ctx, SANS) {
         // The faces already in use are shared, not read again.
         let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
-        add_sans(&mut fonts, &folder().unwrap_or_default());
+        let folder = folder().unwrap_or_default();
+        add_sans(&mut fonts, &folder, &Chosen::of(ctx));
         ctx.set_fonts(fonts);
     }
 }
@@ -177,6 +312,7 @@ pub(crate) fn install_sans(ctx: &Context) {
 pub(super) fn definitions_in(
     folder: &Path,
     translations: Option<&'static [u8]>,
+    chosen: &Chosen,
 ) -> FontDefinitions {
     let mut fonts = FontDefinitions::empty();
     let mut shared = Vec::new();
@@ -190,13 +326,17 @@ pub(super) fn definitions_in(
     for default in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.insert(default, shared.clone());
     }
-    for (name, faces) in FACES.into_iter().filter(|(name, _)| *name != SANS) {
-        let Some(data) = faces.iter().find_map(|face| load(folder, face)) else {
+    let text = &chosen.interface;
+    for (name, data) in [
+        ("interface", text.load(folder, false, false)),
+        (BOLD, text.load(folder, false, true)),
+        (DISPLAY, chosen.load_display(folder)),
+    ] {
+        let Some(data) = data else {
             continue;
         };
-        fonts.font_data.insert(name.into(), Arc::new(data));
         let mut family = shared.clone();
-        family.insert(0, name.into());
+        family.insert(0, add(&mut fonts, name, data));
         if name == "interface" {
             shared.clone_from(&family);
             for default in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -209,21 +349,36 @@ pub(super) fn definitions_in(
     fonts
 }
 
-fn add_sans(fonts: &mut FontDefinitions, folder: &Path) {
-    let faces = FACES.into_iter().find(|(name, _)| *name == SANS);
-    let faces = faces.map_or(&[][..], |(_, faces)| faces);
-    if let Some(data) = faces.iter().find_map(|face| load(folder, face)) {
-        fonts.font_data.insert(SANS.into(), Arc::new(data));
-        let mut family = fonts.families[&FontFamily::Proportional].clone();
-        family.insert(0, SANS.into());
-        fonts.families.insert(FontFamily::Name(SANS.into()), family);
-    }
+/// Adds a face, or finds the one that is the same. Returns its name.
+fn add(fonts: &mut FontDefinitions, name: &str, data: Arc<FontData>) -> String {
+    let same = |known: &Arc<FontData>| Arc::ptr_eq(known, &data) || *known == data;
+    let known = fonts.font_data.iter().find(|(_, known)| same(known));
+    let name = known.map_or_else(|| name.to_owned(), |(name, _)| name.clone());
+    fonts.font_data.entry(name.clone()).or_insert(data);
+    name
 }
 
-/// Whether the Latin letters of `family` are Consolas.
-pub(super) fn latin_is_lowered(family: &FontFamily) -> bool {
-    let other = matches!(family, FontFamily::Name(name) if matches!(&**name, SANS | DISPLAY));
-    cfg!(windows) && !other
+fn add_sans(fonts: &mut FontDefinitions, folder: &Path, chosen: &Chosen) {
+    let text = &chosen.interface;
+    let heavy = Face("segoeuib.ttf", 0, None);
+    let heavy = (cfg!(windows) && matches!(text, Source::App | Source::System))
+        .then(|| load(folder, &heavy).map(Arc::new))
+        .flatten();
+    let rest = fonts.families[&FontFamily::Proportional].clone();
+    for (name, data) in [
+        (SANS, text.load(folder, true, false)),
+        (SANS_BOLD, text.load(folder, true, true)),
+        (HEAVY, heavy),
+    ] {
+        let family = FontFamily::Name(name.into());
+        fonts.families.remove(&family);
+        if let Some(data) = data {
+            let name = add(fonts, name, data);
+            let others = rest.iter().filter(|other| **other != name).cloned();
+            let names = [name.clone()].into_iter().chain(others).collect();
+            fonts.families.insert(family, names);
+        }
+    }
 }
 
 fn has(ctx: &Context, name: &str) -> bool {
@@ -244,11 +399,26 @@ pub(crate) fn font(ui: &Ui, size: f32) -> FontId {
     FontId::new(scaled(ui, size), TextStyle::Body.resolve(ui.style()).family)
 }
 
+fn is_sans(ui: &Ui) -> bool {
+    let family = TextStyle::Body.resolve(ui.style()).family;
+    matches!(family, FontFamily::Name(name) if &*name == SANS)
+}
+
 /// The window's bold text at `size`, for text that is painted.
 pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
-    let sans = matches!(font(ui, size).family, FontFamily::Name(name) if &*name == SANS);
-    let family = named(ui, if sans { DISPLAY } else { BOLD });
+    let family = named(ui, if is_sans(ui) { SANS_BOLD } else { BOLD });
     FontId::new(scaled(ui, size), family)
+}
+
+/// [`bold_font`], or the heavier face in a window that has it.
+#[cfg(windows)]
+pub(crate) fn heavy_font(ui: &Ui, size: f32) -> FontId {
+    let bold = bold_font(ui, size);
+    if is_sans(ui) && has(ui, HEAVY) {
+        FontId::new(bold.size, FontFamily::Name(HEAVY.into()))
+    } else {
+        bold
+    }
 }
 
 /// Lets go of the picture with every glyph drawn so far and draws those still in use again. It
@@ -304,9 +474,19 @@ pub(crate) fn bold(ui: &Ui, text: impl Into<String>) -> RichText {
         .strong()
 }
 
+/// A small heading in capitals. `spacing` is a part of the size, as in CSS.
+#[cfg(windows)]
+pub(crate) fn capitals(ui: &Ui, text: &str, size: f32, spacing: f32) -> RichText {
+    RichText::new(text.to_uppercase())
+        .font(bold_font(ui, size))
+        .extra_letter_spacing(scaled(ui, size) * spacing)
+}
+
 /// Large totals.
 pub(crate) fn display(ui: &Ui, text: impl Into<String>) -> RichText {
-    RichText::new(text).family(named(ui, DISPLAY)).strong()
+    let follows = is_sans(ui) && Chosen::of(ui).display == Source::Follow;
+    let family = named(ui, if follows { SANS_BOLD } else { DISPLAY });
+    RichText::new(text).family(family).strong()
 }
 
 /// The outline of `text` in the face of large totals as straight lines, for a font size of 1 with
@@ -448,7 +628,7 @@ mod tests {
         std::fs::create_dir_all(interface.parent().unwrap()).unwrap();
         for bytes in [&whole[..4], &whole[..whole.len() / 2], &whole[..]] {
             std::fs::write(&interface, bytes).unwrap();
-            let fonts = definitions_in(root.path(), None);
+            let fonts = definitions_in(root.path(), None, &Chosen::default());
             let complete = bytes.len() == whole.len();
             assert_eq!(fonts.font_data.contains_key("interface"), complete);
         }
@@ -489,18 +669,77 @@ mod tests {
             ui.set_style(sans);
             assert_eq!(font(ui, 12.0).family, named(ui, SANS));
             if font(ui, 12.0).family != FontFamily::Proportional {
-                assert_eq!(bold_font(ui, 12.0).family, named(ui, DISPLAY));
+                assert_eq!(bold_font(ui, 12.0).family, named(ui, SANS_BOLD));
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chosen_fonts_reach_every_window_and_share_their_faces() {
+        let ctx = Context::default();
+        install(&ctx, None, &[]);
+        install_sans(&ctx);
+        let first = |family: &str| {
+            let family = match family {
+                "" => FontFamily::Proportional,
+                name => FontFamily::Name(name.into()),
+            };
+            let chosen = Chosen::of(&ctx);
+            ctx.fonts(|fonts| {
+                let fonts = fonts.definitions();
+                let name = fonts.families.get(&family)?.first()?;
+                let data = fonts.font_data[name].clone();
+                let lowered = data.tweak.y_offset_factor == LOWERED;
+                assert_eq!(chosen.latin_is_lowered(&family), lowered, "{family:?}");
+                Some(data)
+            })
+        };
+        let all = || ["", BOLD, DISPLAY, SANS, SANS_BOLD, HEAVY].map(first);
+        let count = || ctx.fonts(|fonts| fonts.definitions().font_data.len());
+        let begin = || {
+            let mut output = ctx.run_ui(RawInput::default(), |_| ());
+            output.textures_delta.clear();
+        };
+        begin();
+        let [mono, mono_bold, large, sans, sans_bold, heavy] = all().map(Option::unwrap);
+        assert_eq!(large, sans_bold);
+        // Hack and the five faces.
+        assert_eq!(count(), 6);
+
+        let choose = |interface: Source, display: Source| {
+            super::choose(&ctx, Chosen { interface, display });
+            begin();
+            all()
+        };
+        let [a, b, c, d, e, f] = choose(Source::Mono, Source::App);
+        assert_eq!([a, d], [Some(mono.clone()), Some(mono.clone())]);
+        assert_eq!([b, e], [Some(mono_bold.clone()), Some(mono_bold.clone())]);
+        assert_eq!((c, f), (Some(large.clone()), None));
+        let [a, b, c, d, e, f] = choose(Source::System, Source::Mono);
+        assert_eq!([a, d], [Some(sans.clone()), Some(sans)]);
+        assert_eq!([b, e], [Some(sans_bold.clone()), Some(sans_bold)]);
+        assert_eq!((c, f), (Some(mono_bold.clone()), Some(heavy)));
+        assert_eq!(choose(Source::App, Source::Follow)[2], Some(mono_bold));
+
+        let hack = Arc::new(FontData::from_static(HACK));
+        let own = Source::Own([hack.clone(), hack.clone()]);
+        let [a, b, c, d, e, f] = choose(own, Source::Follow);
+        assert!(
+            [a, b, c, d, e]
+                .iter()
+                .all(|face| *face == Some(hack.clone()))
+        );
+        assert_eq!((f, count()), (None, 1));
     }
 
     /// Every symbol in the interface needs a glyph, whichever of the fonts are installed.
     #[test]
     fn interface_symbols_have_glyphs() {
         let folder = folder().unwrap_or_default();
-        let mut all = definitions_in(&folder, None);
-        add_sans(&mut all, &folder);
+        let mut all = definitions_in(&folder, None, &Chosen::default());
+        add_sans(&mut all, &folder, &Chosen::default());
         for fonts in [all.clone(), {
             let mut fonts = all;
             for family in fonts.families.values_mut() {

@@ -215,7 +215,7 @@ pub(super) fn button(ui: &mut Ui, rect: Rect, id: Id, words: &str, primary: bool
         (fill, look.line(0.16), look.text)
     };
     let painter = ui.painter();
-    painter.rect(rect, 9, fill, Stroke::new(1.0, line), StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, rect, 9, fill, Stroke::new(1.0, line));
     if response.has_focus() {
         let line = Stroke::new(2.0, look.tint(look.accent, 0.8));
         painter.rect_stroke(rect.expand(3.0), 11, line, StrokeKind::Inside);

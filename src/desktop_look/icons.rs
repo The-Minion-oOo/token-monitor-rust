@@ -172,6 +172,18 @@ pub(crate) const COIN: Icon = Icon(
     1.25,
     "M2.4 8a5.6 5.6 0 1 0 11.2 0a5.6 5.6 0 1 0-11.2 0M8 4.4v7.2M9.8 6.2c0-.75-.8-1.25-1.8-1.25c-1 0-1.7.45-1.7 1.15c0 .8.85 1.1 1.75 1.35.9.25 1.8.55 1.8 1.4 0 .75-.8 1.25-1.85 1.25c-1.05 0-1.85-.45-1.85-1.25",
 );
+pub(crate) const LAYERS: Icon = Icon(
+    0.0,
+    24.0,
+    1.7,
+    "m2 6 10-5 10 5-10 5zM2 11.5l10 5 10-5M2 17l10 5 10-5",
+);
+pub(crate) const COINS: Icon = Icon(
+    0.0,
+    24.0,
+    1.7,
+    "M2.5 6a7.5 3.5 0 1 0 15 0a7.5 3.5 0 1 0-15 0M2.5 6v5c0 1.8 3.5 3.5 7.5 3.5M2.5 11v5c0 2 3.5 3.5 7.5 3.5M17.5 6v2M11.5 16a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0",
+);
 pub(crate) const POWER: Icon = Icon(0.0, 16.0, 1.45, "M8 2.5v5.5M5.2 4.3a5 5 0 1 0 5.6 0");
 /// The bell of the Quota alerts plugin.
 pub(crate) const BELL: Icon = Icon(
@@ -187,6 +199,25 @@ pub(crate) const DEVICE: Icon = thin("M5 4h14v12H5zM2 20h20l-3-4H5z");
 pub(crate) const DEVICES: Icon = view(
     2.0,
     "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8M12 17v4",
+);
+pub(crate) const LAPTOP: Icon = line(
+    "M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2zM20.054 15.987H3.946",
+);
+pub(crate) const SERVER: Icon = line(
+    "M4 2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM4 14h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM6 6h.01M6 18h.01",
+);
+pub(crate) const CLOUD: Icon = line("M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z");
+pub(crate) const MINI: Icon = Icon(
+    0.0,
+    24.0,
+    1.75,
+    "M5.5 6h13a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-13a2.5 2.5 0 0 1-2.5-2.5v-7a2.5 2.5 0 0 1 2.5-2.5zM7.5 12h.01",
+);
+pub(crate) const WORKSTATION: Icon = Icon(
+    0.0,
+    24.0,
+    1.75,
+    "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM7 15h.01M11 15h.01M15 15h.01",
 );
 /// Four window panes, drawn as wide lines.
 pub(crate) const WINDOWS: Icon = Icon(
@@ -453,6 +484,11 @@ mod tests {
             ARROW_DOWN,
             DEVICE,
             DEVICES,
+            LAPTOP,
+            SERVER,
+            CLOUD,
+            MINI,
+            WORKSTATION,
             WINDOWS,
             LINK,
             HOST,

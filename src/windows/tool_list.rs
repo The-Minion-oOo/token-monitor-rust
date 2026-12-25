@@ -509,8 +509,7 @@ impl Row<'_> {
             row.dnd_set_drag_payload(tool);
             if row.dragged() {
                 let line = Stroke::new(1.0, look.tint(look.accent, 0.62));
-                ui.painter()
-                    .rect(rect, 6, look.overlay(0.06), line, StrokeKind::Inside);
+                crate::desktop_look::bordered(ui.painter(), rect, 6, look.overlay(0.06), line);
             }
             edit = ordered_rows::drop(ui, &row, tool, index, shown)
                 .map(|(dragged, target)| Edit::Move(dragged, target));
@@ -712,7 +711,7 @@ mod tests {
     fn a_tool_without_a_logo_keeps_its_place_with_a_framed_letter() {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            for (tool, y) in [(Tool::Codex, 20.0), (Tool::Zed, 60.0)] {
+            for (tool, y) in [(Tool::Codex, 20.0), (Tool::Senpi, 60.0)] {
                 logo(ui, Mark::Tool(tool), pos2(20.0, y), Color32::WHITE);
             }
         });
@@ -728,7 +727,7 @@ mod tests {
             }
         }
         assert_eq!(sizes, [vec2(14.0, 14.0); 2]);
-        assert_eq!(letters, ["Z"]);
+        assert_eq!(letters, ["O"]);
     }
 
     #[test]

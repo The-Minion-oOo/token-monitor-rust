@@ -3,7 +3,7 @@
 #[cfg(windows)]
 mod expand;
 mod fallback;
-mod fonts;
+pub(crate) mod fonts;
 pub(crate) mod icons;
 pub(crate) mod marks;
 pub(crate) mod rows;
@@ -11,10 +11,10 @@ pub(crate) mod rows;
 use eframe::egui::{self, Color32, Context, Id, Rect, Response, Shape, Stroke, Theme, Ui};
 #[cfg(windows)]
 pub(crate) use expand::follow_expand_requests;
-pub(crate) use fonts::{bold, display, font, install};
+pub(crate) use fonts::{bold, bold_font, display, font, install};
 #[cfg(windows)]
 pub(crate) use fonts::{
-    bold_font, draw_glyphs_anew, install_sans, mark_font, outline, sans_style, scaled,
+    capitals, draw_glyphs_anew, heavy_font, install_sans, mark_font, outline, sans_style, scaled,
     set_text_scale,
 };
 pub(crate) use icons::paint;
@@ -94,6 +94,20 @@ impl Look {
     pub(crate) fn surface(self, strength: f32) -> Color32 {
         self.tint(self.surface, strength)
     }
+}
+
+/// Draws a box whose outline lies on its fill, as in CSS. egui leaves the fill out under it, which
+/// shows when both let the background through.
+pub(crate) fn bordered(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: impl Into<egui::CornerRadius>,
+    fill: Color32,
+    line: impl Into<Stroke>,
+) {
+    let radius = radius.into();
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
 }
 
 /// Whether the pointer was used after the keyboard. A focused control needs no outline then.

@@ -179,6 +179,11 @@ impl Language {
         }
     }
 
+    /// A [`Self::named_date`] that always says the year.
+    pub(crate) fn full_date(self, date: NaiveDate) -> String {
+        self.named_date(date, NaiveDate::MIN)
+    }
+
     pub(crate) fn count(self, value: impl Display) -> String {
         let digits = value.to_string();
         let separator = match self {

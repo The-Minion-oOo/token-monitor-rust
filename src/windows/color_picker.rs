@@ -236,13 +236,7 @@ pub(super) fn swatch(ui: &mut Ui, name: &str, color: Color32) -> Option<Color32>
         visuals.bg_stroke
     };
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        6,
-        visuals.weak_bg_fill,
-        border,
-        egui::StrokeKind::Inside,
-    );
+    crate::desktop_look::bordered(painter, rect, 6, visuals.weak_bg_fill, border);
     painter.rect_filled(rect.shrink(4.0), 3, color);
     let id = response.id.with("editor");
     if response.clicked() {

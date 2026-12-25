@@ -775,7 +775,7 @@ fn ink(look: Look) -> Color32 {
 fn card(ui: &Ui, place: Rect, corner: f32, look: Look) {
     let line = Stroke::new(1.0, look.line(0.1));
     let painter = ui.painter();
-    painter.rect(place, corner, look.overlay(0.048), line, StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, place, corner, look.overlay(0.048), line);
 }
 
 /// `count` places in rows of `columns`, in the middle of an area.

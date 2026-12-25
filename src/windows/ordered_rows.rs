@@ -2,8 +2,8 @@ use super::appearance::Palette;
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::{Look, bold, icons, outlined, rows};
 use eframe::egui::{
-    self, Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, vec2,
+    self, Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Stroke, Ui,
+    Vec2, vec2,
 };
 
 pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
@@ -470,7 +470,7 @@ impl Composer<'_> {
         } else {
             (6, Color32::TRANSPARENT, Stroke::NONE)
         };
-        painter.rect(rect, radius, fill, line, StrokeKind::Inside);
+        crate::desktop_look::bordered(painter, rect, radius, fill, line);
         match mark {
             Some(Mark::Picture(texture, size)) => {
                 let rect = Rect::from_center_size(rect.center(), *size);
@@ -527,7 +527,7 @@ impl Composer<'_> {
                 painter.circle_filled(rect.center(), 13.0, fill);
                 rows::dashed_ring(painter, rect.center(), 12.5, line);
             } else {
-                painter.rect(rect, 7, fill, line, StrokeKind::Inside);
+                crate::desktop_look::bordered(painter, rect, 7, fill, line);
             }
             for arm in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
                 let center = rect.center();
