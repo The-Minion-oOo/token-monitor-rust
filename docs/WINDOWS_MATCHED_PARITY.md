@@ -1400,7 +1400,7 @@ I used the same generated usage and the same six items in both apps, in Dark at 
 
 These parts are still different:
 
-- Rust draws the app icon where Javis draws **Σ**.
+- **Token Monitor icon** is the Σ of each app. Mine is a folded one in white and blue on a dark tile, and Javis draws a plain one in a frame.
 - MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign always show one.
 - Kimi’s white K turns black on a light taskbar. The bubble’s logos have no glow around them.
 - Antigravity is one blue in the tray and the bubble, where Javis draws it in several colors.
