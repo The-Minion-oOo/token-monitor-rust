@@ -130,7 +130,7 @@ pub(super) fn open() -> bool {
         .is_some()
 }
 
-fn leave() {
+pub(super) fn leave() {
     let open = OPEN
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -280,7 +280,7 @@ mod system {
         STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT,
     };
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     pub(super) struct Modes {
         input: u32,
         output: u32,
@@ -440,5 +440,202 @@ mod tests {
         }
         // Without an open terminal there is nothing to undo.
         leave();
+    }
+
+    /// Runs only in the hidden console of the next test.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_in_a_hidden_console() {
+        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+
+        let Ok(end) = std::env::var(CHILD) else {
+            return;
+        };
+        let modes = || system::modes().unwrap();
+        let before = modes();
+        let raw = Raw::screen().unwrap();
+        assert!(open() && modes() != before);
+        print("generated screen").unwrap();
+        if end == "crash" {
+            let task = std::thread::spawn(|| panic!("generated crash"));
+            assert!(task.join().is_err());
+            assert!(!open());
+            assert_eq!(modes(), before);
+            // The rest goes on, and has nothing more to undo.
+            drop(raw);
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let shutdown = crate::standalone::Shutdown::new(true).unwrap();
+            if end == "break" {
+                assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) }, 0);
+            }
+            print("generated wait").unwrap();
+            shutdown.requested().await.unwrap();
+        });
+        drop(raw);
+        assert!(!open());
+        if end == "break" {
+            assert_eq!(modes(), before);
+        }
+    }
+
+    #[cfg(windows)]
+    const CHILD: &str = "TOKEN_MONITOR_TEST_TERMINAL";
+
+    #[cfg(windows)]
+    #[test]
+    fn a_crash_and_every_way_to_end_give_the_terminal_back() {
+        for end in ["crash", "break", "close"] {
+            let (code, shown) = in_a_hidden_console(end);
+            let at = |part: &str| shown.find(part);
+            assert_eq!(code, 0, "{end}: {shown:?}");
+            assert!(
+                at("generated screen") > at("\x1b[?1049h"),
+                "{end}: {shown:?}"
+            );
+            assert!(
+                at("\x1b[?1049l") > at("generated screen"),
+                "{end}: {shown:?}"
+            );
+            if end == "crash" {
+                // The message is on the screen that stays.
+                assert!(at("generated crash") > at("\x1b[?1049l"), "{shown:?}");
+            }
+        }
+    }
+
+    /// Runs the test above in a pseudo console, which has no window. Returns how it ended and all
+    /// that it showed.
+    #[cfg(windows)]
+    fn in_a_hidden_console(end: &str) -> (u32, String) {
+        use std::io::Read;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::Console::{
+            COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON,
+        };
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+            EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+        };
+
+        let wide = |text: &std::ffi::OsStr| text.encode_wide().collect::<Vec<u16>>();
+        let mut environment = Vec::new();
+        let own = (CHILD.into(), end.into());
+        for (name, value) in std::env::vars_os().chain([own]) {
+            environment.extend(wide(&name));
+            environment.push(u16::from(b'='));
+            environment.extend(wide(&value));
+            environment.push(0);
+        }
+        environment.push(0);
+        let program = std::env::current_exe().unwrap();
+        let mut command = wide(
+            format!(
+                "\"{}\" --exact agent::term::tests::a_program_in_a_hidden_console --nocapture",
+                program.display()
+            )
+            .as_ref(),
+        );
+        command.push(0);
+        let pipe = || {
+            let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
+            assert_ne!(unsafe { CreatePipe(&mut read, &mut write, null(), 0) }, 0);
+            (read, write)
+        };
+        let ((console_input, keys), (screen, console_output)) = (pipe(), pipe());
+        // Every pointer below stays valid for the call that gets it, and every handle is closed
+        // once.
+        unsafe {
+            let mut console: HPCON = 0;
+            let size = COORD { X: 80, Y: 24 };
+            let made = CreatePseudoConsole(size, console_input, console_output, 0, &mut console);
+            assert_eq!(made, 0);
+            CloseHandle(console_input);
+            CloseHandle(console_output);
+            let shown = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let reader = {
+                let shown = shown.clone();
+                let mut screen = std::fs::File::from_raw_handle(screen);
+                std::thread::spawn(move || {
+                    let mut part = [0; 4096];
+                    while let Ok(read @ 1..) = screen.read(&mut part) {
+                        shown.lock().unwrap().extend_from_slice(&part[..read]);
+                    }
+                })
+            };
+            let mut room = 0;
+            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut room);
+            let mut attributes = vec![0_usize; room.div_ceil(size_of::<usize>())];
+            let attributes = attributes.as_mut_ptr().cast();
+            assert_ne!(
+                InitializeProcThreadAttributeList(attributes, 1, 0, &mut room),
+                0
+            );
+            let attribute = PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize;
+            let value = console as *const std::ffi::c_void;
+            let length = size_of::<HPCON>();
+            let set = UpdateProcThreadAttribute(
+                attributes,
+                0,
+                attribute,
+                value,
+                length,
+                null_mut(),
+                null(),
+            );
+            assert_ne!(set, 0);
+            let mut start = STARTUPINFOEXW::default();
+            start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            // Otherwise it would write to where this test does.
+            start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            start.lpAttributeList = attributes;
+            let mut process = PROCESS_INFORMATION::default();
+            let started = CreateProcessW(
+                null(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                environment.as_ptr().cast(),
+                null(),
+                &start.StartupInfo,
+                &mut process,
+            );
+            assert_ne!(started, 0, "{}", io::Error::last_os_error());
+            let text = || String::from_utf8_lossy(&shown.lock().unwrap()).into_owned();
+            if end == "close" {
+                for _ in 0..600 {
+                    if text().contains("generated wait") {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            } else {
+                WaitForSingleObject(process.hProcess, 30_000);
+            }
+            // This tells whatever is left in the console to end.
+            ClosePseudoConsole(console);
+            WaitForSingleObject(process.hProcess, 30_000);
+            let mut code = 0;
+            assert_ne!(GetExitCodeProcess(process.hProcess, &mut code), 0);
+            DeleteProcThreadAttributeList(attributes);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            CloseHandle(keys);
+            reader.join().unwrap();
+            (code, text())
+        }
     }
 }

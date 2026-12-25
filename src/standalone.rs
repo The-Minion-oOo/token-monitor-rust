@@ -86,26 +86,82 @@ pub(crate) fn run() -> io::Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        let shutdown = Shutdown::new(false)?;
         let server = start.open()?;
         println!("Token Monitor Hub listening on {}", server.address()?);
-        server.serve(shutdown()).await
+        server.serve(shutdown.requested()).await
     })
 }
 
+/// Every way the system asks a console program to end. It listens from the moment it is made.
 #[cfg(windows)]
-pub(crate) async fn shutdown() -> io::Result<()> {
-    let mut breaking = tokio::signal::windows::ctrl_break()?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = breaking.recv() => Ok(()),
+pub(crate) struct Shutdown {
+    interrupt: windows::CtrlC,
+    breaking: windows::CtrlBreak,
+    closing: windows::CtrlClose,
+    off: windows::CtrlShutdown,
+}
+
+#[cfg(windows)]
+use tokio::signal::windows;
+
+#[cfg(windows)]
+impl Shutdown {
+    /// Windows ends the program by itself after a sign-out, as every program of that user.
+    pub(crate) fn new(_terminal: bool) -> io::Result<Self> {
+        Ok(Self {
+            interrupt: windows::ctrl_c()?,
+            breaking: windows::ctrl_break()?,
+            closing: windows::ctrl_close()?,
+            off: windows::ctrl_shutdown()?,
+        })
+    }
+
+    pub(crate) async fn requested(mut self) -> io::Result<()> {
+        tokio::select! {
+            _ = self.interrupt.recv() => (),
+            _ = self.breaking.recv() => (),
+            _ = self.closing.recv() => (),
+            _ = self.off.recv() => (),
+        }
+        Ok(())
     }
 }
 
 #[cfg(unix)]
-pub(crate) async fn shutdown() -> io::Result<()> {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
+pub(crate) struct Shutdown {
+    interrupt: unix::Signal,
+    terminate: unix::Signal,
+    hangup: Option<unix::Signal>,
+}
+
+#[cfg(unix)]
+use tokio::signal::unix;
+
+#[cfg(unix)]
+impl Shutdown {
+    /// Only what holds a terminal ends with it. Otherwise `nohup` would do nothing.
+    pub(crate) fn new(terminal: bool) -> io::Result<Self> {
+        use unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            hangup: terminal.then(|| signal(SignalKind::hangup())).transpose()?,
+        })
+    }
+
+    pub(crate) async fn requested(mut self) -> io::Result<()> {
+        let hangup = async {
+            match &mut self.hangup {
+                Some(hangup) => hangup.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = self.interrupt.recv() => (),
+            _ = self.terminate.recv() => (),
+            _ = hangup => (),
+        }
+        Ok(())
     }
 }

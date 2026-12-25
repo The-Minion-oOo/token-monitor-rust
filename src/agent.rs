@@ -28,6 +28,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 const HELP: &str = "Usage: token-monitor-agent [command]
 
@@ -308,6 +309,7 @@ fn set_up(folder: &Path) -> io::Result<bool> {
         sent_elsewhere: status::sent_now(),
         check: &check,
     };
+    let _ending = restore_when_ended();
     match setup::run(&mut setup::Terminal, folder, &computer) {
         Err(error)
             if matches!(
@@ -320,6 +322,31 @@ fn set_up(folder: &Path) -> io::Result<bool> {
         }
         result => result,
     }
+}
+
+/// While a secret is typed the terminal shows nothing. Gives it back also when the system ends
+/// setup. Dropping the result stops this.
+fn restore_when_ended() -> oneshot::Sender<()> {
+    let (setup, done) = oneshot::channel();
+    // Without the thread, setup works all the same.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let ended = runtime.block_on(async {
+            let shutdown = standalone::Shutdown::new(true)?;
+            tokio::select! {
+                result = shutdown.requested() => result.map(|()| true),
+                _ = done => Ok(false),
+            }
+        })?;
+        if ended {
+            term::leave();
+            std::process::exit(1);
+        }
+        Ok::<_, io::Error>(())
+    });
+    setup
 }
 
 fn beside_this_program() -> Option<PathBuf> {
@@ -383,6 +410,8 @@ fn start(
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        // Before the terminal changes, so that nothing can end the program in between.
+        let shutdown = standalone::Shutdown::new(dashboard.is_some())?;
         // The Hub listens before the agent has anything to send to it.
         let server = server.map(standalone::Start::open).transpose()?;
         let address = server.as_ref().map(hub::Server::address).transpose()?;
@@ -427,7 +456,7 @@ fn start(
             result = serve => result,
             result = send => result,
             result = show => result,
-            result = standalone::shutdown() => result,
+            result = shutdown.requested() => result,
         }
     })
 }
