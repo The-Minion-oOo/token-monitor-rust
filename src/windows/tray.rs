@@ -1162,8 +1162,9 @@ fn notify(window: HWND, title: &str, text: &str) {
     };
     write_text(&mut data.szInfoTitle, title);
     write_text(&mut data.szInfo, text);
-    // tray-icon counts its icons from 1 and doesn't tell the number. Windows only takes the
-    // one that belongs to this window.
+    // tray-icon numbers its icons from 1 and doesn't tell the number. The app makes a single
+    // icon when it starts, which keeps its number while it is hidden and when Explorer starts
+    // again, so the first few are enough. Windows only takes the one that belongs to this window.
     for id in 1..=8 {
         data.uID = id;
         if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
