@@ -1,3 +1,4 @@
+mod muse;
 mod parsers;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ pub(super) enum Provider {
     Manus,
     MimoConsole,
     MistralVibe,
+    Muse,
     Notion,
     Ollama,
     OpenCodeConsole,
@@ -84,6 +86,7 @@ impl Provider {
             Self::Manus => "api.manus.im",
             Self::MimoConsole => MIMO_HOST,
             Self::MistralVibe => "console.mistral.ai",
+            Self::Muse => muse::HOST,
             Self::Notion => "app.notion.com",
             Self::Ollama => "ollama.com",
             Self::OpenCodeConsole => "opencode.ai",
@@ -110,6 +113,7 @@ impl Provider {
             Self::Manus => "Manus session ID",
             Self::MimoConsole => "MiMo console Cookie",
             Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
+            Self::Muse => "muse.ai request Cookie",
             Self::Notion => "Notion token_v2",
             Self::Ollama => "Ollama session Cookie",
             Self::OpenCodeConsole => "OpenCode console Cookie",
@@ -163,6 +167,10 @@ impl Provider {
         workspace: &str,
         cancel: &AtomicBool,
     ) -> Result<Snapshot, Error> {
+        if self == Self::Muse {
+            let session = session(self, credential).ok_or(Error::Unauthorized)?;
+            return muse::check(&session.header, cancel);
+        }
         self.check_with(
             credential,
             workspace,
@@ -496,6 +504,8 @@ impl Provider {
                 )?;
                 parsers::stepfun(&json(&body)?)?
             }
+            // Several of its requests run at once, in a module of their own.
+            Self::Muse => return Err(Error::Unavailable),
             Self::Notion => {
                 let workspace = workspace_id(workspace).ok_or(Error::Invalid)?;
                 let map = get("/api/v3/getSpaces", empty, &cookie)?;
@@ -939,7 +949,7 @@ impl Provider {
     pub(super) fn sends_every_cookie(self) -> bool {
         matches!(
             self,
-            Self::Gemini | Self::OpenDesign | Self::Qoder | Self::TraeBrowser
+            Self::Gemini | Self::Muse | Self::OpenDesign | Self::Qoder | Self::TraeBrowser
         )
     }
 }
@@ -1146,7 +1156,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             jwt(raw).then(|| secret(&["Bearer ", raw]))?
         }
         Provider::Notion => secret(&["token_v2=", named_cookie(raw, "token_v2")?]),
-        Provider::Qoder | Provider::TraeBrowser => {
+        Provider::Muse | Provider::Qoder | Provider::TraeBrowser => {
             let pairs = cookie_pairs(raw)?;
             if !pairs.iter().any(|(_, value)| !value.is_empty())
                 || pairs.iter().any(|(name, _)| {

@@ -297,6 +297,7 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
     let provider = Provider::find(id).filter(|provider| provider.entry().id == id);
     let provider = match service {
         Some((own, _)) if id == "thirdparty" => Provider::find(own),
+        _ if id == "muse" && text("source") == Some("web") => Provider::find("muse-web"),
         _ => provider.or_else(|| {
             let entry = super::limit_providers::find(id).filter(|entry| entry.id == id)?;
             Provider::find(entry.adapters.first()?)

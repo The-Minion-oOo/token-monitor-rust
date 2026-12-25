@@ -32,6 +32,8 @@ Grok Build credits uses the OAuth access token and user ID from the same Grok Bu
 
 Qoder credits takes the request URL and Cookie from the same Qoder usage request. In the browser Network panel, copy the request URL and Cookie value for personal or team credits from the matching Qoder dashboard. Windows checks that single URL on `qoder.com` or `qoder.com.cn` and shows the allowance and its reset when returned. I don’t know which cookies Qoder, Trae CN and OpenDesign need. For these three every pasted cookie is saved and sent, and the form says so. [Qoder reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/qoder/limits.js)
 
+Muse has two products with separate allowances. Muse Code is read through its command. For Muse on `muse.ai`, sign in there, open its settings with the browser’s Network panel open, copy the Cookie value from the request headers and save it as an account. The app shows the weekly allowance, the plan and any balance you bought. It sends the Cookie only to the page on `muse.ai` and loads the page’s public scripts without it. Those name the request that returns the allowance, and that name changes with each release of the site. I don’t know which of the cookies the site needs, so all of them are saved and sent, and the form says so. I checked this against Javis’s reader with generated answers, not with a real account. [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.114.0/src/shared/providers/muse/webLimits.js)
+
 ## Background checks
 
 A new profile starts with the tools the app finds on the computer: Codex and Claude Code by their session folders, Antigravity, Grok and Muse by their installed program. If none is there, only Codex starts on. While a tool is on, the app checks it at start and then at the interval under **Settings → AI Tool Limits → Refresh**.
@@ -42,7 +44,7 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 | Claude Code | Runs the `claude` usage command, unless the status line file on this computer has a recent reading. [How it is asked](WINDOWS_CLAUDE_LIMITS.md#ask-claude-code) |
 | Antigravity | Runs the `agy` usage command, and `agy login --status` where the installed version has it, to tell one Google account from another |
 | Grok | Runs the `grok` usage command, unless a credential for Grok Build credits is saved. It reads `auth.json` in Grok’s folder before and after to see that the account didn’t change |
-| Muse Code | Runs the `muse` usage command |
+| Muse Code | Runs the `muse` usage command, also when an account of `muse.ai` is saved |
 
 Each command uses the sign-in that tool already saved and the network proxy from Settings. It gets the variables for its home, programs, certificates and proxy and those with its own name, so it doesn’t see another provider’s key. Volcengine and Alibaba can also be checked this way but start off.
 
@@ -84,6 +86,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 | Grok CLI | Native `grok.exe` 2.0 or later, signed in with its newer account | Weekly or monthly allowance and the plan |
 | Hermes Agent | Its own Nous Portal sign-in. No credential can be pasted | Daily, weekly and monthly limits with top-up credits, or the monthly credits and what is left to spend |
 | Muse Code | Native `muse.exe` 1.4.13 or later | Session and weekly allowance |
+| Muse web | Cookie of `muse.ai` | Weekly allowance, plan and bought balance |
 
 [OpenCode Go usage](https://opencode.ai/docs/console/go/#usage) · [Factory organization API](https://docs.factory.com/api-reference/organization) · [DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) · [MiniMax Token Plan](https://platform.minimax.io/subscribe/token-plan) · [Antigravity CLI](https://antigravity.google/docs/cli/reference/) · [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/muse/limits.js)
 
@@ -91,7 +94,7 @@ The choices are saved in `limit-providers.json` in the app’s state folder. If 
 
 All provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder’s saved dashboard sign-in and plan-label lookup remain open. The Claude Code row has no plan. Javis’s app reads it from Claude Code’s sign-in, and the status line I use doesn’t have it. Codex names its plan in the same reading as its limits. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-The reference also has a web Muse account route, the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+The reference also has the MiniMax Code sign-in and an older OpenCode page. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 ## Fixture replay
 

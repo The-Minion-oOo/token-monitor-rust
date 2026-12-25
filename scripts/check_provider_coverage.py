@@ -37,6 +37,7 @@ QUOTA_ALIASES = {
     "minimax-balance": "minimax",
     "minimax-balance-cn": "minimax",
     "minimax-cn": "minimax",
+    "muse-web": "muse",
     "opencode-console": "opencode",
     "workbuddy-international": "workbuddy",
 }

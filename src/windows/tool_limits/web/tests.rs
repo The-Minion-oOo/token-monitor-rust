@@ -1351,7 +1351,7 @@ fn served(
             check(host, headers);
             let name = match method {
                 http::Method::Get => format!("GET {route}"),
-                http::Method::PostJson(_) => format!("POST {route}"),
+                _ => format!("POST {route}"),
             };
             let answer = answers.iter().find(|(route, _)| *route == name);
             asked.push(name);

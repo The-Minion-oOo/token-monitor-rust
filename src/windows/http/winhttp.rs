@@ -1,6 +1,6 @@
 //! Requests without a chosen proxy go through WinHTTP.
 
-use super::{Call, Error, Method};
+use super::{Call, Error};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -40,6 +40,7 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
         headers,
         response_limit,
         phase_timeout_ms,
+        signs,
     } = call;
     let timeout = i32::try_from(phase_timeout_ms).map_err(|_| Error::Transport)?;
     let wide = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<_>>();
@@ -49,10 +50,12 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
     let size = |(name, value): &(&str, &str)| name.len() + value.len() + 4;
     let size = headers.iter().map(size).sum::<usize>() + 64;
     let mut encoded = Zeroizing::new(Vec::with_capacity(size));
-    let (verb, data) = match method {
-        Method::Get => (w!("GET"), &[][..]),
-        Method::PostJson(data) => {
-            encoded.extend("Content-Type: application/json\r\n".encode_utf16());
+    let (verb, data) = match method.body() {
+        None => (w!("GET"), &[][..]),
+        Some((kind, data)) => {
+            for text in ["Content-Type: ", kind, "\r\n"] {
+                encoded.extend(text.encode_utf16());
+            }
             (w!("POST"), data)
         }
     };
@@ -137,18 +140,26 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
         {
             return Err(Error::Transport);
         }
-        if status != 200 {
+        let header = |query, name| {
             let mut text = [0_u16; 64];
             let mut length = size_of_val(&text) as u32;
             let found = WinHttpQueryHeaders(
                 request.0,
-                WINHTTP_QUERY_RETRY_AFTER,
-                null(),
+                query,
+                name,
                 text.as_mut_ptr().cast(),
                 &mut length,
                 null_mut(),
             ) != 0;
-            let after = String::from_utf16_lossy(&text[..length as usize / 2 * usize::from(found)]);
+            String::from_utf16_lossy(&text[..length as usize / 2 * usize::from(found)])
+        };
+        for &(name, value, status) in signs {
+            if header(WINHTTP_QUERY_CUSTOM, wide(name).as_ptr()) == value {
+                return Err(Error::Status(status));
+            }
+        }
+        if status != 200 {
+            let after = header(WINHTTP_QUERY_RETRY_AFTER, null());
             return Err(Error::status(status, Some(&after)));
         }
         let mut response = Vec::new();
