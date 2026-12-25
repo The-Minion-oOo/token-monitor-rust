@@ -3,6 +3,7 @@ pub(super) mod cli;
 mod copilot;
 mod hermes;
 mod kiro;
+mod opencode_local;
 mod readings;
 mod sign_in;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     OpenCode,
+    OpenCodeLocal,
     OpenRouterKey,
     OpenRouterCredits,
     Ollama,
@@ -76,6 +78,14 @@ enum BailianSite {
     China,
     International,
 }
+
+/// An amount of credits as the readings write it.
+pub(super) fn credits(amount: f64) -> f64 {
+    readings::shown(amount)
+}
+
+/// The estimate from the messages OpenCode saved on this computer.
+pub(super) const OPENCODE_LOCAL: &str = "opencode-local";
 
 struct Provider {
     id: &'static str,
@@ -169,6 +179,7 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
     let read = |credential: &Credential| source.check(credential, &job.cancelled);
     let snapshot = match &job.wanted.origin {
         Origin::Codex(_) => return Err(Status::NotSetUp.into()),
+        Origin::Cli if source == Source::OpenCodeLocal => opencode_local::check(&job.cancelled)?,
         Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
         Origin::Cli => read(&Credential::default())?,
         Origin::Saved(record) => {
@@ -191,9 +202,10 @@ fn saved_failure(source: Source, error: Error) -> Failure {
         (Error::Redirected, Source::Web(_)) => Status::Rejected.into(),
         // OpenCode answers this way without a Go plan or access to a workspace.
         (Error::Forbidden, Source::OpenCode) => error.into(),
-        (Error::Forbidden, Source::Web(web::Provider::OpenCodeConsole)) => {
-            Status::Unavailable.into()
-        }
+        (Error::Forbidden, Source::Web(web::Provider::OpenCodeConsole)) => Failure {
+            no_plan: true,
+            ..Status::Unavailable.into()
+        },
         (Error::Forbidden, _) => Status::Rejected.into(),
         _ => error.into(),
     }
@@ -315,6 +327,7 @@ const PROVIDERS: &[Provider] = &[
     ),
     Provider::new("ollama", "Ollama Cloud", Source::Ollama),
     Provider::new("opencode", "OpenCode Go", Source::OpenCode),
+    Provider::new(OPENCODE_LOCAL, "OpenCode Go", Source::OpenCodeLocal),
     Provider::new(
         "opencode-console",
         "OpenCode console",
@@ -424,6 +437,7 @@ impl From<Error> for Failure {
                 Error::ThrottledFor(wait) => Some(wait),
                 _ => None,
             },
+            no_plan: error == Error::Forbidden,
             ..error.status().into()
         }
     }
@@ -928,7 +942,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
 pub(super) fn source_name(id: &str) -> &'static str {
     match Provider::find(id).map(|provider| provider.source) {
         Some(Source::Copilot | Source::Hermes) => "OAuth",
-        Some(Source::KiroReport | Source::TypeSafeReport) | None => "Local",
+        Some(Source::KiroReport | Source::TypeSafeReport | Source::OpenCodeLocal) | None => "Local",
         Some(source) if source.local_command().is_some() => "CLI",
         Some(Source::Web(_)) => "Web",
         Some(_) => "API",
@@ -939,7 +953,8 @@ pub(super) fn source_name(id: &str) -> &'static str {
 pub(super) fn takes_credential(id: &str) -> bool {
     report(id).is_none()
         && Provider::find(id).is_some_and(|provider| {
-            provider.source != Source::Hermes && provider.source.local_command().is_none()
+            !matches!(provider.source, Source::Hermes | Source::OpenCodeLocal)
+                && provider.source.local_command().is_none()
         })
 }
 

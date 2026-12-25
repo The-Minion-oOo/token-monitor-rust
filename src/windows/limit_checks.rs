@@ -5,6 +5,7 @@ use super::codex_limits::accounts::Beside;
 use super::limit_credentials::{Record, vault};
 use super::limit_readings::{Provider, Quota, State, Status};
 use super::limit_settings::Saved;
+use super::tool_limits::OPENCODE_LOCAL;
 use burn_rate::BurnRate;
 use chrono::{TimeDelta, Utc};
 use std::hash::{BuildHasher, RandomState};
@@ -58,6 +59,8 @@ pub(super) struct Failure {
     pub(super) wait: Option<Duration>,
     /// A hash of the sign-in on this computer that the provider refused.
     pub(super) refused: Option<[u8; 32]>,
+    /// The provider knows the account and says that it has no such plan.
+    pub(super) no_plan: bool,
 }
 
 impl From<Status> for Failure {
@@ -66,6 +69,7 @@ impl From<Status> for Failure {
             status,
             wait: None,
             refused: None,
+            no_plan: false,
         }
     }
 }
@@ -215,6 +219,7 @@ struct Lane {
     quota: Option<Quota>,
     /// The sign-in the provider refused. It isn't sent again unless the user asks.
     refused: Option<[u8; 32]>,
+    no_plan: bool,
     running: Option<Running>,
 }
 
@@ -296,14 +301,30 @@ impl Lanes {
         }
     }
 
+    /// Whether the messages on this computer stand in for OpenCode: while nothing else has a
+    /// current reading, and never after an answer that there is no plan.
+    fn estimates(&self) -> bool {
+        let now = Utc::now();
+        let others = |lane: &&Lane| lane.wanted && lane.check.tool == "opencode" && !lane.local();
+        self.lanes.iter().filter(others).all(|lane| {
+            let current = lane
+                .quota
+                .as_ref()
+                .is_some_and(|quota| now < quota.expires());
+            !current && !lane.no_plan && lane.status != Status::Pending
+        })
+    }
+
     fn start(&mut self, now: Instant) -> Vec<Job> {
         let settings = self.settings;
+        let estimates = self.estimates();
         let busy = self.lanes.iter().filter(|lane| lane.running.is_some());
         let free = AT_ONCE.saturating_sub(busy.count());
         let mut due: Vec<_> = self
             .lanes
             .iter_mut()
             .filter(|lane| lane.wanted && lane.running.is_none())
+            .filter(|lane| estimates || !lane.local())
             .filter_map(|lane| Some((lane.timing.due(settings, now)?, lane)))
             .filter(|(due, _)| *due <= now)
             .collect();
@@ -367,10 +388,12 @@ impl Lanes {
                 lane.status = Status::Ready;
                 lane.quota = Some(quota);
                 lane.refused = None;
+                lane.no_plan = false;
             }
             Err(failure) => {
                 lane.status = failure.status;
                 lane.refused = failure.refused.or(lane.refused);
+                lane.no_plan = failure.no_plan;
                 if !failure.status.passes() {
                     lane.quota = None;
                 }
@@ -384,17 +407,23 @@ impl Lanes {
         if busy.count() >= AT_ONCE {
             return None;
         }
+        let estimates = self.estimates();
         self.lanes
             .iter()
             .filter(|lane| lane.wanted && lane.running.is_none())
+            .filter(|lane| estimates || !lane.local())
             .filter_map(|lane| lane.timing.due(self.settings, now))
             .min()
     }
 
     fn states(&self) -> Vec<State> {
+        let local = |lane: &Lane| lane.wanted && lane.local() && lane.quota.is_some();
+        let estimated = self.lanes.iter().any(local) && self.estimates();
         self.lanes
             .iter()
             .filter(|lane| lane.wanted)
+            // The estimate takes the place of the check without a reading.
+            .filter(|lane| lane.check.tool != "opencode" || lane.local() == estimated)
             .filter_map(|lane| {
                 let default =
                     matches!(&lane.check.origin, Origin::Codex(profile) if profile.is_default());
@@ -415,6 +444,10 @@ impl Lanes {
 }
 
 impl Lane {
+    fn local(&self) -> bool {
+        self.check.check == OPENCODE_LOCAL
+    }
+
     fn new(check: Wanted) -> Self {
         Self {
             check,
@@ -423,6 +456,7 @@ impl Lane {
             status: Status::Pending,
             quota: None,
             refused: None,
+            no_plan: false,
             running: None,
         }
     }
@@ -815,6 +849,53 @@ pub(super) mod tests {
         lanes.finish(&sign_in, Err(Failure::refused([7; 32])), later, 0.5);
         lanes.refresh(None);
         assert_eq!(lanes.start(later)[0].refused, None);
+    }
+
+    #[test]
+    fn the_messages_of_opencode_stand_in_only_without_a_reading() {
+        let now = Instant::now();
+        let online = Wanted {
+            origin: Origin::SignIn,
+            ..cli("opencode")
+        };
+        let local = Wanted {
+            tool: "opencode",
+            ..cli(OPENCODE_LOCAL)
+        };
+        let mut lanes = Lanes::default();
+        lanes.configure(&[online.clone(), local.clone()], Saved::default());
+        let shown = |lanes: &Lanes| {
+            let states = lanes.states();
+            assert_eq!(states.len(), 1);
+            states[0].provider.id()
+        };
+        // The database is not opened before the answer from opencode.ai.
+        assert_eq!(ids(&lanes.start(now)), ["opencode"]);
+        assert_eq!(shown(&lanes), "opencode");
+        lanes.finish(&online, Err(Status::Unavailable.into()), now, 1.0);
+        assert_eq!(ids(&lanes.start(now)), [OPENCODE_LOCAL]);
+        assert_eq!(shown(&lanes), "opencode");
+        lanes.finish(&local, Ok(reading(30.0)), now, 1.0);
+        assert_eq!(shown(&lanes), OPENCODE_LOCAL);
+
+        let no_plan = Failure {
+            no_plan: true,
+            ..Status::NotSetUp.into()
+        };
+        // A reading ends it, and so does an answer that there is no plan.
+        for answer in [Ok(reading(10.0)), Err(no_plan)] {
+            lanes.refresh(None);
+            let started = ids(&lanes.start(now)).contains(&"opencode");
+            assert!(started);
+            lanes.finish(&online, answer, now, 1.0);
+            lanes.finish(&local, Ok(reading(30.0)), now, 1.0);
+            assert_eq!(shown(&lanes), "opencode");
+            lanes.refresh(None);
+            assert_eq!(ids(&lanes.start(now)), ["opencode"]);
+            // The one that isn't needed doesn't wake the queue either.
+            assert_eq!(lanes.wake(now), None);
+            lanes.finish(&online, Err(Status::SignedOut.into()), now, 1.0);
+        }
     }
 
     #[test]

@@ -58,7 +58,11 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
 pub(super) const CATALOG: [Entry; 37] = [
     entry(CLAUDE, "Claude", &[]),
     entry(CODEX, "Codex", &[]),
-    entry("opencode", "OpenCode", &["opencode", "opencode-console"]),
+    entry(
+        "opencode",
+        "OpenCode",
+        &["opencode", "opencode-console", tool_limits::OPENCODE_LOCAL],
+    ),
     entry("hermes", "Hermes", &["hermes"]),
     entry("cursor", "Cursor", &["cursor"]),
     cli("antigravity", "Antigravity", &["antigravity"]),
@@ -137,6 +141,21 @@ pub(super) const CATALOG: [Entry; 37] = [
 ];
 
 /// The tool with this id, or the one this check belongs to.
+/// Its messages don't say whose they are, so with several accounts there is no estimate.
+fn add_estimate(checks: &mut Vec<Wanted>) {
+    let own = |check: &Wanted| check.tool == "opencode";
+    if checks.iter().filter(|check| own(check)).count() == 1
+        && let Some(place) = checks.iter().position(own)
+    {
+        let estimate = Wanted {
+            check: tool_limits::OPENCODE_LOCAL,
+            origin: Origin::Cli,
+            ..checks[place].clone()
+        };
+        checks.insert(place + 1, estimate);
+    }
+}
+
 pub(super) fn find(id: &str) -> Option<&'static Entry> {
     CATALOG
         .iter()
@@ -491,6 +510,9 @@ impl Providers {
                 check: CODEX,
                 origin: Origin::Codex(profile),
             }));
+            if saved.opencode_local {
+                add_estimate(&mut wanted);
+            }
             wanted
         } else {
             Vec::new()
@@ -670,6 +692,23 @@ mod tests {
                 .first()
                 .is_some_and(|id| tool_limits::reads_a_cli(id));
             assert_eq!(entry.background, local, "{}", entry.id);
+        }
+    }
+
+    #[test]
+    fn an_estimate_is_added_only_beside_one_check_of_opencode() {
+        let check = |tool, check| Wanted {
+            tool,
+            check,
+            origin: Origin::SignIn,
+        };
+        let one = [check("kimi", "kimi"), check("opencode", "opencode")];
+        let two = [one[1].clone(), check("opencode", "opencode-console")];
+        for (checks, place) in [(&one[..], Some(2)), (&two[..], None), (&one[..1], None)] {
+            let mut wanted = checks.to_vec();
+            add_estimate(&mut wanted);
+            let estimate = |check: &Wanted| check.check == tool_limits::OPENCODE_LOCAL;
+            assert_eq!(wanted.iter().position(estimate), place);
         }
     }
 

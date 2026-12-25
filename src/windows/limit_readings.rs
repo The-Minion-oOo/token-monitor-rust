@@ -219,6 +219,14 @@ pub(super) struct Origin {
     pub(super) source: Option<&'static str>,
 }
 
+/// Credits a window counts, for adding up several accounts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Credits {
+    pub(super) used: f64,
+    pub(super) limit: f64,
+    pub(super) left: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
     /// Its account's place in `Quota::accounts`.
@@ -241,6 +249,7 @@ pub(super) struct Window {
     pub(super) amount: Option<String>,
     /// The currency and the number of a balance.
     pub(super) money: Option<(String, String)>,
+    pub(super) credits: Option<Credits>,
     pub(super) reset: Option<DateTime<Utc>>,
 }
 
@@ -313,6 +322,7 @@ impl Window {
             used: Some(used.clamp(0.0, 100.0)),
             amount: None,
             money: None,
+            credits: None,
             reset: reset.filter(plausible),
         }
     }
@@ -355,6 +365,7 @@ impl Window {
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
             money: None,
+            credits: None,
             reset: reset.filter(plausible),
         }
     }

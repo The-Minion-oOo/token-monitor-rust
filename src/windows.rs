@@ -3923,7 +3923,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
-        let (home_limits, limit_options) = self.home_limits();
+        let (home_limits, limit_options) = self.home_limits(ui.ctx());
         let active_days_range = self.home_settings.active_days_range();
         let lifetime = dashboard::verified_lifetime_overview(
             data,

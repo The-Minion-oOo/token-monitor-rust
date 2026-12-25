@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::super::verified_provider_id;
 use super::{Amount, DateTime, Error, Reading, field, meter, milliseconds, number, time};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
+use crate::windows::limit_readings::Credits;
 use crate::windows::tool_limits::readings::{identify, shown};
 
 const ID_FIELDS: [[&str; 2]; 4] = [
@@ -86,6 +87,11 @@ pub(in crate::windows::tool_limits::web) fn workbuddy_enterprise(
         shown(limit),
         shown((limit - used).max(0.0))
     ));
+    row.credits = (limit > 0.0).then_some(Credits {
+        used,
+        limit,
+        left: (limit - used).max(0.0),
+    });
     Ok(vec![row])
 }
 
@@ -266,6 +272,11 @@ pub(in crate::windows::tool_limits::web) fn workbuddy(
     let mut row = meter("Personal credits", amount, None);
     let [used, total, left] = [used_credits, total_credits, remaining_credits].map(shown);
     row.detail = Some(format!("{used} of {total} credits used · {left} remaining"));
+    row.credits = (total_credits > 0.0).then_some(Credits {
+        used: used_credits,
+        limit: total_credits,
+        left: remaining_credits,
+    });
     // Javis picks the first response ID. An expired package cannot establish
     // that identity unless a current package confirms it.
     let account = first_response_id
