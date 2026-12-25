@@ -186,6 +186,8 @@ pub(super) struct State {
     pub(super) quota: Option<Quota>,
     /// The saved account it belongs to. `None` for a sign-in on this computer.
     pub(super) account: Option<u64>,
+    /// Codex on this computer is signed in to it.
+    pub(super) signed_in: bool,
 }
 
 /// One account behind a reading. The key identifies it on the paired Hub, so it
@@ -642,6 +644,7 @@ pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -
                 status: Status::NotSetUp,
                 quota: None,
                 account: None,
+                signed_in: false,
             }));
         }
         let missing = |state: &State| state.status == Status::NotSetUp && state.account.is_none();
@@ -902,6 +905,7 @@ pub(super) mod tests {
             status: Status::Ready,
             quota: Some(quota),
             account: None,
+            signed_in: false,
         };
         // One check can report several accounts.
         let mut both = read(20.0, Some("Pro"));
@@ -925,6 +929,7 @@ pub(super) mod tests {
             status,
             quota: None,
             account,
+            signed_in: false,
         };
         let shown = |states| -> Vec<_> {
             let entry = |id| limit_providers::find(id).unwrap();

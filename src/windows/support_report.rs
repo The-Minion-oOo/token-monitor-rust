@@ -742,6 +742,7 @@ pub(super) mod tests {
                 status,
                 quota: loaded.then(|| read(provider)),
                 account: (id == "deepseek").then_some(7_340_033),
+                signed_in: false,
             }
         })
         .into()

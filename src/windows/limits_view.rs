@@ -92,6 +92,8 @@ pub(super) struct Account {
     pub(super) name: Option<String>,
     /// Its place among the accounts of its provider, and how many there are.
     place: (usize, usize),
+    /// Codex on this computer is signed in to it.
+    signed_in: bool,
     pub(super) quota: Option<Quota>,
 }
 
@@ -195,6 +197,7 @@ pub(super) fn accounts(
                 slot: state.account,
                 name,
                 place: (0, 1),
+                signed_in: state.signed_in,
                 quota,
             };
             accounts.push((rank.unwrap_or(usize::MAX), account));
@@ -273,24 +276,41 @@ fn line(ui: &mut Ui, height: f32) -> Rect {
     ui.allocate_exact_size(size, Sense::hover()).0
 }
 
+/// The check mark behind the name of the account Codex on this computer is signed in to.
+fn signed_in(ui: &Ui, title: Rect, account: &Account) {
+    let center = egui::pos2(title.right() + 9.0, title.center().y);
+    let mark = Rect::from_center_size(center, vec2(8.0, 8.0));
+    paint(ui.painter(), icons::CHECK, mark, Look::of(ui).accent);
+    let id = ui.scope_id().with(("signed-in", account.place));
+    let area = ui.interact(mark.expand(3.0), id, Sense::hover());
+    let hint = phrase(ui, "Local");
+    let label = format!("{} · {hint}", account.title(ui));
+    area.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    area.on_hover_text(hint);
+}
+
 /// Text at both ends of a line. The right one keeps at most 42 % of it.
-fn ends(ui: &mut Ui, rect: Rect, indent: f32, [left, right]: [(&str, &FontId, Color32); 2]) {
+fn ends(ui: &mut Ui, rect: Rect, indent: f32, texts: [(&str, &FontId, Color32); 2]) {
+    ends_with_room(ui, rect, indent, 0.0, texts);
+}
+
+/// The same with room for a mark behind the left text. Returns the place of that text.
+fn ends_with_room(
+    ui: &mut Ui,
+    rect: Rect,
+    indent: f32,
+    room: f32,
+    [left, right]: [(&str, &FontId, Color32); 2],
+) -> Rect {
     let galley = ui
         .painter()
         .layout_no_wrap(right.0.to_owned(), right.1.clone(), right.2);
     let width = galley.size().x.min(rect.width() * 0.6);
     let split = rect.right() - width;
-    let end = if width > 0.0 { split - 8.0 } else { split };
+    let end = if width > 0.0 { split - 8.0 } else { split } - room;
     let from = rect.left() + indent;
-    text_column(
-        ui,
-        rect,
-        from..end.max(from),
-        left.0,
-        left.1,
-        left.2,
-        Align::Min,
-    );
+    let end = end.max(from);
+    text_column(ui, rect, from..end, left.0, left.1, left.2, Align::Min);
     if width > 0.0 {
         // A smaller text beside a name sits at the top of its line.
         let lift = if right.1.size < left.1.size { 2.0 } else { 0.0 };
@@ -304,6 +324,11 @@ fn ends(ui: &mut Ui, rect: Rect, indent: f32, [left, right]: [(&str, &FontId, Co
             Align::Max,
         );
     }
+    let text = ui
+        .painter()
+        .layout_no_wrap(left.0.to_owned(), left.1.clone(), left.2);
+    rect.with_min_x(from)
+        .with_max_x(end.min(from + text.size().x))
 }
 
 /// The Limits page. Returns the provider to check again.
@@ -411,7 +436,12 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
                 logo(ui, account.provider.logo(), icon, color);
                 indent = 20.0;
             }
-            ends(ui, rect, indent, [left, (&right, &meta, look.muted)]);
+            let room = if account.signed_in { 14.0 } else { 0.0 };
+            let texts = [left, (&right, &meta, look.muted)];
+            let title = ends_with_room(ui, rect, indent, room, texts);
+            if account.signed_in {
+                signed_in(ui, title, account);
+            }
         }
         let Some(quota) = &account.quota else {
             continue;

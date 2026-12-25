@@ -98,9 +98,13 @@ fn plan(value: &Value) -> Option<String> {
     let direct = ["rateLimits", "rate_limits"]
         .into_iter()
         .filter_map(|key| value.get(key));
-    let plan = main
-        .chain(direct)
-        .flat_map(|bucket| [bucket.get("planType"), bucket.get("plan_type")])
+    main.chain(direct).find_map(plan_of)
+}
+
+/// The plan a quota or an account names.
+fn plan_of(value: &Value) -> Option<String> {
+    let plan = [value.get("planType"), value.get("plan_type")]
+        .into_iter()
         .find_map(|plan| plan?.as_str())?
         .trim();
     let named = !plan.is_empty() && plan.len() <= 64 && !plan.chars().any(char::is_control);
@@ -399,6 +403,8 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     response(&mut output, 1, &mut account_changed)?;
     send(&mut input, json!({"method": "initialized"}))?;
     let before = read_account(&mut input, &mut output, 3, &mut account_changed)?;
+    let named = before.as_ref().and_then(|value| plan_of(&value["account"]));
+    let before = before.as_ref().and_then(account);
     account_changed = false;
     send(
         &mut input,
@@ -420,7 +426,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     let account = if before.is_some() && !account_changed {
         let after = match read_account(&mut input, &mut output, 4, &mut account_changed) {
             Err(Error::SignedOut) => return Err(Error::SignedOut),
-            other => other.ok().flatten(),
+            other => other.ok().flatten().as_ref().and_then(account),
         };
         before.filter(|before| !account_changed && Some(before) == after.as_ref())
     } else {
@@ -431,7 +437,8 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         windows,
         quota_session,
         account,
-        plan: plan(&response),
+        // A quota can come without a plan, and then the account says which one it is.
+        plan: plan(&response).or(named.filter(|_| !account_changed)),
         credits,
         reset_credits,
     })
@@ -442,7 +449,7 @@ fn read_account(
     output: &mut impl BufRead,
     id: u64,
     account_changed: &mut bool,
-) -> Result<Option<Account>, Error> {
+) -> Result<Option<Value>, Error> {
     send(
         input,
         json!({"id": id, "method": "account/read", "params": {"refreshToken": false}}),
@@ -455,7 +462,7 @@ fn read_account(
     {
         return Err(Error::SignedOut);
     }
-    Ok(account(&value))
+    Ok(Some(value))
 }
 
 fn account(value: &Value) -> Option<Account> {
@@ -775,6 +782,33 @@ mod tests {
             .reset_credits
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_quota_without_a_plan_takes_the_one_of_the_account() {
+        let plan = |account: Value, quota: Value, changed: bool| {
+            let mut replies = Vec::new();
+            let account = json!({"id": 3, "result": {"account": account}});
+            let quota = json!({"id": 2, "result": {"rateLimits": quota}});
+            send(&mut replies, json!({"id": 1, "result": {}})).unwrap();
+            send(&mut replies, account).unwrap();
+            if changed {
+                send(&mut replies, json!({"method": "account/updated"})).unwrap();
+            }
+            send(&mut replies, quota).unwrap();
+            exchange(Vec::new(), replies.as_slice()).unwrap().plan
+        };
+        let quota = json!({"primary": {"usedPercent": 35, "windowDurationMins": 300}});
+        let mut named = quota.clone();
+        named["planType"] = "pro".into();
+        let plus = json!({"type": "chatgpt", "planType": "plus"});
+        assert_eq!(
+            plan(plus.clone(), quota.clone(), false).as_deref(),
+            Some("plus")
+        );
+        assert_eq!(plan(plus.clone(), named, false).as_deref(), Some("pro"));
+        assert_eq!(plan(plus, quota.clone(), true), None);
+        assert_eq!(plan(Value::Null, quota, false), None);
     }
 
     #[test]

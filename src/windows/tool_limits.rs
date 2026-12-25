@@ -783,6 +783,7 @@ impl Reports {
             status: Status::Ready,
             quota: Some(quota.clone()),
             account: None,
+            signed_in: false,
         })
     }
 
