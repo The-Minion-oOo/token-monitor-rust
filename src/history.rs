@@ -4,6 +4,7 @@ use crate::transcripts::ClaudeSession;
 use crate::usage::opencode_claims::OpenCodeClaims;
 use crate::usage::{
     ByTool, Session, Snapshot, Tokens, Tool, codex_work, dashboard_token_parts, empty_tool_counts,
+    kept,
 };
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
@@ -689,7 +690,7 @@ pub(crate) struct RetainedSessions {
     pub limited: bool,
 }
 
-fn lock(dir: &Path) -> io::Result<File> {
+pub(crate) fn lock(dir: &Path) -> io::Result<File> {
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -709,15 +710,16 @@ fn lock(dir: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-/// Deletes the saved days of every source set and time zone under `root`, and every copy of the
-/// project links. Copies of damaged days and files this app did not write stay. The caller stops its own writer first.
+/// Deletes the saved days of every source set and time zone under `root`, the saved sessions, and
+/// every copy of the project links. Copies of damaged days and files this app did not write stay. The caller stops its own writer first.
 /// Returns the first error after trying every file.
 pub fn clear(root: &Path) -> io::Result<()> {
     if !root.try_exists()? {
         return Ok(());
     }
     for_each_entry(root, |folder| {
-        if is_project_roots(&folder.file_name()) && folder.file_type()?.is_file() {
+        let name = folder.file_name();
+        if (is_project_roots(&name) || name == kept::FILE) && folder.file_type()?.is_file() {
             return fs::remove_file(folder.path());
         }
         if !is_archive(&folder.file_name()) || !folder.file_type()?.is_dir() {

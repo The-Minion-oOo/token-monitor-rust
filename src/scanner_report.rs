@@ -77,7 +77,7 @@ pub(crate) fn cc_mirror_projects(home: &Path) -> impl Iterator<Item = (PathBuf, 
     })
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
     Codex,

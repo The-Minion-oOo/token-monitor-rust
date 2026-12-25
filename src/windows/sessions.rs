@@ -1026,7 +1026,11 @@ impl SessionView {
             session_id_line(ui, &id, palette);
         }
         ui.horizontal(|ui| {
-            ui.small(RichText::new(phrase(ui, "This device")).color(palette.secondary));
+            let mut place = phrase(ui, "This device").to_owned();
+            if row.session.metadata.kept {
+                let _ = write!(place, " · {}", phrase(ui, "Archived"));
+            }
+            ui.small(RichText::new(place).color(palette.secondary));
             if row.is_retained() {
                 return;
             }
@@ -2127,11 +2131,13 @@ fn session_row(
         .or(retained_date)
         .unwrap_or_else(|| phrase(ui, &row.activity).to_owned());
     let subagent = row.session.metadata.parent.is_some() && view.page.is_none();
-    let activity = if subagent {
-        format!("{} · {time}", phrase(ui, "Subagent"))
-    } else {
-        time
-    };
+    let archived = row.session.metadata.kept && view.group.is_none();
+    let marks = [(subagent, "Subagent"), (archived, "Archived")];
+    let marks = marks.into_iter().filter(|(shown, _)| *shown);
+    let activity = (marks.map(|(_, mark)| phrase(ui, mark)))
+        .chain([time.as_str()])
+        .collect::<Vec<_>>()
+        .join(" · ");
     let calls = call_label(language, session);
     let cache = if retained {
         None

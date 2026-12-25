@@ -333,6 +333,7 @@ impl Settings {
             cursor_error: self.cursor_error,
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
+            kept: Default::default(),
             wsl_sources: Default::default(),
             ..self.base.clone()
         }
@@ -675,7 +676,7 @@ impl Settings {
             );
             note(
                 ui,
-                "Keep session totals and observed daily activity after source tools delete or clear sessions. The archive keeps up to 400 days.",
+                "Keep what sessions used, with their models, projects and costs, after a tool deletes them or you stop tracking it. Daily activity is kept for up to 400 days. The archive stays on this computer.",
             );
             if self.archive_ui(ui) {
                 change = Change::ClearArchive;

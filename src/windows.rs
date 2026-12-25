@@ -462,6 +462,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             scan_wsl: false,
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
+            kept: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
@@ -4636,7 +4637,10 @@ impl eframe::App for TrayApp {
                         }
                         match result {
                             Ok(DetailReport::Sessions(index)) => {
-                                let retained = index.rows.iter().filter(|row| row.is_retained());
+                                let retained = index
+                                    .rows
+                                    .iter()
+                                    .filter(|row| row.is_retained() || row.session.metadata.kept);
                                 self.collection_settings.count_retained(retained.count());
                                 self.session_view.update(Ok(index))
                             }

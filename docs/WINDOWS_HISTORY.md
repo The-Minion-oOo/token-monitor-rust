@@ -43,6 +43,20 @@ By default, the last verified daily counts are kept in the local app profile und
 
 If a saved day is damaged, the app renames its file to something like `2026-12-11.unreadable-1.json` in the same folder and rebuilds the day from the current logs. Counts for sessions whose logs were already removed can’t be rebuilt, so that day may show less usage than before. A day with no current logs shows as unavailable. The activity calendar and Sessions note that saved history is incomplete while a renamed file from the last 400 days is there. Delete the file to clear the note. **Clear retained data** leaves it in place. If Windows can’t open a file, or another app version wrote it in a different format, the file stays in place and the app tries again.
 
+## Usage of deleted logs
+
+Claude Code deletes its logs after 30 days by default, so All Time used to shrink with them. The app now saves the usage of every session in `kept-sessions.json`, next to the saved days: its tokens by type, models, costs and project for each day it was used. It never saves titles, prompts or replies, and nothing of the file leaves this computer except the totals you already share.
+
+- A session counts from its log while there is one. A later correction counts too, also one that makes the count smaller. When the log is gone, the saved usage takes its place in Today, This Month, All Time, the date ranges, projects and Sessions, where the row says **Archived**. When the log comes back, it counts from the log again.
+- If you stop tracking a tool, the app reads its logs one last time and keeps that usage. Usage after that isn’t counted until you track the tool again.
+- WSL sessions stay counted while their distribution is stopped or after you remove it.
+- A session that moves to another day counts there. When a fork or a copy of a deleted session has the same messages, they count once. The app recognizes them by the same tool, day and model. For today, the project has to match as well.
+- If you take out a source folder or turn WSL scanning off, sessions that go away with it aren’t kept, because their logs still exist.
+- The app looks every five minutes while the tools are in use. Usage in the last minutes before a deletion can be missing.
+- The file holds up to 32 MiB. Past that, the oldest deleted sessions first lose their separate days and then go away. A damaged file is renamed like a damaged day, and the app starts over from the logs.
+
+Sessions without an ID and Reasonix sessions are kept only when you stop tracking their tool. The terminal agent doesn’t keep deleted usage.
+
 ## Large fixture comparison
 
 I reused the 3,160-session Windows fixture, pinned Tokscale scanner, and process-tree sampler from the [desktop baseline](WINDOWS_BASELINE.md) and the [tray prototype](WINDOWS_PROTOTYPE.md). The history build also verifies Yesterday, This Month, and Last 30 Days at startup and after every scripted turn.

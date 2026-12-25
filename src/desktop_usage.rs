@@ -218,6 +218,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         codex_work: Default::default(),
         codex_work_walk: Default::default(),
         whole_reports: Default::default(),
+        kept: Default::default(),
         scan_wsl: false,
         wsl_sources: Default::default(),
         extra_roots: Default::default(),
@@ -339,10 +340,10 @@ mod tests {
     /// What the scanner finds when these are the counts of today and of an earlier year.
     fn write_reports(root: &Path, today: &[(Tool, u64)], earlier: &[(Tool, u64)]) {
         let report = |group: &str, counts: &[(Tool, u64)]| json!({"groupBy": group, "entries": rows(counts, "model")});
-        let recent = report("client,model", today);
+        let recent = report("client,session,model", today);
         let day = |day: NaiveDate, counts| json!({"date": day, "clients": rows(counts, "modelId")});
         let first = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
-        let mut all = report("client,model", today);
+        let mut all = report("client,session,model", today);
         let entries = all["entries"].as_array_mut().unwrap();
         entries.extend(rows(earlier, "model"));
         for (kind, report) in [
@@ -373,13 +374,13 @@ mod tests {
                 "@echo off",
                 "set kind=all",
                 r#"if "%~8"=="--window" set kind=recent"#,
-                r#"if "%~6"=="client,session,model" set kind=today"#,
+                r#"if "%~8"=="--since" set kind=today"#,
                 r#"if "%~1"=="graph" set kind=graph"#,
                 r#"type "%~dp0%kind%.json""#,
             ];
             let script = r#"kind=all
 [ "$8" = --window ] && kind=recent
-[ "$6" = client,session,model ] && kind=today
+[ "$8" = --since ] && kind=today
 [ "$1" = graph ] && kind=graph
 exec cat "${0%/*}/$kind.json""#;
             let scanner = scanner(root, &command_file.join("\r\n"), script);

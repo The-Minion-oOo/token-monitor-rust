@@ -91,6 +91,11 @@ impl IndexedSession {
                 let _ = writeln!(metadata, "{}", language.text(Text::DashboardSubagent));
             }
         }
+        if session.metadata.kept {
+            for language in Language::CHOICES {
+                let _ = writeln!(metadata, "{}", language.phrase("Archived"));
+            }
+        }
         for label in session.projects.iter().chain(session.models.keys()) {
             let _ = writeln!(metadata, "{label}");
         }
@@ -784,6 +789,16 @@ mod tests {
             title: Some("Native title".into()),
             ..Default::default()
         };
+        let mut deleted = make("deleted", None, None);
+        deleted.metadata.kept = true;
+        let index = SessionIndex::new(vec![deleted, make("other", None, None)], Default::default());
+        for name in ["ARCHIVED", "arquivada"] {
+            let range = SessionRange::AllDates;
+            assert_eq!(
+                index.search(name, None, range, today, &BTreeMap::new()),
+                [0]
+            );
+        }
         let index = SessionIndex::new(
             vec![
                 make("root", Some("Scanner title"), None),

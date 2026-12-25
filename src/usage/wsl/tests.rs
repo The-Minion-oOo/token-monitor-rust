@@ -3,7 +3,7 @@ use crate::history::Store;
 use crate::transcripts::ClaudeSession;
 use crate::transcripts::Sqlite;
 use crate::usage::{
-    Calendar, Collector, Config, graph_command, run_report, run_scanner, scan_today,
+    Calendar, Collector, Config, graph_command, run_report, run_scanner, scan_lifetime, scan_today,
     scan_with_sources, scanner_clients,
 };
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ fn a_failed_listing_is_not_an_empty_one() {
         assert_eq!((roots.in_place.len(), roots.copies.len()), (0, 0));
         assert_eq!(
             sources.notice().unwrap(),
-            "WSL didn't answer, so its usage isn't counted now."
+            "WSL didn't answer, so totals may be low."
         );
         assert!(folder.is_dir());
     };
@@ -1403,6 +1403,60 @@ fn a_stopped_distribution_leaves_live_usage_but_not_history() {
 }
 
 #[test]
+fn kept_usage_stands_for_a_stopped_distribution_and_never_counts_twice() {
+    let mut fixture = Fixture::new();
+    fixture.write(".local/share/kilo/kilo.db", &database(b"rows"));
+    let calendar = Calendar::read().unwrap();
+    // One answer for every kind of report that is asked for.
+    let answer = |client: &str, session: &str, tokens| {
+        let mut answer = report(&[row(client, session, tokens)]);
+        let rows = answer.clone();
+        let mut graph = row(client, session, tokens);
+        graph["modelId"] = "gpt-5.4".into();
+        graph["tokens"] = json!({"input": tokens, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+            "reasoning": 0});
+        graph["messages"] = 1.into();
+        answer["schemaVersion"] = 1.into();
+        answer["windows"] = json!({"d0": rows, "all": rows, "today": rows, "month": rows});
+        answer["contributions"] = json!([{"date": calendar.day, "clients": [graph]}]);
+        answer
+    };
+    fixture.scanner(&answer("codex", "host", 350), &answer("kilo", "linux", 280));
+    let scan = |fixture: &Fixture| {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let life = scan_lifetime(&fixture.config, &calendar, || false).unwrap();
+        let all: u128 = life.models.tool_totals().iter().sum();
+        (today.snapshot.total, all as u64)
+    };
+    fixture.config.kept.open(&fixture.config);
+    let kept = &fixture.config.kept;
+    kept.update(&fixture.config, &calendar.zone, || false)
+        .unwrap();
+    assert_eq!(scan(&fixture), (630, 630));
+    fixture.run(&[]);
+    assert_eq!(scan(&fixture), (630, 630));
+    // The app can also start while the distribution is stopped or gone.
+    fixture.config.kept = Default::default();
+    fixture.config.kept.open(&fixture.config);
+    assert_eq!(scan(&fixture), (630, 630));
+    fixture.run(&["Sample"]);
+    assert_eq!(scan(&fixture), (630, 630));
+    // A home that can't be read counts with what was saved of it too.
+    fixture.write(".local/share/kilo/kilo.db", &database(b"more rows"));
+    fixture.copied_report("failed");
+    fixture.config.kept = Default::default();
+    fixture.config.kept.open(&fixture.config);
+    fixture.config.wsl_sources = Default::default();
+    fixture.run(&["Sample"]);
+    assert_eq!(scan(&fixture), (630, 630));
+    // When it was used in the meantime, only the new count is left.
+    fixture.copied_report(&answer("kilo", "linux", 300).to_string());
+    fixture.config.wsl_sources.invalidate();
+    assert_eq!(scan(&fixture), (650, 650));
+}
+
+#[test]
 fn a_copied_home_is_scanned_again_only_after_a_change() {
     let mut fixture = Fixture::new();
     let path = ".local/share/kilo/kilo.db";
@@ -2082,7 +2136,7 @@ fn copied_homes_match_the_pinned_scanner() {
         }
         days
     };
-    let graph = || graph_command(&fixture.config, &calendar);
+    let graph = || graph_command(&fixture.config, &calendar.zone);
     let ours = scan_with_sources(&fixture.config, graph(), || false).unwrap();
     let ours: Value = serde_json::from_slice(&ours).unwrap();
     assert_eq!(days(&ours), days(&reference(graph())));

@@ -117,6 +117,11 @@ impl OpenCodeClaims {
     }
 }
 
+/// The scanner's lists of the Claude Code sessions that OpenCode ran.
+pub(super) fn claimed(config: &Config) -> Vec<String> {
+    lists(&config.cache.join(LISTS))
+}
+
 fn lists(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     entries

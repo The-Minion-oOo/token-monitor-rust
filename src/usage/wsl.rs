@@ -374,7 +374,7 @@ impl Sources {
         let messages = [
             state
                 .no_answer
-                .then(|| "WSL didn't answer, so its usage isn't counted now.".to_owned()),
+                .then(|| "WSL didn't answer, so totals may be low.".to_owned()),
             list(
                 "Too large to copy from WSL, so not counted",
                 large.collect(),
