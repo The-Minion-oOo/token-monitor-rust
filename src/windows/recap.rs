@@ -4,7 +4,7 @@ mod bar;
 mod caption;
 mod card;
 mod data;
-mod engine;
+pub(super) mod engine;
 mod invite;
 mod marks;
 mod page;

@@ -6,10 +6,12 @@
 //! [`Drawer::show`] with any contents or [`Drawer::rest`] when nothing is open.
 
 use super::appearance::Palette;
+use super::device_icons;
+use super::glass::{Glass, Pane};
 use super::motion;
 use super::theme;
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, bold, bold_font, icons, marks, rows, scaled};
+use crate::desktop_look::{self, Look, bold, bold_font, heavy_font, icons, marks, rows, scaled};
 use crate::usage::Tool;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 
@@ -45,7 +47,9 @@ impl Mark {
                 paint.rect_filled(place(8.0), 2, color);
             }
             Self::Workspace => icons::paint(paint, icons::PROJECT, place(size), color),
-            Self::Device => icons::paint(paint, icons::DEVICES, place(size), text),
+            Self::Device => {
+                device_icons::paint(ui, device_icons::this(ui.ctx()), center, size, text)
+            }
         }
     }
 }
@@ -59,6 +63,8 @@ pub(super) struct Head<'a> {
     pub tall: bool,
     /// Holds a form, which a click on the page behind must not throw away.
     pub form: bool,
+    /// Has the smaller head and margins of a form.
+    pub sheet: bool,
 }
 
 pub(super) struct Shown<T> {
@@ -73,6 +79,9 @@ pub(super) struct Drawer {
     /// The control that opened it, which gets the focus back.
     opener: Option<egui::Id>,
     focus_close: bool,
+    pane: Pane,
+    /// The space beside its contents.
+    margin: i8,
     pub(super) scroll: f32,
     restore_scroll: Option<f32>,
 }
@@ -124,35 +133,70 @@ impl Drawer {
         let palette = Palette::workspace(ui);
         let width = (view.width() - 28.0).clamp(100.0, 410.0);
         let area = egui::Modal::default_area(id).anchor(Align2::RIGHT_TOP, vec2(-14.0, 48.0));
+        let look = Look::of(ui);
+        let shadow = egui::Shadow {
+            offset: [0, 20],
+            blur: 50,
+            spread: 0,
+            color: Color32::from_black_alpha(92),
+        };
         let frame = egui::Frame::new()
-            .fill(palette.panel)
-            .stroke(egui::Stroke::new(1.0, line(ui)))
-            .corner_radius(14);
+            .inner_margin(4)
+            .corner_radius(14)
+            .shadow(shadow);
+        let glass = Glass {
+            tint: palette.panel.gamma_multiply(0.46),
+            light: look.overlay(1.0),
+            shine: [0.075, 0.025],
+            radius: 14.0,
+        };
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(frame)
             .backdrop_color(Color32::from_black_alpha(41))
             .show(ui.ctx(), |ui| {
-                ui.set_width(width);
+                let back = ui.painter().add(egui::Shape::Noop);
+                ui.set_width(width - 8.0);
                 // The area offers only its last height, which would keep longer contents cut off.
-                ui.set_max_height(view.height() - 62.0);
+                let tallest = view.height() - 70.0;
+                ui.set_max_height(tallest);
                 if head.tall {
-                    ui.set_min_height(view.height() - 62.0);
+                    ui.set_min_height(tallest);
                 }
+                let (side, above, under) = if head.sheet {
+                    (16, 14, 14)
+                } else {
+                    (18, 17, 15)
+                };
+                self.margin = side;
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().top();
                 egui::Frame::new()
                     .inner_margin(egui::Margin {
-                        left: 18,
-                        right: 18,
-                        top: 17,
-                        bottom: 15,
+                        left: side,
+                        right: side,
+                        top: above,
+                        bottom: under,
                     })
                     .show(ui, |ui| self.head(ui, &head, view.height() * 0.3, palette));
                 let below = ui.cursor().top();
                 ui.painter()
-                    .hline(ui.max_rect().x_range(), below, (1.0, line(ui)));
-                contents(self, ui, view.height() - 62.0 - (below - top))
+                    .hline(ui.max_rect().x_range(), below + 0.5, (1.0, line(ui)));
+                ui.add_space(1.0);
+                let output = contents(self, ui, tallest - (below + 1.0 - top));
+                let rect = ui.min_rect().expand(4.0);
+                let solid = || egui::Shape::rect_filled(rect, 14, palette.panel);
+                let glass = self.pane.paint(ui.ctx(), rect, glass);
+                let outline = egui::Stroke::new(1.0, look.line(0.18));
+                let outline = egui::Shape::from(egui::epaint::RectShape::stroke(
+                    rect,
+                    14,
+                    outline,
+                    egui::StrokeKind::Inside,
+                ));
+                let back_of = vec![glass.unwrap_or_else(solid), outline];
+                ui.painter().set(back, egui::Shape::Vec(back_of));
+                output
             });
         // A click that only closes a menu of the contents keeps the drawer open.
         let kept = (modal.any_popup_open || head.form) && modal.backdrop_response.clicked();
@@ -183,13 +227,14 @@ impl Drawer {
         if let Some(offset) = self.restore_scroll.take() {
             scroll = scroll.vertical_scroll_offset(offset);
         }
+        let side = self.margin;
         let output = scroll.show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin {
-                    left: 18,
-                    right: 18,
-                    top: 16,
-                    bottom: 18,
+                    left: side,
+                    right: side,
+                    top: side - 2,
+                    bottom: side,
                 })
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -202,12 +247,9 @@ impl Drawer {
     }
 
     fn head(&mut self, ui: &mut Ui, head: &Head<'_>, tallest: f32, palette: Palette) {
-        if head.mark.is_some() {
-            ui.add_space(3.0);
-        }
         ui.horizontal_top(|ui| {
             if let Some(mark) = head.mark {
-                let (icon, _) = ui.allocate_exact_size(vec2(25.0, 25.0), egui::Sense::hover());
+                let (icon, _) = ui.allocate_exact_size(vec2(25.0, 38.0), egui::Sense::hover());
                 mark.paint(ui, icon.center(), 25.0, false);
                 ui.add_space(2.0);
             }
@@ -221,9 +263,11 @@ impl Drawer {
                     .min_scrolled_height(tallest)
                     .show(ui, |ui| {
                         ui.set_width(width);
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let (size, gap) = if head.sheet { (14.0, 0.0) } else { (15.0, 3.0) };
+                        ui.spacing_mut().item_spacing.y = gap;
                         ui.add(
-                            egui::Label::new(bold(ui, head.title).size(scaled(ui, 15.0))).wrap(),
+                            egui::Label::new(bold(ui, head.title).font(heavy_font(ui, size)))
+                                .wrap(),
                         );
                         if !head.subtitle.is_empty() {
                             let subtitle = RichText::new(head.subtitle).size(scaled(ui, 11.0));
@@ -249,7 +293,7 @@ impl Drawer {
 }
 
 pub(super) fn line(ui: &Ui) -> Color32 {
-    Look::of(ui).line(0.1)
+    Look::of(ui).line(0.105)
 }
 
 /// The hover shade and the focus ring of a row.
@@ -303,7 +347,25 @@ pub(super) fn text(
     color: Color32,
     width: f32,
 ) -> Rect {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    spaced(ui, at, align, text, (font, 0.0), color, width)
+}
+
+/// [`text`] with this many points between its letters.
+pub(super) fn spaced(
+    ui: &Ui,
+    at: egui::Pos2,
+    align: Align2,
+    text: &str,
+    (font, spacing): (FontId, f32),
+    color: Color32,
+    width: f32,
+) -> Rect {
+    let format = egui::TextFormat {
+        extra_letter_spacing: spacing,
+        ..egui::TextFormat::simple(font, color)
+    };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.break_on_newline = false;
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let rect = align.anchor_size(at, galley.size());
@@ -365,9 +427,13 @@ pub(super) struct BarRow<'a> {
     pub(super) color: Color32,
     pub(super) value: &'a str,
     pub(super) share: &'a str,
+    /// The part of the name for each part of the bar, and the widths of the amount and the share.
+    pub(super) columns: [f32; 3],
 }
 
 pub(super) const BAR_ROW: f32 = 31.0;
+pub(super) const DRAWER_COLUMNS: [f32; 3] = [1.4, 58.0, 44.0];
+pub(super) const OVERVIEW_COLUMNS: [f32; 3] = [1.35, 82.0, 44.0];
 
 impl BarRow<'_> {
     pub(super) fn button(
@@ -398,7 +464,7 @@ impl BarRow<'_> {
 
     fn paint(&self, ui: &Ui, rect: Rect, id: egui::Id, lit: bool) {
         let palette = Palette::workspace(ui);
-        let columns = Columns::new(rect);
+        let columns = Columns::new(rect, self.columns);
         let y = rect.center().y;
         let (left, right) = (columns.name.min, columns.name.max);
         let mark = match self.mark {
@@ -463,12 +529,12 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(row: Rect) -> Self {
+    fn new(row: Rect, [name, value, share]: [f32; 3]) -> Self {
         const GAP: f32 = 10.0;
-        let share = egui::Rangef::new(row.right() - 42.0, row.right());
-        let value = egui::Rangef::new(share.min - GAP - 62.0, share.min - GAP);
+        let share = egui::Rangef::new(row.right() - share, row.right());
+        let value = egui::Rangef::new(share.min - GAP - value, share.min - GAP);
         let rest = (value.min - row.left() - 2.0 * GAP).max(0.0);
-        let bar = egui::Rangef::new(value.min - GAP - rest * 0.4, value.min - GAP);
+        let bar = egui::Rangef::new(value.min - GAP - rest / (1.0 + name), value.min - GAP);
         Self {
             name: egui::Rangef::new(row.left(), bar.min - GAP),
             bar,
@@ -510,7 +576,7 @@ impl Ghost {
 }
 
 pub(super) fn ghost_bar_row(ui: &Ui, rect: Rect, ghost: Ghost) {
-    let columns = Columns::new(rect);
+    let columns = Columns::new(rect, OVERVIEW_COLUMNS);
     let y = rect.center().y;
     let left = columns.name.min;
     let name = if ghost.even { 68.0 } else { 92.0_f32 };
@@ -550,17 +616,22 @@ pub(super) fn summary(
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
     egui::Frame::new()
-        .fill(palette.card)
+        .fill(Look::of(ui).overlay(0.048))
         .stroke(egui::Stroke::new(1.0, line(ui)))
         .corner_radius(13)
-        .inner_margin(egui::Margin::symmetric(16, 15))
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 16,
+            top: 15,
+            bottom: 14,
+        })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let half = ui.available_width() / 2.0;
             let pair = |ui: &mut Ui, height: f32, cells: &mut dyn FnMut(&mut Ui, usize)| {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, height)));
                 for cell in 0..2 {
-                    let left = rect.left() + cell as f32 * (half + 19.0);
+                    let left = rect.left() + cell as f32 * (half + 20.0);
                     let area = Rect::from_min_max(
                         pos2(left, rect.top()),
                         pos2(rect.left() + half * (cell + 1) as f32, rect.bottom()),
@@ -573,14 +644,21 @@ pub(super) fn summary(
                 rect
             };
             let totals = [
-                (Text::DashboardActivityTokens, tokens),
-                (Text::DashboardActivityCost, cost),
+                (icons::LAYERS, Text::DashboardActivityTokens, tokens),
+                (icons::COINS, Text::DashboardActivityCost, cost),
             ];
-            let rect = pair(ui, 47.0, &mut |ui, cell| {
-                let (label, value) = totals[cell];
-                let label = RichText::new(language.text(label)).size(scaled(ui, 12.0));
-                ui.label(label.color(palette.secondary));
-                ui.add_space(5.0);
+            let rect = pair(ui, 51.0, &mut |ui, cell| {
+                let (icon, label, value) = totals[cell];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    let (place, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                    let color = palette.secondary.gamma_multiply(0.85);
+                    icons::paint(ui.painter(), icon, place, color);
+                    let label = RichText::new(language.text(label)).size(scaled(ui, 12.0));
+                    ui.label(label.color(palette.secondary));
+                });
+                ui.add_space(7.0);
                 let size = if value.chars().count() > 10 {
                     18.0
                 } else {
@@ -596,7 +674,7 @@ pub(super) fn summary(
                 let line = small * 1.33 + (size - small) * 0.25;
                 format.line_height = Some(scaled(ui, line));
                 job.append(symbol, 0.0, format);
-                let format = egui::TextFormat::simple(bold_font(ui, size), palette.text);
+                let format = egui::TextFormat::simple(heavy_font(ui, size), palette.text);
                 job.append(number, gap, format);
                 ui.add(egui::Label::new(job).truncate());
             });
@@ -659,7 +737,7 @@ pub(super) fn totals(ui: &mut Ui, tokens: &str, cost: &str, partial: bool) {
         ui.spacing_mut().item_spacing.y = 3.0;
         let label = RichText::new(language.text(label).to_uppercase()).size(scaled(&ui, 10.0));
         ui.label(label.color(look.muted));
-        ui.add(egui::Label::new(bold(&ui, value).size(scaled(&ui, 15.0))).truncate());
+        ui.add(egui::Label::new(bold(&ui, value).font(heavy_font(&ui, 15.0))).truncate());
     }
     if partial {
         partly_priced(ui);
@@ -744,6 +822,7 @@ mod tests {
                     subtitle: "",
                     tall: false,
                     form,
+                    sheet: form,
                 };
                 let result = drawer.show(ui, head, |ui| {
                     let edit = ui.add(egui::TextEdit::singleline(&mut text).id(field));
@@ -825,6 +904,7 @@ mod tests {
                             subtitle: "",
                             tall: false,
                             form: false,
+                            sheet: false,
                         };
                         open = !drawer.show(ui, head, |_| ()).closed;
                     } else {
