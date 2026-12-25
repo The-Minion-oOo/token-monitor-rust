@@ -190,8 +190,11 @@ impl ClaudeTitle {
 
 #[derive(Default)]
 pub struct TitleCache {
+    /// Claude Code, CodeBuddy, WorkBuddy and DeepSeek Harness write their titles into their logs.
     claude: BTreeMap<PathBuf, (Transcript, ClaudeTitle)>,
     codex: CodexTitles,
+    /// The folder of each DeepSeek Harness session that was found.
+    dsh: BTreeMap<String, PathBuf>,
     desktop: claude_desktop::Store,
     home: HomeWalk,
     folders: BTreeMap<(Tool, String), (Transcript, Option<String>)>,
@@ -421,11 +424,11 @@ impl TitleCache {
         let roots = roots
             .into_iter()
             .filter(|(tool, _)| *tool != Tool::Antigravity);
+        self.add_dsh(config, &mut catalog, &running, &cancelled);
         if !self.scan_roots(roots, &mut catalog, Walk::Details, &running, &cancelled) {
             return catalog;
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
-        dsh::add_sources(config, &mut catalog.sources, &running, &cancelled);
         self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
         catalog
     }
@@ -476,6 +479,7 @@ impl TitleCache {
             &cancelled,
         );
         codex_work::add_titles(config, &mut catalog.sources);
+        self.add_dsh(config, &mut catalog, running, &cancelled);
         let complete = self.scan_roots(
             config
                 .roots()
@@ -489,6 +493,32 @@ impl TitleCache {
         catalog.more_titles |= !complete;
         self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
         catalog
+    }
+
+    fn add_dsh(
+        &mut self,
+        config: &Config,
+        catalog: &mut Catalog,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        dsh::add_sources(
+            config,
+            &mut catalog.sources,
+            &mut self.dsh,
+            running,
+            cancelled,
+        );
+        let mut deadline = None;
+        for ((tool, _), source) in &mut catalog.sources {
+            if *tool == Tool::Dsh
+                && let Some(transcript) = source.transcript.clone()
+            {
+                let found = self.claude_title(&transcript, &mut deadline, cancelled);
+                found.fill(source);
+                catalog.more_titles |= found.pending();
+            }
+        }
     }
 
     fn add_desktop_titles(
@@ -531,13 +561,16 @@ impl TitleCache {
             }
         }
         for (key, mut source) in walk.found {
+            if sources[&key].transcript.is_some() {
+                continue;
+            }
             let Some(transcript) = &mut source.transcript else {
                 continue;
             };
             if !running.reaches(&transcript.path) || !transcript.refresh_stamp() {
                 continue;
             }
-            if key.0 == Tool::Claude {
+            if names_logs(key.0) {
                 let transcript = transcript.clone();
                 let found = self.claude_title(&transcript, &mut title_deadline, cancelled);
                 found.fill(&mut source);
@@ -545,9 +578,10 @@ impl TitleCache {
             }
             sources.insert(key, source);
         }
+        // The logs of DeepSeek Harness are in none of these roots.
         let mut remaining = sources
-            .values()
-            .filter(|source| source.transcript.is_none())
+            .iter()
+            .filter(|((tool, _), source)| *tool != Tool::Dsh && source.transcript.is_none())
             .count();
         let mut scanned = walk.visited;
         'roots: for (tool, dir) in roots.filter(|(_, dir)| running.reaches(dir)) {
@@ -638,7 +672,7 @@ impl TitleCache {
                                 len: meta.len(),
                                 backing: Backing::Jsonl,
                             };
-                            if tool == Tool::Claude && purpose != Walk::Locate {
+                            if names_logs(tool) && purpose != Walk::Locate {
                                 let found =
                                     self.claude_title(&transcript, &mut title_deadline, cancelled);
                                 found.fill(source);
@@ -707,7 +741,13 @@ impl TitleCache {
             let tools: BTreeSet<_> = unknown.iter().map(|(tool, _)| *tool).collect();
             let roots = roots().filter(|(tool, _)| tools.contains(tool));
             self.scan_roots(roots, &mut catalog, Walk::Locate, running, cancelled);
-            dsh::add_sources(config, &mut catalog.sources, running, cancelled);
+            dsh::add_sources(
+                config,
+                &mut catalog.sources,
+                &mut self.dsh,
+                running,
+                cancelled,
+            );
             if !cancelled() {
                 self.without_transcript.extend(missing(&catalog.sources));
             }
@@ -791,10 +831,12 @@ impl TitleCache {
                             let slot = match value["type"].as_str() {
                                 Some("custom-title") => Some((&mut state.custom, "customTitle")),
                                 Some("ai-title") => Some((&mut state.generated, "aiTitle")),
+                                Some("session/title") => Some((&mut state.generated, "data")),
                                 _ => None,
                             };
                             if let Some((slot, key)) = slot
-                                && let Some(title) = value[key].as_str().and_then(clean_title)
+                                && let title = value[key].as_str().or(value[key]["title"].as_str())
+                                && let Some(title) = title.and_then(clean_title)
                             {
                                 *slot = Some(title);
                             }
@@ -825,6 +867,11 @@ impl TitleCache {
     }
 }
 
+/// Whether a tool writes its titles into its logs like Claude Code.
+fn names_logs(tool: Tool) -> bool {
+    tool == Tool::Claude || tool.is_buddy()
+}
+
 #[derive(Eq, PartialEq)]
 enum ClaudeLine {
     Title,
@@ -840,7 +887,7 @@ fn claude_line(line: &[u8]) -> ClaudeLine {
     let mut words = line.split(|&byte| byte == b'"');
     while let Some(word) = words.next() {
         match word {
-            b"custom-title" | b"ai-title" => return ClaudeLine::Title,
+            b"custom-title" | b"ai-title" | b"session/title" => return ClaudeLine::Title,
             b"user" | b"assistant" => role = role.or(Some(word)),
             b"isSidechain" | b"isApiErrorMessage" => {
                 own &= !words
@@ -2024,7 +2071,13 @@ mod tests {
                 .title
                 .is_some();
             let mut sources = Sources::from([(dsh.clone(), SessionSource::default())]);
-            dsh::add_sources(&config, &mut sources, &running, &|| false);
+            dsh::add_sources(
+                &config,
+                &mut sources,
+                &mut BTreeMap::new(),
+                &running,
+                &|| false,
+            );
             let shared = shared_codex_titles(&config, &running, || false).unwrap();
             (named, sources[&dsh].transcript.is_some(), shared.len())
         };
@@ -2507,6 +2560,57 @@ mod tests {
 
     // Elsewhere a locked file can still be read.
     #[cfg(windows)]
+    #[test]
+    fn buddy_and_dsh_titles_come_from_their_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let write = |path: &str, rows: &[Value]| {
+            let path = config.home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            let packed = has_extension(&path, "zstd");
+            let bytes = zstd::stream::encode_all(text.as_bytes(), 1).unwrap();
+            fs::write(path, if packed { bytes } else { text.into_bytes() }).unwrap();
+        };
+        let named = |title: &str| json!({"type":"ai-title","aiTitle":title});
+        write(
+            ".codebuddy/projects/shop/first.jsonl",
+            &[named("Sort"), named("Sort shelves")],
+        );
+        let custom = json!({"type":"custom-title","customTitle":"My shelves"});
+        write(
+            ".workbuddy/projects/shop/second.jsonl",
+            &[custom, named("Sort shelves")],
+        );
+        let header = json!({"type":"session","id":"third"});
+        let title = |title: &str| json!({"type":"session/title","data":{"title":title}});
+        let dsh = ".dsh/sessions/shop/a";
+        write(
+            &format!("{dsh}/session.jsonl"),
+            &[header.clone(), title("Count"), title("")],
+        );
+        let keys = [
+            (Tool::CodeBuddy, "first".to_owned()),
+            (Tool::WorkBuddy, "second".to_owned()),
+            (Tool::Dsh, "third".to_owned()),
+        ];
+        let mut cache = TitleCache::default();
+        let mut titles = || {
+            let wanted = keys.iter().cloned();
+            let found = cache.scan_home(&config, wanted, &Default::default(), || false);
+            assert!(!found.more_titles);
+            keys.clone()
+                .map(|key| found.sources[&key].title.clone().unwrap())
+        };
+        assert_eq!(titles(), ["Sort shelves", "My shelves", "Count"]);
+        // A newer log in the same folder takes over.
+        write(
+            &format!("{dsh}/session.v2.jsonl.zstd"),
+            &[header, title("Count boxes")],
+        );
+        assert_eq!(titles(), ["Sort shelves", "My shelves", "Count boxes"]);
+    }
+
     #[test]
     fn titles_in_a_file_that_is_locked_for_a_moment_are_read_later() {
         use std::os::windows::fs::OpenOptionsExt;
