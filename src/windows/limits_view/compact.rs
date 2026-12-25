@@ -164,7 +164,7 @@ impl Row {
             spoken: format!("{name} {}", reading(language(ui), window, show_used)),
             name,
             reset,
-            reading: window.value(show_used),
+            reading: window.value(language(ui), show_used),
             left: window.left(),
             share: window.used.map_or(1.0, |used| shown(used) as f32 / 100.0),
             pace,

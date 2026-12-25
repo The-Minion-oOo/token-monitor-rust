@@ -554,7 +554,7 @@ impl Item {
                     let wait = (until - now).to_std().unwrap_or_default();
                     expiry = Some(Instant::now() + wait);
                     if let Some(window) = quota.headline(window) {
-                        cell.value = window.value(style.show_used);
+                        cell.value = window.value(language, style.show_used);
                         cell.left = window.left();
                     }
                     if quota.stale {

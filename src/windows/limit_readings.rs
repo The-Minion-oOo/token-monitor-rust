@@ -370,10 +370,10 @@ impl Window {
     }
 
     /// The reading without its label, such as `64%` or `$12.50`.
-    pub(super) fn value(&self, show_used: bool) -> String {
+    pub(super) fn value(&self, language: Language, show_used: bool) -> String {
         match (self.used, &self.amount) {
             (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0),
-            (None, Some(amount)) => amount.clone(),
+            (None, Some(amount)) => language.refill(&["Credits {amount}"], amount),
             (None, None) => "--".into(),
         }
     }
@@ -757,14 +757,18 @@ pub(super) mod tests {
             )
         };
         let reading = codex(36.0, 58.0);
-        let value = |choice| reading.headline(choice).map(|window| window.value(false));
+        let value = |choice| {
+            reading
+                .headline(choice)
+                .map(|window| window.value(Language::English, false))
+        };
         assert_eq!(value(Choice::Primary).unwrap(), "64%");
         assert_eq!(value(Choice::Secondary).unwrap(), "42%");
         assert_eq!(value(Choice::Lowest).unwrap(), "42%");
         assert_eq!(value(Choice::Weekly).unwrap(), "42%");
         assert_eq!(value(Choice::Billing), None);
         let primary = reading.window(Choice::Primary).unwrap();
-        assert_eq!(primary.value(true), "36%");
+        assert_eq!(primary.value(Language::English, true), "36%");
         assert_eq!(
             (
                 primary.row(Language::English, false),
@@ -773,9 +777,18 @@ pub(super) mod tests {
             ("5h 64% left".into(), "5h 36% used".into())
         );
         let spent = codex(0.0, 100.0);
-        assert_eq!(spent.headline(Choice::Primary).unwrap().value(false), "0%");
         assert_eq!(
-            spent.headline(Choice::Session).unwrap().value(false),
+            spent
+                .headline(Choice::Primary)
+                .unwrap()
+                .value(Language::English, false),
+            "0%"
+        );
+        assert_eq!(
+            spent
+                .headline(Choice::Session)
+                .unwrap()
+                .value(Language::English, false),
             "100%"
         );
     }
@@ -790,8 +803,11 @@ pub(super) mod tests {
             };
             quota(provider, rows.iter().map(window).collect())
         };
-        let value =
-            |quota: &Quota, choice| quota.headline(choice).map(|window| window.value(false));
+        let value = |quota: &Quota, choice| {
+            quota
+                .headline(choice)
+                .map(|window| window.value(Language::English, false))
+        };
 
         let pools = read(
             agy,
@@ -948,7 +964,11 @@ pub(super) mod tests {
     #[test]
     fn balances_keep_their_own_text_and_unknown_providers_do_not_parse() {
         let balance = Window::named("Balance".into(), None, None, Some("$12.50".into()), None);
-        assert_eq!(balance.value(true), "$12.50");
+        assert_eq!(balance.value(Language::English, true), "$12.50");
+        let amount = Some("Credits 12".into());
+        let credits = Window::named("Balance".into(), None, None, amount, None);
+        assert_eq!(credits.value(Language::English, true), "Credits 12");
+        assert_eq!(credits.value(Language::Spanish, true), "Créditos 12");
         assert_eq!(balance.row(Language::English, false), "Balance $12.50");
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {

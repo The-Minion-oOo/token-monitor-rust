@@ -134,6 +134,47 @@ impl Profile {
 }
 
 #[test]
+fn details_follow_the_language_and_other_texts_stay() {
+    let shown = |language: Language, text| language.refill(&DETAILS, text);
+    for (text, spanish) in [
+        (
+            "12 of 40 credits used · 28 remaining",
+            "12 de 40 créditos usados · 28 restantes",
+        ),
+        (
+            "$5.00 used of $20.00 purchased",
+            "$5.00 usados de $20.00 comprados",
+        ),
+        ("$5.00 used of $20.00", "$5.00 usados de $20.00"),
+        ("$1.50 remaining of $2.00", "$1.50 restantes de $2.00"),
+        ("0.5 of 3 EUR used", "0.5 de 3 EUR usados"),
+        (
+            "140% used · 7 of 5 requests used",
+            "140% usados · 7 de 5 solicitudes usadas",
+        ),
+        (
+            "12.5% of $20 · $17.50 remaining",
+            "12.5% de $20 · $17.50 restantes",
+        ),
+        (
+            "¥3.00 spent this month · ¥9.00 spent in total",
+            "¥3.00 gastados este mes · ¥9.00 gastados en total",
+        ),
+        ("Monthly tool allowance", "Cuota mensual de herramientas"),
+        ("Kimi 12% · Code 3%", "Kimi 12% · Code 3%"),
+        // Another computer or a service can send any text.
+        ("Paid by the team used", "Paid by the team used"),
+        ("", ""),
+    ] {
+        assert_eq!(shown(Language::Spanish, text), spanish);
+        assert_eq!(shown(Language::English, text), text);
+    }
+    for template in DETAILS {
+        assert_ne!(Language::Japanese.phrase(template), template);
+    }
+}
+
+#[test]
 fn the_settings_say_that_the_history_is_not_saved_now() {
     let mut profile = Profile::new(&["kimi"]);
     let mut screen = Screen::new(420.0);

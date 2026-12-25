@@ -549,6 +549,7 @@ impl Dock {
     }
 
     fn display_menu(&mut self, ui: &mut Ui, selected: &mut Option<String>) -> bool {
+        let language = language(ui);
         let monitors = self.displays.get_or_insert_with(displays);
         let name = selected.as_deref().map_or_else(
             || "Primary display".into(),
@@ -556,13 +557,16 @@ impl Dock {
                 monitors
                     .iter()
                     .find(|display| display.matches(name))
-                    .map_or_else(|| "Saved display unavailable".into(), Display::label)
+                    .map_or_else(
+                        || "Saved display unavailable".into(),
+                        |display| display.label(language),
+                    )
             },
         );
         let names = std::iter::once_with(|| {
             *monitors = displays();
             let mut names = vec!["Primary display".to_owned()];
-            names.extend(monitors.iter().map(Display::label));
+            names.extend(monitors.iter().map(|display| display.label(language)));
             names
         });
         let index = menu(ui, "Display", &name, names.flatten());

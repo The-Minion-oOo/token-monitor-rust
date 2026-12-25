@@ -836,7 +836,7 @@ impl Reader<'_> {
         let text = |quota: &Quota, choice| {
             let window = quota.headline(choice);
             window.map_or_else(Text::missing, |window| Text {
-                text: window.value(self.show_used),
+                text: window.value(self.facts.compact.language, self.show_used),
                 known: !quota.stale,
             })
         };
@@ -998,7 +998,7 @@ impl Reader<'_> {
                     waits.push(wait);
                     text
                 });
-                let value = window.value(self.used(row.value));
+                let value = window.value(self.facts.compact.language, self.used(row.value));
                 let mut text = match (row.metric, reset) {
                     (Metric::Reset, reset) => reset.map_or_else(Text::missing, Text::known),
                     (_, Some(reset)) => Text::known(format!("{value} · {reset}")),

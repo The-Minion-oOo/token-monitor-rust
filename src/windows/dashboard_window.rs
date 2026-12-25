@@ -651,7 +651,7 @@ impl Window {
                                         );
                                     });
                             } else {
-                                ui.small("Reading subscriptions…");
+                                ui.small(desktop_locale::phrase(ui, "Reading subscriptions…"));
                             }
                         }
                         Pane::Plugin(DashboardPage::ModelIntelligence) => {

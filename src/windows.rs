@@ -1813,13 +1813,14 @@ impl ProjectView {
         currency: currency::Display,
     ) -> Option<&ProjectReport> {
         if let Some(error) = self.error {
-            ui.label(error);
+            ui.label(desktop_locale::phrase(ui, error));
         } else if self.loading {
-            ui.label("Reading project usage…");
+            ui.label(desktop_locale::phrase(ui, "Reading project usage…"));
         }
         let palette = Palette::workspace(ui);
         if self.error.is_some() && self.shown_report(today).is_some() {
-            ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
+            let text = desktop_locale::phrase(ui, "Showing the last project results.");
+            ui.label(RichText::new(text).color(muted(ui)));
         }
         self.reset_scroll |= self
             .search
@@ -1855,12 +1856,13 @@ impl ProjectView {
                 "No project usage in this date range.",
             ));
         } else if self.matches.is_empty() {
-            ui.label("No matching projects.");
+            ui.label(desktop_locale::phrase(ui, "No matching projects."));
         } else if !self.search.query.trim().is_empty() {
-            ui.small(format!(
-                "{} of {} project groups",
-                format_tokens(self.matches.len()),
-                format_tokens(report.rows.len())
+            let [shown, total] =
+                [&self.matches.len(), &report.rows.len()].map(|n| language.count(n));
+            ui.small(language.fill(
+                "{shown} of {total} project groups",
+                &[("shown", &shown), ("total", &total)],
             ));
         }
         let scroll_salt = "project-results";
@@ -2051,7 +2053,8 @@ impl ProjectView {
                     if let Some(share) = share {
                         project_rows::show_share(&mut detail, share, project.tokens.total());
                     } else {
-                        detail.small("No usage breakdown available");
+                        let text = language.phrase("No usage breakdown available");
+                        detail.small(text);
                     }
                 }
             }
@@ -3683,7 +3686,9 @@ impl TrayApp {
             .then(|| self.home_billing_frame())
             .flatten();
         if let Some(hub) = &self.hub {
-            ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
+            let address = [("address", &hub.address as &dyn std::fmt::Display)];
+            let text = desktop_locale::fill(ui, "Hub address  {address}", &address);
+            ui.label(RichText::new(text).color(muted(ui)));
         }
 
         let today = Local::now().date_naive();

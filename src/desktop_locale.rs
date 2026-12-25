@@ -48,6 +48,24 @@ impl Language {
         text
     }
 
+    /// A text that was put together in English, such as a saved one. Each part between dots
+    /// follows the first of the templates that it fits, with an amount in every gap.
+    #[cfg(windows)]
+    pub(crate) fn refill(self, templates: &[&str], text: &str) -> String {
+        let part = |part: &str| {
+            let filled = templates.iter().find_map(|template| {
+                let gaps = unfill(template, part)?;
+                let gaps: Vec<_> = gaps
+                    .iter()
+                    .map(|(name, value)| (*name, value as &dyn Display))
+                    .collect();
+                Some(self.fill(template, &gaps))
+            });
+            filled.unwrap_or_else(|| part.to_owned())
+        };
+        text.split(" · ").map(part).collect::<Vec<_>>().join(" · ")
+    }
+
     /// How long before `now` something happened.
     pub(crate) fn age(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
         let seconds = (now - at).num_seconds().max(0);
@@ -189,6 +207,29 @@ impl Language {
             _ => return None,
         })
     }
+}
+
+/// What stands in the gaps of `template` in `text`.
+#[cfg(windows)]
+fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut pieces = template.split('{');
+    let mut rest = text.strip_prefix(pieces.next()?)?;
+    let mut gaps = Vec::new();
+    for piece in pieces {
+        let (name, after) = piece.split_once('}')?;
+        let end = if after.is_empty() {
+            rest.len()
+        } else {
+            rest.find(after)?
+        };
+        let value = &rest[..end];
+        if !value.contains(|letter: char| letter.is_ascii_digit()) {
+            return None;
+        }
+        gaps.push((name, value));
+        rest = &rest[end + after.len()..];
+    }
+    rest.is_empty().then_some(gaps)
 }
 
 /// The weekday that This Week starts on. Synced devices all use Monday so their totals cover the
