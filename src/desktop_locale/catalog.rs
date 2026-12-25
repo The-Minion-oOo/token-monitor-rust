@@ -2035,6 +2035,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["{used} used of {total} purchased", "已購 {total}，已用 {used}", "已购 {total}，已用 {used}", "구매한 {total} 중 {used} 사용", "購入した {total} 中 {used} 使用", "{used} usados de {total} comprados", "{used} usados de {total} comprados"],
     ["{visible}/{total} views", "{visible}/{total} 顯示", "{visible}/{total} 显示", "{visible}/{total} 보기", "{visible}/{total}表示", "{visible}/{total} visualizações", "{visible}/{total} vistas"],
     ["{year} so far at API prices", "{year} 年至今", "{year} 年至今", "{year}년 누적", "{year} 年累計", "{year} até agora", "{year} hasta hoy"],
+    ["{year} Recap", "{year} 回顧", "{year} 回顾", "{year}년 회고", "{year}年の振り返り", "Retrospectiva de {year}", "Recapitulación de {year}"],
     ["{year} so far, top-ups included", "{year} 年至今，含儲值", "{year} 年至今，含充值", "{year}년 누적, 충전 포함", "{year} 年累計、チャージ含む", "{year} até agora, com recargas", "{year} hasta hoy, con recargas"],
     ["~{days} days left", "約 {days} 日後用完", "约 {days} 天后用完", "약 {days}일 남음", "あと約 {days} 日", "~{days} dias restantes", "~{days} días restantes"],
     ["≈ {total} / yr", "≈ {total} / 年", "≈ {total} / 年", "≈ {total} / 년", "≈ {total} / 年", "≈ {total} / ano", "≈ {total} / año"],

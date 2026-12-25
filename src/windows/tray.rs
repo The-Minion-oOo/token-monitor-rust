@@ -655,7 +655,10 @@ impl MenuCommands {
 
     /// Renames the entries in place, so an open menu keeps its commands and checks.
     fn translate(&self, language: Language, refreshing: bool) {
-        let year = self.recap.1.map_or_else(String::new, |year| year.to_string());
+        let year = self
+            .recap
+            .1
+            .map_or_else(String::new, |year| year.to_string());
         for (item, label) in &self.labels {
             let text = label.text(language).replace("{year}", &year);
             match item {
@@ -1405,6 +1408,7 @@ mod tests {
         let (sender, _) = std::sync::mpsc::channel();
         let mut tray = Surface::new(&ctx, &sender, root.path(), false).unwrap();
         tray.commands.sync_window_mode(Some(WindowMode::Normal));
+        tray.sync_recap(Some(2026));
         let mut language = crate::desktop_locale::Settings::open(root.path(), &ctx, false);
         let display = currency::Settings::open(root.path()).display();
         // The menu stays the same one, as it does while it is open.
@@ -1424,6 +1428,7 @@ mod tests {
         let expect = [
             ("Refresh Now", "今すぐ更新"),
             ("Home", "ホーム"),
+            ("2026 Recap", "2026年の振り返り"),
             ("Today Tokens + Cost", "今日のトークン + コスト"),
             ("Normal Window", "通常ウィンドウ"),
             ("Edge Dock", "エッジドック"),
@@ -1445,11 +1450,25 @@ mod tests {
             );
         }
         assert_eq!(japanese.iter().filter(|(.., checked)| *checked).count(), 2);
+        let mut recaps = Vec::new();
+        let at = english.iter().position(|(text, ..)| text == "2026 Recap");
         for choice in Language::CHOICES {
             let (texts, _) = update(choice, false);
+            recaps.push(texts[at.unwrap()].0.clone());
             let cut = |(text, ..): &&(String, u32, bool)| text.contains(['&', '\t']);
             assert!(texts.iter().find(cut).is_none(), "{choice:?}");
         }
+        let expect = [
+            "2026 Recap",
+            "2026 回顧",
+            "2026 回顾",
+            "2026년 회고",
+            "2026年の振り返り",
+            "Retrospectiva de 2026",
+            "Recapitulación de 2026",
+        ];
+        // The first choice is the language of Windows.
+        assert_eq!(recaps[1..], expect);
         assert_eq!(update(Language::English, false).0, english);
     }
 
