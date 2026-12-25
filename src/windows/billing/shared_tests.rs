@@ -552,3 +552,72 @@ fn two_computers_share_their_list_through_a_running_hub() {
     );
     assert!(client.set_aside().is_empty() && client.message.is_none());
 }
+
+#[test]
+fn a_typed_account_name_never_reaches_the_hub() {
+    let bound = |id: &str, provider: &str, name: &str| {
+        let mut value = plan(id, 100);
+        value["provider"] = provider.into();
+        value["bindingMode"] = json!("account");
+        value["binding"] = json!({"profileName": name, "accountKey": "", "accountEmail": ""});
+        value
+    };
+    let account = |own: &str, name: &str| Account {
+        service: "kimi".into(),
+        binding: Binding {
+            account_key: own.into(),
+            ..Binding::default()
+        },
+        shown: Some(name.into()),
+        own: own.into(),
+    };
+    let accounts = vec![account("sha256:a", "sk-typed"), account("sha256:b", "Home")];
+    let names = |list: &[Value]| -> Vec<_> {
+        let part = |value: &Value| value["binding"]["profileName"].as_str().unwrap().to_owned();
+        list.iter().map(part).collect()
+    };
+
+    // An earlier version put the name in the file. The first list of a Hub is made from it.
+    let before = [
+        bound("one", "kimi", "sk-typed"),
+        bound("two", "kimi", "gone"),
+    ];
+    let (root, mut billing) = local(&before);
+    billing.set_limit_accounts(accounts.clone());
+    let found = |billing: &Billing, index: usize| {
+        let record = &billing.records()[index];
+        let account = crate::windows::billing_services::matched(record, &billing.accounts);
+        account.map(|account| account.own.clone())
+    };
+    assert_eq!(found(&billing, 0).as_deref(), Some("sha256:a"));
+    let empty = Ok(wire::Document::default());
+    let mut clean = before.clone();
+    for (value, key) in clean.iter_mut().zip(["sha256:a", ""]) {
+        value["binding"] = json!({"profileName": "", "accountKey": key, "accountEmail": ""});
+    }
+    let sent = talk(&mut billing, "a", "v1", &[empty, Ok(list("v1", &clean))]);
+    assert_eq!(names(&sent[0]), ["", ""]);
+    let file = fs::read_to_string(root.path().join("billing.json")).unwrap();
+    assert!(!file.contains("sk-typed") && !file.contains("gone"));
+    assert!(billing.set_aside().is_empty());
+    assert_eq!(found(&billing, 0).as_deref(), Some("sha256:a"));
+
+    // One that is in the Hub's list already leaves it with the next change. What another device
+    // named stays, and so does a name of the app itself.
+    let shared = [
+        bound("one", "kimi", "sk-typed"),
+        bound("two", "kimi", "theirs"),
+        bound("three", "zai", "Z.ai"),
+    ];
+    let (_root, mut billing) = local(&[]);
+    let mut zai = account("", "Z.ai");
+    zai.service = "zai".into();
+    zai.binding.profile_name = "Z.ai".into();
+    billing.set_limit_accounts([accounts, vec![zai]].concat());
+    talk(&mut billing, "b", "v1", &[Ok(list("v1", &shared))]);
+    let records = billing.records().to_vec();
+    assert_eq!(billing.save(records), Ok(Saved::Sent));
+    let sent = talk(&mut billing, "b", "v1", &[Ok(list("v2", &shared))]);
+    assert_eq!(names(&sent[0]), ["", "theirs", "Z.ai"]);
+    assert_eq!(sent[0][0]["binding"]["accountKey"], "sha256:a");
+}

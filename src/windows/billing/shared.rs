@@ -432,13 +432,14 @@ impl Billing {
         list: wire::Document,
         send: &impl Fn(Exchange) -> bool,
     ) {
-        let (kept, _) = read(&self.directory);
+        let (mut kept, _) = read(&self.directory);
         // An empty list with a version was cleared on purpose, so nothing is put back in it.
         let seeds = matches!(purpose, Purpose::Read)
             && list.updated_at.is_empty()
             && kept.hub.is_empty()
             && !kept.subscriptions.is_empty();
         if seeds {
+            self.drop_names(&mut kept.subscriptions, true);
             let list: Vec<_> = kept.subscriptions.iter().filter_map(shared).collect();
             if !list.is_empty() {
                 self.request(Purpose::Seed, Some((list, String::new())), send);
@@ -457,6 +458,10 @@ impl Billing {
         }
         let hub = self.shared.link.hub.clone();
         let own = kept.hub.is_empty();
+        if own {
+            // As they were sent.
+            self.drop_names(&mut kept.subscriptions, true);
+        }
         let aside = kept.set_aside.iter().filter(|aside| aside.hub == hub);
         let here = saved
             .into_iter()
@@ -536,7 +541,8 @@ impl Billing {
     }
 
     pub(super) fn adopt(&mut self) -> Result<Saved, &'static str> {
-        let adopted = self.set_aside().to_vec();
+        let mut adopted = self.set_aside().to_vec();
+        self.drop_names(&mut adopted, true);
         let mut records = self.records().to_vec();
         for record in &adopted {
             match records.iter_mut().find(|known| known.id == record.id) {
@@ -544,6 +550,7 @@ impl Billing {
                 None => records.push(record.clone()),
             }
         }
+        self.drop_names(&mut records, false);
         self.queue(records, adopted)
     }
 

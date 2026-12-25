@@ -298,31 +298,43 @@ fn with_workbuddy_total(ctx: &egui::Context, accounts: Vec<Account>) -> Vec<Acco
     }
 }
 
-/// The accounts a subscription can be bound to. One without a key or a name can be told only
-/// when it is the only one of its provider.
-pub(super) fn billing_accounts(accounts: &[Account]) -> Vec<billing_services::Account> {
+/// The accounts a subscription can be bound to. One that nothing tells from the others is left out.
+/// Other devices see the binding, so a typed name isn't in it.
+pub(super) fn billing_accounts(
+    accounts: &[Account],
+    computer: &str,
+) -> Vec<billing_services::Account> {
     let used = accounts
         .iter()
         .filter(|account| account.quota.is_some() || account.slot.is_some());
     let named = used.filter_map(|account| {
         let details = account.details();
         let origin = details.and_then(|details| details.origin.as_ref()?.key.clone());
-        let own = details.and_then(|details| Some(details.key.as_ref()?.key.clone()));
-        let key = own.or(origin).unwrap_or_default();
-        // An address stays on this computer.
-        let name = account.name.clone().filter(|name| !has_address(name));
-        let profile = name.filter(|_| key.is_empty()).unwrap_or_default();
-        if key.is_empty() && profile.is_empty() && account.place.1 > 1 {
+        let given = details.and_then(|details| Some(details.key.as_ref()?.key.clone()));
+        let service = account.entry().id;
+        // The profiles of Codex are counted. The number of any other account is random.
+        let counted = service == super::limit_providers::CODEX;
+        let owner = if counted { computer } else { "" };
+        let own = account.slot.map(|slot| {
+            super::shared_limits::own_key(&["subscription", service, owner, &slot.to_string()])
+        });
+        let own = own.unwrap_or_default();
+        let key = given.or(origin).unwrap_or_else(|| own.clone());
+        let label = account.provider.label();
+        let fixed = key.is_empty() && account.name.as_deref() == Some(label);
+        let profile = if fixed { label.into() } else { String::new() };
+        if key.is_empty() && !fixed && account.place.1 > 1 {
             return None;
         }
         Some(billing_services::Account {
-            service: account.entry().id.into(),
+            service: service.into(),
             binding: Binding {
                 account_key: key,
                 profile_name: profile,
                 ..Binding::default()
             },
             shown: account.name.clone(),
+            own,
         })
     });
     named.collect()

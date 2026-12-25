@@ -328,6 +328,7 @@ fn an_account_holds_one_record_of_each_kind() {
             ..Binding::default()
         },
         shown: None,
+        own: String::new(),
     };
     let mut held = shared("a", "codex", json!([period("per_1", "2026-01-01", 2000)]));
     held["bindingMode"] = json!("account");
