@@ -1,7 +1,7 @@
 use crate::hub_wire::UploadLimit;
 use reqwest::{Url, header::HeaderValue};
 use serde::de::DeserializeOwned;
-#[cfg(windows)]
+#[cfg(desktop)]
 use std::net::{IpAddr, SocketAddr};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -28,7 +28,7 @@ impl Endpoint {
         crate::this_computer::hub_name(&self.resource(&[]))
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) fn socket(&self) -> Option<SocketAddr> {
         let host = self
             .stream
@@ -40,7 +40,7 @@ impl Endpoint {
     }
 
     /// The kind of network and transport, for support reports.
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) fn route(&self) -> [&'static str; 2] {
         let host = self.stream.host_str().unwrap_or_default();
         let target = match self.socket() {
@@ -110,7 +110,7 @@ impl Endpoint {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn network(ip: IpAddr) -> &'static str {
     let lan = match ip {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),

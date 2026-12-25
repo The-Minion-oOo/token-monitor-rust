@@ -465,7 +465,7 @@ impl Fault {
 }
 
 /// A read or a write, answered while its sender waits. It is unanswered if the sender goes away.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) struct Exchange {
     /// The list to save and the version it was made from.
     pub edit: Option<(Vec<Value>, String)>,
@@ -473,7 +473,7 @@ pub(crate) struct Exchange {
 }
 
 /// Why a Hub did not read or save the list.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Refused {
     /// Another device changed the list first. This is what it is now, if the Hub says so.
@@ -486,7 +486,7 @@ pub(crate) enum Refused {
     Unconfirmed,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl Store {
     /// The same for the app that runs this Hub. Returns whether the list changed.
     pub(super) fn exchange(&mut self, exchange: Exchange) -> bool {

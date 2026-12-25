@@ -72,27 +72,27 @@ mod source_stamp;
 #[cfg(windows)]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod collection;
 #[cfg(windows)]
 mod dpapi;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod history;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod hub_client;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod live_rate;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod projects;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod recap;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod session_history;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod transcripts;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod tray_quota;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod usage;
 #[cfg(windows)]
 mod windows;

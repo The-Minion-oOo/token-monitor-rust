@@ -45,7 +45,7 @@ pub(crate) mod subscriptions;
 pub(crate) mod titles;
 mod tracked;
 mod uploads;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, DeviceTool};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";

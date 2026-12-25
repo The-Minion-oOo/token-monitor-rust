@@ -648,14 +648,14 @@ fn row(input: &Value) -> Option<Value> {
 }
 
 /// The limits of all devices as a Hub gives them, with the names of the devices.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SharedLimits {
     pub(crate) rows: Value,
     pub(crate) devices: BTreeMap<String, String>,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl SharedLimits {
     /// Reads the parts of `/api/stats`.
     pub(crate) fn read(limits: &Value, devices: &Value) -> Self {
@@ -1390,7 +1390,7 @@ impl Combined {
 pub(super) struct Local(Option<Arc<Summary>>);
 
 impl Local {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(super) fn new(limits: &Value) -> Self {
         Self(Some(Arc::new(
             Summary::read(limits).received(None, Utc::now()),
