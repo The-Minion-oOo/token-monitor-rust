@@ -413,7 +413,7 @@ fn settings_text(ui: &Ui, data: Data<'_>, group: &Group, member: &Member) -> Row
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::collection_settings::tests::frame as draw;
+    use crate::desktop_look::rows::clicked as draw;
     use crate::windows::subscriptions::tests::{day, period, record, shared, top_ups};
     use serde_json::json;
 

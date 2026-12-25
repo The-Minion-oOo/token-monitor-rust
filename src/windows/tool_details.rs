@@ -260,7 +260,7 @@ fn friendly(path: &Path, home: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::collection_settings::tests::frame;
+    use crate::desktop_look::rows::clicked as frame;
 
     #[test]
     fn a_path_hides_only_the_own_folder() {

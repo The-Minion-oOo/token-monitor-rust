@@ -191,7 +191,8 @@ fn choice_ui(
     let title = phrase(ui, title);
     let undo = (choice.preset != Preset::App).then(|| phrase(ui, undo));
     let selected = phrase(ui, choice.preset.texts()[0]);
-    let width = rows::menu_width(ui, selected);
+    let room = ui.available_width() - rows::text_width(ui, title) - 32.0;
+    let width = rows::menu_width(ui, selected).max(room.min(220.0));
     let reset = rows::row(ui, title, undo, width, |ui, _| {
         let response = rows::combo(title, selected)
             .width(width)

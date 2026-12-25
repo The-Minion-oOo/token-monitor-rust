@@ -1958,8 +1958,9 @@ mod tests {
                 billing.settings_ui(ui, money.billing_rates());
             });
             let mut home = home::Settings::open(path);
+            let mut providers = limit_providers::Providers::open(path, Default::default(), None);
             check("home", &mut |ui| {
-                home.ui(ui);
+                home.ui(ui, &mut providers);
                 home.date_tab_settings(ui, &mut Period::Today);
             });
             let mut proxy = proxy::Settings::open(path.join("proxy.json"));

@@ -220,8 +220,8 @@ pub(super) fn set(ctx: &Context, show_titles: bool, context_left: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::collection_settings::tests::frame;
     use super::*;
+    use crate::desktop_look::rows::clicked as frame;
 
     #[test]
     fn titles_start_on_and_the_choices_survive_a_restart() {
