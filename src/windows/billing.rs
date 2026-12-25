@@ -214,7 +214,8 @@ impl Billing {
 
     /// Writes a new list, unless the one on disk is no longer the one it was made from.
     /// A Hub that holds the list gets it instead.
-    fn save(&mut self, records: Vec<Record>) -> Result<Saved, &'static str> {
+    fn save(&mut self, mut records: Vec<Record>) -> Result<Saved, &'static str> {
+        self.drop_names(&mut records, false);
         if let Some(problem) = self.problem {
             return Err(problem);
         }
@@ -240,6 +241,12 @@ impl Billing {
         self.message = None;
         self.revision += 1;
         Ok(Saved::Done)
+    }
+
+    fn drop_names(&self, records: &mut [Record], made_here: bool) {
+        for record in records {
+            super::billing_services::drop_name(record, &self.accounts, made_here);
+        }
     }
 
     /// Where a record is now, if it is still what was shown.
@@ -327,6 +334,7 @@ impl Billing {
                 ..Binding::default()
             },
             shown: None,
+            own: String::new(),
         });
         let mut accounts: Vec<Account> = codex.collect();
         for account in &self.limit_accounts {
@@ -334,7 +342,10 @@ impl Billing {
                 (&known.service, &known.binding) == (&account.service, &account.binding)
             });
             match known {
-                Some(known) => known.shown = known.shown.take().or(account.shown.clone()),
+                Some(known) => {
+                    known.shown = known.shown.take().or(account.shown.clone());
+                    known.own.clone_from(&account.own);
+                }
                 None => accounts.push(account.clone()),
             }
         }
