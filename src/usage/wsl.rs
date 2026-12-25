@@ -388,6 +388,13 @@ impl Sources {
         Some((state.mounts.clone(), homes, state.roots.clone()))
     }
 
+    /// The names of the distributions that were running at the last read.
+    pub(super) fn mounted(&self) -> BTreeSet<String> {
+        let state = self.lock();
+        let names = state.mounts.iter().map(|mount| mount.name.clone());
+        names.collect()
+    }
+
     /// Claude Code sessions that OpenCode ran, for homes that were counted.
     pub(super) fn claims(&self) -> Vec<Claim> {
         let state = self.lock();

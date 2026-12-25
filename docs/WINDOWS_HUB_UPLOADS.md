@@ -16,7 +16,7 @@ Revoking consent, replacing the owner, or removing the device clears retained ti
 
 ## Paged usage ranges
 
-When the upload acknowledgment includes `fixedRanges: 1`, the producer can send pages for Yesterday, This Week, Last 7 Days and Last 30 Days to `PUT /api/fixed-ranges?deviceId=<deviceId>`. Readers can look up the completed revision in `GET /api/stats` and fetch its pages through `GET /api/fixed-ranges`. An incomplete revision stays hidden. An upload with `x-token-monitor-fixed-ranges: 0` says that its producer shares no sessions, so the Hub deletes the pages it has. Without the header it keeps them, because the original app sends only limits and no header until its first scan is done.
+When the upload acknowledgment includes `fixedRanges: 1`, the producer can send pages for Yesterday, This Week, Last 7 Days and Last 30 Days to `PUT /api/fixed-ranges?deviceId=<deviceId>`. Readers can look up the completed revision in `GET /api/stats` and fetch its pages through `GET /api/fixed-ranges`. An incomplete revision stays hidden. An upload with `x-token-monitor-fixed-ranges: 0` says that its producer shares no sessions, so the Hub deletes the pages it has. Without the header it keeps them, because the original app sends only limits and no header until its first scan is done. Earlier versions of this app don’t send the `0`, so after you stop sharing sessions there, their pages stay on the Hub until it restarts.
 
 With `dailySessionRanges: 1`, a producer can upload 31 consecutive days through its current day as full pages. Add `daily=1` to read the original daily pages. The standard GET returns the four named windows under the same revision.
 

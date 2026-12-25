@@ -4,6 +4,7 @@
 use super::{Config, Tool};
 use crate::history::Claim;
 use crate::platform::local_directory;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,10 @@ impl Sources {
     pub(super) fn separate(&self, _roots: &mut Roots) {}
 
     pub(super) fn invalidate(&self) {}
+
+    pub(super) fn mounted(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
 
     pub(super) fn claims(&self) -> Vec<Claim> {
         Vec::new()

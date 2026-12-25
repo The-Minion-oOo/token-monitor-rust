@@ -106,6 +106,11 @@ struct Saved {
     names: Vec<String>,
     /// The project folders that the scanner found for its keys.
     folders: BTreeMap<String, String>,
+    /// The folders each tool was read from at the last look, and the running distributions.
+    #[serde(default)]
+    sources: BTreeMap<Tool, BTreeSet<String>>,
+    #[serde(default)]
+    distributions: BTreeSet<String>,
     sessions: Vec<SavedSession>,
 }
 
@@ -139,6 +144,8 @@ struct State {
     tracked: BTreeSet<Tool>,
     through: Option<NaiveDate>,
     folders: BTreeMap<Arc<str>, String>,
+    sources: BTreeMap<Tool, BTreeSet<String>>,
+    distributions: BTreeSet<String>,
     sessions: BTreeMap<Tool, BTreeMap<String, Kept>>,
     /// Tools that were switched off since the last look. They are read once more.
     leaving: BTreeSet<Tool>,
@@ -1072,6 +1079,8 @@ impl State {
         self.folders = (names.iter())
             .filter_map(|name| Some((name.clone(), saved.folders.get(&**name)?.clone())))
             .collect();
+        self.sources = saved.sources;
+        self.distributions = saved.distributions;
         self.sessions.clear();
         let name = |at: usize| names.get(at).cloned();
         for session in saved.sessions {
@@ -1129,6 +1138,7 @@ impl State {
         self.look_at(scan, &tools, today)?;
         self.tracked = tools;
         self.scope = scan.config.source_key();
+        self.distributions = scan.config.wsl_sources.mounted();
         self.looked_at = Some(Instant::now());
         // Another running app may have saved more. What it has is as new as this.
         let _ = self.save(&scan.config.state_root());
@@ -1243,6 +1253,16 @@ impl State {
         let moved = self.scope != scan.config.source_key();
         let claimed = Claimed::read(scan.config);
         let elsewhere = |id: &str| live.keys().any(|(_, other)| other == id);
+        // A drive that isn't connected or a stopped distribution takes the logs with it.
+        let mut sources = super::source_paths::reachable(scan.config);
+        sources.retain(|tool, _| tools.contains(tool));
+        let stopped = !(self.distributions).is_subset(&scan.config.wsl_sources.mounted());
+        let away = |tool: Tool| {
+            let known = self.sources.get(&tool);
+            let found = sources.get(&tool);
+            stopped || known.is_some_and(|known| !found.is_some_and(|now| known.is_subset(now)))
+        };
+        let away: BTreeSet<_> = tools.iter().copied().filter(|&tool| away(tool)).collect();
         for (tool, id) in missing {
             let superseded = id.len() >= 16 && elsewhere(&id);
             let Some(sessions) = self.sessions.get_mut(&tool) else {
@@ -1260,6 +1280,10 @@ impl State {
                 continue;
             }
             kept.gone = true;
+            // Its log can still be there, so no other session took over its messages.
+            if away.contains(&tool) {
+                continue;
+            }
             // Another log can have a copy of these messages, which counts there from now on.
             for row in &mut kept.rows {
                 if let Some(gain) = gains.get_mut(&(tool, place(row, today))) {
@@ -1277,6 +1301,8 @@ impl State {
         }
         self.sessions.retain(|_, sessions| !sessions.is_empty());
         self.folders.append(&mut found.folders);
+        self.sources.retain(|tool, _| !tools.contains(tool));
+        self.sources.append(&mut sources);
         self.zone = scan.zone.to_owned();
         self.through = Some(today);
         Ok(())
@@ -1419,6 +1445,8 @@ impl State {
             through: self.through,
             names,
             folders,
+            sources: self.sources.clone(),
+            distributions: self.distributions.clone(),
             sessions,
         }
     }
@@ -2137,6 +2165,94 @@ mod tests {
         let mut state = fixture.config.kept.lock();
         while state.shrink() {}
         assert!(state.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_scan_that_fails_or_misses_folders_deletes_nothing() {
+        let mut fixture = fixture();
+        fixture.save();
+        let before = fixture.sums();
+        let path = fixture.config.state_root().join(FILE);
+        let saved = std::fs::read(&path).unwrap();
+        let logs = fixture.logs();
+        for restart in [false, true] {
+            if restart {
+                fixture.restart(|_| ());
+            }
+            // Without generated logs, the scanner itself has to run, and there is none.
+            *fixture.config.kept.logs.lock().unwrap() = None;
+            let kept = &fixture.config.kept;
+            assert!((kept.update(&fixture.config, &fixture.calendar.zone, || false)).is_err());
+            assert_eq!(fixture.gone(), 0);
+            fixture.set(logs.clone());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        // This one ends well but couldn't open most of the folders.
+        fixture.set(logs[4..].to_vec());
+        assert_eq!(fixture.sums(), before);
+        fixture.restart(|_| ());
+        assert_eq!(fixture.sums(), before);
+        fixture.set(logs);
+        assert_eq!(fixture.sums(), before);
+        assert_eq!(fixture.gone(), 0);
+    }
+
+    /// A folder that was added, one that a tool has itself, or a distribution goes away.
+    #[test]
+    fn a_drive_that_is_away_neither_loses_nor_doubles_its_usage() {
+        for (tool, folder) in [
+            (Tool::Claude, Some("drive")),
+            (Tool::Qwen, Some(".qwen/projects")),
+            (Tool::Qwen, None),
+        ] {
+            let mut fixture = fixture();
+            let mut logs = fixture.logs();
+            logs.iter_mut().for_each(|log| log.tool = tool);
+            fixture.set(logs);
+            let drive = folder.map(|folder| fixture.config.home.join(folder));
+            if let Some(drive) = &drive {
+                std::fs::create_dir_all(drive).unwrap();
+            }
+            fixture.restart(|config| {
+                let added = drive.clone().filter(|_| tool == Tool::Claude);
+                config.extra_roots.insert(tool, added.into_iter().collect());
+            });
+            let log = |fixture: &Fixture, id, ago, tokens, cost| Log {
+                tool,
+                ..fixture.log(id, ago, tokens, cost)
+            };
+            fixture.add(log(&fixture, "here", 0, 3, 0.03));
+            fixture.save();
+            let [today, _, all] = fixture.sums();
+            match &drive {
+                Some(drive) => std::fs::remove_dir(drive).unwrap(),
+                None => drop((fixture.config.kept.lock().distributions).insert("Linux".into())),
+            }
+            fixture.without("both");
+            // The other session goes on in the same project with the same model.
+            fixture.add(log(&fixture, "here", 0, 25, 0.25));
+            fixture.save();
+            let more = |(tokens, cost, unpriced): Sum| (tokens + 25, cost + 25, unpriced);
+            for restart in [false, true] {
+                if restart {
+                    fixture.restart(|_| ());
+                }
+                let sums = fixture.sums();
+                assert_eq!((sums[0], sums[2]), (more(today), more(all)), "{tool:?}");
+            }
+            // It is back, with what was used on it in the meantime.
+            if let Some(drive) = &drive {
+                std::fs::create_dir(drive).unwrap();
+            }
+            fixture.add(log(&fixture, "both", 1, 30, 0.25));
+            fixture.add(log(&fixture, "both", 0, 41, 0.51));
+            for _ in 0..2 {
+                let (tokens, cost, unpriced) = more(all);
+                assert_eq!(fixture.all(), (tokens + 1, cost + 1, unpriced));
+                fixture.save();
+            }
+            assert_eq!(fixture.gone(), 0);
+        }
     }
 
     #[test]

@@ -49,7 +49,7 @@ Claude Code deletes its logs after 30 days by default, so All Time used to shrin
 
 - A session counts from its log while there is one. A later correction counts too, also one that makes the count smaller. When the log is gone, the saved usage takes its place in Today, This Month, All Time, the date ranges, projects and Sessions, where the row says **Archived**. When the log comes back, it counts from the log again.
 - If you stop tracking a tool, the app reads its logs one last time and keeps that usage. Usage after that isn’t counted until you track the tool again.
-- WSL sessions stay counted while their distribution is stopped or after you remove it.
+- WSL sessions stay counted while their distribution is stopped or after you remove it. The same goes for any tool’s source folder on a drive that isn’t connected, and its sessions aren’t taken for copies of others. A scan that fails or can’t open some folders deletes nothing.
 - A session that moves to another day counts there. When a fork or a copy of a deleted session has the same messages, they count once. The app recognizes them by the same tool, day and model. For today, the project has to match as well.
 - If you take out a source folder or turn WSL scanning off, sessions that go away with it aren’t kept, because their logs still exist.
 - The app looks every five minutes while the tools are in use. Usage in the last minutes before a deletion can be missing.

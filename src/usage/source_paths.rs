@@ -7,7 +7,7 @@ use crate::platform::{
     roaming_app_data, user_home,
 };
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -266,6 +266,25 @@ fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
 /// network folder can be slow, so call it from a worker.
 pub(crate) fn tool_sources(config: &Config) -> BTreeMap<Tool, Vec<ToolSource>> {
     find_sources(config, &RunningDistributions::default(), holds_sessions)
+}
+
+/// The source folders and files that can be read now. It can be slow like `tool_sources`.
+pub(super) fn reachable(config: &Config) -> BTreeMap<Tool, BTreeSet<String>> {
+    let readable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|found| !found.is_dir() || path.read_dir().is_ok())
+    };
+    find_sources(config, &RunningDistributions::default(), readable)
+        .into_iter()
+        .map(|(tool, sources)| {
+            let found = sources.into_iter().filter(|source| source.exists);
+            // Tests keep nothing about this computer.
+            #[cfg(test)]
+            let found = found.filter(|source| source.path.starts_with(&config.home));
+            let paths = found.map(|source| source.path.to_string_lossy().into_owned());
+            (tool, paths.collect())
+        })
+        .collect()
 }
 
 /// A folder or file that a tool's usage is read from.
