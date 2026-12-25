@@ -749,7 +749,7 @@ fn quota_color(palette: Palette, left: Option<f64>) -> Option<Color32> {
 /// A quota bar in the provider's colour, or in a warning colour when it runs low.
 fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Palette, warn: bool) {
     let track = palette.secondary.gamma_multiply(0.3);
-    fill(dc, bounds, palette.card.blend(track));
+    fill(dc, bounds, palette.panel.blend(track));
     let width = bounds.right - bounds.left;
     let filled = (f64::from(width) * meter.shown / 100.0).round() as i32;
     let filled = filled.max(i32::from(meter.shown > 0.0));
@@ -881,7 +881,7 @@ fn paint_history(
         let bounds = [left, floor - tall, wide, tall];
         picture.block(bounds, color, 0.6);
     }
-    picture.paint(dc, area.left, area.top + line, palette.card);
+    picture.paint(dc, area.left, area.top + line, palette.panel);
 }
 
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
@@ -910,7 +910,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         y: 0,
         ..geometry.window
     };
-    fill(dc, rect(whole), palette.card);
+    fill(dc, rect(whole), palette.panel);
     // The height of each line and the text in it. Letters may reach past their line.
     let lines = |bounds: std::ops::Range<i32>, gap: i32, lines: &[(i32, &Font, &str, Color32)]| {
         let mut top = bounds.start;
@@ -943,7 +943,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let gap = scale(if compact { 2 } else { 7 });
             let top = (row.start + row.end - side - gap - value.0) / 2;
             let ring = ring(side, cell.left, provider, palette);
-            ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.card);
+            ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(top + side + gap..row.end, 0, &[reading]);
         } else {
             let mut texts = vec![
@@ -1002,7 +1002,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         let marked = |mut bounds: RECT, mark, size| {
             let size = font_size(size);
             let middle = (bounds.top + bounds.bottom - size) / 2;
-            logo(mark, size, palette).paint(dc, bounds.left, middle, palette.card);
+            logo(mark, size, palette).paint(dc, bounds.left, middle, palette.panel);
             bounds.left += size + scale(6);
             bounds
         };
