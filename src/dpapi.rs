@@ -13,6 +13,9 @@ pub fn unprotect(bytes: &[u8], scope: Option<&[u8]>) -> io::Result<Vec<u8>> {
     transform(bytes, scope, false)
 }
 
+/// Windows never asks the user, so there is no refusal to forget.
+pub fn ask_again() {}
+
 /// Whether nobody can open this again. After any other error it may open later.
 pub fn is_damage(error: &io::Error) -> bool {
     let code = error.raw_os_error().map(|code| code as u32);

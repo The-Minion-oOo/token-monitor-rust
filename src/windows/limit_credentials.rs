@@ -85,7 +85,7 @@ pub(super) fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> io::R
 fn unsealed(error: io::Error) -> &'static str {
     match error.kind() {
         io::ErrorKind::PermissionDenied if cfg!(unix) => {
-            "Not saved. Unlock the keyring of this computer and try again."
+            "Not saved. Unlock the keyring of this computer or allow its use, then try again."
         }
         io::ErrorKind::Unsupported if cfg!(unix) => {
             "Not saved. The keyring of this computer is unavailable."
@@ -163,6 +163,8 @@ fn load(path: &Path) -> io::Result<Saved> {
 pub(super) struct Credentials {
     saved: Stored<Saved>,
     names: BTreeMap<u64, String>,
+    /// Some names didn't open, because the keyring was locked or refused.
+    closed_names: bool,
 }
 
 impl Credentials {
@@ -171,18 +173,31 @@ impl Credentials {
         let mut credentials = Self {
             saved,
             names: BTreeMap::new(),
+            closed_names: false,
         };
         credentials.read_names();
         credentials
     }
 
     fn read_names(&mut self) {
-        let accounts = self.saved.value.accounts.iter();
-        let name = |account: &Record| {
-            let name = unseal(NAME_SCOPE, account.name.as_ref()?).ok()?;
-            Some((account.id, name))
-        };
-        self.names = accounts.filter_map(name).collect();
+        self.names.clear();
+        self.closed_names = false;
+        for account in &self.saved.value.accounts {
+            let Some(name) = &account.name else {
+                continue;
+            };
+            match unseal(NAME_SCOPE, name) {
+                Ok(name) => _ = self.names.insert(account.id, name),
+                Err(error) => self.closed_names |= error.kind() == io::ErrorKind::PermissionDenied,
+            }
+        }
+    }
+
+    /// Reads the names again that the keyring didn't open before.
+    pub(super) fn open_names(&mut self) {
+        if self.closed_names {
+            self.read_names();
+        }
     }
 
     pub(super) fn name(&self, id: u64) -> Option<&str> {
@@ -204,6 +219,7 @@ impl Credentials {
         if name == self.name(id).unwrap_or_default() {
             return Ok(());
         }
+        vault::ask_again();
         let sealed = match name {
             "" => None,
             name => Some(seal(NAME_SCOPE, &name).map_err(unsealed)?),
@@ -232,6 +248,7 @@ impl Credentials {
         let host = tool_limits::destination(check, credential)
             .ok_or("Check the credential and the fields beside it.")?;
         let entry = limit_providers::find(check).ok_or(SAVE_ERROR)?;
+        vault::ask_again();
         let mut next = self.saved.value.clone();
         let mut lost = Vec::new();
         let mut same = None;

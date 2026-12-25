@@ -172,12 +172,14 @@ pub(super) enum Status {
     NotSetUp,
     RateLimited,
     Unavailable,
+    /// The keyring of this computer is locked, or the user didn't let the app use it.
+    Locked,
 }
 
 impl Status {
     /// Whether the last good reading stays, as an old one, until a later check.
     pub(super) fn passes(self) -> bool {
-        matches!(self, Self::RateLimited | Self::Unavailable)
+        matches!(self, Self::RateLimited | Self::Unavailable | Self::Locked)
     }
 }
 

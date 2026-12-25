@@ -173,6 +173,7 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
         Origin::Saved(record) => {
             let credential = record.open().map_err(|error| match error.kind() {
                 std::io::ErrorKind::InvalidData => Status::Rejected,
+                std::io::ErrorKind::PermissionDenied if cfg!(unix) => Status::Locked,
                 _ => Status::Unavailable,
             })?;
             read(&credential).map_err(|error| saved_failure(source, error))?
