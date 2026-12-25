@@ -1719,8 +1719,15 @@ These parts are still different:
 
 - Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
 - Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
-- Javis can keep the list on a Hub and compare it with other devices. Rust keeps it in the local profile.
 - Dates use YYYY-MM-DD in Rust, and plan prices include the currency code.
+
+- Javis v0.114.0 groups the plans by service, with its logo and its own total. Rust lists one card for each plan here and groups them on the Subscriptions page.
+
+### One list for two devices
+
+I connected both apps to a Hub that already had two plans from another device. This profile had one of its own. Rust first asks whether to share the list, because every device with the secret can read and change it. Javis v0.114.0 shares it as soon as it connects. Then both ask what to do with the plan that is only on this device. [How the list is shared](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
+
+![Rust and Javis v0.114.0 side by side: the question whether to share the subscriptions, and what to do with a plan that only this device has.](assets/windows-matched/subscriptions-shared.jpg)
 
 **Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
 
