@@ -132,7 +132,7 @@ impl Profile {
             accounts,
             history_closed: self.history_closed,
         };
-        self.changes += usize::from(self.list.ui(ui, &mut parts, |_| ()));
+        self.changes += usize::from(self.list.ui(ui, &mut parts, |_, _| ()));
     }
 }
 
@@ -813,4 +813,65 @@ fn a_countdown_waits_until_its_text_changes() {
             assert_ne!(countdown(left - wait), countdown(left), "{seconds}");
         }
     }
+}
+
+/// A WorkBuddy account that used so many credits of its limit.
+fn workbuddy(id: &str, key: Option<&str>, [used, limit]: [f64; 2]) -> State {
+    let share = Some(used / limit * 100.0);
+    let mut window = Window::named("Personal credits".into(), None, share, None, None);
+    window.credits = Some(Credits {
+        used,
+        limit,
+        left: limit - used,
+    });
+    let mut state = state(id, Status::Ready, vec![window]);
+    let key =
+        key.map(|key| AccountIdentity::from_verified_parts(AccountProvider::WorkBuddy, &[key]));
+    let account = limit_readings::Account {
+        key,
+        ..Default::default()
+    };
+    state.quota.as_mut().unwrap().accounts = vec![account];
+    state
+}
+
+#[test]
+fn workbuddy_has_a_total_only_when_every_account_fits() {
+    let list = |states: Vec<State>| accounts(states, |_, _| (None, None));
+    let first = || workbuddy("workbuddy", Some("a"), [10.0, 100.0]);
+    let second = || workbuddy("workbuddy", Some("b"), [150.0, 300.0]);
+    let both = list(vec![first(), second()]);
+    let total = workbuddy_total(&both).unwrap();
+    let [window] = total.windows().try_into().unwrap();
+    assert_eq!(window.used, Some(40.0));
+    let detail = window.detail.as_deref();
+    assert_eq!(detail, Some("160 of 400 credits used · 240 remaining"));
+
+    let mut failed = second();
+    failed.status = Status::Unavailable;
+    let mut unlimited = second();
+    unlimited.quota.as_mut().unwrap().windows[0].credits = None;
+    for other in [
+        failed,
+        unlimited,
+        state("workbuddy", Status::NotSetUp, Vec::new()),
+        workbuddy("workbuddy-international", Some("b"), [1.0, 2.0]),
+        workbuddy("workbuddy", Some("a"), [1.0, 2.0]),
+        workbuddy("workbuddy", None, [1.0, 2.0]),
+        workbuddy("workbuddy", Some("b"), [3.0, 2.0]),
+    ] {
+        assert_eq!(workbuddy_total(&list(vec![first(), other])), None);
+    }
+    assert_eq!(workbuddy_total(&both[..1]), None);
+
+    let mut screen = Screen::new(420.0);
+    screen.frame(vec![], |ui| _ = page(ui, &both));
+    assert!(!screen.text.contains("Total credits"));
+    assert_eq!(with_workbuddy_total(&screen.ctx, both.clone()), both);
+    limit_settings::tests::total_workbuddy(&screen.ctx);
+    screen.frame(vec![], |ui| _ = page(ui, &both));
+    for text in ["Total credits", "60% left", "90% left", "50% left"] {
+        assert!(screen.text.lines().any(|line| line == text), "{text}");
+    }
+    assert_eq!(with_workbuddy_total(&screen.ctx, both), [total]);
 }

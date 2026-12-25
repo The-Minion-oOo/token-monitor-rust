@@ -267,6 +267,43 @@ fn opencode_2_keeps_its_go_key_in_its_database() {
 }
 
 #[test]
+fn opencode_messages_come_from_the_databases_of_this_computer() {
+    let mut computer = Computer::new();
+    let data = computer.home.path().join(".local/share/opencode");
+    fs::create_dir_all(data.join("opencode-folder.db")).unwrap();
+    for name in [
+        "opencode.db",
+        "opencode-dev.1.db",
+        "opencode-.db",
+        "opencode-a b.db",
+        "other.db",
+        "opencode.db-wal",
+    ] {
+        fs::write(data.join(name), "").unwrap();
+    }
+    let read = |computer: &Computer| {
+        let files = opencode_files_with(&|name| computer.variables.get(name).cloned());
+        let names = files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_owned());
+        names
+            .map(|name| name.into_string().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&computer), ["opencode-dev.1.db", "opencode.db"]);
+    computer.variables.insert("OPENCODE_DB", "other.db".into());
+    assert_eq!(read(&computer), ["other.db"]);
+    for missing in [
+        ":memory:",
+        "missing.db",
+        r"\\server.invalid\share\opencode.db",
+    ] {
+        computer.variables.insert("OPENCODE_DB", missing.into());
+        assert!(read(&computer).is_empty(), "{missing}");
+    }
+}
+
+#[test]
 fn a_grok_account_stays_the_same_when_its_token_is_renewed() {
     let mut computer = Computer::new();
     let token = |issuer: &str, subject: &str, renewed: u8| {

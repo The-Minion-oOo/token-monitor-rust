@@ -432,9 +432,11 @@ impl TrayApp {
                     accounts: &self.limit_accounts,
                     history_closed: self.limit_history.closed(),
                 };
-                let listed = self.limit_list.ui(ui, &mut parts, |ui| {
-                    changed |= codex.accounts_ui(ui);
-                    changed |= settings.reset_forecast_ui(ui);
+                let listed = self.limit_list.ui(ui, &mut parts, |ui, provider| {
+                    if provider == "codex" {
+                        changed |= codex.accounts_ui(ui);
+                    }
+                    changed |= settings.provider_ui(ui, provider);
                 });
                 if self.limit_settings.ui(ui) || listed || changed {
                     self.sync_limit_settings(ui.ctx());

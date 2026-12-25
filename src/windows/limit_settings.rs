@@ -28,6 +28,9 @@ pub(super) struct Saved {
     pub(super) show_used: bool,
     /// Asks codex-resets.com, so it is off until somebody turns it on.
     reset_forecast: bool,
+    /// Estimates the limits of OpenCode Go from its messages on this computer.
+    pub(super) opencode_local: bool,
+    workbuddy_total: bool,
 }
 
 impl Default for Saved {
@@ -41,6 +44,8 @@ impl Default for Saved {
             mask_emails: false,
             show_used: false,
             reset_forecast: false,
+            opencode_local: false,
+            workbuddy_total: false,
         }
     }
 }
@@ -100,14 +105,29 @@ impl Settings {
         self.saved.value.claude = claude;
     }
 
-    /// The switch in the Codex row. Returns true after a saved change.
-    pub(super) fn reset_forecast_ui(&mut self, ui: &mut Ui) -> bool {
+    /// The switch that only this provider has. Returns true after a saved change.
+    pub(super) fn provider_ui(&mut self, ui: &mut Ui, provider: &str) -> bool {
         let mut next = self.saved.value;
-        switch_row(ui, "Reset forecast", &mut next.reset_forecast);
-        note(
-            ui,
-            "Shows the codex-resets.com reset forecast below Codex limits. This data is not provided by OpenAI.",
-        );
+        let (name, on, about) = match provider {
+            "codex" => (
+                "Reset forecast",
+                &mut next.reset_forecast,
+                "Shows the codex-resets.com reset forecast below Codex limits. This data is not provided by OpenAI.",
+            ),
+            "opencode" => (
+                "Use local DB fallback",
+                &mut next.opencode_local,
+                "Uses OpenCode's local database when online quota data is unavailable. Off by default: it only sees this device's records.",
+            ),
+            "workbuddy" => (
+                "Show quota total",
+                &mut next.workbuddy_total,
+                "Combine quotas only when every account has current, compatible limits. Each account still has its own quota.",
+            ),
+            _ => return false,
+        };
+        switch_row(ui, name, on);
+        note(ui, about);
         self.saved.save(next, load)
     }
 
@@ -174,6 +194,11 @@ fn shared(ctx: &Context) -> Saved {
 /// Whether limit bars count what is used instead of what remains.
 pub(super) fn show_used(ctx: &Context) -> bool {
     shared(ctx).show_used
+}
+
+/// Whether the accounts of WorkBuddy have a total.
+pub(super) fn workbuddy_total(ctx: &Context) -> bool {
+    shared(ctx).workbuddy_total
 }
 
 /// Whether the reset forecast for Codex is on.
@@ -255,6 +280,17 @@ pub(super) mod tests {
         );
     }
 
+    pub(in crate::windows) fn total_workbuddy(ctx: &Context) {
+        let workbuddy_total = true;
+        share(
+            ctx,
+            Saved {
+                workbuddy_total,
+                ..shared(ctx)
+            },
+        );
+    }
+
     pub(in crate::windows) fn set_forecast(ctx: &Context, reset_forecast: bool) {
         let saved = shared(ctx);
         share(
@@ -305,17 +341,32 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_reset_forecast_is_on_only_after_a_choice() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("limits.json");
-        std::fs::write(&path, r#"{"codex":true,"refresh_minutes":5}"#).unwrap();
-        let mut settings = Settings::open(root.path());
-        assert!(!click_frame(None, |ui| settings.reset_forecast_ui(ui)));
-        assert!(!settings.saved().reset_forecast);
-        assert!(click_frame(Some("Reset forecast"), |ui| {
-            settings.reset_forecast_ui(ui)
-        }));
-        assert!(saved(root.path()).reset_forecast);
+    fn the_option_of_one_provider_is_on_only_after_a_choice() {
+        type Read = fn(&Saved) -> bool;
+        let options: [(&str, &str, Read); 3] = [
+            ("codex", "Reset forecast", |saved| saved.reset_forecast),
+            ("opencode", "Use local DB fallback", |saved| {
+                saved.opencode_local
+            }),
+            ("workbuddy", "Show quota total", |saved| {
+                saved.workbuddy_total
+            }),
+        ];
+        for (provider, name, read) in options {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("limits.json");
+            std::fs::write(&path, r#"{"codex":true,"refresh_minutes":5}"#).unwrap();
+            let mut settings = Settings::open(root.path());
+            let mut ui = |click| click_frame(click, |ui| settings.provider_ui(ui, provider));
+            assert!(!ui(None));
+            assert!(ui(Some(name)));
+            let on = options.map(|(_, _, read)| read(&saved(root.path())));
+            assert_eq!(on.iter().filter(|on| **on).count(), 1);
+            assert!(read(&saved(root.path())), "{provider}");
+            assert!(!ui(None));
+        }
+        let mut settings = Settings::open(tempfile::tempdir().unwrap().path());
+        assert!(!click_frame(None, |ui| settings.provider_ui(ui, "kimi")));
     }
 
     #[test]
