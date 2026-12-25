@@ -23,20 +23,49 @@ pub(super) enum Input {
     Key(Key),
     #[cfg_attr(unix, allow(dead_code))]
     Resized,
+    /// The answer to `ask_background`: whether the background is light.
+    Background(bool),
 }
 
 /// Turns what a terminal sends into keys. An arrow arrives as several characters.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 enum Keys {
     #[default]
     Plain,
     Escape,
     Sequence,
+    /// What the terminal says about itself.
+    Report(String),
+    /// An escape character in it, which starts its end.
+    ReportEnd(String),
 }
 
+/// A terminal says no more than this about a color.
+const REPORT: usize = 64;
+
 impl Keys {
-    fn read(&mut self, sent: char) -> Option<Key> {
+    fn read(&mut self, sent: char) -> Option<Input> {
         let state = std::mem::take(self);
+        match (state, sent) {
+            (Self::Report(text), '\x07') | (Self::ReportEnd(text), '\\') => {
+                return light(&text).map(Input::Background);
+            }
+            (Self::Report(text), '\x1b') => *self = Self::ReportEnd(text),
+            (Self::ReportEnd(_), sent) => {
+                *self = Self::Escape;
+                return self.read(sent);
+            }
+            // One that never ends can't keep the user from leaving.
+            (Self::Report(text), sent) if sent != '\x03' && text.len() < REPORT => {
+                *self = Self::Report(text + sent.encode_utf8(&mut [0; 4]));
+            }
+            (Self::Escape, ']') => *self = Self::Report(String::new()),
+            (state, sent) => return self.key(state, sent).map(Input::Key),
+        }
+        None
+    }
+
+    fn key(&mut self, state: Self, sent: char) -> Option<Key> {
         match (state, sent) {
             (_, '\x1b') => *self = Self::Escape,
             (Self::Escape, '[' | 'O') => *self = Self::Sequence,
@@ -48,22 +77,42 @@ impl Keys {
             (Self::Sequence, 'C') => return Some(Key::Right),
             (Self::Sequence, 'D') => return Some(Key::Left),
             (Self::Sequence, _) => (),
-            (Self::Plain, '\x03') => return Some(Key::Interrupt),
+            (_, '\x03') => return Some(Key::Interrupt),
             (Self::Plain, '\t') => return Some(Key::Tab),
             (Self::Plain, '\r' | '\n') => return Some(Key::Enter),
             (Self::Plain, '\x08' | '\x7f') => return Some(Key::Backspace),
             (Self::Plain, sent) if sent.is_control() => (),
             (Self::Plain, sent) => return Some(Key::Char(sent)),
+            _ => (),
         }
         None
     }
 
     /// Nothing follows for now, so an Escape was the key itself.
     fn pause(&mut self) {
-        if matches!(self, Self::Escape) {
+        // Alt and a bracket start like a report.
+        if matches!(self, Self::Escape) || matches!(self, Self::Report(text) if text.is_empty()) {
             *self = Self::Plain;
         }
     }
+}
+
+/// Asks for the color behind the text. A terminal that doesn't know the question stays silent.
+pub(super) fn ask_background() -> io::Result<()> {
+    print("\x1b]11;?\x1b\\")
+}
+
+/// Whether a color is light, as in `11;rgb:ffff/ffff/ffff`. Terminals send one to four digits.
+fn light(report: &str) -> Option<bool> {
+    let color = report.strip_prefix("11;rgb")?.split_once(':')?.1;
+    let mut parts = color.split('/').map(|part| {
+        let full = 16_u32.checked_pow(u32::try_from(part.len()).ok()?)?;
+        let value = u32::from_str_radix(part, 16).ok()?;
+        Some(f64::from(value) / f64::from(full.checked_sub(1).filter(|&full| full > 0)?))
+    });
+    let mut next = || parts.next().flatten();
+    let (red, green, blue) = (next()?, next()?, next()?);
+    Some(0.299 * red + 0.587 * green + 0.114 * blue > 0.5)
 }
 
 /// Whether a person can answer here. Anything else gets plain lines.
@@ -256,7 +305,7 @@ mod system {
                 } else {
                     char::REPLACEMENT_CHARACTER
                 };
-                more = keys.read(sent).is_none_or(|key| take(Input::Key(key)));
+                more = keys.read(sent).is_none_or(&mut take);
                 if !more {
                     break;
                 }
@@ -371,7 +420,7 @@ mod system {
                     if event.bKeyDown == 0 || unit == 0 {
                         (None, 0)
                     } else {
-                        (keys.read(sent).map(Input::Key), event.wRepeatCount.max(1))
+                        (keys.read(sent), event.wRepeatCount.max(1))
                     }
                 }
                 WINDOW_BUFFER_SIZE_EVENT => (Some(Input::Resized), 1),
@@ -399,7 +448,11 @@ mod tests {
         let mut keys = Keys::default();
         let mut found = Vec::new();
         for part in parts {
-            found.extend(part.chars().filter_map(|sent| keys.read(sent)));
+            let sent = part.chars().filter_map(|sent| keys.read(sent));
+            found.extend(sent.filter_map(|input| match input {
+                Input::Key(key) => Some(key),
+                _ => None,
+            }));
             keys.pause();
         }
         found
@@ -430,6 +483,37 @@ mod tests {
         // Delete, F5, a mouse report, Alt+Q, and Ctrl+L.
         assert_eq!(keys(&["\x1b[3~\x1b[15~\x1b[<0;1;1M\x1bq\x0c"]), []);
         assert_eq!(keys(&["\x1b", "q"]), [Char('q')]);
+        assert_eq!(keys(&["\x1b]", "q"]), [Char('q')]);
+    }
+
+    #[test]
+    fn the_answer_about_the_background_types_nothing() {
+        let read = |sent: &str| {
+            let mut keys = Keys::default();
+            sent.chars()
+                .filter_map(|sent| keys.read(sent))
+                .collect::<Vec<_>>()
+        };
+        let after = |light| vec![Input::Background(light), Input::Key(Key::Char('q'))];
+        assert_eq!(read("\x1b]11;rgb:ffff/ffff/ffff\x1b\\q"), after(true));
+        assert_eq!(read("\x1b]11;rgb:fd/f6/e3\x07q"), after(true));
+        assert_eq!(read("\x1b]11;rgba:1e1e/1e1e/2e2e/ffff\x07q"), after(false));
+        // Other answers and damaged ones say nothing.
+        for other in [
+            "10;rgb:ff/ff/ff",
+            "11;#ffffff",
+            "11;rgb://",
+            "11;rgb:ff/ff",
+            "1;c",
+        ] {
+            let keys = read(&format!("\x1b]{other}\x07q"));
+            assert_eq!(keys, [Input::Key(Key::Char('q'))], "{other}");
+        }
+        // One without an end takes neither Ctrl+C nor all that follows.
+        assert_eq!(read("\x1b]11;\x03"), [Input::Key(Key::Interrupt)]);
+        let long = read(&format!("\x1b]{}q", "x".repeat(REPORT + 1)));
+        assert_eq!(long.last(), Some(&Input::Key(Key::Char('q'))));
+        assert_eq!(read("\x1b]11;\x1b[A"), [Input::Key(Key::Up)]);
     }
 
     #[test]

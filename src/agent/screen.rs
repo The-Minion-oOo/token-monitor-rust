@@ -351,6 +351,15 @@ impl Line {
         self
     }
 
+    /// The same text in other colors.
+    pub(super) fn recolored(mut self, ink: fn(u32) -> u32, back: fn(u32) -> u32) -> Self {
+        for (_, style) in &mut self.0 {
+            style.ink = style.ink.map(ink);
+            style.back = style.back.map(back);
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn text(&self) -> String {
         self.0.iter().map(|(text, _)| text.as_str()).collect()

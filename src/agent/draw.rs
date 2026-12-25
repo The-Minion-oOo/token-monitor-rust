@@ -10,6 +10,51 @@ pub(super) const MINT: u32 = 0xb7ead4;
 pub(super) const DANGER: u32 = 0xf47788;
 pub(super) const WARNING: u32 = 0xf1d973;
 pub(super) const NEUTRAL: u32 = 0x929eac;
+const FAINT: u32 = 0x4b5d73;
+const TAB_BACK: u32 = 0x204441;
+pub(super) const ROW_BACK: u32 = 0x183943;
+
+/// The color of a text or a mark on a light background. Its hue stays, and it gets dark enough to
+/// read.
+fn dark_ink(rgb: u32) -> u32 {
+    if rgb == FAINT {
+        return 0xb8c4d0;
+    }
+    let linear = |channel: u8| {
+        let channel = f64::from(channel) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let [_, red, green, blue] = rgb.to_be_bytes().map(linear);
+    let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    // 5.5 to 1 on white, and still over 4.5 on a cream or a pale mint.
+    let part = (0.14 / luminance).min(1.0);
+    let channel = |value: f64| {
+        let value = value * part;
+        let value = if value <= 0.003_130_8 {
+            value * 12.92
+        } else {
+            1.055 * value.powf(1.0 / 2.4) - 0.055
+        };
+        (value * 255.0).round() as u32
+    };
+    channel(red) << 16 | channel(green) << 8 | channel(blue)
+}
+
+fn pale_back(rgb: u32) -> u32 {
+    match rgb {
+        TAB_BACK => 0xdcf3ea,
+        _ => 0xdfeff4,
+    }
+}
+
+/// The same picture for a light background.
+pub(super) fn on_light(line: Line) -> Line {
+    line.recolored(dark_ink, pale_back)
+}
 
 /// How everything looks in this terminal.
 #[derive(Clone, Copy)]
@@ -19,6 +64,8 @@ pub(super) struct Look {
     pub(super) simple: bool,
     pub(super) framed: bool,
     pub(super) outline: bool,
+    /// The colors are chosen for a dark background and change for a light one.
+    pub(super) light: bool,
     pub(super) language: Language,
 }
 
@@ -52,7 +99,7 @@ impl Look {
 
     /// Rules and empty tracks, which stay behind the data.
     pub(super) fn faint(&self) -> Style {
-        self.receding(0x4b5d73)
+        self.receding(FAINT)
     }
 
     fn receding(&self, rgb: u32) -> Style {
@@ -82,7 +129,7 @@ impl Look {
         }
         let style = if self.colors.rich() {
             Style {
-                back: Some(0x204441),
+                back: Some(TAB_BACK),
                 ..Style::ink(0xaff2d7).bold()
             }
         } else {
@@ -665,8 +712,56 @@ mod tests {
         simple: false,
         framed: true,
         outline: false,
+        light: false,
         language: Language::English,
     };
+
+    #[test]
+    fn every_color_can_be_read_on_a_light_background() {
+        let luminance = |rgb: u32| {
+            let [_, red, green, blue] = rgb.to_be_bytes().map(|channel| {
+                let channel = f64::from(channel) / 255.0;
+                if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * red + 0.7152 * green + 0.0722 * blue
+        };
+        let contrast = |ink: u32, back: u32| (luminance(back) + 0.05) / (luminance(ink) + 0.05);
+        let lines = super::super::agent_view::draw(
+            &LOOK,
+            &super::super::agent_view::tests::state(),
+            0,
+            true,
+            (104, 44),
+        );
+        let (mut seen, mut tabs) = (0, 0);
+        for line in lines.into_iter().map(on_light) {
+            for (text, style) in line.parts() {
+                let Some(ink) = style.ink.filter(|_| !text.trim().is_empty()) else {
+                    continue;
+                };
+                // A rule stays behind the data.
+                if ink == dark_ink(FAINT) {
+                    assert!(contrast(ink, 0xffffff) < 2.0);
+                    continue;
+                }
+                for paper in [0xffffff, 0xfdf6e3] {
+                    let back = style.back.unwrap_or(paper);
+                    assert!(contrast(ink, back) >= 4.5, "{text} {ink:06x} on {back:06x}");
+                }
+                seen += 1;
+                tabs += usize::from(style.back.is_some());
+            }
+        }
+        assert!(seen > 40 && tabs == 1, "{seen} {tabs}");
+        assert!(contrast(dark_ink(MINT), pale_back(ROW_BACK)) >= 4.5);
+        // What is dark enough stays as it is.
+        assert_eq!(dark_ink(0x123456), 0x123456);
+        assert_eq!(dark_ink(0), 0);
+    }
 
     #[test]
     fn counts_and_costs_read_like_those_of_the_app() {
@@ -746,6 +841,7 @@ mod tests {
                     simple,
                     framed,
                     outline,
+                    light: false,
                     language,
                 };
                 for width in [28, 34, 40, 60, 77, 118] {

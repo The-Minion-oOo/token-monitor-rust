@@ -1,7 +1,7 @@
 //! Runs the dashboard: what happens becomes its state, and the state becomes lines.
 
 use super::agent_view::{self, AgentState};
-use super::draw::{DANGER, Event, Look, MINT, WARNING};
+use super::draw::{DANGER, Event, Look, MINT, WARNING, on_light};
 use super::hub_view::{self, HubState, Shown};
 use super::scan::Overview;
 use super::screen::{Colors, Line, Screen};
@@ -41,6 +41,13 @@ fn simple(get: impl Fn(&str) -> Option<String>) -> bool {
     cfg!(windows) && !known || get("TERM").as_deref() == Some("linux")
 }
 
+/// Some terminals say which of the 16 colors is behind the text, as in `0;15`.
+fn light(get: impl Fn(&str) -> Option<String>) -> bool {
+    let colors = get("COLORFGBG").unwrap_or_default();
+    let back = colors.rsplit(';').next().and_then(|back| back.parse().ok());
+    matches!(back, Some(7 | 9..=15))
+}
+
 impl Dashboard {
     /// `agent` names this computer and the Hub that gets its usage.
     pub(super) fn new(
@@ -60,6 +67,7 @@ impl Dashboard {
             simple: simple(get),
             framed: true,
             outline: false,
+            light: light(get),
             language,
         };
         Self {
@@ -85,6 +93,13 @@ impl Dashboard {
         thread::Builder::new()
             .name("terminal keys".into())
             .spawn(move || term::read(|input| send.blocking_send(input).is_ok()))?;
+        let look = self.board.borrow().look;
+        // A Linux console would show the question instead.
+        if look.colors != Colors::None
+            && std::env::var_os("TERM").is_none_or(|term| term != "linux")
+        {
+            term::ask_background()?;
+        }
         let mut minute = tokio::time::interval(Duration::from_secs(60));
         let mut resized = Resized::new()?;
         loop {
@@ -104,6 +119,7 @@ impl Dashboard {
             tokio::select! {
                 input = keys.recv() => match input {
                     Some(Input::Key(key)) if !self.board.borrow_mut().press(key) => return Ok(()),
+                    Some(Input::Background(light)) => self.board.borrow_mut().look.light = light,
                     // Nobody can ask to leave any more.
                     None => return Ok(()),
                     Some(_) => (),
@@ -346,6 +362,14 @@ impl Board {
     }
 
     fn draw(&self, size: (usize, usize)) -> Vec<Line> {
+        let lines = self.view(size);
+        if self.look.light {
+            return lines.into_iter().map(on_light).collect();
+        }
+        lines
+    }
+
+    fn view(&self, size: (usize, usize)) -> Vec<Line> {
         let shown = Shown {
             tab: self.tab,
             selection: self.selection.as_deref(),
@@ -628,6 +652,21 @@ mod tests {
         let events = &board.hub.as_ref().unwrap().events;
         let told: Vec<_> = events.iter().map(|event| event.text.as_str()).collect();
         assert_eq!(told, ["b joined", "a  +15 tokens", "Hub started"]);
+    }
+
+    #[test]
+    fn a_light_background_changes_only_the_colors() {
+        let mut board = both();
+        let dark = board.draw((104, 40));
+        board.look.light = true;
+        let light = board.draw((104, 40));
+        assert_eq!(text(&dark), text(&light));
+        assert_ne!(dark, light);
+        let says = |value: &'static str| {
+            super::light(move |key| (key == "COLORFGBG").then(|| value.to_owned()))
+        };
+        assert!(says("0;15") && says("0;default;7"));
+        assert!(!says("15;0") && !says("7;8") && !says("0;default") && !super::light(|_| None));
     }
 
     #[test]

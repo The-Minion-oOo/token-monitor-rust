@@ -1,7 +1,7 @@
 //! The dashboard of a Hub with the usage of every device.
 
 use super::agent_view::AgentState;
-use super::draw::{DANGER, Event, Header, Look, MINT, bold, ink, pair, percent, plain};
+use super::draw::{DANGER, Event, Header, Look, MINT, ROW_BACK, bold, ink, pair, percent, plain};
 use super::screen::{Line, Style, cells, cut, middle, right};
 use super::summary::{Device, Fleet, Period, Status};
 use super::words::Word;
@@ -263,7 +263,7 @@ fn active(look: &Look, on: bool) -> (Line, Style, Option<u32>) {
     }
     let style = Style::ink(MINT).bold();
     let cursor = if look.simple { "► " } else { "❯ " };
-    let back = look.colors.rich().then_some(0x183943);
+    let back = look.colors.rich().then_some(ROW_BACK);
     (Line::new(cursor, style), style, back)
 }
 
