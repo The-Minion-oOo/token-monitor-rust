@@ -106,14 +106,19 @@ impl Files {
         scores.ok().filter(Scores::valid)
     }
 
-    fn read_kept(&self) -> Kept {
+    /// The last publication. Only a missing file is an empty one. After any other error the file
+    /// must stay as it is.
+    fn read_kept(&self) -> io::Result<Kept> {
         // Spaces and defaults make the file a little larger than the answer it came from.
-        let kept = profile_json::read_limited(&self.kept(), 2 * SCORES_LIMIT);
-        let mut kept: Kept = kept.unwrap_or_default();
-        kept.scores = kept
-            .scores
-            .filter(|scores| scores.valid() && scores.published().is_some());
-        kept
+        let kept = match profile_json::read_limited::<Kept>(&self.kept(), 2 * SCORES_LIMIT) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Kept::default()),
+            kept => kept?,
+        };
+        let readable = |scores: &Scores| scores.valid() && scores.published().is_some();
+        if !kept.scores.as_ref().is_none_or(readable) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(kept)
     }
 
     /// The earlier publications. An unreadable file is an error, so that it is never replaced.
@@ -138,7 +143,8 @@ impl State {
     fn load(files: Files) -> Option<Self> {
         Some(Self {
             package: Arc::new(files.read_package()?),
-            kept: files.read_kept(),
+            // The next attempt reads it again.
+            kept: files.read_kept().unwrap_or_default(),
             history: files.read_history(),
             files,
         })
@@ -185,8 +191,15 @@ impl State {
     fn attempt(&mut self, now: DateTime<Utc>) -> io::Result<bool> {
         let _lock = self.files.lock()?;
         // Another window may have asked in the meantime.
-        self.kept = self.files.read_kept();
-        self.history = self.files.read_history();
+        self.kept = self.files.read_kept()?;
+        let history = self.files.read_history();
+        // A damaged history doesn't stop the checks. One that can't be opened now would miss a day.
+        if let Err(error) = &history
+            && error.kind() != io::ErrorKind::InvalidData
+        {
+            return Err(error.kind().into());
+        }
+        self.history = history;
         if self.wait(now) > TimeDelta::zero() {
             return Ok(false);
         }
@@ -433,6 +446,44 @@ mod tests {
         let mut state = State::load(files.clone()).unwrap();
         std::fs::create_dir(files.kept()).unwrap();
         assert!(state.attempt(at("2026-12-10")).is_err());
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_now_are_never_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_profile, files) = installed("2026-12-01");
+        let mut state = State::load(files.clone()).unwrap();
+        for day in ["2026-12-04", "2026-12-05"] {
+            assert!(state.attempt(at(day)).unwrap());
+            state.finish(body(&publication(day)), at(day), || true);
+        }
+        for file in [files.kept(), files.history()] {
+            let before = std::fs::read(&file).unwrap();
+            // Another program holds the file for a moment.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&file)
+                .unwrap();
+            let mut state = State::load(files.clone()).unwrap();
+            assert!(state.attempt(at("2026-12-06")).is_err());
+            drop(held);
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+        }
+        let mut later = State::load(files.clone()).unwrap();
+        assert_eq!(days(&later), ["2026-12-04", "2026-12-05"]);
+        assert!(later.attempt(at("2026-12-06")).unwrap());
+
+        // A damaged file is no reason to ask again and to replace it either.
+        for damaged in [
+            &b"{broken"[..],
+            br#"{"scores":{"schema":1},"attemptedAt":1}"#,
+        ] {
+            std::fs::write(files.kept(), damaged).unwrap();
+            let mut state = State::load(files.clone()).unwrap();
+            assert!(state.attempt(at("2026-12-08")).is_err());
+            assert_eq!(std::fs::read(files.kept()).unwrap(), damaged);
+        }
     }
 
     #[test]
