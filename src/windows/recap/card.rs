@@ -12,7 +12,7 @@ use crate::desktop_locale::{Text, phrase, text};
 use crate::desktop_look::{Look, bold_font, font, icons, mark_font, paint, rows};
 use crate::recap::Range;
 use crate::recap::formations::{Beat, Env, Palette, Particles, form};
-use crate::windows::file_picker;
+use crate::windows::{atomic_file, file_picker};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Color32, ColorImage, Context, FontFamily, FontId, Galley, RawInput, Rect, Role, Sense,
@@ -21,6 +21,7 @@ use eframe::egui::{
 use image::codecs::png::PngEncoder;
 use image::imageops::{FilterType, resize};
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -680,13 +681,18 @@ impl Export {
                 let Some(path) = file_picker::save(title, &name, ["PNG", "*.png", "png"]) else {
                     return;
                 };
-                std::fs::write(path, png).ok().map(|()| Send::Save)
+                keep(&path, &png)
             }
         };
         self.failed = sent.is_none();
         let until = ui.input(|input| input.time) + DONE;
         self.done = sent.map(|send| (send, until));
     }
+}
+
+/// Saves the card. A file it replaces stays whole until all of the new one is there.
+fn keep(path: &Path, png: &[u8]) -> Option<Send> {
+    atomic_file::write(path, png).ok().map(|()| Send::Save)
 }
 
 /// Asks for the picture in the middle, and gathers the words around it.
@@ -1113,5 +1119,18 @@ mod tests {
         let card = RgbaImage::from_fn(20, 10, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
         let file = png(&card).unwrap();
         assert_eq!(image::load_from_memory(&file).unwrap().to_rgba8(), card);
+    }
+
+    #[test]
+    fn a_card_replaces_an_older_one_as_a_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("card.png");
+        std::fs::write(&path, "older").unwrap();
+        let older = std::fs::File::open(&path).unwrap();
+        assert!(keep(&path, b"new").is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::io::read_to_string(older).unwrap(), "older");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert!(keep(&folder.path().join("gone/card.png"), b"new").is_none());
     }
 }
