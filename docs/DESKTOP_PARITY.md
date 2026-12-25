@@ -48,7 +48,9 @@ My tests draw every size from 12 to 200 columns in every language into a buffer.
 
 The Notch panel follows Codex sessions in the last two day folders and searches the older folders every 30 seconds, so a session resumed from an earlier day appears within that time.
 
-A Mac counts in the iCloud totals while its file is in the shared folder. After the file is deleted, the Mac stops counting once its last update is 10 minutes old.
+A Mac counts in the iCloud totals while its file is in the shared folder. After the file is deleted, the Mac stops counting once its last update is 10 minutes old. A Mac I no longer use keeps its last all-time total in the sum until its file is deleted, as in Javis.
+
+If I copy a profile to another Mac, the copy gets a new device ID, so the two don't replace each other's file. To notice that, the profile keeps a hash of the Mac's hardware ID and the random device ID. The hardware ID itself is never saved or shared. The usage that came with the copied profile then counts on both Macs, until I delete the old file or the copied logs.
 
 ### Subscriptions in iCloud Drive
 

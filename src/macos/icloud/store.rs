@@ -1,5 +1,6 @@
 use crate::desktop_usage::Reports;
 use crate::hub_wire::usage_window_ends;
+use crate::icloud_device::{Claim, Device};
 use crate::icloud_subscriptions;
 use crate::profile_json;
 use chrono::{DateTime, Duration, Utc};
@@ -184,42 +185,63 @@ impl Record {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-struct Device {
-    id: Uuid,
-    revision: u64,
-}
-
 #[derive(Default, Deserialize, Serialize)]
 struct Cache {
     folder: Option<Folder>,
     records: BTreeMap<Uuid, Record>,
 }
 
+/// The hardware ID of this Mac. Only a hash of it is ever saved.
+pub(super) fn machine() -> Option<[u8; 16]> {
+    #[repr(C)]
+    struct Wait {
+        seconds: i64,
+        nanoseconds: i64,
+    }
+    unsafe extern "C" {
+        fn gethostuuid(id: *mut [u8; 16], wait: *const Wait) -> std::ffi::c_int;
+    }
+    let mut id = [0; 16];
+    let wait = Wait {
+        seconds: 1,
+        nanoseconds: 0,
+    };
+    // SAFETY: Both pointers are valid for the call, which writes 16 bytes to the first.
+    let found = unsafe { gethostuuid(&mut id, &wait) } == 0;
+    (found && id != [0; 16]).then_some(id)
+}
+
 pub(super) struct Store {
     device: Device,
+    machine: Option<[u8; 16]>,
+    /// What this session wrote last.
+    written: Option<Record>,
     device_path: PathBuf,
+    /// What this Mac wrote about subscriptions. It belongs to the device ID.
+    ledger_path: PathBuf,
     cache_path: PathBuf,
     cache: Cache,
     cache_dirty: bool,
 }
 
 impl Store {
-    pub(super) fn open(profile: &Path, folder: Folder) -> io::Result<Self> {
+    pub(super) fn open(
+        profile: &Path,
+        folder: Folder,
+        machine: Option<[u8; 16]>,
+    ) -> io::Result<Self> {
         let device_path = profile.join("icloud-device.json");
+        let ledger_path = profile.join("icloud-subscriptions.json");
         let device: Option<Device> = profile_json::read(&device_path)?;
-        let device = match device {
-            Some(device) if !device.id.is_nil() => device,
-            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
-            None => {
-                let device = Device {
-                    id: Uuid::new_v4(),
-                    revision: 0,
-                };
-                profile_json::write(&device_path, &device)?;
-                device
-            }
-        };
+        if device.as_ref().is_some_and(|device| device.id.is_nil()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let (device, claim) = Device::claim(device, machine.as_ref());
+        match claim {
+            Claim::Unchanged => {}
+            Claim::Save => profile_json::write(&device_path, &Some(&device))?,
+            Claim::New => save_new(&device_path, &ledger_path, &device)?,
+        }
         let cache_path = profile.join("icloud-received.json");
         let mut cache: Cache = profile_json::read(&cache_path).unwrap_or_default();
         if cache.folder.as_ref() != Some(&folder) || cache.records.len() > MAX_DOCUMENTS {
@@ -235,14 +257,26 @@ impl Store {
         }
         Ok(Self {
             device,
+            machine,
+            written: None,
             device_path,
+            ledger_path,
             cache_path,
             cache,
             cache_dirty: false,
         })
     }
 
-    /// The name this Mac writes under.
+    /// Leaves the ID to the other Mac that writes under it. Its totals stay in the list.
+    fn renew(&mut self) -> io::Result<()> {
+        let device = Device::new(self.machine.as_ref());
+        save_new(&self.device_path, &self.ledger_path, &device)?;
+        self.device = device;
+        self.written = None;
+        Ok(())
+    }
+
+    /// The name this Mac writes under. Another Mac with the same one gives this Mac a new name.
     pub(super) fn writer(&self) -> String {
         self.device.id.simple().to_string()
     }
@@ -305,6 +339,12 @@ impl Store {
                             || (old.revision == record.revision && old != &record)
                     });
                     seen.insert(writer);
+                    // Only another Mac can be ahead of what this one wrote since it started.
+                    let mine = self.written.as_ref();
+                    if writer == self.device.id && mine.is_some_and(|mine| preferred(&record, mine))
+                    {
+                        self.renew()?;
+                    }
                     self.remember(record);
                 }
                 _ => delayed = true,
@@ -395,6 +435,7 @@ impl Store {
             usage: usage.clone(),
         };
         if write_record(folder, &name, &record, active)? {
+            self.written = Some(record.clone());
             self.remember(record);
         }
         Ok(())
@@ -424,6 +465,15 @@ impl Store {
         }
         summary
     }
+}
+
+/// Saves a new ID. The other file goes first, so that it can never belong to the new one.
+fn save_new(device_path: &Path, ledger_path: &Path, device: &Device) -> io::Result<()> {
+    match std::fs::remove_file(ledger_path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    profile_json::write(device_path, &Some(device))
 }
 
 fn preferred(candidate: &Record, existing: &Record) -> bool {
@@ -598,7 +648,7 @@ mod tests {
         let open = |name: &str| {
             let profile = work.path().join(name);
             fs::create_dir_all(&profile).unwrap();
-            Store::open(&profile, folder.clone()).unwrap()
+            Store::open(&profile, folder.clone(), None).unwrap()
         };
         let usage = |tokens| Usage {
             expires: [None, None],
@@ -636,7 +686,7 @@ mod tests {
         let shared = work.path().join("shared");
         fs::create_dir(&shared).unwrap();
         let folder = Folder::select(&shared).unwrap();
-        let mut store = Store::open(work.path(), folder).unwrap();
+        let mut store = Store::open(work.path(), folder, None).unwrap();
         let name = format!("device-{}.json", store.device.id.simple());
         let now = Utc::now();
         let mut written = |seconds, tokens| {
@@ -668,7 +718,7 @@ mod tests {
         let open = |name: &str| {
             let profile = work.path().join(name);
             fs::create_dir_all(&profile).unwrap();
-            let store = Store::open(&profile, folder.clone()).unwrap();
+            let store = Store::open(&profile, folder.clone(), None).unwrap();
             let list = Subscriptions::new(&profile, &store.writer());
             (store, list)
         };
@@ -689,6 +739,62 @@ mod tests {
         let (second, mut list) = open("second");
         let names = list.sync(&second.shelf(active).unwrap(), None).names;
         assert_eq!(names, ["claude · Pro"]);
+    }
+
+    #[test]
+    fn two_macs_with_one_device_id_do_not_replace_each_others_file() {
+        let work = tempfile::tempdir().unwrap();
+        let shared = work.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        let folder = Folder::select(&shared).unwrap();
+        let open = |name: &str, machine| {
+            let profile = work.path().join(name);
+            Store::open(&profile, folder.clone(), machine).unwrap()
+        };
+        let copy = |name: &str| {
+            let (from, to) = (work.path().join("first"), work.path().join(name));
+            fs::create_dir_all(&to).unwrap();
+            for file in ["icloud-device.json", "icloud-received.json"] {
+                fs::copy(from.join(file), to.join(file)).unwrap();
+            }
+            fs::write(to.join("icloud-subscriptions.json"), "{}").unwrap();
+        };
+        let usage = |tokens| Usage {
+            expires: [None, None],
+            totals: [tokens; 3].map(|n| Totals::new(n, 0.0, 0)),
+        };
+        let sync = |store: &mut Store, tokens, now| {
+            let summary = store.sync(Some(&usage(tokens)), now, || Some(())).unwrap();
+            (summary.devices, summary.periods[2].tokens)
+        };
+        let now = Utc::now();
+        fs::create_dir(work.path().join("first")).unwrap();
+        let mut first = open("first", Some([1; 16]));
+        assert_eq!(sync(&mut first, 5, now), (1, 5));
+
+        copy("copy");
+        let mut second = open("copy", Some([2; 16]));
+        assert_ne!(first.writer(), second.writer());
+        assert!(!work.path().join("copy/icloud-subscriptions.json").exists());
+        assert_eq!(sync(&mut second, 2, now), (2, 7));
+        assert_eq!(sync(&mut first, 5, now), (2, 7));
+
+        // Two Macs whose copy is from an earlier version notice each other in the folder.
+        copy("old");
+        let old = Device {
+            machine: None,
+            ..first.device.clone()
+        };
+        profile_json::write(&work.path().join("old/icloud-device.json"), &Some(&old)).unwrap();
+        let mut third = open("old", Some([3; 16]));
+        assert_eq!(first.writer(), third.writer());
+        let later = now + WRITE_GAP;
+        assert_eq!(sync(&mut third, 1, later), (2, 3));
+        assert_eq!(sync(&mut first, 6, later + WRITE_GAP), (3, 9));
+        assert_ne!(first.writer(), third.writer());
+        assert_eq!(sync(&mut third, 1, later + WRITE_GAP), (3, 9));
+        let kept = open("first", Some([1; 16]));
+        assert_eq!(kept.writer(), first.writer());
     }
 
     #[test]
