@@ -552,7 +552,7 @@ mod tests {
                     let mut lines = text.split("\\\n");
                     let mut text = lines.next().unwrap().to_owned();
                     lines.for_each(|line| text.push_str(line.trim_start()));
-                    found.push(text.replace("\\\"", "\""));
+                    found.push(text.replace("\\\"", "\"").replace("\\n", "\n"));
                 }
             }
         }
@@ -608,7 +608,7 @@ mod tests {
                 let mono = FontId::monospace(15.0);
                 let phrases = catalog::PHRASES.iter().map(|row| row[selected.column()]);
                 let labels = catalog::ALL_TEXT.iter().map(|key| selected.text(*key));
-                for value in labels.chain(phrases) {
+                for value in labels.chain(phrases).flat_map(str::lines) {
                     assert!(
                         ui.fonts_mut(|fonts| fonts.has_glyphs(&body, value)),
                         "{} {value}",
