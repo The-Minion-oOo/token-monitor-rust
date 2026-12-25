@@ -240,6 +240,7 @@ enum Action {
     Export(export::BenchmarkRequest),
     Hide,
     Refresh,
+    RefreshTray,
     Quit,
 }
 
@@ -3944,6 +3945,7 @@ impl TrayApp {
         self.hub_stale = false;
         self.collection_error = None;
         self.refresh_button.cancel(footer::Source::Usage);
+        self.tray.refreshing = None;
         self.hub_session_days = None;
         self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
         self.hub_title_names = None;
@@ -4251,6 +4253,8 @@ impl eframe::App for TrayApp {
                     self.message = None;
                     self.refresh_button.at = Some(Local::now());
                     self.refresh_button.scanned(refresh, true);
+                    self.tray
+                        .scanned(desktop_locale::language_of(ctx), refresh, None);
                 }
                 Update::Cached(snapshot) => {
                     self.dashboard_window.invalidate_activity_frame();
@@ -4446,6 +4450,8 @@ impl eframe::App for TrayApp {
                 }
                 Update::Error(message, refresh) => {
                     self.refresh_button.scanned(refresh, false);
+                    self.tray
+                        .scanned(desktop_locale::language_of(ctx), refresh, Some(message));
                     self.message = Some(message);
                     self.collection_error = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {
@@ -4895,6 +4901,10 @@ impl eframe::App for TrayApp {
                     ctx,
                 ),
                 Action::Refresh => self.refresh(),
+                Action::RefreshTray => {
+                    self.refresh();
+                    self.tray.refreshing = Some(self.refresh_button.usage);
+                }
                 Action::Quit => self.quit(ctx),
             }
         }
