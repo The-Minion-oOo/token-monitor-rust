@@ -222,6 +222,7 @@ fn accounts_of_one_service_are_told_apart() {
             account_key: key.into(),
             ..Binding::default()
         },
+        shown: None,
     };
     page.accounts = vec![account("sha256:1234567890"), account("sha256:bbbb")];
     let name = |index| draw(None, |ui| payment_name(ui, index, page.data()));

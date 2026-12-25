@@ -2854,6 +2854,9 @@ impl TrayApp {
         });
         if self.limit_accounts != accounts {
             self.limit_accounts = accounts;
+            let accounts = limits_view::billing_accounts(&self.limit_accounts);
+            let mut billing = self.billing.lock().expect("Billing");
+            billing.set_limit_accounts(accounts);
         }
         if self.benchmark {
             let reported = self.limit_reports.account_names(&self.limit_accounts);

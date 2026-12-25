@@ -1729,7 +1729,7 @@ An edit or delete changes only its own plan, and drawing the section saves nothi
 
 These parts are still different:
 
-- Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
+- Both apps list the accounts of the signed-in tools. A record in Rust keeps the account’s key or the name you gave it. It never keeps an email address, because every device with the list can read it. Javis keeps the address too.
 - Dates in the form use YYYY-MM-DD in Rust.
 - Rust keeps the note above the list and the two buttons below it that open the full pages.
 
