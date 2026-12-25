@@ -10,7 +10,8 @@ use super::{
     appearance::{Palette, TextSize},
     currency, dispatch,
     limit_readings::{self, Provider, Quota},
-    limit_settings, profile_json,
+    limit_settings::{self, QuotaHistory},
+    profile_json,
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
 };
@@ -117,24 +118,6 @@ enum TriggerRange {
     #[default]
     Rail,
     Handle,
-}
-
-/// How a card opens the history of a quota.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum QuotaHistory {
-    #[default]
-    Hover,
-    Click,
-    Off,
-}
-
-impl QuotaHistory {
-    pub(super) const ALL: [(Self, &str); 3] = [
-        (Self::Hover, "On hover"),
-        (Self::Click, "On click"),
-        (Self::Off, "Off"),
-    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

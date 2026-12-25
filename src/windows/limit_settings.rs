@@ -1,6 +1,5 @@
 //! Which AI tool limits are read, how often, and how they are shown.
 
-use super::edge_dock::QuotaHistory;
 use super::limit_checks::burn_rate::BASE;
 use super::profile_json::{self, Stored};
 use crate::desktop_locale::{self, Language};
@@ -17,6 +16,24 @@ use std::time::Duration;
 const FILE_LIMIT: u64 = 4096;
 const REFRESH_MINUTES: [u64; 5] = [1, 2, 5, 15, 30];
 const DEFAULT_REFRESH_MINUTES: u64 = 5;
+
+/// How a card opens the history of a quota.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum QuotaHistory {
+    #[default]
+    Hover,
+    Click,
+    Off,
+}
+
+impl QuotaHistory {
+    pub(super) const ALL: [(Self, &str); 3] = [
+        (Self::Hover, "On hover"),
+        (Self::Click, "On click"),
+        (Self::Off, "Off"),
+    ];
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
