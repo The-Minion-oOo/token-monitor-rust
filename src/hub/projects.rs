@@ -1,8 +1,8 @@
 use super::devices::{cost, count};
-#[cfg(windows)]
+#[cfg(desktop)]
 use super::devices::{expired, time};
 use super::project_pages::valid_revision;
-#[cfg(windows)]
+#[cfg(desktop)]
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -345,7 +345,7 @@ pub(super) fn add_to_period(fields: &mut Map<String, Value>, source: &Value) -> 
     projects.incomplete
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn active_period<'a>(
     device: &'a Value,
     key: &str,

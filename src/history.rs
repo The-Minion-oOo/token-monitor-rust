@@ -1434,6 +1434,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::testing::{link_folder, shut};
     use crate::usage::Session;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2311,12 +2312,8 @@ mod tests {
             fs::create_dir(other).unwrap();
         }
         let link = temp.0.join(format!("{ARCHIVE_PREFIX}{:016x}", 1));
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([&link, &linked])
-            .output()
-            .unwrap();
-        assert!(made.status.success() && link.is_dir());
+        link_folder(&linked, &link);
+        assert!(link.is_dir());
         fs::write(folder.join(STAGING_FILE), "{").unwrap();
         let links = ["project-roots.json", "project-roots.unreadable-2.json"];
         let links = links.map(|name| temp.0.join(name));
@@ -2348,9 +2345,10 @@ mod tests {
         // The next scan starts a new archive in the same place.
         stores[0].record(&usage).unwrap();
         assert_eq!(temp.store().history(day).days.len(), 1);
-        fs::remove_dir(link).unwrap();
     }
 
+    // Elsewhere an open file can be removed.
+    #[cfg(windows)]
     #[test]
     fn clearing_continues_past_a_locked_file_and_reports_it() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -2381,19 +2379,13 @@ mod tests {
 
     #[test]
     fn failed_reads_and_other_formats_leave_the_saved_day_in_place() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let temp = Fixture::new();
         let mut store = temp.store();
         let observation = snapshot("2026-12-11", &[(Tool::Codex, Some("saved"), 42)]);
         store.record(&observation).unwrap();
         let path = store.day_path(observation.day);
         let saved = fs::read(&path).unwrap();
-        let locked = File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = shut(&path);
         let mut reopened = temp.store();
         assert!(reopened.record(&observation).is_err());
         assert!(!reopened.activity(observation.day).rolling_complete);

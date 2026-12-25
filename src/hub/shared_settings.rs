@@ -93,7 +93,7 @@ impl Kind {
         Self::ALL.into_iter().find(|kind| kind.key() == value)
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) fn empty(self) -> Value {
         match self {
             Self::ModelAliases => json!({"modelAliases":{},"modelAliasGrouping":"off"}),

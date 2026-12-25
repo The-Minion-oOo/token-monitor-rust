@@ -135,7 +135,7 @@ pub fn empty_tool_counts<T: Default>() -> ByTool<T> {
     std::array::from_fn(|_| T::default())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, desktop))]
 pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
     let mut counts = empty_tool_counts();
     counts[Tool::Codex.index()] = codex;
@@ -198,13 +198,13 @@ impl Tool {
         self as usize
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub fn is_core(self) -> bool {
         matches!(self, Self::Codex | Self::Claude)
     }
 
     /// Whether the transcript says if a session is running.
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) fn records_activity(self) -> bool {
         self.is_core() || self.is_buddy()
     }
@@ -271,7 +271,7 @@ impl Tool {
     }
 
     /// What a search looks through. It still finds the name a tool had in earlier versions.
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub fn search_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
@@ -363,7 +363,7 @@ impl Tool {
         )
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) fn uses_pi_transcript(self) -> bool {
         matches!(self, Self::Pi | Self::Omp | Self::Senpi)
     }
@@ -383,7 +383,7 @@ impl Tool {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) fn local_model(self, model: String) -> String {
         let label = self.model_label(&model);
         if label == model {
@@ -540,7 +540,7 @@ impl<'de> Deserialize<'de> for ScannerClient {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn scanner_tool<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Tool, D::Error> {
@@ -607,7 +607,7 @@ impl Counters {
         self.total_duration_ms += other.total_duration_ms;
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub fn delta(self, previous: Self) -> Option<Self> {
         Some(Self {
             timed_tokens: self.timed_tokens.checked_sub(previous.timed_tokens)?,
@@ -651,11 +651,7 @@ impl Performance {
     }
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(desktop)]
 impl ModelReport {
     pub fn tool_totals(&self) -> ByTool<u128> {
         Tool::ALL.map(|tool| {
@@ -944,7 +940,7 @@ pub(crate) fn read_model_report<'a>(
     read_model_report_inner(report, dates, day, false).map(|(report, _)| report)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn read_model_report_with_coverage<'a>(
     report: ScannerModelReport,
     dates: impl Iterator<Item = &'a Contribution>,
@@ -953,7 +949,7 @@ pub(crate) fn read_model_report_with_coverage<'a>(
     read_model_report_inner(report, dates, day, false)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn read_matched_model_report<'a>(
     report: ScannerModelReport,
     dates: impl Iterator<Item = &'a Contribution>,
@@ -1058,7 +1054,7 @@ fn read_model_report_inner<'a>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowBatch<R> {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     pub(crate) error: Option<IgnoredAny>,
     pub(crate) schema_version: u8,
     pub(crate) windows: BTreeMap<String, R>,
