@@ -680,13 +680,25 @@ impl Limits {
                 Latest::Read(quota) => Some(quota.clone()),
                 _ => None,
             };
+            let quota = current.or_else(last);
             ProviderState {
                 provider: self.provider(),
                 status,
-                quota: current.or_else(last),
+                signed_in: self.source == Source::Codex
+                    && self.reads_default()
+                    && status == Status::Ready
+                    && quota.is_some(),
+                quota,
                 account: None,
             }
         })
+    }
+
+    /// Whether the readings are of the profile Codex itself uses, not of an added one.
+    fn reads_default(&self) -> bool {
+        self.accounts
+            .as_ref()
+            .is_none_or(|accounts| accounts.readable() && accounts.active() == Choice::Default)
     }
 
     /// The reading every surface shows: the newer of the last check and
@@ -695,12 +707,8 @@ impl Limits {
         if !self.enabled() {
             return None;
         }
-        let default = self
-            .accounts
-            .as_ref()
-            .is_none_or(|accounts| accounts.readable() && accounts.active() == Choice::Default);
         let local = local.filter(|local| match self.latest {
-            _ if !default => false,
+            _ if !self.reads_default() => false,
             Latest::SignedOut(at) => local.checked > at,
             Latest::OtherAccount => false,
             Latest::Unknown | Latest::Read(_) => true,
@@ -1167,8 +1175,11 @@ mod tests {
             commit: true,
             request: request(Ok(reading(60, "second"))),
         });
+        let signed_in = |limits: &Limits| limits.state(local(30), now).unwrap().signed_in;
+        assert!(signed_in(&limits));
         assert!(limits.receive_switch(false));
         assert_eq!(used(&limits, local(30)), Some(20.0));
+        assert!(!signed_in(&limits));
         limits.latest = Latest::Unknown;
         assert_eq!(used(&limits, local(30)), None);
     }

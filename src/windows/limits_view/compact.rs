@@ -570,6 +570,7 @@ mod tests {
             slot: None,
             name: None,
             place: (place, 1),
+            signed_in: false,
             quota: None,
         });
         for zoom in [1.0, 1.25, 1.5] {
