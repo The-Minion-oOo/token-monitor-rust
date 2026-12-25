@@ -2,6 +2,7 @@ mod agent_view;
 mod dashboard;
 mod draw;
 mod hub_view;
+mod prices;
 pub(crate) mod scan;
 mod screen;
 mod settings;
@@ -622,6 +623,8 @@ struct Sender {
     device: String,
     identity: Identity,
     cache: PathBuf,
+    /// Where the app on this computer has its prices.
+    app_cache: Option<PathBuf>,
     _lock: Option<File>,
     turn: Turn,
     _temporary: Option<tempfile::TempDir>,
@@ -630,6 +633,8 @@ struct Sender {
 impl Sender {
     /// `waits` lets the agent start while another program sends the usage of this computer to its Hub.
     fn open(options: Options, waits: bool) -> io::Result<Self> {
+        let folder = this_computer::folder();
+        let app_cache = folder.as_deref().and_then(prices::app_cache);
         let mut sender = if options.dry_run {
             let temporary = tempfile::tempdir()?;
             let cache = temporary.path().join("tokscale");
@@ -645,6 +650,7 @@ impl Sender {
                 device: "dry-run".to_owned(),
                 identity: Identity::default(),
                 cache,
+                app_cache,
                 _lock: None,
                 turn: Turn::Now { _claim: None },
                 _temporary: Some(temporary),
@@ -652,7 +658,6 @@ impl Sender {
             }
         } else {
             let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
-            let folder = this_computer::folder();
             let lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
             let hub = endpoint.hub_name();
             let turn = Turn::take(folder.as_deref(), &hub, waits)?;
@@ -662,6 +667,7 @@ impl Sender {
                 device: identity.id.unwrap_or_default().to_string(),
                 identity,
                 cache: options.state.join("tokscale"),
+                app_cache,
                 _lock: Some(lock),
                 turn,
                 _temporary: None,
@@ -702,6 +708,9 @@ impl Sender {
         let collect = async || {
             report.scan().await;
             let started = Instant::now();
+            if let Some(app) = &self.app_cache {
+                prices::update(app, &self.cache);
+            }
             let overview = scanner.overview(report.wants_sessions()).await?;
             let body = scanner.update(
                 &overview.reports,
