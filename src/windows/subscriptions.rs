@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -552,6 +552,9 @@ pub(super) struct Document {
     pub hub: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<SetAside>,
+    /// The Hubs this computer was asked about, and whether they may share the list.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shares: BTreeMap<String, bool>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -583,6 +586,7 @@ impl Document {
             subscriptions,
             hub: String::new(),
             set_aside: Vec::new(),
+            shares: BTreeMap::new(),
             extra: Map::new(),
         }
     }

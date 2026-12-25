@@ -10,6 +10,10 @@ use crate::windows::subscriptions::SetAside;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+const QUESTION: &str = "Share your subscriptions with this Hub? Every device that has its secret can then read and change the list: plans, prices, dates, notes and account names.";
+const KEPT: &str = "Your subscriptions stay on this device.";
+const SHARE: &str = "Share the list";
+const KEEP: &str = "Keep it on this device";
 const UNREACHABLE: &str =
     "Could not reach the hub, so nothing was saved. Your records are unchanged.";
 const REJECTED: &str =
@@ -164,6 +168,15 @@ impl Billing {
         self.shared.selected() && !hub.is_empty() && *hub != self.shared.link.hub
     }
 
+    /// Whether a Hub may get the list and give it. `None` until that was decided.
+    fn may_share(&self, hub: &str) -> Option<bool> {
+        let document = &self.document;
+        let shared = document.hub == hub || document.set_aside.iter().any(|aside| aside.hub == hub);
+        let decided = document.shares.get(hub).copied();
+        // A list that was shared before there was a question stays shared.
+        decided.or(shared.then_some(true))
+    }
+
     /// The records made here that the selected Hub's list doesn't have.
     pub(super) fn set_aside(&self) -> &[Record] {
         let hub = &self.shared.link.hub;
@@ -220,7 +233,16 @@ impl Billing {
         ctx: &Context,
         send: impl Fn(Exchange) -> bool,
     ) {
-        let link = link.unwrap_or_default();
+        let mut link = link.unwrap_or_default();
+        let mut unshared = None;
+        if !link.hub.is_empty() && self.may_share(&link.hub) != Some(true) {
+            // Nothing is sent or read before a yes. The list here goes on as without a Hub.
+            unshared = Some(std::mem::take(&mut link).hub);
+        }
+        if self.unshared != unshared {
+            self.unshared = unshared;
+            repaint(ctx);
+        }
         if link.hub != self.shared.link.hub {
             self.follow(&link.hub);
             repaint(ctx);
@@ -496,15 +518,48 @@ impl Billing {
     }
 
     pub(super) fn discard(&mut self) -> Result<(), &'static str> {
+        let hub = self.shared.link.hub.clone();
+        self.note_down(|document| document.set_aside.retain(|aside| aside.hub != hub))
+    }
+
+    /// Asks once whether this Hub may share the list. A no can be changed later.
+    pub(super) fn ask_to_share(&mut self, ui: &mut Ui) {
+        let Some(hub) = self.unshared.as_ref().filter(|_| self.problem.is_none()) else {
+            return;
+        };
+        let refused = self.may_share(hub).is_some();
+        note(ui, if refused { KEPT } else { QUESTION });
+        let choices = [(SHARE, true), (KEEP, false)];
+        let pressed = ui.horizontal_wrapped(|ui| {
+            let shown = choices.into_iter().filter(|(_, share)| *share || !refused);
+            let pressed = shown.filter(|(text, _)| ui.button(phrase(ui, text)).clicked());
+            pressed.map(|(_, share)| share).last()
+        });
+        if let Some(share) = pressed.inner {
+            self.message = self.decide(share).err();
+            repaint(ui.ctx());
+        }
+    }
+
+    pub(super) fn decide(&mut self, share: bool) -> Result<(), &'static str> {
+        let Some(hub) = self.unshared.clone() else {
+            return Ok(());
+        };
+        self.note_down(|document| {
+            document.shares.insert(hub.clone(), share);
+        })
+    }
+
+    /// Saves a change beside the records, here and in the file.
+    fn note_down(&mut self, change: impl Fn(&mut Document)) -> Result<(), &'static str> {
         let (mut kept, problem) = read(&self.directory);
         if let Some(problem) = problem {
             self.problem = Some(problem);
             return Err(problem);
         }
-        let hub = &self.shared.link.hub;
-        kept.set_aside.retain(|aside| aside.hub != *hub);
+        change(&mut kept);
         write(&self.directory, &kept)?;
-        self.document.set_aside = kept.set_aside;
+        change(&mut self.document);
         Ok(())
     }
 }
