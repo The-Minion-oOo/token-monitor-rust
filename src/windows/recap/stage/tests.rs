@@ -209,3 +209,37 @@ fn without_motion_a_picture_is_a_finished_one() {
     assert_eq!(stage.show(tools, false, true), 0.0);
     assert!(stage.time() >= FINISHED && stage.rush.is_none());
 }
+
+#[test]
+fn only_slow_frames_in_a_row_cost_detail() {
+    let (field, mut pictures) = pictures(SIZE, &[Beat::Finale]);
+    let mut stage = Stage::new();
+    stage.set_field(field.seed);
+    stage.resize(SIZE);
+    stage.still = true;
+    stage.show(pictures.remove(0), false, false);
+    for _ in 0..40 {
+        assert!(!stage.tick(0.25));
+    }
+    assert_eq!(stage.quality, 1.0);
+    stage.still = false;
+    while stage.tick(0.01) {}
+    for _ in 0..30 {
+        assert!(!stage.tick(2.0));
+    }
+    assert_eq!(stage.quality, 1.0);
+    // The pointer brings the picture back to life for a moment.
+    for _ in 0..30 {
+        for at in [Some([200.0, 300.0]), None] {
+            stage.point(at);
+            stage.tick(2.0);
+            while stage.tick(0.01) {}
+        }
+    }
+    assert_eq!(stage.quality, 1.0);
+    stage.hold(true);
+    for _ in 0..50 {
+        assert!(stage.tick(0.05));
+    }
+    assert!(stage.quality < 1.0);
+}
