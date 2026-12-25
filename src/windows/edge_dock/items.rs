@@ -92,7 +92,7 @@ fn on() -> bool {
 }
 
 impl Item {
-    /// The three rows of a dock whose items were never edited.
+    /// The three rows of a dock from before new ones began with the connected limits.
     pub(super) const TODAY: Self = Self::Usage {
         period: Period::Today,
         show_cost: false,
@@ -110,7 +110,7 @@ impl Item {
         show_sessions: false,
     };
 
-    fn limits(provider: Provider) -> Self {
+    pub(super) fn limits(provider: Provider) -> Self {
         Self::Limits {
             provider,
             window: Choice::Primary,
@@ -259,7 +259,7 @@ pub(super) fn normalized(items: Vec<Item>) -> Vec<Item> {
     kept
 }
 
-/// Returns the edited list, or `None` inside to go back to the first three rows.
+/// Returns the edited list, or `None` inside to go back to the rows of a new dock.
 pub(super) fn editor(
     ui: &mut Ui,
     items: &[Item],

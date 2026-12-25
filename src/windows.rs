@@ -2852,6 +2852,9 @@ impl TrayApp {
                 emit_benchmark(BenchmarkEvent::ToolAccountCards { cards: reported });
             }
         }
+        let connected = states.iter().filter(|state| state.quota.is_some());
+        self.edge_dock
+            .connect(connected.map(|state| state.provider));
         limit_readings::current(states, Utc::now())
     }
 
