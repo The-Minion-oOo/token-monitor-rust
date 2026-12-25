@@ -218,11 +218,16 @@ impl Identity {
 /// Makes sure that no other program on this computer sends the same usage to this Hub.
 fn claim_usage(folder: Option<&Path>, hub: &str) -> io::Result<Option<File>> {
     let claim = |folder| {
-        this_computer::claim(folder, hub).or_else(|_| {
-            // A program that only looks is done at once.
-            std::thread::sleep(Duration::from_millis(100));
-            this_computer::claim(folder, hub)
-        })
+        // A program that only looks is done soon, also on a busy computer.
+        for _ in 0..20 {
+            match this_computer::claim(folder, hub) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                claimed => return claimed,
+            }
+        }
+        this_computer::claim(folder, hub)
     };
     match folder.map(claim).transpose() {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
