@@ -255,8 +255,9 @@ fn heading(ui: &mut Ui, data: Data<'_>, group: &Group, count: usize, first: bool
     paint(ui.painter(), icons::PLUS, place.shrink(4.5), ink);
 
     let mut facts = count.to_string();
-    if group.monthly > 0.0 {
-        let total = data.key.frame.rates.display().cost(group.monthly, 0, 0);
+    // Also without a rate, when the total isn't a number.
+    if group.monthly != 0.0 {
+        let total = monthly_total(language, data.key.frame.rates, group.monthly);
         facts = format!("{facts} · {total} / {}", language.phrase("mo"));
     }
     let right = pos2(place.left() - 8.0, middle);
@@ -537,5 +538,12 @@ mod tests {
         assert!(editor.saved.is_none() && editor.step() == Step::Form);
         show(&mut billing, Some("Cancel"));
         assert!(billing.editor.is_none());
+        // One plan without a rate leaves no total for its service.
+        let mut unknown = plan("c", "codex");
+        unknown["periods"][0]["currency"] = json!("XYZ");
+        let other = tempfile::tempdir().unwrap();
+        let mut billing = Billing::open(other.path());
+        billing.document.subscriptions = vec![record(unknown), record(plan("d", "codex"))];
+        assert_eq!(read(&mut billing)[0], "Codex 2 · Unavailable / mo");
     }
 }
