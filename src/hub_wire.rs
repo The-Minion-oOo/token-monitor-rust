@@ -10,18 +10,21 @@ use crate::scanner_report::{
 use crate::this_system::{os, platform};
 #[cfg(windows)]
 use crate::usage::{RecentModelReports, Snapshot, YearDays, month_start};
+use axum::body::Bytes;
 #[cfg(windows)]
 use chrono::SecondsFormat;
 use chrono::{DateTime, Datelike, Days, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-#[cfg(windows)]
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Later days keep the kinds of tokens in an upload, as in Javis's app. Earlier ones have totals.
 const COMPONENT_DAYS: u64 = 30;
 /// The totals of the periods and the limits have to fit beside the history in an upload.
 const MAX_HISTORY_BYTES: usize = 768 * 1024;
+/// A little less than the 1 MiB that older Hubs and some proxies accept, as in Javis's app.
+const SMALL_UPLOAD_BYTES: usize = 1024 * 1024 - 16 * 1024;
 
 // The archive retains totals by tool. Only the live observation has component counts.
 struct Breakdown {
@@ -179,13 +182,63 @@ fn daily_rows(days: BTreeMap<NaiveDate, Breakdown>, today: NaiveDate) -> Vec<Val
     rows.collect()
 }
 
+/// How large an update one Hub accepts. It is unknown, or 0, until the Hub refuses one.
+#[derive(Clone, Default)]
+pub(crate) struct UploadLimit(Arc<AtomicUsize>);
+
+impl UploadLimit {
+    /// The update itself, or one with fewer days if the Hub refused such a large one before.
+    pub(crate) fn fit(&self, bytes: Bytes) -> Bytes {
+        let limit = self.0.load(Ordering::Relaxed);
+        if limit == 0 || bytes.len() <= limit {
+            return bytes;
+        }
+        with_fewer_days(&bytes, limit).unwrap_or(bytes)
+    }
+
+    /// What to send after the Hub refused this update as too large, if it can be smaller.
+    pub(crate) fn refused(&self, bytes: &Bytes) -> Option<Bytes> {
+        let limit = if bytes.len() > SMALL_UPLOAD_BYTES {
+            SMALL_UPLOAD_BYTES
+        } else {
+            bytes.len() / 2
+        };
+        let smaller = with_fewer_days(bytes, limit)?;
+        self.0.store(limit, Ordering::Relaxed);
+        Some(smaller)
+    }
+}
+
+/// An update with the recent days that fit, or without a history. A Hub then keeps the one it has.
+fn with_fewer_days(bytes: &[u8], limit: usize) -> Option<Bytes> {
+    let mut body: Value = serde_json::from_slice(bytes).ok()?;
+    let fields = body.as_object_mut()?;
+    let mut history = fields.remove("history")?;
+    fields.remove("historyAvailable");
+    // The names of the two fields need some room too.
+    let room = limit.saturating_sub(serde_json::to_vec(&body).ok()?.len() + 64);
+    let daily = serde_json::from_value::<Vec<Value>>(history["daily"].take()).ok()?;
+    let today = daily
+        .last()
+        .and_then(|row| row["date"].as_str()?.parse().ok());
+    if let Some(history) = today.and_then(|today| history_within(daily, today, room)) {
+        body["history"] = history;
+        body["historyAvailable"] = true.into();
+    }
+    Some(serde_json::to_vec(&body).ok()?.into())
+}
+
 /// The daily history as a Hub reads it. A very large one starts later.
-fn upload_history(mut daily: Vec<Value>, today: NaiveDate) -> Option<Value> {
+fn upload_history(daily: Vec<Value>, today: NaiveDate) -> Option<Value> {
+    history_within(daily, today, MAX_HISTORY_BYTES)
+}
+
+fn history_within(mut daily: Vec<Value>, today: NaiveDate, limit: usize) -> Option<Value> {
     while !daily.is_empty() {
         let mut history = crate::hub::history::local(&daily, today);
         // The Hub finds the covered dates itself.
         history.as_object_mut()?.remove("coverage");
-        if serde_json::to_vec(&history).ok()?.len() <= MAX_HISTORY_BYTES {
+        if serde_json::to_vec(&history).ok()?.len() <= limit {
             return Some(history);
         }
         daily.drain(..daily.len().div_ceil(2));
@@ -316,6 +369,62 @@ pub(crate) struct Usage<'a> {
     pub recent: Option<&'a RecentModelReports>,
     /// The verified ones of this year. The history has none.
     pub costs: Option<&'a Arc<YearDays>>,
+}
+
+/// An update of more than 1 MiB with 366 days.
+#[cfg(test)]
+pub(crate) fn large_update(device: &str) -> Value {
+    let day: NaiveDate = "2026-12-03".parse().unwrap();
+    let days = (day - Days::new(365)).iter_days().take(366);
+    let rows = days.map(|date| {
+        let used = |tool: Tool| tool.index().is_multiple_of(2);
+        let totals = Tool::ALL.map(|tool| if used(tool) { 100_000_000_000_000 } else { 0 });
+        (date, Breakdown::unpriced(totals, None))
+    });
+    json!({
+        "deviceId": device,
+        "models": "m".repeat(700 * 1024),
+        "history": upload_history(daily_rows(rows.collect(), day), day).unwrap(),
+        "historyAvailable": true,
+    })
+}
+
+/// A Hub that accepts updates of up to `limit` bytes. It gives the size and days of each it gets.
+#[cfg(test)]
+pub(crate) async fn small_hub(
+    limit: usize,
+) -> (String, tokio::sync::mpsc::Receiver<(usize, usize)>) {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    let (seen, received) = tokio::sync::mpsc::channel(8);
+    let ingest = move |bytes: Bytes| {
+        let seen = seen.clone();
+        async move {
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let days = body["history"]["daily"].as_array();
+            assert_eq!(body["historyAvailable"] == true, days.is_some());
+            if let Some(last) = days.and_then(|days| days.last()) {
+                assert_eq!(last["date"], "2026-12-03");
+            }
+            let seen = seen.send((bytes.len(), days.map_or(0, Vec::len))).await;
+            seen.unwrap();
+            let status = if bytes.len() > limit {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::OK
+            };
+            (
+                status,
+                Json(json!({"ok": true, "deviceId": body["deviceId"]})),
+            )
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/api/ingest", post(ingest))
+        .layer(axum::extract::DefaultBodyLimit::disable());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (address, received)
 }
 
 #[cfg(all(test, windows))]
