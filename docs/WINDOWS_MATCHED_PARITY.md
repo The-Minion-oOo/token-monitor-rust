@@ -1610,6 +1610,14 @@ I ran a full scan, deleted the generated Codex log, scanned again, and cleared t
 python benchmarks/windows_collection_controls.py --exe target/debug/token-monitor-rust.exe --scanner path/to/tokscale.exe
 ```
 
+### Codex Work
+
+The three Codex Work switches have the same names, order, and defaults as in Javis v0.114.0. I captured both at 460 × 1000 in Dark with the same generated usage. Both collecting switches were off, so neither app contacted OpenAI.
+
+![Rust and Javis v0.114.0 side by side: the Codex Work switches in the Collection settings.](assets/windows-matched/codex-work-settings.jpg)
+
+Javis has the switches inside the opened Codex row and explains them in a hint under the pointer. Rust has no page for a single tool, so they have a card of their own. It says before you turn a switch on what the app connects to, what it reads, and what it doesn't send. [Tasks from ChatGPT](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
+
 For a capture with a generated profile, start the app with `--benchmark` and send `settings-collection` on standard input.
 
 ## Windows AI Tool Limits settings
@@ -1653,6 +1661,21 @@ These parts are still different:
 - Rust leaves out the Claude plan here, because the readings from the Claude Code status line don't name it.
 
 Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
+
+### Limits of other devices
+
+I connected both apps to the same test Hub with two made-up devices and turned on **Show Source**. One device had just reported a Claude and a second Codex account. The other had last reported a Cursor account three hours ago.
+
+![Rust and Javis v0.114.0 side by side: the Limits page with accounts of two other devices, one of them out of date.](assets/windows-matched/limits-other-devices.jpg)
+
+Both apps count the two Codex accounts together, name the device behind each reading, and mute the old one. These parts are still different:
+
+- Javis marks the Codex account that is signed in on this PC with a check and can switch between accounts there. Rust has no account switching.
+- Rust draws the Cursor bar in light gray. Javis draws it in Cursor's black, which hardly shows on the dark background.
+- The two apps read their own Codex account in different ways here. That is why the source and the plan of Account 1 differ.
+- Rust shows the computer name of a device. Javis shows its device ID.
+
+[How the limits of every device work](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 
 ## Windows Dashboard Subscriptions
 
