@@ -2426,7 +2426,8 @@ impl TrayApp {
         }
         let wake = ctx.clone();
         let home_settings = home::Settings::open(&state_root);
-        let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
+        let model_settings = model_settings::Settings::open(&state_root, &options.config.cache)
+            .with_catalogs(options.config.clone());
         let currency = currency::Settings::open(&state_root);
         let export = export::Settings::new(&state_root);
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
