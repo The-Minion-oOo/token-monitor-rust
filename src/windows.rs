@@ -2299,6 +2299,8 @@ struct TrayApp {
     devices: devices::View,
     /// Moves on with every change to this computer's usage or its prices.
     usage_revision: u64,
+    /// What Model Intelligence was told about the usage.
+    kept_models: usage_query::Kept,
     home_billing: Option<(HomeBillingKey, billing::Frame)>,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
@@ -2550,6 +2552,7 @@ impl TrayApp {
             support_report: support_report::Panel::default(),
             devices: devices::View::default(),
             usage_revision: 0,
+            kept_models: usage_query::Kept::default(),
             home_billing: None,
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing,

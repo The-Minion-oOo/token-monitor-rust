@@ -216,6 +216,8 @@ impl Scores {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ranked<'a> {
     pub model: &'a Model,
+    /// Where the model is in the scores.
+    pub index: usize,
     pub score: f64,
     pub price: f64,
     /// Models with the same score share a position.
@@ -228,9 +230,11 @@ pub(crate) struct Ranked<'a> {
 pub(crate) fn rank(models: &[Model], metric: Metric) -> Vec<Ranked<'_>> {
     let mut rows: Vec<_> = models
         .iter()
-        .filter_map(|model| {
+        .enumerate()
+        .filter_map(|(index, model)| {
             Some(Ranked {
                 model,
+                index,
                 score: model.score(metric)?,
                 price: model.price(),
                 position: 0,

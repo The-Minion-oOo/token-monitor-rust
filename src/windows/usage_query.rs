@@ -4,12 +4,15 @@
 //! It covers the devices that are chosen in the Dashboard. Totals that are incomplete or don't
 //! add up are unavailable instead of estimated.
 
+use super::hub_receiver::AGE_REFRESH;
 use super::{Period, TrayApp};
 use crate::desktop_plugins::Plugin;
+use crate::hub::history::dashboard::DeviceHistories;
 use crate::usage::{ModelReport, ModelTotal, Tokens};
-use chrono::Utc;
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::Context;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Answer {
@@ -20,7 +23,7 @@ pub(super) enum Answer {
     Unavailable,
     /// Another device did not send its models for these days.
     Missing,
-    Ready(Vec<ModelTotal>),
+    Ready(Arc<[ModelTotal]>),
 }
 
 /// An answer with what it was asked for.
@@ -32,18 +35,57 @@ pub(super) struct Reply {
     pub answer: Answer,
 }
 
+/// Everything an answer depends on, to add it up again only after a change.
+struct Inputs {
+    period: Period,
+    /// Changes with the devices and what they reported. Without other devices there is none.
+    scope: Option<u64>,
+    /// Moves on with this computer's usage.
+    usage: u64,
+    stale: bool,
+    day: NaiveDate,
+    days: Result<Weak<DeviceHistories>, Answer>,
+    /// What a device reported expires with time.
+    until: DateTime<Utc>,
+}
+
+impl Inputs {
+    fn hold(&self, next: &Self, now: DateTime<Utc>) -> bool {
+        let same_days = match (&self.days, &next.days) {
+            (Ok(held), Ok(next)) => held.ptr_eq(next),
+            (Err(held), Err(next)) => held == next,
+            _ => false,
+        };
+        same_days
+            && (self.period, self.scope, self.usage, self.stale, self.day)
+                == (next.period, next.scope, next.usage, next.stale, next.day)
+            && now < self.until
+            && self.until <= now + AGE_REFRESH
+    }
+}
+
+/// The last answer with what it was read from.
+#[derive(Default)]
+pub(super) struct Kept(Option<(Inputs, Answer)>);
+
 impl TrayApp {
     pub(super) fn model_totals(&mut self, plugin: Plugin, period: Period, ctx: &Context) -> Answer {
         if !self.plugins.reads_models(plugin) {
+            self.kept_models = Kept::default();
             return Answer::Denied;
         }
-        let Some(scope) = self.dashboard_window.device_scope() else {
-            return self.local_model_totals(period);
-        };
+        self.read_model_totals(period, ctx)
+    }
+
+    fn read_model_totals(&mut self, period: Period, ctx: &Context) -> Answer {
+        let scope = self.dashboard_window.device_scope();
         let now = Utc::now();
+        let mut until = now + AGE_REFRESH;
         // Days before today come from the history of the other devices.
         let mut days = Err(Answer::Missing);
-        if period.derived().is_some() {
+        if let Some(scope) = &scope
+            && period.derived().is_some()
+        {
             let history = if scope.uses_hosted_hub() {
                 self.dashboard_window.dashboard_hosted_history()
             } else {
@@ -53,6 +95,7 @@ impl TrayApp {
                 && let Some(end) = scope.next_history_day(history, now)
                 && let Ok(wait) = (end - now).to_std()
             {
+                until = until.min(end);
                 ctx.request_repaint_after(wait);
             }
             days = history.ok_or(if self.hub_receiver.reads_dashboard_history() {
@@ -61,8 +104,30 @@ impl TrayApp {
                 Answer::Missing
             });
         }
-        let days = days.as_deref().map_err(Answer::clone);
-        scope.model_totals(period, || self.local_model_totals(period), days, now)
+        let inputs = Inputs {
+            period,
+            scope: scope.as_ref().map(|scope| scope.generation()),
+            usage: self.usage_revision,
+            stale: self.hub_stale,
+            day: Local::now().date_naive(),
+            days: days.as_ref().map(Arc::downgrade).map_err(Answer::clone),
+            until,
+        };
+        if let Some((held, answer)) = &self.kept_models.0
+            && held.hold(&inputs, now)
+        {
+            return answer.clone();
+        }
+        let local = || self.local_model_totals(period);
+        let answer = match scope {
+            None => local(),
+            Some(scope) => {
+                let days = days.as_deref().map_err(Answer::clone);
+                scope.model_totals(period, local, days, now)
+            }
+        };
+        self.kept_models = Kept(Some((inputs, answer.clone())));
+        answer
     }
 
     fn local_model_totals(&self, period: Period) -> Answer {
@@ -95,7 +160,7 @@ fn local(report: Option<&ModelReport>, failed: bool, read: bool) -> Answer {
 }
 
 /// The models of a report, or nothing when they are more than its tools.
-fn totals(report: &ModelReport) -> Option<Vec<ModelTotal>> {
+fn totals(report: &ModelReport) -> Option<Arc<[ModelTotal]>> {
     let mut models = BTreeMap::<&str, Tokens>::new();
     for (tool, rows) in &report.models {
         let mut total = 0_u64;
@@ -186,6 +251,49 @@ mod tests {
         assert_eq!(local(Some(&good), true, true), Answer::Unavailable);
         assert_eq!(local(Some(&good), false, false), Answer::Checking);
         let empty = report(&[], &[]);
-        assert_eq!(local(Some(&empty), false, true), Answer::Ready(Vec::new()));
+        assert_eq!(
+            local(Some(&empty), false, true),
+            Answer::Ready(Arc::default())
+        );
+    }
+
+    #[test]
+    fn totals_are_added_up_again_only_after_a_change() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::usage::Config::fixture(root.path());
+        std::fs::create_dir_all(config.state_root()).unwrap();
+        let options = crate::windows::Options {
+            config,
+            benchmark: true,
+            claude_statusline: false,
+            claude_history_profile: None,
+            tray_start: false,
+            hub: None,
+            isolated_profile: true,
+            new_profile: true,
+            scanner_override: None,
+        };
+        let ctx = Context::default();
+        let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+        let read = |app: &mut TrayApp, period| {
+            // An answer that was kept still says this.
+            let answer = app.read_model_totals(period, &ctx);
+            app.kept_models.0.as_mut().unwrap().1 = Answer::Missing;
+            answer != Answer::Missing
+        };
+        assert!(read(&mut app, Period::Today) && !read(&mut app, Period::Today));
+        app.usage_revision += 1;
+        assert!(read(&mut app, Period::Today) && !read(&mut app, Period::Today));
+        assert!(read(&mut app, Period::Week) && !read(&mut app, Period::Week));
+        app.hub_stale = true;
+        assert!(read(&mut app, Period::Week) && !read(&mut app, Period::Week));
+        // The clock may also go back.
+        for until in [Utc::now(), Utc::now() + 10 * AGE_REFRESH] {
+            app.kept_models.0.as_mut().unwrap().0.until = until;
+            assert!(read(&mut app, Period::Week) && !read(&mut app, Period::Week));
+        }
+        // Without the permission nothing stays.
+        let denied = app.model_totals(Plugin::ModelIntelligence, Period::Week, &ctx);
+        assert!(denied == Answer::Denied && app.kept_models.0.is_none());
     }
 }

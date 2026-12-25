@@ -1072,6 +1072,8 @@ impl Window {
         let content = &mut *content;
         if !running {
             content.model_intelligence = model_intelligence::View::default();
+        } else if !usage {
+            content.model_intelligence.forget_usage();
         }
         if let Some(Frame::ModelIntelligence(frame)) = &mut content.frame {
             if !running {
