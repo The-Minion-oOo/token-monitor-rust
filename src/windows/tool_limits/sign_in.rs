@@ -267,7 +267,7 @@ pub(super) fn opencode_files() -> Vec<PathBuf> {
 
 fn opencode_files_with(environment: &Environment) -> Vec<PathBuf> {
     let set = |name: &str| setting(environment, name);
-    let home = || set("USERPROFILE").map(PathBuf::from).ok_or(Error::NoSignIn);
+    let home = || set(HOME_VARIABLE).map(PathBuf::from).ok_or(Error::NoSignIn);
     let Ok(data) = opencode_data(&set, home) else {
         return Vec::new();
     };
