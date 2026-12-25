@@ -1,5 +1,5 @@
 use std::{io, ptr, slice};
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, LocalFree};
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, CRYPT_INTEGER_BLOB,
     CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -11,6 +11,15 @@ pub fn protect(bytes: &[u8], scope: Option<&[u8]>) -> io::Result<Vec<u8>> {
 
 pub fn unprotect(bytes: &[u8], scope: Option<&[u8]>) -> io::Result<Vec<u8>> {
     transform(bytes, scope, false)
+}
+
+/// Windows never asks the user, so there is no refusal to forget.
+pub fn ask_again() {}
+
+/// Whether nobody can open this again. After any other error it may open later.
+pub fn is_damage(error: &io::Error) -> bool {
+    let code = error.raw_os_error().map(|code| code as u32);
+    matches!(code, Some(ERROR_INVALID_DATA | ERROR_INVALID_PARAMETER))
 }
 
 /// Fills `bytes` from the random number generator of Windows.

@@ -4342,6 +4342,7 @@ name = "token-monitor-rust"
 version = "0.1.0-preview.5"
 dependencies = [
  "arboard",
+ "aws-lc-rs",
  "axum",
  "base64",
  "chrono",
@@ -4373,6 +4374,7 @@ dependencies = [
  "rustix 1.1.6",
  "ryu-js",
  "secret-service",
+ "security-framework",
  "semver",
  "serde",
  "serde_json",

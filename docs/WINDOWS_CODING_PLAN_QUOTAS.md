@@ -31,7 +31,7 @@ Run the reference replay with Node against a checkout of v0.108.0 and its locked
 
 ## Account checks still open
 
-Live Kimi and GLM accounts, Kimi’s complementary web session, the overseas Kimi host and automatic ZCode key discovery still need separate checks. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
+Live Kimi and GLM accounts, the overseas Kimi host and automatic ZCode key discovery still need separate checks. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
 ## Large Windows benchmark
 

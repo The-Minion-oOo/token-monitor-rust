@@ -225,7 +225,7 @@ fn bypass_entries_match_hosts_subdomains_and_ports() {
         ("https://[2001:db8::1]", true),
         ("https://[2001:db8::2]", false),
         ("https://localhost.", true),
-        ("https://loopback", true),
+        ("https://loopback", cfg!(windows)),
         ("https://[::ffff:127.0.0.1]", true),
     ] {
         assert_eq!(describe(&policy, url) == "direct", direct, "{url}");
@@ -256,6 +256,7 @@ fn an_unusable_proxy_never_falls_back_to_a_direct_request() {
     assert_eq!(target.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
+#[cfg(windows)]
 #[test]
 fn reads_the_windows_manual_proxy_and_exceptions() {
     let route = |url: &str, listed: &str, bypass: &str| match system::manual(
@@ -297,6 +298,7 @@ fn reads_the_windows_manual_proxy_and_exceptions() {
     assert_eq!(route("https://nas", "proxy.test:80", "<local>"), "direct");
 }
 
+#[cfg(windows)]
 #[test]
 fn windows_runs_a_proxy_setup_script() {
     let (server, address) = listener();

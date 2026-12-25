@@ -11,7 +11,7 @@ use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
-use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
+use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window, reading};
 use super::limit_settings;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
@@ -26,7 +26,10 @@ impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
         self.plugins.show_quota_alert(ui);
         match page(ui, &self.limit_accounts) {
-            Some(CODEX) => _ = self.codex_limits.refresh(ui.ctx()),
+            Some(CODEX) => {
+                self.codex_limits.refresh(ui.ctx());
+                self.limit_checks.refresh(Some(CODEX));
+            }
             Some(CLAUDE) => _ = self.claude_limits.refresh(ui.ctx()),
             Some(tool) => self.limit_checks.refresh(Some(tool)),
             None => (),
@@ -174,10 +177,10 @@ impl Account {
 }
 
 /// The accounts behind the states, in their order. `identify` gives the place an account
-/// has on the paired Hub and its name.
+/// has here or on the paired Hub and its name.
 pub(super) fn accounts(
     states: Vec<State>,
-    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Option<usize>, Option<String>),
+    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Option<(u8, usize)>, Option<String>),
 ) -> Vec<Account> {
     let mut accounts = Vec::new();
     for state in states {
@@ -200,10 +203,10 @@ pub(super) fn accounts(
                 signed_in: state.signed_in,
                 quota,
             };
-            accounts.push((rank.unwrap_or(usize::MAX), account));
+            accounts.push((rank.unwrap_or((u8::MAX, 0)), account));
         }
     }
-    let same = |a: &(usize, Account), b: &(usize, Account)| a.1.entry().id == b.1.entry().id;
+    let same = |a: &(_, Account), b: &(_, Account)| a.1.entry().id == b.1.entry().id;
     for own in accounts.chunk_by_mut(same) {
         own.sort_by_key(|(rank, _)| *rank);
         let count = own.len();
@@ -229,6 +232,7 @@ pub(super) fn status_text(status: Status) -> &'static str {
         Status::SignedOut | Status::Rejected => "Sign in again",
         Status::RateLimited => "Limited",
         Status::Unavailable => "Unavailable",
+        Status::Locked => "Keyring locked",
     }
 }
 
@@ -677,18 +681,6 @@ const DETAILS: [&str; 16] = [
     "Key expires {time}",
     "Monthly tool allowance",
 ];
-
-/// A percentage with the word that says which way it counts, or an amount.
-pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
-    let value = window.value(language, show_used);
-    match window.used {
-        Some(used) => {
-            let word = limit_settings::shown(used, show_used).1;
-            format!("{value} {}", language.phrase(word))
-        }
-        None => value,
-    }
-}
 
 fn reset_text(language: Language, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let left = reset - now;

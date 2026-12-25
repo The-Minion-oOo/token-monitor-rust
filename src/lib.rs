@@ -78,6 +78,8 @@ mod dpapi;
 mod history;
 #[cfg(desktop)]
 mod hub_client;
+#[cfg(all(desktop, not(windows)))]
+mod keyring;
 #[cfg(desktop)]
 mod live_rate;
 #[cfg(desktop)]
@@ -93,6 +95,10 @@ mod tray_quota;
 #[cfg(desktop)]
 mod usage;
 #[cfg(windows)]
+mod windows;
+/// The limits of the Windows app. macOS and Linux build nothing else of it yet.
+#[cfg(all(desktop, not(windows)))]
+#[path = "windows/limits_only.rs"]
 mod windows;
 
 #[cfg(desktop)]

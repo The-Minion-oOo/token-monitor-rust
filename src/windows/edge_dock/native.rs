@@ -1232,6 +1232,8 @@ mod tests {
             let mut state = dock.popup.state.borrow_mut();
             state.displays = two_displays();
             state.layout.all_displays = home.is_some();
+            // A window that fills the real screen would fold the dock.
+            state.layout.hide_on_fullscreen = false;
             state.hover.hold();
             state.reflow(window, false);
             let first = state.geometry.unwrap().window;
@@ -1277,6 +1279,7 @@ mod tests {
             };
             let mut saved = Layout {
                 all_displays: home.is_some(),
+                hide_on_fullscreen: false,
                 ..Layout::default()
             };
             saved.apply(moved);

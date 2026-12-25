@@ -4,14 +4,17 @@ pub(super) mod history;
 mod rpc;
 
 use super::hub_receiver::{AccountIdentity, AccountProvider};
-use super::limit_checks::{self, Timing};
+use super::limit_checks::{self, Failure, Job, Timing};
 use super::limit_readings::{
     Account, Provider, Quota, State as ProviderState, Status, Window, codex_plan,
 };
-use super::{BenchmarkEvent, emit_benchmark, limit_settings, proxy};
+#[cfg(windows)]
+use super::{BenchmarkEvent, emit_benchmark};
+use super::{limit_settings, proxy};
 use crate::desktop_look::rows;
+#[cfg(windows)]
 use crate::desktop_plugins::QuotaReading;
-use accounts::{Action, Choice, Profiles};
+use accounts::{Action, Beside, Choice, Profiles};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, Ui};
 use std::num::NonZeroU64;
@@ -70,6 +73,8 @@ pub(super) struct Limits {
     /// How the last check ended, and when.
     outcome: Option<(Status, DateTime<Utc>)>,
     accounts: Option<Profiles>,
+    /// How Claude Code is asked in the background. Without it only its status line is read.
+    command: Option<claude::command::Command>,
     proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
     workers: Vec<thread::JoinHandle<()>>,
@@ -99,7 +104,7 @@ pub(super) enum Source {
     Claude,
 }
 
-/// Keeps the open Limits page current, and Codex behind any other page. Returns whether
+/// Keeps the open Limits page current, and what is asked in the background behind any other page. Returns whether
 /// Codex has something new.
 pub(super) fn refresh_due(
     open: bool,
@@ -117,6 +122,61 @@ pub(super) fn refresh_due(
         }
     }
     (received, changed)
+}
+
+/// Reads the limits of a profile beside the active one. Like every read of Codex, this asks its
+/// app server and leaves the sign-in of the folder alone.
+pub(super) fn read_beside(
+    profile: &Beside,
+    history: &Mutex<PathBuf>,
+    job: &Job,
+) -> Result<Quota, Failure> {
+    let cancelled = &job.cancelled;
+    let route = proxy::active().map_err(|_| Status::NotSetUp)?;
+    let home = if profile.is_default() {
+        profile.home.clone()
+    } else {
+        accounts::local_home(&profile.home).map_err(|_| Status::NotSetUp)?
+    };
+    let snapshot = rpc::read(&home, cancelled, route.as_ref()).map_err(|error| error.status())?;
+    let samples = snapshot.account.as_ref().and_then(|account| {
+        let path = history.lock().ok()?;
+        let (checked, windows) = (snapshot.checked, &snapshot.windows);
+        let wanted = !cancelled.load(Ordering::Relaxed);
+        let record = || history::record(&path, account.binding(), checked, windows, Utc::now());
+        wanted.then(record)?.ok()
+    });
+    let mut quota = snapshot.quota(Provider::CODEX, job.max_age);
+    if let Some(samples) = samples {
+        quota.history = samples.as_slice().into();
+    }
+    Ok(quota)
+}
+
+impl rpc::Snapshot {
+    fn quota(&self, provider: Provider, max_age: TimeDelta) -> Quota {
+        let windows = self.windows.iter().map(|window| {
+            Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
+        });
+        let mut quota = Quota::read(provider, self.checked, max_age, windows);
+        let key = self.account.as_ref();
+        quota.accounts = vec![Account {
+            key: key
+                .and_then(|account| account.presentation_key.clone())
+                .map(|key| AccountIdentity {
+                    provider: AccountProvider::Codex,
+                    key,
+                }),
+            plan: self.plan.as_deref().and_then(codex_plan),
+            credits: self.credits.map(|credits| match credits {
+                rpc::Credits::Balance(balance) => balance.to_string(),
+                rpc::Credits::Unlimited => "∞".into(),
+            }),
+            reset_credits: self.reset_credits.map(NonZeroU64::get),
+            origin: None,
+        }];
+        quota
+    }
 }
 
 impl Limits {
@@ -157,11 +217,17 @@ impl Limits {
             background: false,
             outcome: None,
             accounts,
+            command: None,
             proxy,
             switching: None,
             workers: Vec::new(),
             reported: None,
         }
+    }
+
+    pub fn ask_with(mut self, command: Option<claude::command::Command>) -> Self {
+        self.command = command;
+        self
     }
 
     pub fn close(&mut self) {
@@ -198,6 +264,21 @@ impl Limits {
         if let Latest::Read(quota) = &mut self.latest {
             quota.keep_for(age);
         }
+    }
+
+    /// The profiles to read beside the active one.
+    pub fn beside(&self) -> Vec<Beside> {
+        let accounts = self.accounts.as_ref();
+        accounts.map(Profiles::beside).unwrap_or_default()
+    }
+
+    pub fn profile_name(&self, slot: u64) -> Option<&str> {
+        self.accounts.as_ref()?.name(slot)
+    }
+
+    /// The history file of every profile, one writer at a time.
+    pub fn history(&self) -> Arc<Mutex<PathBuf>> {
+        Arc::clone(&self.history)
     }
 
     pub fn in_background(&self) -> bool {
@@ -325,6 +406,11 @@ impl Limits {
         let ctx = ctx.clone();
         let history = Arc::clone(&self.history);
         let source = self.source;
+        let command = self.command.clone().filter(|_| self.background);
+        let recent = self
+            .settings
+            .interval()
+            .min(MAX_AGE.to_std().unwrap_or_default());
         let worker = thread::Builder::new()
             .name("quota-limits".into())
             .spawn(move || {
@@ -335,7 +421,9 @@ impl Limits {
                 };
                 let reading = home.and_then(|home| match source {
                     Source::Codex => rpc::read(&home, &worker_cancelled, route.as_ref()),
-                    Source::Claude => claude::read(&home),
+                    Source::Claude => {
+                        claude::read(&home, command.as_ref(), recent, &worker_cancelled)
+                    }
                 });
                 let reading = reading.and_then(|snapshot| {
                     let binding = snapshot.account.as_ref().map(history::Account::binding);
@@ -397,18 +485,12 @@ impl Limits {
     }
 
     fn fail(&mut self, error: rpc::Error) {
-        let status = match error {
-            rpc::Error::SignedOut => {
-                self.latest = Latest::SignedOut(Utc::now());
-                Status::SignedOut
-            }
-            rpc::Error::DifferentAccount => {
-                self.latest = Latest::OtherAccount;
-                Status::NotSetUp
-            }
-            rpc::Error::Unavailable | rpc::Error::TimedOut => Status::Unavailable,
-            _ => Status::NotSetUp,
-        };
+        let status = error.status();
+        match error {
+            rpc::Error::SignedOut => self.latest = Latest::SignedOut(Utc::now()),
+            rpc::Error::DifferentAccount => self.latest = Latest::OtherAccount,
+            _ => (),
+        }
         self.finish_timing(Err(status));
         self.outcome = Some((status, Utc::now()));
         self.state = State::Failed(error);
@@ -469,6 +551,7 @@ impl Limits {
         }
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
     fn receive_switch(&mut self, benchmark: bool) -> bool {
         let Some(switching) = self.switching.take() else {
             return false;
@@ -516,6 +599,7 @@ impl Limits {
                     Some("Could not check this Codex profile. Verify its sign-in and try again.");
             }
         }
+        #[cfg(windows)]
         if benchmark {
             emit_benchmark(BenchmarkEvent::CodexProfile {
                 status,
@@ -528,6 +612,7 @@ impl Limits {
         status == "active"
     }
 
+    #[cfg(windows)]
     pub fn benchmark_account(&mut self, command: accounts::BenchmarkCommand, ctx: &Context) {
         let Some(accounts) = &mut self.accounts else {
             return;
@@ -571,6 +656,7 @@ impl Limits {
             .map_or("inherited", proxy::Settings::source)
     }
 
+    #[cfg(windows)]
     pub fn benchmark_proxy(&mut self, candidate: proxy::Saved, ctx: &Context) {
         let Some(settings) = &mut self.proxy else {
             return;
@@ -600,6 +686,7 @@ impl Limits {
             .as_deref()
     }
 
+    #[cfg(windows)]
     pub(super) fn quota_reading(&self, now: DateTime<Utc>) -> Option<QuotaReading<'_>> {
         if self.source != Source::Codex || self.switching.is_some() {
             return None;
@@ -623,28 +710,7 @@ impl Limits {
     }
 
     fn load(&mut self, reading: Box<Reading>) {
-        let snapshot = &reading.snapshot;
-        let windows = snapshot.windows.iter().map(|window| {
-            Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
-        });
-        let age = self.max_age();
-        let mut quota = Quota::read(self.provider(), snapshot.checked, age, windows);
-        let key = snapshot.account.as_ref();
-        quota.accounts = vec![Account {
-            key: key
-                .and_then(|account| account.presentation_key.clone())
-                .map(|key| AccountIdentity {
-                    provider: AccountProvider::Codex,
-                    key,
-                }),
-            plan: snapshot.plan.as_deref().and_then(codex_plan),
-            credits: snapshot.credits.map(|credits| match credits {
-                rpc::Credits::Balance(balance) => balance.to_string(),
-                rpc::Credits::Unlimited => "∞".into(),
-            }),
-            reset_credits: snapshot.reset_credits.map(NonZeroU64::get),
-            origin: None,
-        }];
+        let mut quota = reading.snapshot.quota(self.provider(), self.max_age());
         if let Some(Ok(samples)) = &reading.history {
             quota.history = samples.as_slice().into();
         }
@@ -689,7 +755,7 @@ impl Limits {
                     && status == Status::Ready
                     && quota.is_some(),
                 quota,
-                account: None,
+                account: self.accounts.as_ref().map(Profiles::active_slot),
             }
         })
     }
@@ -733,10 +799,10 @@ impl Limits {
     /// A reading stays on screen until the next timed read has had a minute to finish.
     fn max_age(&self) -> TimeDelta {
         match self.source {
-            Source::Codex => TimeDelta::from_std(self.settings.interval())
+            Source::Claude if !self.background => MAX_AGE,
+            _ => TimeDelta::from_std(self.settings.interval())
                 .map_or(MAX_AGE, |interval| interval + TimeDelta::minutes(1))
                 .max(MAX_AGE),
-            Source::Claude => MAX_AGE,
         }
     }
 
@@ -746,8 +812,9 @@ impl Limits {
         received || switched
     }
 
-    /// The Codex profiles in Settings.
-    pub fn accounts_ui(&mut self, ui: &mut Ui) {
+    /// The Codex profiles in Settings. Returns whether other ones are read beside the active.
+    pub fn accounts_ui(&mut self, ui: &mut Ui) -> bool {
+        let before = self.beside();
         let busy = matches!(self.state, State::Reading(_));
         if let Some(accounts) = &mut self.accounts
             && let Some(action) = accounts.ui(ui, self.switching.is_some(), busy)
@@ -757,9 +824,11 @@ impl Limits {
         if let State::Failed(error) = &self.state {
             rows::note(ui, error.message(self.source));
         }
+        before != self.beside()
     }
 
     /// Tells a benchmark what the page shows of this provider.
+    #[cfg(windows)]
     pub fn report(&mut self, accounts: &[super::limits_view::Account], ctx: &Context) {
         let mut history_samples = None;
         let status = match &self.state {
@@ -806,6 +875,14 @@ impl Limits {
 }
 
 impl rpc::Error {
+    fn status(&self) -> Status {
+        match self {
+            Self::SignedOut => Status::SignedOut,
+            Self::Unavailable | Self::TimedOut => Status::Unavailable,
+            _ => Status::NotSetUp,
+        }
+    }
+
     fn message(&self, source: Source) -> &'static str {
         match (source, self) {
             (Source::Claude, Self::Missing) => {
@@ -815,7 +892,7 @@ impl rpc::Error {
                 "Could not read the Claude Code status line. Check the setup, then refresh."
             }
             (_, Self::Missing) => {
-                "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh."
+                "Codex was not found. Install Codex CLI or add codex to PATH, then refresh."
             }
             (_, Self::Start) => "Could not start Codex. Check the installation, then refresh.",
             (_, Self::SignedOut) => "Sign in to Codex, then refresh.",
@@ -1071,8 +1148,57 @@ mod tests {
         // follows the Claude Code switch.
         assert_eq!(
             asked(Some(vec!["codex", "claude", "muse"])),
-            (true, [true, false])
+            (true, [true, true])
         );
+    }
+
+    #[test]
+    fn a_profile_beside_the_active_one_is_checked_only_while_codex_is_on() {
+        use super::super::limit_checks::{Checks, Origin, tests::rest};
+        use super::super::limit_credentials::Credentials;
+        use super::super::limit_providers::Providers;
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let limits = |source| {
+            let history = state.join("history.json");
+            Limits::new(source, state.into(), history, Default::default())
+        };
+        let (mut codex, mut claude) = (limits(Source::Codex), limits(Source::Claude));
+        let home = state.join("second");
+        std::fs::create_dir(&home).unwrap();
+        let profile = serde_json::json!({"label": "Second", "home": home});
+        let accounts = codex.accounts.as_mut().unwrap();
+        accounts
+            .add(serde_json::from_value(profile).unwrap())
+            .unwrap();
+        let history = codex.history();
+        // A folder that is gone ends the check before Codex starts.
+        std::fs::remove_dir(&home).unwrap();
+        let mut checks = Checks::new(
+            move |job| {
+                let Origin::Codex(profile) = &job.wanted.origin else {
+                    panic!("Only the profile is checked");
+                };
+                read_beside(profile, &history, job)
+            },
+            || (),
+        );
+        let credentials = Credentials::open(state);
+        let found = Some(vec!["codex"]);
+        let mut providers = Providers::start(state, Default::default(), None, found);
+        let mut shown = |on| {
+            providers.set_enabled("codex", on).unwrap();
+            let limits = [&mut codex, &mut claude];
+            providers.configure(true, Default::default(), &credentials, &mut checks, limits);
+            rest(&mut checks);
+            let states = checks.states().into_iter();
+            states
+                .map(|state| (state.provider, state.status, state.account, state.signed_in))
+                .collect::<Vec<_>>()
+        };
+        let second = (Provider::CODEX, Status::NotSetUp, Some(2), false);
+        assert_eq!(shown(true), [second]);
+        assert_eq!(shown(false), []);
     }
 
     fn settings_off() -> limit_settings::Saved {

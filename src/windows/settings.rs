@@ -430,10 +430,11 @@ impl TrayApp {
                     accounts: &self.limit_accounts,
                     history_closed: self.limit_history.closed(),
                 };
-                let listed = self
-                    .limit_list
-                    .ui(ui, &mut parts, |ui| codex.accounts_ui(ui));
-                if self.limit_settings.ui(ui) || listed {
+                let mut profiles = false;
+                let listed = self.limit_list.ui(ui, &mut parts, |ui| {
+                    profiles |= codex.accounts_ui(ui);
+                });
+                if self.limit_settings.ui(ui) || listed || profiles {
                     self.sync_limit_settings(ui.ctx());
                 }
                 ui.add_space(5.0);

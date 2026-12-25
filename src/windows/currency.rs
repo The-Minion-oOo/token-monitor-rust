@@ -710,8 +710,6 @@ mod tests {
 
     #[test]
     fn unreadable_settings_are_not_replaced_by_defaults() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let mut settings = Settings::open(root.path());
         let path = settings.path.clone();
@@ -730,11 +728,7 @@ mod tests {
             })
         };
 
-        let locked = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let mut settings = Settings::open(root.path());
         settings.draft = Currency::find("JPY");
         assert!(settings.save().is_err());

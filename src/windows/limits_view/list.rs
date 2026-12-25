@@ -315,12 +315,27 @@ impl List {
             note(ui, connection(entry));
         });
         if entry.id == CODEX {
-            rows::frame(ui, &mut *codex);
+            rows::frame(ui, |ui| {
+                codex(ui);
+                changed |= codex_order(ui, parts);
+            });
         } else if entry.id == CLAUDE {
-            note(
-                ui,
-                "Set up the Claude Code status line, then refresh after a reply.",
-            );
+            rows::frame(ui, |ui| {
+                let mut asks = parts.providers.asks_claude();
+                if rows::switch_row(ui, "Ask Claude Code for its limits", &mut asks) {
+                    changed |= parts.providers.set_asks_claude(asks).is_ok();
+                }
+                note(
+                    ui,
+                    "Runs Claude Code’s own usage command at each refresh, without a conversation. Needs Claude Code 2.1.178 or later.",
+                );
+                if !asks {
+                    note(
+                        ui,
+                        "Set up the Claude Code status line, then refresh after a reply.",
+                    );
+                }
+            });
         } else if tool_limits::report(entry.id).is_some() {
             rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
         } else {
@@ -364,21 +379,28 @@ impl List {
         };
         let mut changed = false;
         rows::frame(ui, |ui| {
-            let saved: Vec<(u64, &'static str)> = checks
+            let mut saved: Vec<(u64, &'static str)> = checks
                 .iter()
                 .flat_map(|&check| {
                     let accounts = parts.credentials.accounts(check);
                     accounts.map(move |account| (account.id, check))
                 })
                 .collect();
+            saved.sort_by_key(|(slot, _)| {
+                parts.providers.account_place(*slot).unwrap_or(usize::MAX)
+            });
+            let slots: Vec<_> = saved.iter().map(|(slot, _)| *slot).collect();
             for (index, &(slot, check)) in saved.iter().enumerate() {
                 ui.push_id(slot, |ui| {
                     let name = parts.credentials.name(slot).map_or_else(
                         || fill(ui, "Account {number}", &[("number", &(index + 1))]),
                         Into::into,
                     );
-                    changed |=
-                        self.account(ui, entry, (slot, check, &name), checks.len() > 1, parts);
+                    let moved = movable(ui, &slots, index, &name, |ui| {
+                        let account = (slot, check, &name[..]);
+                        changed |= self.account(ui, entry, account, checks.len() > 1, parts);
+                    });
+                    changed |= move_account(parts, &slots, moved);
                     if self
                         .editor
                         .as_ref()
@@ -401,6 +423,17 @@ impl List {
                     credential: Some(Credential::default()),
                 });
             }
+            let locked = |own: &Account| own.slot.is_some() && own.status == Status::Locked;
+            if parts
+                .accounts
+                .iter()
+                .any(|own| own.entry().id == entry.id && locked(own))
+            {
+                note(
+                    ui,
+                    "The keyring of this computer didn’t give the app its key. Your saved accounts are unchanged. Choose Refresh to try again.",
+                );
+            }
             if let Some(message) = parts.credentials.message() {
                 note(ui, message);
             }
@@ -408,7 +441,7 @@ impl List {
         changed
     }
 
-    /// One saved account. Returns whether it was removed.
+    /// One saved account. Returns whether it was removed, paused or resumed.
     fn account(
         &mut self,
         ui: &mut Ui,
@@ -419,69 +452,80 @@ impl List {
     ) -> bool {
         let look = Look::of(ui);
         let state = parts.accounts.iter().find(|own| own.slot == Some(slot));
-        let (status, level) = state.map_or(("", Level::Quiet), |account| tag(account).0);
-        let mut removed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(crate::windows::limit_settings::account_label(
-                ui.ctx(),
-                name,
-            ));
-            if named && let Some((_, label)) = tool_limits::provider(check) {
-                ui.label(RichText::new(label).small().color(look.muted));
-            }
-            let confirming = self.removing == Some(slot);
-            let width = if confirming { 190.0 } else { 120.0 };
-            rows::row_end(ui, width, |ui| {
-                if confirming {
-                    let confirm = RichText::new(phrase(ui, "Confirm remove"));
-                    let confirm = confirm.color(ui.visuals().error_fg_color);
-                    let confirm = ui.button(confirm);
-                    if confirm.clicked() {
-                        self.removing = None;
-                        match parts.credentials.remove(slot) {
-                            Ok(()) => removed = true,
-                            Err(message) => self.message = Some((entry.id, message)),
-                        }
+        let paused = parts.providers.is_paused(slot);
+        let (status, level) = match state {
+            _ if paused => ("Account paused", Level::Quiet),
+            Some(account) => tag(account).0,
+            None => ("", Level::Quiet),
+        };
+        let mut changed = false;
+        ui.label(crate::windows::limit_settings::account_label(
+            ui.ctx(),
+            name,
+        ));
+        if named && let Some((_, label)) = tool_limits::provider(check) {
+            ui.label(RichText::new(label).small().color(look.muted));
+        }
+        let confirming = self.removing == Some(slot);
+        let width = if confirming { 190.0 } else { 120.0 };
+        rows::row_end(ui, width, |ui| {
+            if confirming {
+                let confirm = RichText::new(phrase(ui, "Confirm remove"));
+                let confirm = confirm.color(ui.visuals().error_fg_color);
+                let confirm = ui.button(confirm);
+                if confirm.clicked() {
+                    self.removing = None;
+                    match parts.credentials.remove(slot) {
+                        Ok(()) => changed = true,
+                        Err(message) => self.message = Some((entry.id, message)),
                     }
-                    if ui.button(phrase(ui, "Cancel")).clicked() {
-                        self.removing = None;
-                    }
-                    return;
                 }
-                rows::more_menu(ui, "Account actions", |ui| {
-                    let key = tool_limits::takes_key(check);
-                    let replace = if key {
-                        "Replace API key"
-                    } else {
-                        "Replace credential"
-                    };
-                    let mut editor = Editor {
-                        tool: entry.id,
-                        check,
-                        slot: Some(slot),
-                        name: None,
-                        credential: None,
-                    };
-                    if ui.button(phrase(ui, "Rename")).clicked() {
-                        editor.name = Some(parts.credentials.name(slot).unwrap_or_default().into());
-                    } else if ui.button(phrase(ui, replace)).clicked() {
-                        editor.credential = Some(Credential::default());
-                    } else if ui.button(phrase(ui, "Remove account")).clicked() {
-                        ui.close();
-                        self.close();
-                        self.removing = Some(slot);
-                    }
-                    if editor.name.is_some() || editor.credential.is_some() {
-                        ui.close();
-                        self.close();
-                        self.editor = Some(editor);
-                    }
-                });
-                let text = RichText::new(phrase(ui, status)).small();
-                ui.label(text.color(level.color(ui)));
+                if ui.button(phrase(ui, "Cancel")).clicked() {
+                    self.removing = None;
+                }
+                return;
+            }
+            rows::more_menu(ui, "Account actions", |ui| {
+                let key = tool_limits::takes_key(check);
+                let replace = if key {
+                    "Replace API key"
+                } else {
+                    "Replace credential"
+                };
+                let pause = if paused {
+                    "Resume account"
+                } else {
+                    "Pause account"
+                };
+                let mut editor = Editor {
+                    tool: entry.id,
+                    check,
+                    slot: Some(slot),
+                    name: None,
+                    credential: None,
+                };
+                if ui.button(phrase(ui, "Rename")).clicked() {
+                    editor.name = Some(parts.credentials.name(slot).unwrap_or_default().into());
+                } else if ui.button(phrase(ui, replace)).clicked() {
+                    editor.credential = Some(Credential::default());
+                } else if ui.button(phrase(ui, pause)).clicked() {
+                    ui.close();
+                    changed |= parts.providers.set_paused(slot, !paused).is_ok();
+                } else if ui.button(phrase(ui, "Remove account")).clicked() {
+                    ui.close();
+                    self.close();
+                    self.removing = Some(slot);
+                }
+                if editor.name.is_some() || editor.credential.is_some() {
+                    ui.close();
+                    self.close();
+                    self.editor = Some(editor);
+                }
             });
+            let text = RichText::new(phrase(ui, status)).small();
+            ui.label(text.color(level.color(ui)));
         });
-        removed
+        changed
     }
 
     /// The fields of the account that is added, renamed or gets another credential.
@@ -565,6 +609,57 @@ impl Editor {
             None => Ok(()),
         }
     }
+}
+
+/// An account in a line of its own, with a grip once its provider has several. Returns the
+/// account that was moved and its new row.
+fn movable(
+    ui: &mut Ui,
+    slots: &[u64],
+    index: usize,
+    name: &str,
+    add: impl FnOnce(&mut Ui),
+) -> Option<(u64, usize)> {
+    let slot = slots[index];
+    let line = ui.horizontal_wrapped(|ui| {
+        let handle = (slots.len() > 1).then(|| {
+            let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
+            let name = crate::windows::limit_settings::account_label(ui.ctx(), name);
+            let handle = ordered_rows::grip(ui, &label.replace("{name}", &name));
+            handle.dnd_set_drag_payload(slot);
+            handle
+        });
+        add(ui);
+        handle
+    });
+    let handle = line.inner?;
+    let keys = ordered_rows::keys(ui, &handle, index, slots.len() - 1);
+    let row = ui.scope_id().with("row");
+    let row = ui.interact(line.response.rect, row, Sense::hover());
+    let dropped = ordered_rows::drop(ui, &row, slot, index, slots);
+    keys.map(|row| (slot, row)).or(dropped)
+}
+
+fn move_account(parts: &mut Parts, slots: &[u64], moved: Option<(u64, usize)>) -> bool {
+    moved.is_some_and(|(slot, row)| parts.providers.move_account(slots, slot, row).is_ok())
+}
+
+/// The order of the Codex accounts of this computer, once there are several.
+fn codex_order(ui: &mut Ui, parts: &mut Parts) -> bool {
+    let own = parts.accounts.iter();
+    let own = own.filter(|account| account.entry().id == CODEX);
+    let own: Vec<_> = own
+        .filter_map(|account| Some((account.slot?, account.title(ui))))
+        .collect();
+    let slots: Vec<_> = own.iter().map(|(slot, _)| *slot).collect();
+    let mut changed = false;
+    for (index, (slot, name)) in own.iter().enumerate().filter(|_| own.len() > 1) {
+        ui.push_id(slot, |ui| {
+            let moved = movable(ui, &slots, index, name, |ui| _ = ui.label(name));
+            changed |= move_account(parts, &slots, moved);
+        });
+    }
+    changed
 }
 
 struct Pressed {

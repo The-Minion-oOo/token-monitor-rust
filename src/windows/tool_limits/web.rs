@@ -2,7 +2,8 @@ mod parsers;
 #[cfg(test)]
 mod tests;
 
-use chrono::{Days, Local, Utc};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Datelike, Days, FixedOffset, Local, TimeZone, Utc};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::{
@@ -31,6 +32,13 @@ const QODER_TEAM_ROUTE: &str = "/api/v1/me/organization-shared-usages/big_model_
 const TRAE_TOKEN_ROUTE: &str = "/cloudide/api/v3/common/GetUserToken";
 const TRAE_SUMMARY_ROUTE: &str = "/trae/api/v2/pay/user_current_entitlement_list";
 
+const DEEPSEEK_COST_ROUTE: &str = "/api/v0/usage/by_api_key/cost";
+const KIMI_USAGE_ROUTE: &str = "/apiv2/kimi.gateway.billing.v1.BillingService/GetUsages";
+const KIMI_PLAN_ROUTE: &str =
+    "/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats";
+/// The plan only adds to the usage, so it isn't waited for as long.
+const KIMI_PLAN_MS: u32 = 2_000;
+
 // What the usage page of the Gemini app asks for.
 const GEMINI_ROUTE: &str = "/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery";
 const GEMINI_QUERY: &str = "2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=";
@@ -40,10 +48,12 @@ const GEMINI_VARIABLES: &str = r#"{"g1Request":{"entrypoints":["GEMINI_USAGE_SET
 pub(super) enum Provider {
     CommandCode,
     Cursor,
+    DeepSeek,
     Devin,
     Gemini,
     Grok,
     Hark,
+    Kimi,
     Manus,
     MimoConsole,
     MistralVibe,
@@ -65,10 +75,12 @@ impl Provider {
         Some(match self {
             Self::CommandCode => "api.commandcode.ai",
             Self::Cursor => "cursor.com",
+            Self::DeepSeek => "platform.deepseek.com",
             Self::Devin => "app.devin.ai",
             Self::Gemini => "gemini.google.com",
             Self::Grok => "cli-chat-proxy.grok.com",
             Self::Hark => "hark.com",
+            Self::Kimi => "www.kimi.com",
             Self::Manus => "api.manus.im",
             Self::MimoConsole => MIMO_HOST,
             Self::MistralVibe => "console.mistral.ai",
@@ -89,10 +101,12 @@ impl Provider {
         match self {
             Self::CommandCode => "Command Code dashboard Cookie",
             Self::Cursor => "WorkosCursorSessionToken cookie",
+            Self::DeepSeek => "DeepSeek platform Authorization value",
             Self::Devin => "Devin web Authorization value",
             Self::Gemini => "Gemini usage page Cookie",
             Self::Grok => "Grok Build OAuth access token",
             Self::Hark => "Hark session token",
+            Self::Kimi => "Kimi access token or kimi-auth Cookie",
             Self::Manus => "Manus session ID",
             Self::MimoConsole => "MiMo console Cookie",
             Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
@@ -154,19 +168,13 @@ impl Provider {
             workspace,
             cancel,
             |host, route, method, headers| {
-                if self == Self::CommandCode && route == COMMAND_CODE_SUBSCRIPTION {
-                    http::request_bounded(
-                        host,
-                        443,
-                        route,
-                        method,
-                        headers,
-                        http::RESPONSE_LIMIT,
-                        COMMAND_CODE_PHASE_MS,
-                    )
-                } else {
-                    http::request(host, 443, route, method, headers, 512 * 1024)
-                }
+                let phase = match route {
+                    COMMAND_CODE_SUBSCRIPTION => COMMAND_CODE_PHASE_MS,
+                    KIMI_PLAN_ROUTE => KIMI_PLAN_MS,
+                    _ => return http::request(host, 443, route, method, headers, 512 * 1024),
+                };
+                let limit = http::RESPONSE_LIMIT;
+                http::request_bounded(host, 443, route, method, headers, limit, phase)
             },
         )
     }
@@ -278,6 +286,16 @@ impl Provider {
                 plan = usage.plan();
                 usage.rows()?
             }
+            Self::DeepSeek => {
+                let headers = [
+                    ("Authorization", credential.header.as_str()),
+                    ("Accept", "application/json"),
+                ];
+                let ([start, end], tz) = month_so_far(Local::now().fixed_offset());
+                let route = format!("{DEEPSEEK_COST_ROUTE}?start={start}&end={end}&tz={tz}");
+                let body = get(&route, http::Method::Get, &headers)?;
+                parsers::deepseek(&json(&body)?, [start, end])?
+            }
             Self::Devin => {
                 let organization = devin_organization(workspace).ok_or(Error::Invalid)?;
                 let internal = organization.internal();
@@ -369,6 +387,28 @@ impl Provider {
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
                 parsers::hark(&json(&body)?)?
+            }
+            Self::Kimi => {
+                let bearer = credential.header.as_str();
+                let token = bearer.strip_prefix("Bearer ").ok_or(Error::Invalid)?;
+                let cookie = secret(&["kimi-auth=", token]);
+                let session = kimi_session(token);
+                let mut headers = vec![
+                    ("Authorization", bearer),
+                    ("Cookie", cookie.as_str()),
+                    ("Accept", "application/json"),
+                    ("Origin", "https://www.kimi.com"),
+                    ("Referer", "https://www.kimi.com/code/console"),
+                    ("connect-protocol-version", "1"),
+                    ("x-language", "en-US"),
+                    ("x-msh-platform", "web"),
+                ];
+                headers.extend(session.iter().map(|(name, id)| (*name, id.as_str())));
+                let coding = http::Method::PostJson(br#"{"scope":["FEATURE_CODING"]}"#);
+                let usage = json(&get(KIMI_USAGE_ROUTE, coding, &headers)?)?;
+                let stats = get(KIMI_PLAN_ROUTE, empty, &headers);
+                let stats = stats.and_then(|body| json(&body)).unwrap_or_default();
+                parsers::kimi(&usage, &stats)?
             }
             Self::Manus => {
                 let headers = [
@@ -639,6 +679,38 @@ impl Provider {
             notices: Vec::new(),
         })
     }
+}
+
+/// The first second of the month and the end of today, with the offset DeepSeek counts days in.
+/// It has one offset for the whole month, also when the clocks changed in it.
+fn month_so_far(now: DateTime<FixedOffset>) -> ([i64; 2], i32) {
+    let midnight = |date: chrono::NaiveDate| {
+        let midnight = date.and_hms_opt(0, 0, 0).expect("a time of day");
+        now.offset()
+            .from_local_datetime(&midnight)
+            .unwrap()
+            .timestamp()
+    };
+    let today = now.date_naive();
+    let first = today.with_day(1).expect("a first day");
+    let day = 24 * 60 * 60;
+    let tz = now.offset().local_minus_utc();
+    ([midnight(first), midnight(today) + day], tz)
+}
+
+/// What the Kimi console sends about the session beside its token, which names all of it.
+fn kimi_session(token: &str) -> Vec<(&'static str, String)> {
+    let payload = token.split('.').nth(1).filter(|_| jwt(token));
+    let payload = payload.and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok());
+    let payload = payload.and_then(|payload| serde_json::from_slice::<Value>(&payload).ok());
+    let payload = payload.unwrap_or_default();
+    let names = [
+        ("x-msh-device-id", "device_id"),
+        ("x-msh-session-id", "ssid"),
+        ("x-traffic-id", "sub"),
+    ];
+    let named = |(header, name)| Some((header, verified_provider_id(&payload[name])?));
+    names.into_iter().filter_map(named).collect()
 }
 
 fn workspace_id(input: &str) -> Option<Uuid> {
@@ -959,6 +1031,18 @@ fn hark_token(raw: &str) -> Option<&str> {
     .then_some(token)
 }
 
+/// The token of an Authorization header, or the text as it is.
+fn bearer(raw: &str) -> &str {
+    let token = raw
+        .split_once(':')
+        .filter(|(label, _)| label.eq_ignore_ascii_case("authorization"))
+        .map_or(raw, |(_, value)| value.trim());
+    token
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map_or(token, |(_, value)| value.trim())
+}
+
 struct Session {
     header: Zeroizing<String>,
     device: Option<String>,
@@ -1009,15 +1093,20 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             }
             secret(&["WorkosCursorSessionToken=", value])
         }
+        Provider::DeepSeek => {
+            let token = bearer(raw);
+            // A key for the API doesn't open the platform.
+            (super::valid_key(token) && !token.starts_with("sk-"))
+                .then(|| secret(&["Bearer ", token]))?
+        }
+        Provider::Kimi => {
+            let token = bearer(raw);
+            let named = |name| named_cookie(token, name);
+            let token = named("kimi-auth").or_else(|| named("access_token"))?;
+            super::valid_key(token).then(|| secret(&["Bearer ", token]))?
+        }
         Provider::Devin | Provider::Grok => {
-            let token = raw
-                .split_once(':')
-                .filter(|(label, _)| label.eq_ignore_ascii_case("authorization"))
-                .map_or(raw, |(_, value)| value.trim());
-            let token = token
-                .split_once(' ')
-                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-                .map_or(token, |(_, value)| value.trim());
+            let token = bearer(raw);
             let unpadded = token.trim_end_matches('=');
             (super::valid_key(token)
                 && !unpadded.is_empty()

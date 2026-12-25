@@ -1,9 +1,11 @@
 //! The limit readings the app already has, in one shape for Home, the Dashboard, the
 //! Edge Dock, the floating bubble and the tray. Nothing here starts a request.
 
+#[cfg(windows)]
+use super::appearance::Palette;
 use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
-use super::{appearance::Palette, limit_providers, limit_settings, tool_limits};
+use super::{limit_providers, limit_settings, tool_limits};
 use crate::desktop_locale::Language;
 use crate::hub::shared_settings::has_address;
 use crate::tray_quota::{self, Observation, duration_label};
@@ -70,6 +72,7 @@ impl Provider {
         self.entry().color
     }
 
+    #[cfg(windows)]
     pub(super) fn color(self, palette: Palette) -> eframe::egui::Color32 {
         palette.vendor(self.vendor())
     }
@@ -169,12 +172,14 @@ pub(super) enum Status {
     NotSetUp,
     RateLimited,
     Unavailable,
+    /// The keyring of this computer is locked, or the user didn't let the app use it.
+    Locked,
 }
 
 impl Status {
     /// Whether the last good reading stays, as an old one, until a later check.
     pub(super) fn passes(self) -> bool {
-        matches!(self, Self::RateLimited | Self::Unavailable)
+        matches!(self, Self::RateLimited | Self::Unavailable | Self::Locked)
     }
 }
 
@@ -269,6 +274,18 @@ pub(super) fn codex_plan(name: &str) -> Option<String> {
             shown.collect::<Vec<_>>().join(" ")
         }
     })
+}
+
+/// A percentage with the word that says which way it counts, or an amount.
+pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
+    let value = window.value(language, show_used);
+    match window.used {
+        Some(used) => {
+            let word = limit_settings::shown(used, show_used).1;
+            format!("{value} {}", language.phrase(word))
+        }
+        None => value,
+    }
 }
 
 /// The length of a window of so many minutes.
@@ -382,7 +399,7 @@ impl Window {
 
     /// The label and the reading, such as `5h 64% left`.
     pub(super) fn brief(&self, language: Language, show_used: bool) -> String {
-        let reading = super::limits_view::reading(language, self, show_used);
+        let reading = reading(language, self, show_used);
         format!("{} {reading}", language.phrase(&self.label))
     }
 
@@ -651,9 +668,29 @@ pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -
         let found = own.iter().any(|state| !missing(state));
         let mut first = true;
         own.retain(|state| !missing(state) || (!found && std::mem::take(&mut first)));
+        if entry.id == limit_providers::CODEX {
+            own = once(own);
+        }
         own
     };
     shown.into_iter().flat_map(own).collect()
+}
+
+/// Two Codex folders can be signed in to the same account and workspace, which counts once.
+fn once(states: Vec<State>) -> Vec<State> {
+    let key = |state: &State| state.quota.as_ref()?.accounts.first()?.key.clone();
+    let mut kept: Vec<State> = Vec::new();
+    for state in states {
+        let same = key(&state);
+        match kept
+            .iter_mut()
+            .find(|own| same.is_some() && key(own) == same)
+        {
+            Some(own) => own.signed_in |= state.signed_in,
+            None => kept.push(state),
+        }
+    }
+    kept
 }
 
 /// The current reading of each account. The last one of another computer stands in for a
@@ -964,6 +1001,45 @@ pub(super) mod tests {
             missing,
         ];
         assert_eq!(shown(states), accounts);
+
+        // The active Codex profile stands for another folder with the same account.
+        let codex = |account: Option<u64>, key: Option<&str>, signed_in| {
+            let key = key.map(|key| AccountIdentity {
+                provider: crate::windows::hub_receiver::AccountProvider::Codex,
+                key: key.into(),
+            });
+            let mut quota = quota(Provider::CODEX, vec![Window::timed(300, 1.0, None)]);
+            quota.accounts = vec![Account {
+                key,
+                ..Account::default()
+            }];
+            State {
+                quota: Some(quota),
+                signed_in,
+                ..state("codex", Status::Ready, account)
+            }
+        };
+        let states = vec![
+            codex(Some(2), Some("one"), false),
+            codex(Some(1), Some("one"), true),
+            codex(Some(3), Some("two"), false),
+            codex(Some(4), None, false),
+            codex(Some(5), None, false),
+        ];
+        let kept = arrange(vec![limit_providers::find("codex").unwrap()], states);
+        let kept: Vec<_> = kept
+            .iter()
+            .map(|own| (own.account, own.signed_in))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (Some(2), true),
+                (Some(3), false),
+                (Some(4), false),
+                (Some(5), false)
+            ]
+        );
     }
 
     #[test]

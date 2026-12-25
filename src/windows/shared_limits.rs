@@ -187,7 +187,7 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
         Status::SignedOut | Status::Rejected => "unauthorized",
         Status::NotSetUp => "notConfigured",
         Status::RateLimited => "rateLimited",
-        Status::Unavailable => "unavailable",
+        Status::Unavailable | Status::Locked => "unavailable",
     };
     let id = state.provider.id();
     let account = quota.and_then(|quota| quota.accounts.first());

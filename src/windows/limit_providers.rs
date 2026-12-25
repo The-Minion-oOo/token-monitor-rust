@@ -6,6 +6,7 @@ use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
 use super::limit_readings::State;
 use super::limit_settings;
+#[cfg(windows)]
 use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
 use super::tool_limits;
@@ -66,7 +67,7 @@ pub(super) const CATALOG: [Entry; 37] = [
         color: "droid",
         ..entry("factory", "Factory Droid", &["factory"])
     },
-    entry("kimi", "Kimi", &["kimi"]),
+    entry("kimi", "Kimi", &["kimi", "kimi-web"]),
     cli("grok", "Grok", &["grok-cli", "grok"]),
     entry("copilot", "GitHub Copilot", &["copilot"]),
     entry("zed", "Zed", &["zed"]),
@@ -89,7 +90,7 @@ pub(super) const CATALOG: [Entry; 37] = [
         &["workbuddy", "workbuddy-international"],
     ),
     entry("qoder", "Qoder", &["qoder"]),
-    entry("deepseek", "DeepSeek", &["deepseek"]),
+    entry("deepseek", "DeepSeek", &["deepseek", "deepseek-web"]),
     entry("devin", "Devin", &["devin"]),
     entry(
         "minimax",
@@ -152,6 +153,9 @@ struct Saved {
     /// Ask Codex for its limits while the Limits page is closed. An older profile only has
     /// the readings from its local sessions then, until Codex is turned on again.
     codex_in_background: bool,
+    /// Ask Claude Code for its limits with its own command. An older profile only has the
+    /// readings of its status line, until this or Claude is turned on.
+    claude_command: bool,
     /// Home's own order and what it leaves out. Without an order the lowest comes first.
     home_order: Vec<String>,
     home_hidden: Vec<String>,
@@ -159,6 +163,10 @@ struct Saved {
     dashboard_order: Vec<String>,
     /// The usage items that are left out everywhere, as `provider/item`.
     hidden_items: Vec<String>,
+    /// The saved accounts that aren't checked for now.
+    paused: Vec<u64>,
+    /// The accounts of this computer the user placed. The others follow.
+    account_order: Vec<u64>,
 }
 
 /// Which list an order belongs to.
@@ -255,6 +263,7 @@ impl Providers {
         };
         let seeded = Saved {
             codex_in_background: true,
+            claude_command: true,
             ..Saved::new(found, &[])
         };
         self.change(seeded)
@@ -325,6 +334,7 @@ impl Providers {
         }
     }
 
+    #[cfg(windows)]
     /// The usage items of a provider that is read now, and whether each one is shown.
     pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<(String, bool)> {
         let mut items: Vec<(String, bool)> = Vec::new();
@@ -383,12 +393,15 @@ impl Providers {
                 check,
                 origin,
             };
-            let before = checks.len();
-            for &check in entry.adapters {
-                let saved = credentials.accounts(check).map(Record::unnamed);
-                checks.extend(saved.map(|record| wanted(check, Origin::Saved(record))));
-            }
-            if checks.len() > before {
+            let mut saved = accounts(entry, credentials).peekable();
+            if saved.peek().is_some() {
+                // Paused accounts don't bring back the sign-in they took the place of.
+                let active = saved.filter(|record| !self.is_paused(record.id));
+                checks.extend(active.filter_map(|record| {
+                    let mut adapters = entry.adapters.iter();
+                    let check = adapters.find(|check| **check == record.check)?;
+                    Some(wanted(check, Origin::Saved(record.unnamed())))
+                }));
                 continue;
             }
             if entry.background {
@@ -402,8 +415,58 @@ impl Providers {
         checks
     }
 
+    pub(super) fn is_paused(&self, account: u64) -> bool {
+        self.saved.value.paused.contains(&account)
+    }
+
+    /// Whether every saved account of a provider is paused, so nothing is shown of it.
+    pub(super) fn rests(&self, entry: &Entry, credentials: &Credentials) -> bool {
+        let mut saved = accounts(entry, credentials).peekable();
+        saved.peek().is_some() && saved.all(|record| self.is_paused(record.id))
+    }
+
+    pub(super) fn set_paused(&mut self, account: u64, on: bool) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.paused.retain(|paused| *paused != account);
+        if on {
+            next.paused.push(account);
+        }
+        self.change(next)
+    }
+
+    /// Where the user put an account among the others of its provider.
+    pub(super) fn account_place(&self, account: u64) -> Option<usize> {
+        let mut order = self.saved.value.account_order.iter();
+        order.position(|placed| *placed == account)
+    }
+
+    /// Moves an account to another row of the accounts of its provider.
+    pub(super) fn move_account(
+        &mut self,
+        shown: &[u64],
+        account: u64,
+        row: usize,
+    ) -> Result<(), &'static str> {
+        let mut own: Vec<_> = shown.iter().copied().filter(|id| *id != account).collect();
+        own.insert(row.min(own.len()), account);
+        let mut next = self.saved.value.clone();
+        next.account_order.retain(|placed| !own.contains(placed));
+        next.account_order.extend(own);
+        self.change(next)
+    }
+
     pub(super) fn codex_in_background(&self) -> bool {
         self.saved.value.codex_in_background && self.enabled(CODEX)
+    }
+
+    pub(super) fn asks_claude(&self) -> bool {
+        self.saved.value.claude_command && self.enabled(CLAUDE)
+    }
+
+    pub(super) fn set_asks_claude(&mut self, on: bool) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.claude_command = on;
+        self.change(next)
     }
 
     /// The background checks and the readers of Codex and Claude Code follow the list. Without `background`
@@ -417,13 +480,20 @@ impl Providers {
         [codex, claude]: [&mut Limits; 2],
     ) {
         let wanted = if background {
-            self.background(credentials)
+            let mut wanted = self.background(credentials);
+            let beside = self.enabled(CODEX).then(|| codex.beside());
+            wanted.extend(beside.into_iter().flatten().map(|profile| Wanted {
+                tool: CODEX,
+                check: CODEX,
+                origin: Origin::Codex(profile),
+            }));
+            wanted
         } else {
             Vec::new()
         };
         checks.configure(wanted, saved);
         codex.configure(saved, background && self.codex_in_background());
-        claude.configure(saved, false);
+        claude.configure(saved, background && self.asks_claude());
     }
 
     fn change(&mut self, next: Saved) -> Result<(), &'static str> {
@@ -439,7 +509,7 @@ impl Providers {
         Err(message.unwrap_or("Could not save the settings."))
     }
 
-    /// Turning Codex on asks it for its limits in the background from then on.
+    /// Turning Codex or Claude on asks it for its limits in the background from then on.
     pub(super) fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
         if on == self.enabled(id) {
             return Ok(());
@@ -449,6 +519,7 @@ impl Providers {
         if on {
             next.enabled.push(id.into());
             next.codex_in_background |= id == CODEX;
+            next.claude_command |= id == CLAUDE;
         }
         self.change(next)
     }
@@ -490,6 +561,7 @@ impl Providers {
         limits.set_enabled(codex, claude);
     }
 
+    #[cfg(windows)]
     pub(super) fn apply(&mut self, place: Place, change: Change) -> Result<(), &'static str> {
         match change {
             Change::Move(id, row) => self.move_to(place, id, row),
@@ -503,6 +575,15 @@ impl Providers {
         next.placed_mut(place).clear();
         self.change(next)
     }
+}
+
+/// The saved accounts of a provider, one kind of credential after the other.
+fn accounts<'a>(
+    entry: &'a Entry,
+    credentials: &'a Credentials,
+) -> impl Iterator<Item = &'a Record> {
+    let checks = entry.adapters.iter();
+    checks.flat_map(|check| credentials.accounts(check))
 }
 
 /// The tools with usage here whose limits need no pasted credential. This looks at
@@ -539,7 +620,7 @@ mod tests {
     fn checks(providers: &Providers, credentials: &Credentials) -> Vec<String> {
         let checks = providers.background(credentials).into_iter();
         let name = |wanted: Wanted| match wanted.origin {
-            Origin::Cli => wanted.check.into(),
+            Origin::Cli | Origin::Codex(_) => wanted.check.into(),
             Origin::SignIn => format!("{}?", wanted.check),
             Origin::Saved(record) => format!("{}#{}", wanted.check, record.id),
         };
@@ -683,6 +764,14 @@ mod tests {
         providers.set_enabled(CODEX, false).unwrap();
         providers.set_enabled(CODEX, true).unwrap();
         assert!(providers.codex_in_background());
+
+        // Claude Code is asked once Claude is turned on, until its own switch is off.
+        assert!(!providers.asks_claude());
+        providers.set_enabled(CLAUDE, false).unwrap();
+        providers.set_enabled(CLAUDE, true).unwrap();
+        assert!(open().asks_claude());
+        providers.set_asks_claude(false).unwrap();
+        assert!(!open().asks_claude());
     }
 
     #[test]
@@ -711,6 +800,38 @@ mod tests {
             "minimax-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), expected);
+
+        // A paused account isn't checked, and the sign-in here doesn't stand in for it.
+        providers.set_paused(zai, true).unwrap();
+        providers.set_paused(first, true).unwrap();
+        let mut providers = Providers::open(root.path(), limits(true, true), None);
+        let active = [
+            "muse",
+            &format!("deepseek#{second}"),
+            "minimax?",
+            "minimax-cn?",
+        ];
+        assert_eq!(checks(&providers, &credentials), active);
+        let rests = |id| providers.rests(find(id).unwrap(), &credentials);
+        assert_eq!(
+            ["zai", "deepseek", "minimax"].map(rests),
+            [true, false, false]
+        );
+        for account in [zai, first] {
+            providers.set_paused(account, false).unwrap();
+        }
+        assert_eq!(checks(&providers, &credentials), expected);
+
+        // The order of one provider leaves the others alone.
+        let places =
+            |providers: &Providers| [first, second, zai].map(|id| providers.account_place(id));
+        assert_eq!(places(&providers), [None; 3]);
+        providers.move_account(&[first, second], second, 0).unwrap();
+        assert_eq!(places(&providers), [Some(1), Some(0), None]);
+        providers.move_account(&[zai], zai, 5).unwrap();
+        providers.move_account(&[second, first], second, 1).unwrap();
+        let [one, two, other] = places(&providers).map(Option::unwrap);
+        assert!(one < two && other < one);
         providers.set_enabled("deepseek", false).unwrap();
         credentials.remove(zai).unwrap();
         let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
@@ -734,7 +855,7 @@ mod tests {
     #[test]
     fn local_folders_decide_whether_codex_and_claude_were_found() {
         let root = tempfile::tempdir().unwrap();
-        let config = crate::windows::support_report::tests::config(root.path());
+        let config = Config::fixture(root.path());
         let local = |config: &Config| {
             let mut found = found(config);
             found.retain(|id| [CLAUDE, CODEX].contains(id));

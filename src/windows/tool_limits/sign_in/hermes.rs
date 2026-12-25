@@ -52,8 +52,15 @@ fn folders(set: &dyn Fn(&str) -> Option<String>, user: &Path) -> [Vec<PathBuf>; 
         Some(rest) if rest.starts_with(['/', '\\']) => user.join(&rest[1..]),
         _ => path.into(),
     };
-    let local = set("LOCALAPPDATA").map_or_else(|| user.join("AppData/Local"), PathBuf::from);
-    let native = local.join("hermes");
+    let older = user.join(".hermes");
+    // Only Windows has another place for it.
+    let native = if cfg!(windows) {
+        let local = set("LOCALAPPDATA").map(PathBuf::from);
+        let local = local.unwrap_or_else(|| user.join("AppData/Local"));
+        local.join("hermes")
+    } else {
+        older.clone()
+    };
     let (homes, roots) = if let Some(home) = set("HERMES_HOME").map(expand) {
         let plain = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
         let root = if plain(&home).starts_with(plain(&native)) {
@@ -64,10 +71,9 @@ fn folders(set: &dyn Fn(&str) -> Option<String>, user: &Path) -> [Vec<PathBuf>; 
         };
         (vec![home, root.clone()], vec![root])
     } else {
-        let older = user.join(".hermes");
         let used = |home: &Path| home.join("state.db").is_file();
         let mut homes = vec![native];
-        if used(&older) || !used(&homes[0]) {
+        if homes[0] != older && (used(&older) || !used(&homes[0])) {
             homes.push(older);
         }
         (homes.clone(), homes)

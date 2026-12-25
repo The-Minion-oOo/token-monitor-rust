@@ -1,10 +1,13 @@
-//! The credentials the user saved for limits, each encrypted for the current Windows user
+//! The credentials the user saved for limits, each encrypted for the current user
 //! and bound to its check, its account and the host it is sent to.
 
 use super::limit_providers;
 use super::profile_json::{self, Stored};
 use super::tool_limits::{self, Credential};
-use crate::dpapi;
+#[cfg(windows)]
+pub(super) use crate::dpapi as vault;
+#[cfg(unix)]
+pub(super) use crate::keyring as vault;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -13,7 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER};
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -30,7 +32,7 @@ pub(super) struct Record {
     pub(super) check: String,
     /// The adapter's own host. Empty when the user chose the server, which is sealed too.
     host: String,
-    /// Base64 of what Windows encrypted.
+    /// Base64 of what Windows encrypted, or this app with the key in the keyring of the user.
     protected: String,
     /// The name the user gave the account, encrypted too. A key could be typed there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,7 +62,7 @@ pub(super) fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
     serde_json::to_writer(&mut length, value)?;
     let mut text = Zeroizing::new(Vec::with_capacity(length.0));
     serde_json::to_writer(&mut *text, value)?;
-    let protected = dpapi::protect(&text, Some(scope.as_bytes()))?;
+    let protected = vault::protect(&text, Some(scope.as_bytes()))?;
     Ok(STANDARD.encode(protected))
 }
 
@@ -68,12 +70,28 @@ pub(super) fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
 pub(super) fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> io::Result<T> {
     let damaged = || io::Error::from(io::ErrorKind::InvalidData);
     let protected = STANDARD.decode(protected).map_err(|_| damaged())?;
-    let text = dpapi::unprotect(&protected, Some(scope.as_bytes()));
-    let text = text.map_err(|error| match error.raw_os_error().map(|code| code as u32) {
-        Some(ERROR_INVALID_DATA | ERROR_INVALID_PARAMETER) => damaged(),
-        _ => error,
+    let text = vault::unprotect(&protected, Some(scope.as_bytes()));
+    let text = text.map_err(|error| {
+        if vault::is_damage(&error) {
+            damaged()
+        } else {
+            error
+        }
     })?;
     serde_json::from_slice(&Zeroizing::new(text)).map_err(|_| damaged())
+}
+
+/// Why nothing was saved. Without a keyring a credential isn't written at all.
+fn unsealed(error: io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied if cfg!(unix) => {
+            "Not saved. Unlock the keyring of this computer or allow its use, then try again."
+        }
+        io::ErrorKind::Unsupported if cfg!(unix) => {
+            "Not saved. The keyring of this computer is unavailable."
+        }
+        _ => SAVE_ERROR,
+    }
 }
 
 impl Record {
@@ -145,6 +163,8 @@ fn load(path: &Path) -> io::Result<Saved> {
 pub(super) struct Credentials {
     saved: Stored<Saved>,
     names: BTreeMap<u64, String>,
+    /// Some names didn't open, because the keyring was locked or refused.
+    closed_names: bool,
 }
 
 impl Credentials {
@@ -153,18 +173,31 @@ impl Credentials {
         let mut credentials = Self {
             saved,
             names: BTreeMap::new(),
+            closed_names: false,
         };
         credentials.read_names();
         credentials
     }
 
     fn read_names(&mut self) {
-        let accounts = self.saved.value.accounts.iter();
-        let name = |account: &Record| {
-            let name = unseal(NAME_SCOPE, account.name.as_ref()?).ok()?;
-            Some((account.id, name))
-        };
-        self.names = accounts.filter_map(name).collect();
+        self.names.clear();
+        self.closed_names = false;
+        for account in &self.saved.value.accounts {
+            let Some(name) = &account.name else {
+                continue;
+            };
+            match unseal(NAME_SCOPE, name) {
+                Ok(name) => _ = self.names.insert(account.id, name),
+                Err(error) => self.closed_names |= error.kind() == io::ErrorKind::PermissionDenied,
+            }
+        }
+    }
+
+    /// Reads the names again that the keyring didn't open before.
+    pub(super) fn open_names(&mut self) {
+        if self.closed_names {
+            self.read_names();
+        }
     }
 
     pub(super) fn name(&self, id: u64) -> Option<&str> {
@@ -186,9 +219,10 @@ impl Credentials {
         if name == self.name(id).unwrap_or_default() {
             return Ok(());
         }
+        vault::ask_again();
         let sealed = match name {
             "" => None,
-            name => Some(seal(NAME_SCOPE, &name).map_err(|_| SAVE_ERROR)?),
+            name => Some(seal(NAME_SCOPE, &name).map_err(unsealed)?),
         };
         let mut next = self.saved.value.clone();
         let mut accounts = next.accounts.iter_mut();
@@ -214,10 +248,11 @@ impl Credentials {
         let host = tool_limits::destination(check, credential)
             .ok_or("Check the credential and the fields beside it.")?;
         let entry = limit_providers::find(check).ok_or(SAVE_ERROR)?;
+        vault::ask_again();
         let mut next = self.saved.value.clone();
         let mut lost = Vec::new();
         let mut same = None;
-        // One that Windows can't open now stays, and so does a check from a newer version.
+        // One that can't be opened now stays, and so does a check from a newer version.
         next.accounts.retain(|account| {
             let opened = account.unseal();
             if account.check == check && opened.as_ref().is_ok_and(|known| known == credential) {
@@ -254,7 +289,7 @@ impl Credentials {
             id,
             check: check.into(),
             host: host.into(),
-            protected: seal(&scope(id, check, host), credential).map_err(|_| SAVE_ERROR)?,
+            protected: seal(&scope(id, check, host), credential).map_err(unsealed)?,
             name,
         });
         if serde_json::to_vec_pretty(&next).map_or(true, |text| text.len() as u64 > FILE_LIMIT) {
@@ -340,7 +375,7 @@ impl Credentials {
 
 fn new_id() -> io::Result<u64> {
     let mut id = [0; 8];
-    dpapi::random(&mut id)?;
+    vault::random(&mut id)?;
     Ok(u64::from_le_bytes(id).max(1))
 }
 

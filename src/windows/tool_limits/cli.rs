@@ -1,28 +1,23 @@
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
-use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use super::{BailianSite, Error, Source};
-use crate::windows::child_job::ChildJob;
+use crate::platform::{HOME_VARIABLE, child_job, in_background, waiting};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::proxy;
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const NO_AGY_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// What any of these CLIs can need: its home, where it finds other programs and
 /// certificates, and the proxy.
-const ENVIRONMENT: [&str; 20] = [
+const ENVIRONMENT: [&str; 26] = [
     "USERPROFILE",
     "HOME",
     "HOMEDRIVE",
@@ -37,6 +32,12 @@ const ENVIRONMENT: [&str; 20] = [
     "PATH",
     "TEMP",
     "TMP",
+    "TMPDIR",
+    "USER",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
     "NODE_EXTRA_CA_CERTS",
     "SSL_CERT_FILE",
     "HTTP_PROXY",
@@ -58,13 +59,25 @@ fn allowed(name: &str, own: &[&str]) -> bool {
 
 /// The CLI with those variables and its own, whose names start with `own`. The others can
 /// hold the keys of other providers.
-fn command(exe: &Path, own: &[&str]) -> Result<Command, Error> {
+pub(in crate::windows) fn command(exe: &Path, own: &[&str]) -> Result<Command, Error> {
     let mut command = Command::new(exe);
     command
         .env_clear()
         .envs(env::vars_os().filter(|(name, _)| allowed(&name.to_string_lossy(), own)));
+    #[cfg(unix)]
+    add_folder(&mut command, exe);
     proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
     Ok(command)
+}
+
+/// Many CLIs are scripts, and the program that runs them sits beside them.
+#[cfg(unix)]
+pub(in crate::windows) fn add_folder(command: &mut Command, exe: &Path) {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let folders = env::split_paths(&path).chain(exe.parent().map(Path::to_owned));
+    if let Ok(path) = env::join_paths(folders) {
+        command.env("PATH", path);
+    }
 }
 
 pub(super) fn bailian(exe: &Path, own: &[&str]) -> Result<Command, Error> {
@@ -133,7 +146,12 @@ pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<AccountIdentity
         command.args(args).env(NO_AGY_UPDATE.0, NO_AGY_UPDATE.1);
         let limit = Duration::from_secs(seconds);
         // It can write its help to either output.
-        let output = run_with_errors(command, limit, cancel, args[0] == "help").ok()?;
+        let run = if args[0] == "help" {
+            Run::WithErrors
+        } else {
+            Run::Plain
+        };
+        let output = run_with(command, limit, cancel, run).ok()?;
         String::from_utf8(output).ok()
     })
 }
@@ -195,7 +213,7 @@ fn bailian_usage_args(source: Source) -> Option<&'static [&'static str]> {
 }
 
 pub(super) fn bailian_executable() -> Option<PathBuf> {
-    executable("bl")
+    let found = executable("bl")
         .or_else(|| executable("bailian"))
         .or_else(|| {
             [
@@ -205,11 +223,15 @@ pub(super) fn bailian_executable() -> Option<PathBuf> {
             .into_iter()
             .flatten()
             .filter(|root| root.is_absolute())
-            .map(|root| root.join("bin/bl.exe"))
+            .map(|root| root.join(format!("bin/bl{}", env::consts::EXE_SUFFIX)))
             .find(|path| path.is_file())
-        })?
-        .canonicalize()
-        .ok()
+        })?;
+    if cfg!(windows) {
+        found.canonicalize().ok()
+    } else {
+        // What runs a script is beside its link, not beside the script.
+        Some(found)
+    }
 }
 
 pub(super) fn bailian_config_dir(path: Option<OsString>) -> Result<Option<PathBuf>, Error> {
@@ -223,7 +245,12 @@ fn ark_executable() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let app_data = env::var_os("APPDATA").map(PathBuf::from);
     let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let home = env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = env::var_os(HOME_VARIABLE).map(PathBuf::from);
+    let npm = if cfg!(windows) {
+        ".npm-global"
+    } else {
+        ".npm-global/bin"
+    };
     env::split_paths(&path)
         .chain(app_data.map(|path| path.join("npm")))
         .chain(
@@ -233,7 +260,7 @@ fn ark_executable() -> Option<PathBuf> {
         )
         .chain(
             home.iter()
-                .flat_map(|path| [path.join(".npm-global"), path.join(".local/bin")]),
+                .flat_map(|path| [path.join(npm), path.join(".local/bin")]),
         )
         .filter(|dir| dir.is_absolute())
         .flat_map(ark_candidates)
@@ -241,37 +268,67 @@ fn ark_executable() -> Option<PathBuf> {
 }
 
 fn ark_candidates(dir: PathBuf) -> [PathBuf; 4] {
-    let (cpu, binary) = if cfg!(target_arch = "aarch64") {
-        ("arm64", "arkcli-windows-arm64.exe")
-    } else {
-        ("x64", "arkcli-windows-amd64.exe")
+    let (system, os, ending) = match env::consts::OS {
+        "windows" => ("win32", "windows", ".exe"),
+        "macos" => ("darwin", "darwin", ""),
+        _ => ("linux", "linux", ""),
     };
-    let packages = dir.join("node_modules/@volcengine");
+    let (cpu, arch) = if cfg!(target_arch = "aarch64") {
+        ("arm64", "arm64")
+    } else {
+        ("x64", "amd64")
+    };
+    let binary = format!("arkcli-{os}-{arch}{ending}");
+    // npm keeps its packages beside the programs on Windows and in a folder next to theirs elsewhere.
+    let packages = dir.join(if cfg!(windows) {
+        "node_modules/@volcengine"
+    } else {
+        "../lib/node_modules/@volcengine"
+    });
     let wrapper = packages.join("ark-cli");
-    let native = format!("ark-cli-win32-{cpu}/bin/{binary}");
+    let native = format!("ark-cli-{system}-{cpu}/bin/{binary}");
     [
-        dir.join("arkcli.exe"),
+        dir.join(format!("arkcli{ending}")),
         wrapper.join("bin").join(binary),
         wrapper.join("node_modules/@volcengine").join(&native),
         packages.join(native),
     ]
 }
 
-pub(super) fn executable(name: &str) -> Option<PathBuf> {
+/// Where the installers of these CLIs put them. An app that wasn't started from a shell doesn't
+/// have all of them on its path.
+const FOLDERS: &[&str] = if cfg!(windows) {
+    &[".local/bin", ".grok/bin"]
+} else {
+    &[
+        ".local/bin",
+        ".grok/bin",
+        ".npm-global/bin",
+        ".bun/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+};
+
+/// The folders of the search path, then the usual ones of the installers.
+pub(in crate::windows) fn folders() -> impl Iterator<Item = PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
-    let filename = format!("{name}.exe");
-    let home = env::var_os("USERPROFILE").map(PathBuf::from);
-    env::split_paths(&path)
-        .chain(
-            home.iter()
-                .flat_map(|home| [".local/bin", ".grok/bin"].map(|dir| home.join(dir))),
-        )
+    let home = env::var_os(HOME_VARIABLE).map(PathBuf::from);
+    let usual = home.map(|home| FOLDERS.iter().map(move |dir| home.join(dir)));
+    let path: Vec<_> = env::split_paths(&path).collect();
+    path.into_iter()
+        .chain(usual.into_iter().flatten())
         .filter(|dir| dir.is_absolute())
+}
+
+pub(in crate::windows) fn executable(name: &str) -> Option<PathBuf> {
+    let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
+    folders()
         .map(|dir| dir.join(&filename))
         .find(|path| path.is_file())
 }
 
-pub(super) fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
+pub(in crate::windows) fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
     let text = std::str::from_utf8(bytes).ok()?.trim();
     let text = text
         .strip_prefix(name)
@@ -305,58 +362,54 @@ pub(super) fn run_command(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
-    run_with_errors(command, timeout, cancel, false)
+    run_with(command, timeout, cancel, Run::Plain)
 }
 
-/// With `errors`, what the command writes to its error output is read too.
-fn run_with_errors(
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::windows) enum Run {
+    Plain,
+    /// What the command writes to its error output is read too.
+    WithErrors,
+    /// Nothing that it started stays, also after a success.
+    EndAll,
+}
+
+pub(in crate::windows) fn run_with(
     mut command: Command,
     timeout: Duration,
     cancel: &AtomicBool,
-    errors: bool,
+    run: Run,
 ) -> Result<Vec<u8>, Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Unavailable);
     }
     let (mut stdout, output) = io::pipe().map_err(|_| Error::Unavailable)?;
-    let errors = errors.then(|| output.try_clone()).transpose();
+    let errors = (run == Run::WithErrors)
+        .then(|| output.try_clone())
+        .transpose();
     let errors = errors.map_err(|_| Error::Unavailable)?;
-    let mut child = command
-        .current_dir(env::temp_dir())
+    if command.get_current_dir().is_none() {
+        command.current_dir(env::temp_dir());
+    }
+    let mut child = in_background(&mut command)
         .env_remove(crate::hub::SECRET_ENV)
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stderr(errors.map_or_else(Stdio::null, Stdio::from))
         .stdout(output)
         .spawn()
         .map_err(|_| Error::Unavailable)?;
-    let job = ChildJob::attach(child.as_raw_handle());
+    let job = child_job(&child);
     let result = (|| {
         let start = Instant::now();
         let mut output = Vec::new();
         let mut buffer = [0; 8192];
         while start.elapsed() < timeout && !cancel.load(Ordering::Relaxed) {
             let status = child.try_wait().map_err(|_| Error::Unavailable)?;
-            let mut available = 0;
             // Only read bytes already in the pipe. A descendant holding stdout
             // open cannot keep this worker blocked after the command exits.
-            let ready = unsafe {
-                PeekNamedPipe(
-                    stdout.as_raw_handle(),
-                    null_mut(),
-                    0,
-                    null_mut(),
-                    &mut available,
-                    null_mut(),
-                )
-            };
-            if ready == 0
-                && io::Error::last_os_error().raw_os_error() != Some(ERROR_BROKEN_PIPE as i32)
-            {
-                return Err(Error::Unavailable);
-            }
+            let available = waiting(&stdout).map_err(|_| Error::Unavailable)?;
             if available != 0 {
-                let count = (available as usize).min(buffer.len());
+                let count = available.min(buffer.len());
                 if output.len() + count > OUTPUT_LIMIT {
                     return Err(Error::Invalid);
                 }
@@ -382,7 +435,7 @@ fn run_with_errors(
     })();
     // A timeout or cancel also ends whatever a launcher started.
     match job {
-        Some(job) if result.is_ok() => job.release(),
+        Some(job) if result.is_ok() && run != Run::EndAll => job.release(),
         job => drop(job),
     }
     let _ = child.kill();
@@ -410,7 +463,8 @@ mod tests {
                 .iter()
                 .all(|name| ENVIRONMENT.contains(&name.as_str()))
         );
-        assert!(plain.iter().any(|name| name == "SYSTEMROOT"));
+        let needed = if cfg!(windows) { "SYSTEMROOT" } else { "PATH" };
+        assert!(plain.iter().any(|name| name == needed));
         let own = names(&command(exe, &["CARGO_"]).unwrap());
         assert!(own.iter().any(|name| name == "CARGO_MANIFEST_DIR"));
         let bailian = names(&bailian(exe, &BAILIAN_TEAM).unwrap());
@@ -461,9 +515,42 @@ mod tests {
         }
     }
 
+    /// Whether the child of a command ends with it.
+    const ENDINGS: [(&str, &str, Run, bool); 3] = [
+        ("late", "waits", Run::Plain, true),
+        ("done", "leaves", Run::Plain, false),
+        ("alone", "leaves", Run::EndAll, true),
+    ];
+
+    #[cfg(unix)]
     #[test]
     fn a_timed_out_command_ends_its_children_and_a_finished_one_leaves_them() {
-        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+
+        let root = tempfile::tempdir().unwrap();
+        for (name, role, run, ended) in ENDINGS {
+            let file = root.path().join(name);
+            let limit = Duration::from_secs(if role == "waits" { 3 } else { 10 });
+            let result = run_with(fixture(role, &file), limit, &AtomicBool::new(false), run);
+            assert_eq!(result.is_err(), role == "waits");
+            let id = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+            let sleeper = Pid::from_raw(id).unwrap();
+            let start = Instant::now();
+            // The system takes a moment to clear an ended process away.
+            while ended && test_kill_process(sleeper).is_ok() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(10));
+            }
+            if !ended {
+                kill_process(sleeper, Signal::KILL).unwrap();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_command_ends_its_children_and_a_finished_one_leaves_them() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
@@ -471,8 +558,8 @@ mod tests {
         };
 
         let root = tempfile::tempdir().unwrap();
-        for (role, ended) in [("waits", true), ("leaves", false)] {
-            let file = root.path().join(role);
+        for (name, role, run, ended) in ENDINGS {
+            let file = root.path().join(name);
             let watched = file.clone();
             // Open the grandchild while it is alive, so a reused ID cannot match.
             let watcher = thread::spawn(move || {
@@ -489,9 +576,9 @@ mod tests {
                     thread::sleep(Duration::from_millis(10));
                 }
             });
-            let limit = Duration::from_secs(if ended { 3 } else { 10 });
-            let result = run_command(fixture(role, &file), limit, &AtomicBool::new(false));
-            assert_eq!(result.is_err(), ended);
+            let limit = Duration::from_secs(if role == "waits" { 3 } else { 10 });
+            let result = run_with(fixture(role, &file), limit, &AtomicBool::new(false), run);
+            assert_eq!(result.is_err(), role == "waits");
             let process = watcher.join().unwrap();
             let state = unsafe {
                 let state =
@@ -594,10 +681,10 @@ mod tests {
 
     #[test]
     fn the_error_output_is_read_only_when_it_is_wanted() {
-        for wanted in [true, false] {
+        for (run, wanted) in [(Run::WithErrors, true), (Run::Plain, false)] {
             let command = fixture("complains", Path::new(""));
             let cancel = AtomicBool::new(false);
-            let output = run_with_errors(command, Duration::from_secs(10), &cancel, wanted);
+            let output = run_with(command, Duration::from_secs(10), &cancel, run);
             let output = String::from_utf8(output.unwrap()).unwrap();
             assert!(output.contains("1 passed"), "{output}");
             assert_eq!(output.contains("fixture complaint"), wanted);

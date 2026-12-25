@@ -24,6 +24,8 @@ QUOTA_ALIASES = {
     "trae-web": "trae",
     "openrouter-credits": "openrouter",
     "ollama-web": "ollama",
+    "kimi-web": "kimi",
+    "deepseek-web": "deepseek",
     "grok-cli": "grok",
     "newapi-account": "thirdparty",
     "newapi-key": "thirdparty",

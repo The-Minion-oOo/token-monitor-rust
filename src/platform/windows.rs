@@ -1,7 +1,7 @@
 pub(crate) use crate::windows::child_job::ChildJob;
 use std::ffi::{OsString, c_void};
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io;
+use std::io::{self, PipeReader};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -9,12 +9,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Components, Path, PathBuf, Prefix};
 use std::process::{Child, Command};
 use std::ptr::null_mut;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    FILETIME, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING, WAIT_TIMEOUT,
+    ERROR_BROKEN_PIPE, FILETIME, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -25,10 +25,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessIdOfThread, GetProcessTimes, OpenProcess,
+    OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
+    THREAD_SUSPEND_RESUME, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     CommandLineToArgvW, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData,
@@ -43,6 +46,83 @@ pub(crate) fn in_background(command: &mut Command) -> &mut Command {
 /// Ends a command and everything it starts once the job is dropped.
 pub(crate) fn child_job(child: &Child) -> Option<ChildJob> {
     ChildJob::attach(child.as_raw_handle())
+}
+
+/// Starts a command whose children can't leave its job, because it runs only once it is in it.
+pub(crate) async fn spawn_in_job(
+    mut command: tokio::process::Command,
+) -> Option<(tokio::process::Child, ChildJob)> {
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = command.spawn().ok()?;
+    drop(command);
+    if let Some(job) = child.raw_handle().and_then(ChildJob::attach)
+        && child.id().is_some_and(resume_primary_thread)
+    {
+        return Some((child, job));
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
+    None
+}
+
+fn resume_primary_thread(pid: u32) -> bool {
+    // The child has not executed. Verify the owner of its only thread before resuming it.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(snapshot);
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut primary = None;
+        let mut next = Thread32First(snapshot.as_raw_handle(), &mut entry);
+        while next != 0 {
+            if entry.th32OwnerProcessID == pid && primary.replace(entry.th32ThreadID).is_some() {
+                return false;
+            }
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            next = Thread32Next(snapshot.as_raw_handle(), &mut entry);
+        }
+        let Some(thread_id) = primary else {
+            return false;
+        };
+        let thread = OpenThread(
+            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME,
+            0,
+            thread_id,
+        );
+        if thread.is_null() {
+            return false;
+        }
+        let thread = OwnedHandle::from_raw_handle(thread);
+        GetProcessIdOfThread(thread.as_raw_handle()) == pid
+            && ResumeThread(thread.as_raw_handle()) == 1
+    }
+}
+
+/// How many bytes can be read from a pipe without waiting. None are left once it is closed.
+pub(crate) fn waiting(pipe: &PipeReader) -> io::Result<usize> {
+    let mut available = 0;
+    // The call reads nothing and only fills in the count.
+    let ready = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    };
+    if ready == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_BROKEN_PIPE as i32) {
+            return Err(error);
+        }
+    }
+    Ok(available as usize)
 }
 
 /// Whether a path is the file or folder itself and not a link to one.
@@ -238,6 +318,9 @@ pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 pub(crate) fn user_home() -> Option<PathBuf> {
     known_folder(&FOLDERID_Profile)
 }
+
+/// The variable with the home folder of the user.
+pub(crate) const HOME_VARIABLE: &str = "USERPROFILE";
 
 /// The folder where the apps of this user keep their settings.
 pub(crate) fn roaming_app_data() -> Option<PathBuf> {
