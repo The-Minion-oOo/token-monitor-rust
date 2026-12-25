@@ -155,6 +155,8 @@ pub(super) fn parse(
         Source::Copilot
         | Source::OpenCodeLocal
         | Source::Hermes
+        | Source::Kiro
+        | Source::MiniMaxCode(_)
         | Source::AlibabaTeam
         | Source::KiroReport
         | Source::TypeSafeReport
@@ -574,7 +576,7 @@ fn integer(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+pub(super) fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
     let Some(seconds_or_ms) = integer(value) else {
         return iso(value);
     };

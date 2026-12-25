@@ -87,7 +87,7 @@ pub(super) const CATALOG: [Entry; 37] = [
         ..entry("zai", "GLM", &["zai", "zai-cn"])
     },
     entry("zaiteam", "GLM Team", &["zaiteam"]),
-    entry("kiro", "Kiro", &["kiro"]),
+    cli("kiro", "Kiro", &["kiro-cli", "kiro"]),
     entry(
         "workbuddy",
         "WorkBuddy",
@@ -104,6 +104,8 @@ pub(super) const CATALOG: [Entry; 37] = [
             "minimax-cn",
             "minimax-balance",
             "minimax-balance-cn",
+            "minimax-code",
+            "minimax-code-cn",
         ],
     ),
     entry("mistral", "Mistral", &["mistral"]),
@@ -841,6 +843,8 @@ mod tests {
             &format!("deepseek#{second}"),
             "minimax?",
             "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), expected);
 
@@ -853,6 +857,8 @@ mod tests {
             &format!("deepseek#{second}"),
             "minimax?",
             "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), active);
         let rests = |id| providers.rests(find(id).unwrap(), &credentials);
@@ -883,7 +889,15 @@ mod tests {
         let both = ["muse", &format!("muse-web#{web}")];
         assert_eq!(checks(&providers, &credentials)[..2], both);
         credentials.remove(web).unwrap();
-        let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
+        let expected = [
+            "muse",
+            "zai?",
+            "zai-cn?",
+            "minimax?",
+            "minimax-cn?",
+            "minimax-code?",
+            "minimax-code-cn?",
+        ];
         assert_eq!(checks(&providers, &credentials), expected);
     }
 

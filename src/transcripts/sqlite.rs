@@ -354,6 +354,18 @@ pub(crate) fn opencode_costs(
     complete.then_some(costs)
 }
 
+/// One value that an editor made from VS Code keeps in its state database.
+pub(crate) fn editor_state(path: &Path, key: &str) -> Option<Zeroizing<String>> {
+    let mut value = None;
+    let db = Database::open(path)?;
+    db.prepare(c"SELECT value FROM ItemTable WHERE key = ?1")?
+        .scan(key, |row| {
+            value = row.text(0).map(|text| Zeroizing::new(text.to_owned()));
+            false
+        });
+    value
+}
+
 pub(crate) enum Unread {
     /// Another program was writing.
     Locked,

@@ -31,7 +31,7 @@ Run the reference replay with Node against a checkout of v0.108.0 and its locked
 
 ## Account checks still open
 
-Live Kimi and GLM accounts, the overseas Kimi host and automatic ZCode key discovery still need separate checks. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
+Live Kimi and GLM accounts and the overseas Kimi host still need separate checks. ZCode’s own key stays unread, because ZCode encrypts it. [What I left out](WINDOWS_TOOL_QUOTAS.md#background-checks) [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
 ## Large Windows benchmark
 

@@ -3,6 +3,7 @@ pub(super) mod cli;
 mod copilot;
 mod hermes;
 mod kiro;
+mod minimax_code;
 mod opencode_local;
 mod readings;
 mod sign_in;
@@ -54,9 +55,11 @@ enum Source {
     MiniMaxCn,
     MiniMaxBalance,
     MiniMaxBalanceCn,
+    MiniMaxCode(minimax_code::Region),
     Kimi,
     Cline,
     Copilot,
+    Kiro,
     KiroReport,
     TypeSafeReport,
     MimoBalance,
@@ -162,8 +165,9 @@ pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str
         _ if matches!(source, Source::KiroReport | Source::TypeSafeReport) => None,
         _ if source.local_command().is_some() => None,
         Status::NotSetUp if source == Source::Hermes => Some("Run hermes auth add nous"),
-        // Hermes renews its own sign-in.
+        // These renew their own sign-in.
         Status::SignedOut if source == Source::Hermes => Some("Open Hermes"),
+        Status::SignedOut if matches!(source, Source::MiniMaxCode(_)) => Some("Open MiniMax Code"),
         Status::Rejected if key => Some("Update API key"),
         Status::Rejected => Some("Update credential"),
         Status::NotSetUp if key => Some("Add API key"),
@@ -284,6 +288,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("gemini", "Gemini app", Source::Web(web::Provider::Gemini)),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kimi-web", "Kimi web", Source::Web(web::Provider::Kimi)),
+    Provider::new("kiro-cli", "Kiro CLI", Source::Kiro),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
     Provider::new("mimo-plan-cn", "MiMo Token Plan (CN)", Source::MimoPlanCn),
@@ -307,6 +312,16 @@ const PROVIDERS: &[Provider] = &[
         "minimax-balance-cn",
         "MiniMax API balance (China)",
         Source::MiniMaxBalanceCn,
+    ),
+    Provider::new(
+        "minimax-code",
+        "MiniMax Code",
+        Source::MiniMaxCode(minimax_code::Region::Global),
+    ),
+    Provider::new(
+        "minimax-code-cn",
+        "MiniMax Code (China)",
+        Source::MiniMaxCode(minimax_code::Region::China),
     ),
     Provider::new(
         "mistral",
@@ -598,6 +613,7 @@ impl Source {
         match self {
             Self::Antigravity => Some("agy usage --json"),
             Self::Grok => Some("grok usage --json"),
+            Self::Kiro => Some("kiro-cli chat --no-interactive /usage"),
             Self::Muse => Some("muse usage --json"),
             Self::Ark => Some("arkcli usage plan --format json"),
             Self::AlibabaToken(_) => Some("bl usage token-plan --output json"),
@@ -617,6 +633,8 @@ impl Source {
             }
             Self::Copilot => copilot::check(key, cancel),
             Self::Hermes => hermes::check(key, cancel),
+            Self::Kiro => kiro::check(cancel),
+            Self::MiniMaxCode(region) => minimax_code::check(key, region, cancel),
             _ => check(self, key, &credential.team, cancel),
         }
     }
@@ -657,7 +675,9 @@ impl Credential {
                 valid_key(&self.key) && self.third_party.request(mode).is_some()
             }
             Source::ZaiTeam => source.accepts_key(&self.key) && self.team.valid(),
-            Source::Copilot | Source::Hermes => source.accepts_key(&self.key),
+            Source::Copilot | Source::Hermes | Source::MiniMaxCode(_) => {
+                source.accepts_key(&self.key)
+            }
             _ => source.endpoint().is_some() && source.accepts_key(&self.key),
         }
     }
@@ -941,7 +961,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
 /// Where a reading of this check comes from.
 pub(super) fn source_name(id: &str) -> &'static str {
     match Provider::find(id).map(|provider| provider.source) {
-        Some(Source::Copilot | Source::Hermes) => "OAuth",
+        Some(Source::Copilot | Source::Hermes | Source::MiniMaxCode(_)) => "OAuth",
         Some(Source::KiroReport | Source::TypeSafeReport | Source::OpenCodeLocal) | None => "Local",
         Some(source) if source.local_command().is_some() => "CLI",
         Some(Source::Web(_)) => "Web",
@@ -953,8 +973,10 @@ pub(super) fn source_name(id: &str) -> &'static str {
 pub(super) fn takes_credential(id: &str) -> bool {
     report(id).is_none()
         && Provider::find(id).is_some_and(|provider| {
-            !matches!(provider.source, Source::Hermes | Source::OpenCodeLocal)
-                && provider.source.local_command().is_none()
+            !matches!(
+                provider.source,
+                Source::Hermes | Source::MiniMaxCode(_) | Source::OpenCodeLocal
+            ) && provider.source.local_command().is_none()
         })
 }
 
