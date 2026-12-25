@@ -148,7 +148,7 @@ impl Plugins {
                     .accesskit_node_builder(guide.id, |node| node.set_label(name));
             });
         ui.add_space(6.0);
-        self.navigation_ui(ui, &mut action);
+        self.navigation_ui(ui, Some(&mut action));
         self.package_ui(ui);
         let installed: Vec<_> = self.list().collect();
         if installed.is_empty() {
@@ -208,10 +208,12 @@ impl Plugins {
         ui.add_space(7.0);
     }
 
-    /// The Installed tab, and the actions for every plugin at its right.
-    fn navigation_ui(&mut self, ui: &mut Ui, action: &mut Option<PageAction>) {
+    /// The Installed tab, and the actions for every plugin at its right. Over an open plugin it
+    /// has only the tab, which returns to the list.
+    fn navigation_ui(&mut self, ui: &mut Ui, action: Option<&mut Option<PageAction>>) {
         let look = Look::of(ui);
         let installed = self.list().count();
+        let mut back = false;
         let row = ui.horizontal_wrapped(|ui| {
             let label = format!("{} ({installed})", phrase(ui, "Installed"));
             let tab = ui
@@ -221,6 +223,12 @@ impl Plugins {
                 })
                 .response
                 .rect;
+            let Some(action) = action else {
+                let tab = ui.interact(tab, ui.scope_id().with("installed"), Sense::click());
+                tab.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+                back = tab.clicked();
+                return tab.rect;
+            };
             let (_, name) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
             name.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
             let count = match installed {
@@ -259,6 +267,9 @@ impl Plugins {
         painter.hline(width, bottom, Stroke::new(1.0, look.line(0.14)));
         painter.hline(row.inner.x_range(), bottom, Stroke::new(2.0, look.text));
         ui.add_space(13.0);
+        if back {
+            self.leave_settings();
+        }
     }
 
     /// The picture, name and author of the package being looked at, with what it is for.
@@ -431,6 +442,7 @@ impl Plugins {
     }
 
     fn detail_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
+        self.navigation_ui(ui, None);
         let text = Look::of(ui).text;
         let (icon, side) = (icons::CHEVRON_LEFT, Side::Left);
         let back = rows::text_button(ui, icon, side, "Installed plugins", text).clicked();
