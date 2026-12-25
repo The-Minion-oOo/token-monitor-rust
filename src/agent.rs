@@ -148,19 +148,24 @@ fn invalid(message: &'static str) -> io::Error {
 #[serde(deny_unknown_fields)]
 struct Identity {
     id: Option<uuid::Uuid>,
+    /// The ID it had before it took over the one of the app. The Hub can still have its usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    earlier: Option<uuid::Uuid>,
 }
 
 impl Identity {
     /// The ID that the app on this computer uses too, or else the one from this state directory.
     fn open(root: &Path, shared: Option<&Path>) -> io::Result<String> {
         let path = root.join("identity.json");
-        let own = profile_json::read::<Self>(&path)?.id;
+        let Self { id: own, earlier } = profile_json::read::<Self>(&path)?;
         let id = shared
             .and_then(this_computer::device)
             .or(own)
             .unwrap_or_else(uuid::Uuid::new_v4);
         if own != Some(id) {
-            profile_json::write(&path, &Self { id: Some(id) })?;
+            let earlier = own.or(earlier).filter(|earlier| *earlier != id);
+            let id = Some(id);
+            profile_json::write(&path, &Self { id, earlier })?;
         }
         if let Some(folder) = shared {
             // Without that folder the agent still has its own copy.
@@ -168,14 +173,34 @@ impl Identity {
         }
         Ok(id.to_string())
     }
+
+    /// Takes the usage under the earlier ID off the Hub once, because it would count twice.
+    async fn retire(root: &Path, client: &reqwest::Client, endpoint: &Endpoint) {
+        let path = root.join("identity.json");
+        let Ok(mut identity) = profile_json::read::<Self>(&path) else {
+            return;
+        };
+        let Some(earlier) = identity.earlier.take() else {
+            return;
+        };
+        let device = endpoint.resource(&["devices", &earlier.to_string()]);
+        let request = client.delete(device);
+        let request = request.header(AUTHORIZATION, endpoint.authorization.clone());
+        let status = request.send().await.map(|response| response.status());
+        let gone = [reqwest::StatusCode::OK, reqwest::StatusCode::NOT_FOUND];
+        if status.is_ok_and(|status| gone.contains(&status)) {
+            let _ = profile_json::write(&path, &identity);
+        }
+    }
 }
 
-/// Makes sure that no other program on this computer sends the same usage.
-fn claim_usage(folder: Option<&Path>) -> io::Result<Option<File>> {
-    match folder.map(this_computer::claim).transpose() {
+/// Makes sure that no other program on this computer sends the same usage to this Hub.
+fn claim_usage(folder: Option<&Path>, hub: &str) -> io::Result<Option<File>> {
+    let claim = |folder| this_computer::claim(folder, hub);
+    match folder.map(claim).transpose() {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Token Monitor already sends the usage of this computer. Quit the app or the other agent first.",
+            "Token Monitor already sends the usage of this computer to this Hub. Quit the app or the other agent first.",
         )),
         Err(_) => {
             warn("Could not check whether another program sends the usage of this computer.");
@@ -329,7 +354,7 @@ fn set_up(folder: &Path) -> io::Result<bool> {
         name: setup::computer_name(),
         scanner: beside_this_program().unwrap_or_else(|| PathBuf::from("tokscale")),
         address: setup::private_address(),
-        sent_elsewhere: status::sent_now(),
+        sent_elsewhere: &status::sent_now,
         check: &check,
     };
     let _ending = restore_when_ended();
@@ -473,7 +498,7 @@ fn start(
 
 /// Something that happens while usage is sent.
 enum Note<'a> {
-    /// Another program sends the usage of this computer.
+    /// Another program sends the usage of this computer to this Hub.
     Waiting,
     /// That program has stopped, and this one goes on in its place.
     Turn,
@@ -513,7 +538,7 @@ impl Report for Lines {
     fn note(&self, note: Note) -> io::Result<()> {
         match note {
             Note::Waiting => say(
-                "Another program sends the usage of this computer. This one waits until it stops.",
+                "Another program sends the usage of this computer to this Hub. This one waits until it stops.",
             )?,
             Note::Turn => say("The other program has stopped sending.")?,
             Note::Sending => (),
@@ -530,21 +555,21 @@ impl Report for Lines {
 /// How long the agent waits before it asks again whether another program still sends.
 const TURN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
 
-/// The right to send the usage of this computer.
+/// The right to send the usage of this computer to a Hub.
 enum Turn {
     Now {
         _claim: Option<File>,
     },
-    /// Another program has it, and this is the folder it is taken in.
-    Later(PathBuf),
+    /// Another program has it. This is the folder it is taken in, and the name of the Hub.
+    Later(PathBuf, String),
 }
 
 impl Turn {
     /// `waits` is for an agent that has something else to do in the meantime.
-    fn take(folder: Option<&Path>, waits: bool) -> io::Result<Self> {
-        match (claim_usage(folder), folder) {
+    fn take(folder: Option<&Path>, hub: &str, waits: bool) -> io::Result<Self> {
+        match (claim_usage(folder, hub), folder) {
             (Err(error), Some(folder)) if waits && error.kind() == io::ErrorKind::WouldBlock => {
-                Ok(Self::Later(folder.to_owned()))
+                Ok(Self::Later(folder.to_owned(), hub.to_owned()))
             }
             (claim, _) => Ok(Self::Now { _claim: claim? }),
         }
@@ -552,14 +577,14 @@ impl Turn {
 
     /// Waits for it. The result keeps it.
     async fn wait(&self, report: &impl Report) -> io::Result<Option<File>> {
-        let Self::Later(folder) = self else {
+        let Self::Later(folder, hub) = self else {
             return Ok(None);
         };
         report.note(Note::Waiting)?;
         loop {
             tokio::time::sleep(TURN).await;
             // The folder could be used before, so any other error passes too.
-            if let Ok(claim) = this_computer::claim(folder) {
+            if let Ok(claim) = this_computer::claim(folder, hub) {
                 report.note(Note::Turn)?;
                 return Ok(Some(claim));
             }
@@ -580,7 +605,7 @@ struct Sender {
 }
 
 impl Sender {
-    /// `waits` lets the agent start while another program sends the usage of this computer.
+    /// `waits` lets the agent start while another program sends the usage of this computer to its Hub.
     fn open(options: Options, waits: bool) -> io::Result<Self> {
         let mut sender = if options.dry_run {
             let temporary = tempfile::tempdir()?;
@@ -605,7 +630,7 @@ impl Sender {
             let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
             let folder = this_computer::folder();
             let lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
-            let turn = Turn::take(folder.as_deref(), waits)?;
+            let turn = Turn::take(folder.as_deref(), &endpoint.hub_name(), waits)?;
             Self {
                 endpoint: Some(endpoint),
                 device: Identity::open(&options.state, folder.as_deref())?,
@@ -662,7 +687,11 @@ impl Sender {
         let _claim = self.turn.wait(report).await?;
         share(
             collect,
-            async |body| upload(&client, endpoint, &self.device, body).await,
+            async |body| {
+                upload(&client, endpoint, &self.device, body).await?;
+                Identity::retire(&self.options.state, &client, endpoint).await;
+                Ok(())
+            },
             report,
             *once,
             *interval,
@@ -844,9 +873,12 @@ mod tests {
         }
         let root = tempfile::tempdir().unwrap();
         let folder = Some(root.path());
-        let app = this_computer::claim(root.path()).unwrap();
-        assert!(Turn::take(folder, false).is_err());
-        let turn = Turn::take(folder, true).unwrap();
+        let app = this_computer::claim(root.path(), "one").unwrap();
+        // What another program sends to another Hub is no reason to wait.
+        let other = Turn::take(folder, "two", false).unwrap();
+        assert!(matches!(other, Turn::Now { _claim: Some(_) }));
+        assert!(Turn::take(folder, "one", false).is_err());
+        let turn = Turn::take(folder, "one", true).unwrap();
         let told = Told(Default::default());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -859,12 +891,12 @@ mod tests {
             assert_eq!(*told.0.borrow(), ["waiting"]);
             drop(app);
             let claim = wait.await.unwrap();
-            assert!(claim.is_some() && this_computer::claim(root.path()).is_err());
+            assert!(claim.is_some() && this_computer::claim(root.path(), "one").is_err());
             assert_eq!(*told.0.borrow(), ["waiting", "turn"]);
             drop(claim);
         });
         // Nothing to wait for.
-        let turn = Turn::take(folder, true).unwrap();
+        let turn = Turn::take(folder, "one", true).unwrap();
         assert!(matches!(turn, Turn::Now { _claim: Some(_) }));
         assert!(runtime.block_on(turn.wait(&told)).unwrap().is_none());
         assert_eq!(told.0.borrow().len(), 2);
@@ -933,17 +965,76 @@ mod tests {
         assert_eq!(Identity::open(&state, Some(&app)).unwrap(), id.to_string());
         assert_eq!(Identity::open(&state, None).unwrap(), id.to_string());
 
-        let sending = claim_usage(Some(&app)).unwrap();
+        let sending = claim_usage(Some(&app), "one").unwrap();
         assert!(sending.is_some());
-        let refused = claim_usage(Some(&app)).unwrap_err();
+        assert!(claim_usage(Some(&app), "two").unwrap().is_some());
+        let refused = claim_usage(Some(&app), "one").unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
-        assert!(claim_usage(None).unwrap().is_none());
+        assert!(claim_usage(None, "one").unwrap().is_none());
+        // The app still opens for the first time after that, because the setup is elsewhere.
+        #[cfg(windows)]
+        {
+            let settings = settings::folder().unwrap();
+            let shared = this_computer::folder().unwrap();
+            assert!(settings.parent() == shared.parent() && settings != shared);
+            let files = std::fs::read_dir(&app).unwrap().map(|file| file.unwrap());
+            let mut names = files.map(|file| file.file_name().into_string().unwrap());
+            assert!(names.all(|name| this_computer::is_shared_file(&name)));
+        }
         std::fs::write(root.path().join("file"), "").unwrap();
         assert!(
-            claim_usage(Some(&root.path().join("file")))
+            claim_usage(Some(&root.path().join("file")), "one")
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_earlier_id_leaves_the_hub_once() {
+        use std::io::{Read, Write};
+        let root = tempfile::tempdir().unwrap();
+        let (state, app) = (root.path().join("agent"), root.path().join("app"));
+        std::fs::create_dir_all(&state).unwrap();
+        let own = Identity::open(&state, None).unwrap();
+        this_computer::set_device(&app, uuid::Uuid::new_v4()).unwrap();
+        Identity::open(&state, Some(&app)).unwrap();
+        // It stays on the list of what to remove until the Hub has done it.
+        Identity::open(&state, Some(&app)).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let hub = std::thread::spawn(move || {
+            ["500 Broken", "200 OK"].map(|status| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let answer =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(answer.as_bytes()).unwrap();
+                let request = String::from_utf8(request).unwrap();
+                request.lines().next().unwrap().to_owned()
+            })
+        });
+        let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let earlier = || {
+            let path = state.join("identity.json");
+            let saved = profile_json::read::<Identity>(&path).unwrap().earlier;
+            saved.map(|id| id.to_string())
+        };
+        for left in [Some(own.clone()), None, None] {
+            runtime.block_on(Identity::retire(&state, &client, &endpoint));
+            assert_eq!(earlier(), left);
+        }
+        let asked = format!("DELETE /api/devices/{own} HTTP/1.1");
+        assert_eq!(hub.join().unwrap(), [asked.clone(), asked]);
     }
 
     #[test]

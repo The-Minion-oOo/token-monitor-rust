@@ -21,6 +21,11 @@ impl Endpoint {
         url
     }
 
+    /// What the programs on this computer call this Hub, whatever they connect to it for.
+    pub(crate) fn hub_name(&self) -> String {
+        crate::this_computer::hub_name(&self.resource(&[]))
+    }
+
     #[cfg(windows)]
     pub(crate) fn socket(&self) -> Option<SocketAddr> {
         let host = self

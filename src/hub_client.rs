@@ -219,12 +219,13 @@ pub struct Connection {
     usage_offers: watch::Sender<Option<Arc<Offer>>>,
     upload_status: watch::Receiver<UploadStatus>,
     socket: Option<SocketAddr>,
+    hub_name: String,
     _cancel: oneshot::Sender<()>,
 }
 
 impl Connection {
     pub fn start(settings: Endpoint, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let socket = settings.socket();
+        let (socket, hub_name) = (settings.socket(), settings.hub_name());
         let (send, updates) = watch::channel(State {
             status: Status::Connecting,
             ..State::default()
@@ -292,6 +293,7 @@ impl Connection {
             usage_offers,
             upload_status,
             socket,
+            hub_name,
             _cancel: cancel,
         })
     }
@@ -360,6 +362,10 @@ impl Connection {
 
     pub(crate) fn sends_to(&self, address: SocketAddr) -> bool {
         self.socket == Some(address)
+    }
+
+    pub(crate) fn hub_name(&self) -> &str {
+        &self.hub_name
     }
 
     pub(crate) fn offer_usage(&self, offer: Option<Offer>) {
