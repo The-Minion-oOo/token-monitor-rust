@@ -63,6 +63,9 @@ pub(super) struct Device {
     tracked: Option<BTreeSet<String>>,
     /// The app that sent this.
     app: Option<String>,
+    app_version: Option<String>,
+    os_name: Option<String>,
+    os_version: Option<String>,
     limits: Option<limits::Summary>,
 }
 
@@ -123,6 +126,9 @@ impl Device {
             project_info,
             tracked: tracked::read(raw),
             app: display_text(&raw["agentRuntime"], 40),
+            app_version: display_text(&raw["agentVersion"], 40),
+            os_name: display_text(&raw["osName"], 64),
+            os_version: display_text(&raw["osVersion"], 128),
             limits: raw
                 .get("limits")
                 .map(|limits| limits::Summary::read(limits).received(updated, now)),
@@ -155,6 +161,15 @@ impl Device {
             }
             if self.kind.is_none() {
                 self.kind.clone_from(&previous.kind);
+            }
+            if self.app_version.is_none() {
+                self.app_version.clone_from(&previous.app_version);
+            }
+            if self.os_name.is_none() {
+                self.os_name.clone_from(&previous.os_name);
+            }
+            if self.os_version.is_none() {
+                self.os_version.clone_from(&previous.os_version);
             }
             self.updated = Some(previous.updated.unwrap_or(previous.received));
             self.fixed_stamp.clone_from(&previous.fixed_stamp);
@@ -339,11 +354,17 @@ impl Device {
             "updatedAt": self.updated.unwrap_or(self.received), "receivedAt": self.received,
             "stale": self.stale(now), "historyAvailable": self.history.available(), "periods": periods,
         });
-        if let Some(platform) = &self.platform {
-            object["platform"] = platform.as_str().into();
-        }
-        if let Some(kind) = &self.kind {
-            object["deviceKind"] = kind.as_str().into();
+        for (key, value) in [
+            ("platform", &self.platform),
+            ("deviceKind", &self.kind),
+            ("osName", &self.os_name),
+            ("osVersion", &self.os_version),
+            ("agentVersion", &self.app_version),
+            ("agentRuntime", &self.app),
+        ] {
+            if let Some(value) = value {
+                object[key] = value.as_str().into();
+            }
         }
         if self.interval_ms > 0 {
             object["syncUploadIntervalMs"] = self.interval_ms.into();
@@ -1194,6 +1215,32 @@ mod tests {
         assert!(ended.stats["periods"].get("today").is_none());
         assert!(ended.stats["periods"].get("month").is_none());
         assert_eq!(ended.stats["periods"]["allTime"]["totalTokens"], 300);
+    }
+
+    #[test]
+    fn a_device_keeps_its_system_through_an_update_of_its_limits() {
+        let now = instant("2027-01-01T12:00:00Z");
+        let first = json!({
+            "platform":"win32-x64", "osName":"  Windows\u{1b} 11 ", "osVersion":"9".repeat(200),
+            "agentVersion":"0.114.0", "agentRuntime":"headless-agent", "secret":"generated secret",
+        });
+        let first = Device::new("a", &first, now);
+        let row = first.wire(now);
+        assert_eq!(row["platform"], "win32-x64");
+        assert_eq!(row["osName"], "Windows 11");
+        assert_eq!(row["osVersion"].as_str().unwrap().len(), 128);
+        assert_eq!(row["agentVersion"], "0.114.0");
+        assert_eq!(row["agentRuntime"], "headless-agent");
+        assert!(!row.to_string().contains("secret"));
+        let mut limits = Device::new("a", &json!({"limitsOnly":true, "osVersion":7}), now);
+        limits.carry_usage(Some(&first));
+        let next = limits.wire(now);
+        for key in ["platform", "osName", "osVersion", "agentVersion"] {
+            assert_eq!(next[key], row[key], "{key}");
+        }
+        // A device that says nothing about itself has no such fields.
+        let bare = Device::new("b", &json!({}), now).wire(now);
+        assert!(bare.get("osName").is_none() && bare.get("agentVersion").is_none());
     }
 
     #[test]
