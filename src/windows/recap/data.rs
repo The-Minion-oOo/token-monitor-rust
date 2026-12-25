@@ -86,8 +86,9 @@ impl PartialEq for Frame {
 pub(in crate::windows) struct Desk(Option<Arc<Data>>);
 
 impl Desk {
-    pub(in crate::windows) fn clear(&mut self) {
-        self.0 = None;
+    /// Lets go of the data and returns whether there was any.
+    pub(in crate::windows) fn clear(&mut self) -> bool {
+        self.0.take().is_some()
     }
 
     /// The data, put together again only when something in it changed. The other devices are
