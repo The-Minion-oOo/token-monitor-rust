@@ -32,7 +32,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-pub(super) use sync_view::{AGE_REFRESH, Devices, online, synced};
+pub(super) use sync_view::{AGE_REFRESH, Devices, online, synced, this_icon};
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 

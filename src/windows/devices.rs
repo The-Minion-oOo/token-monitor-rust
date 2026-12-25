@@ -1,6 +1,7 @@
 //! The Devices view: what this computer and the devices on its Hub used in the date range.
 
 use super::dashboard_window::{DeviceFeed, DeviceSource, DeviceUsage};
+use super::device_icons;
 use super::home::{
     Section, section_open,
     usage_lines::{Line, empty, heading, percent},
@@ -96,14 +97,6 @@ impl Device {
     /// Whether Home lists it. A device that used nothing takes no room there.
     fn on_home(&self) -> bool {
         self.waiting || self.tokens() > 0
-    }
-
-    fn icon(&self) -> icons::Icon {
-        if self.system.starts_with("Windows") {
-            icons::WINDOWS
-        } else {
-            icons::DEVICES
-        }
     }
 
     fn tokens(&self) -> u64 {
@@ -348,10 +341,8 @@ impl View {
                     share: (count > 1).then(|| (!partial).then(|| percent(tokens, total))),
                     quiet: device.stale,
                 };
-                let icon = device.icon();
                 let rect = line.show(ui, |ui, center, color| {
-                    let mark = Rect::from_center_size(center, vec2(10.0, 10.0));
-                    icons::paint(ui.painter(), icon, mark, color);
+                    device_icons::paint_system(ui, &device.system, center, 10.0, color);
                 });
                 if device.stale {
                     let id = ui.scope_id().with(("home-device", &device.id));
@@ -393,7 +384,7 @@ impl View {
             let about = about.join(" · ");
             let count = tokens.map_or_else(|| "—".into(), format_tokens);
             let row = Row {
-                icon: device.icon(),
+                system: Some(&device.system),
                 title: &device.name,
                 badge: device.local().then_some("you"),
                 tokens: tokens.map(|_| device.tokens()),
@@ -546,9 +537,12 @@ fn value(ui: &mut Ui, line: Rect, mode: detail_tokens::Mode, count: RichText, to
 }
 
 /// The name this computer has on the network. It stays on this screen.
-fn computer_name() -> &'static str {
+pub(super) fn computer_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
+        if cfg!(test) {
+            return "TEST-PC".into();
+        }
         let mut name = [0_u16; 256];
         let mut length = name.len() as u32;
         let read = unsafe {
@@ -559,7 +553,13 @@ fn computer_name() -> &'static str {
             )
         };
         let name = name.get(..length as usize).filter(|_| read != 0);
-        name.map_or_else(|| "Windows".into(), String::from_utf16_lossy)
+        let name = name.map(String::from_utf16_lossy);
+        // The variable has at most 15 characters of it. A test run can set another name there.
+        let short = std::env::var("COMPUTERNAME").ok().filter(|short| {
+            let known = name.as_deref().unwrap_or_default().to_uppercase();
+            !short.trim().is_empty() && !known.starts_with(&short.to_uppercase())
+        });
+        short.or(name).unwrap_or_else(|| "Windows".into())
     })
 }
 

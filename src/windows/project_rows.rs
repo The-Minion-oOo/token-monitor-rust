@@ -1,4 +1,4 @@
-use super::{detail_tokens, motion, overflow_text, project_shares::Share};
+use super::{detail_tokens, device_icons, motion, overflow_text, project_shares::Share};
 use crate::desktop_look::{Look, icons, outlined, scaled};
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
@@ -42,7 +42,8 @@ pub(super) fn paint_badge(ui: &Ui, at: egui::Pos2, badge: Arc<egui::Galley>, loo
 
 /// A row with a mark, a name, tokens, a cost and a bar, for one project or one device.
 pub(super) struct Row<'a> {
-    pub(super) icon: icons::Icon,
+    /// The operating system of a device. A project has none and shows a folder.
+    pub(super) system: Option<&'a str>,
     pub(super) title: &'a str,
     /// A short tag after the name.
     pub(super) badge: Option<&'a str>,
@@ -101,7 +102,10 @@ impl Row<'_> {
             head.left_center() + egui::vec2(6.0, 0.0),
             egui::Vec2::splat(12.0),
         );
-        icons::paint(ui.painter(), self.icon, mark, main);
+        match self.system {
+            Some(system) => device_icons::paint_system(ui, system, mark.center(), 12.0, main),
+            None => icons::paint(ui.painter(), icons::PROJECTS, mark, main),
+        }
         let metrics_left = head.right() - metrics_width;
         let badge = self.badge.map(|text| badge(ui, text));
         let tag = badge.as_ref().map_or(0.0, |badge| badge.size().x + 18.0);
@@ -169,7 +173,7 @@ pub(super) fn show(
     let tokens = project.tokens.total();
     let sessions = project.session_count();
     Row {
-        icon: icons::PROJECTS,
+        system: None,
         title,
         badge: None,
         tokens: Some(tokens),
