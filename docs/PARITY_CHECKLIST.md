@@ -45,7 +45,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 
 - [x] **First setup.** Four steps on a new profile, which **Replay setup** in Settings can show again. [What differs](DESKTOP_PARITY.md)
 - [x] **Model Intelligence and Dashboard pages from plugins.** The page is built in and only runs with its known package. Code from other plugins doesn’t run. [Plugins](PLUGIN_COMPATIBILITY.md)
-- [ ] **Dashboard cards from plugins** and the shared plugin controls.
+- [x] **Dashboard cards from plugins** and the shared plugin controls. Left out on purpose. A card is drawn by the plugin’s own JavaScript, and no official plugin has one. [Plugins](PLUGIN_COMPATIBILITY.md#plugins-with-their-own-code)
 - [x] **Limits of the Gemini app and Hermes Agent**, the new MiMo Console, and email addresses as account names. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [x] **ChatGPT tasks on this computer.** Off by default. [Collection](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
 - [x] **Smart collection.** Activity during a refresh isn’t lost. It waits for the next check.
