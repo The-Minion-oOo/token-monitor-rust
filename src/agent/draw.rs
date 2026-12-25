@@ -626,7 +626,7 @@ pub(super) fn pair(
     end: impl FnOnce(usize) -> Vec<Line>,
 ) -> Vec<Line> {
     let half = width.saturating_sub(1) / 2;
-    let (mut left, mut end) = (left(half), end(width - 1 - half));
+    let (mut left, mut end) = (left(half), end(width.saturating_sub(half + 1)));
     let rows = left.len().max(end.len());
     left.resize(rows, Line::default());
     end.resize(rows, Line::default());
@@ -873,6 +873,28 @@ mod tests {
         }
         assert!(look_footer(40).ends_with("q quit"));
         assert!(look_footer(10).ends_with("q quit"));
+    }
+
+    #[test]
+    fn a_pair_fits_into_no_room_at_all() {
+        for width in 0..4 {
+            let widths = std::cell::Cell::new((0, 0));
+            let side = |set: fn((usize, usize), usize) -> (usize, usize)| {
+                let widths = &widths;
+                move |width| {
+                    widths.set(set(widths.get(), width));
+                    Vec::new()
+                }
+            };
+            let rows = pair(
+                width,
+                side(|(_, end), width| (width, end)),
+                side(|(left, _), width| (left, width)),
+            );
+            assert!(rows.is_empty());
+            let (left, end) = widths.get();
+            assert_eq!(left + end, width.saturating_sub(1));
+        }
     }
 
     fn look_footer(width: usize) -> String {
