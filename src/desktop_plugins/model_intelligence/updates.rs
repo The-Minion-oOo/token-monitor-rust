@@ -30,6 +30,8 @@ const HISTORY_LIMIT: u64 = 16 * 1024 * 1024;
 /// An answer grows a little when it is saved, for example from `5` to `5.0`.
 const KEPT_LIMIT: u64 = 2 * SCORES_LIMIT;
 
+const LOCK: &str = "model-intelligence.lock";
+
 /// The files of the plugin.
 #[derive(Clone)]
 pub(super) struct Files {
@@ -74,7 +76,7 @@ impl Files {
     fn lock(&self) -> io::Result<File> {
         let mut tries = 40;
         loop {
-            match profile_json::lock_directory(&self.profile, "model-intelligence.lock") {
+            match profile_json::lock_directory(&self.profile, LOCK) {
                 Err(_) if tries > 0 => thread::sleep(Duration::from_millis(25)),
                 result => return result,
             }
@@ -88,18 +90,16 @@ impl Files {
 
     /// Deletes the scores of the package, and everything else unless it should stay.
     pub(super) fn uninstall(&self, keep_data: bool) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
         let mut files = vec![self.package()];
         if !keep_data {
             files.extend([self.kept(), self.history()]);
         }
         for file in files {
-            match std::fs::remove_file(file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+            remove(&file)?;
         }
-        Ok(())
+        drop(lock);
+        remove(&self.profile.join(LOCK))
     }
 
     fn read_package(&self) -> Option<Scores> {
@@ -132,6 +132,13 @@ impl Files {
         publications.retain(|scores| scores.valid() && scores.published().is_some());
         publications.sort_by_key(|scores| scores.generated_at);
         Ok(publications.into_iter().map(Arc::new).collect())
+    }
+}
+
+fn remove(file: &Path) -> io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -184,7 +191,8 @@ impl State {
     /// How long to wait before the address may be asked again.
     fn wait(&self, now: DateTime<Utc>) -> TimeDelta {
         let last = DateTime::from_timestamp_millis(self.kept.attempted_at).unwrap_or_default();
-        // A time in the future was saved before the clock of this computer went back.
+        // A time in the future was saved before the clock of this computer went back. `attempt`
+        // starts the hour again.
         if last > now {
             return TimeDelta::zero();
         }
@@ -207,18 +215,23 @@ impl State {
         if self.wait(now) > TimeDelta::zero() {
             return Ok(false);
         }
+        // Nothing tells how long ago a time in the future was.
+        let clock_went_back = self.kept.attempted_at > now.timestamp_millis();
         self.kept.attempted_at = now.timestamp_millis();
         profile_json::write_limited(&self.files.kept(), &self.kept, KEPT_LIMIT)?;
-        Ok(true)
+        Ok(!clock_went_back)
     }
 
     /// Keeps a good answer. Anything else only leaves a note that the check failed.
     fn finish(&mut self, body: Option<Vec<u8>>, now: DateTime<Utc>, open: impl Fn() -> bool) {
+        // The plugin may be gone, with its files and their lock.
+        if !open() {
+            return;
+        }
         let Ok(_lock) = self.files.lock() else {
             self.kept.failed = true;
             return;
         };
-        // The plugin may be gone, with its files.
         if !open() {
             return;
         }
@@ -451,8 +464,12 @@ mod tests {
         let mut later = State::load(files).unwrap();
         assert!(!later.attempt(now + TimeDelta::minutes(59)).unwrap());
         assert!(later.attempt(now + TimeDelta::minutes(60)).unwrap());
-        // A clock that went back doesn't stop the checks for long.
-        assert!(state.attempt(now - TimeDelta::days(30)).unwrap());
+        // A clock that went back neither allows a second request nor stops the checks for long.
+        let back = now - TimeDelta::days(30);
+        assert!(!state.attempt(back).unwrap());
+        assert_eq!(state.wait(back), TimeDelta::hours(1));
+        assert!(!other.attempt(back + TimeDelta::minutes(59)).unwrap());
+        assert!(other.attempt(back + TimeDelta::minutes(60)).unwrap());
     }
 
     #[test]
@@ -649,11 +666,9 @@ mod tests {
         files.uninstall(true).unwrap();
         assert!(!files.package().exists() && files.kept().exists() && files.history().exists());
         files.uninstall(false).unwrap();
-        let left: Vec<_> = std::fs::read_dir(profile.path())
-            .unwrap()
-            .map(|file| file.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["model-intelligence.lock"]);
+        // An answer that comes after that brings no file back either.
+        state.finish(body(&publication("2026-12-06")), at("2026-12-06"), || false);
+        assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
     }
 
     /// Answers one request on this computer and hands back what was asked.
