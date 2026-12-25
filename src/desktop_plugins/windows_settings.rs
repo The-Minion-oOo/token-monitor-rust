@@ -1082,6 +1082,26 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_from_an_earlier_version_is_not_asked_for_again() {
+        for (updates, usage) in [(true, false), (false, true), (false, false)] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut plugins = Plugins::open(profile.path(), false);
+            plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
+            plugins.add(true);
+            plugins.enable_models(updates, usage);
+            plugins.enable(Plugin::ModelIntelligence, false);
+            let mut saved = serde_json::to_value(&plugins.saved).unwrap();
+            saved.as_object_mut().unwrap().remove("modelAsked").unwrap();
+            std::fs::write(&plugins.settings_path, saved.to_string()).unwrap();
+
+            let plugins = Plugins::open(profile.path(), false);
+            assert!(plugins.valid_settings);
+            let asks = plugins.asks(Plugin::ModelIntelligence, true);
+            assert_eq!(asks, !updates && !usage);
+        }
+    }
+
+    #[test]
     fn a_running_page_plugin_adds_its_page_and_leaves_quota_alerts_alone() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
