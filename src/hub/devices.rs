@@ -123,7 +123,9 @@ impl Device {
             project_info,
             tracked: tracked::read(raw),
             app: display_text(&raw["agentRuntime"], 40),
-            limits: raw.get("limits").map(limits::Summary::read),
+            limits: raw
+                .get("limits")
+                .map(|limits| limits::Summary::read(limits).received(now)),
         }
     }
 
@@ -1378,6 +1380,18 @@ mod tests {
         assert_eq!(kept("month", open.clone(), open.clone(), before, after), 50);
         assert_eq!(kept("month", closed.clone(), open, before, after), 0);
         assert_eq!(kept("allTime", closed.clone(), closed, before, end), 50);
+    }
+
+    #[test]
+    fn a_limit_reading_from_the_future_is_as_old_as_its_arrival() {
+        let now = instant("2026-12-24T12:00:00Z");
+        let row = json!({
+            "provider":"codex", "status":"ok", "updatedAt":"2026-12-24T23:00:00Z",
+            "windows":[{"kind":"session","usedPercent":40}],
+        });
+        let raw = json!({"limits":{"updatedAt":"2027-01-01T00:00:00Z", "providers":[row]}});
+        let limits = format!("{:?}", Device::new("peer", &raw, now).limits);
+        assert_eq!(limits.matches("2026-12-24T12:00:00").count(), 2, "{limits}");
     }
 
     #[test]

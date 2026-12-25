@@ -416,6 +416,8 @@ pub(super) struct Quota {
     expires: DateTime<Utc>,
     /// When it expires or one of its windows resets.
     pub(super) until: DateTime<Utc>,
+    /// It is the last one of another computer and too old, but there is no newer one.
+    pub(super) stale: bool,
     /// Earlier readings of the same account, the newest first.
     pub(super) history: Arc<[Sample]>,
 }
@@ -447,6 +449,7 @@ impl Quota {
             checked,
             expires,
             until: expires,
+            stale: false,
             history: Arc::default(),
         }
     }
@@ -462,6 +465,56 @@ impl Quota {
         let resets = quota.windows.iter().filter_map(|window| window.reset);
         quota.until = resets.fold(self.expires, DateTime::min);
         (!quota.windows.is_empty()).then_some(quota)
+    }
+
+    /// Whether two readings reset at the same times, which those of two accounts rarely do.
+    /// `None` when they have no running window in common.
+    pub(super) fn resets_with(&self, other: &Self, now: DateTime<Utc>) -> Option<bool> {
+        // An unused window has no fixed reset.
+        let resets = |quota: &Self| -> Vec<_> {
+            let running = |window: &&Window| window.used.is_some_and(|used| used > 0.0);
+            let windows = quota.windows.iter().filter(running);
+            let resets = windows.filter_map(|window| Some((window.length?, window.reset?)));
+            resets.filter(|(_, reset)| *reset > now).collect()
+        };
+        let mut both = [resets(self), resets(other)];
+        // One of them can have pools that the other doesn't know.
+        both.sort_by_key(Vec::len);
+        let mut same = None;
+        for (length, reset) in &both[0] {
+            let pools = both[1].iter().filter(|(other, _)| other == length);
+            let mut pools = pools.map(|(_, other)| (*other - *reset).abs()).peekable();
+            if pools.peek().is_some() {
+                let found = pools.any(|apart| apart <= TimeDelta::minutes(2));
+                same = Some(found && same != Some(false));
+            }
+        }
+        same
+    }
+
+    /// Keeps the chart when a check couldn't tell whose reading this is. Nothing is saved under
+    /// an account for it.
+    pub(super) fn keep_chart(&mut self, last: &Self, now: DateTime<Utc>) {
+        let named = self.accounts.iter().any(|account| account.key.is_some());
+        if !named && self.history.is_empty() && self.resets_with(last, now) != Some(false) {
+            self.history = Arc::clone(&last.history);
+        }
+    }
+
+    /// The last reading of another computer after it grew old, without the windows that have
+    /// reset since then.
+    fn last(&self, now: DateTime<Utc>) -> Option<Self> {
+        self.accounts.first()?.origin.as_ref()?;
+        // The same end all day, so that nothing is drawn again for it.
+        let days = (now - self.checked).num_days() + 1;
+        let expires = self.checked + TimeDelta::days(days);
+        let mut quota = Self {
+            expires,
+            ..self.clone()
+        };
+        quota = quota.current(now)?;
+        quota.stale = true;
+        Some(quota)
     }
 
     pub(super) fn expires(&self) -> DateTime<Utc> {
@@ -513,6 +566,9 @@ impl Quota {
         for window in windows.into_iter().flatten() {
             text.push_str(" · ");
             text.push_str(&window.brief(show_used));
+        }
+        if self.stale {
+            text.push_str(" · Stale");
         }
         text
     }
@@ -596,15 +652,21 @@ pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -
     shown.into_iter().flat_map(own).collect()
 }
 
-/// The current reading of each account.
+/// The current reading of each account. The last one of another computer stands in for a
+/// provider without any.
 pub(super) fn current(states: Vec<State>, now: DateTime<Utc>) -> Vec<Quota> {
     let quotas = states.iter().filter_map(|state| state.quota.as_ref());
     let accounts = quotas.flat_map(Quota::by_account);
-    accounts.filter_map(|quota| quota.current(now)).collect()
+    let read = accounts.filter_map(|quota| quota.current(now).or_else(|| quota.last(now)));
+    let mut read: Vec<_> = read.collect();
+    let id = |quota: &Quota| quota.provider.entry().id;
+    let current: Vec<_> = read.iter().filter(|quota| !quota.stale).map(id).collect();
+    read.retain(|quota| !quota.stale || !current.contains(&id(quota)));
+    read
 }
 
 /// The account with the least left in the chosen window, as in the desktop app. One that
-/// only has an amount comes after those with a percentage.
+/// only has an amount comes after those with a percentage, and an old reading after all others.
 pub(super) fn lowest_account(
     quotas: &[Quota],
     provider: Option<Provider>,
@@ -615,7 +677,7 @@ pub(super) fn lowest_account(
         .iter()
         .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
         .filter_map(|quota| Some((quota, quota.headline(choice)?)))
-        .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+        .min_by(|a, b| (a.0.stale.cmp(&b.0.stale)).then(left(a.1).total_cmp(&left(b.1))))
 }
 
 /// One account of each provider in their order: the one with the shortest window, then the
@@ -635,7 +697,9 @@ pub(super) fn leading(quotas: &[Quota]) -> Vec<&Quota> {
             None => leading.push((quota, window)),
         }
     }
-    leading.into_iter().map(|(quota, _)| quota).collect()
+    let mut leading: Vec<_> = leading.into_iter().map(|(quota, _)| quota).collect();
+    leading.sort_by_key(|quota| quota.stale);
+    leading
 }
 
 /// The first account of a provider. Codex and Claude Code have one.

@@ -369,6 +369,8 @@ pub(super) struct Cell {
     pub(super) provider: Option<Provider>,
     /// What remains of the quota on the rail.
     pub(super) left: Option<f64>,
+    /// The quota is an old one of another computer, so it warns of nothing.
+    pub(super) stale: bool,
     pub(super) title: String,
     pub(super) hint: &'static str,
     pub(super) rows: Vec<Line>,
@@ -414,6 +416,7 @@ impl Item {
             detail: None,
             provider: None,
             left: None,
+            stale: false,
             title: self.name().into(),
             hint: "Click to open Home",
             rows: Vec::new(),
@@ -546,6 +549,14 @@ impl Item {
                     if let Some(window) = quota.headline(window) {
                         cell.value = window.value(style.show_used);
                         cell.left = window.left();
+                    }
+                    if quota.stale {
+                        cell.stale = true;
+                        let account = quota.accounts.first();
+                        let device =
+                            account.and_then(|account| account.origin.as_ref()?.device.as_deref());
+                        let parts = ["Stale"].into_iter().chain(device);
+                        cell.rows.push(parts.collect::<Vec<_>>().join(" · ").into());
                     }
                     if accounts > 1 {
                         let label = if current {
