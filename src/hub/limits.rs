@@ -104,7 +104,8 @@ fn count_of(input: &Value, keys: &[&str]) -> Value {
     count.map_or(Value::Null, |count| written(count.max(0.0).trunc()))
 }
 
-fn instant(value: &Value) -> Option<DateTime<Utc>> {
+/// A time as a number of seconds or milliseconds, a date, or RFC 3339.
+pub(crate) fn instant(value: &Value) -> Option<DateTime<Utc>> {
     if let Some(number) = value.as_f64() {
         let milliseconds = if number < 2.0e10 {
             number * 1000.0
@@ -691,6 +692,21 @@ impl Summary {
             summary["multiAccountProviders"] = json!(several);
         }
         Self(summary)
+    }
+
+    /// The clock of a device can be ahead, so nothing it read is newer than its arrival.
+    pub(super) fn received(mut self, now: DateTime<Utc>) -> Self {
+        let clamp = |at: &mut Value| {
+            if instant(at).is_some_and(|at| at > now) {
+                *at = time(Some(now));
+            }
+        };
+        clamp(&mut self.0["updatedAt"]);
+        let rows = self.0["providers"].as_array_mut();
+        rows.into_iter()
+            .flatten()
+            .for_each(|row| clamp(&mut row["updatedAt"]));
+        self
     }
 
     fn rows(&self) -> &[Value] {
@@ -1371,7 +1387,7 @@ pub(super) struct Local(Option<Arc<Summary>>);
 impl Local {
     #[cfg(windows)]
     pub(super) fn new(limits: &Value) -> Self {
-        Self(Some(Arc::new(Summary::read(limits))))
+        Self(Some(Arc::new(Summary::read(limits).received(Utc::now()))))
     }
 
     pub(super) fn source(&self, stale: bool) -> Option<Source<'_>> {

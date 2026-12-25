@@ -855,8 +855,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         let row = geometry.rail_row(row_index);
         let known = !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
-        let ink = quota_color(palette, cell.left).filter(|_| warn);
-        let ink = ink.unwrap_or(match (known, focused) {
+        let ink = quota_color(palette, cell.left).filter(|_| warn && !cell.stale);
+        let ink = ink.unwrap_or(match (known && !cell.stale, focused) {
             (false, _) => palette.secondary,
             (true, true) => palette.accent,
             (true, false) => palette.text,
@@ -947,6 +947,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     bottom: bounds.bottom - scale(1),
                     ..bounds
                 };
+                let warn = warn && !cell.stale;
                 paint_meter(dc, track, meter, color, palette, warn);
                 bounds.bottom = track.top;
             }
