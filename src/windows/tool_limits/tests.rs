@@ -810,6 +810,7 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
         ("muse", Status::NotSetUp, None),
         ("hermes", Status::NotSetUp, Some("Run hermes auth add nous")),
         ("hermes", Status::SignedOut, Some("Open Hermes")),
+        ("minimax-code", Status::SignedOut, Some("Open MiniMax Code")),
         ("cline", Status::SignedOut, None),
         ("kiro", Status::NotSetUp, None),
     ] {
@@ -847,6 +848,7 @@ fn every_check_goes_to_one_named_host_and_only_with_its_fields() {
         ("muse", key("fixture", ""), None),
         ("typesafe", key("fixture", ""), None),
         ("kiro", key("fixture", ""), None),
+        ("minimax-code", key("fixture", ""), None),
         ("unknown", key("fixture", ""), None),
     ] {
         assert_eq!(destination(id, &credential), host, "{id}");

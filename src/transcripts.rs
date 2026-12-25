@@ -1357,7 +1357,7 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 
 pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
 pub(crate) use sqlite::{
-    ClaudeSession, Unread, claude_sessions, claude_sessions_of, opencode_costs,
+    ClaudeSession, Unread, claude_sessions, claude_sessions_of, editor_state, opencode_costs,
     opencode_credentials, tasks_started_here,
 };
 #[cfg(test)]

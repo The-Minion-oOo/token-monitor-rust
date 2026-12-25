@@ -7,7 +7,7 @@ use crate::desktop_import::read_local_file;
 use crate::platform::{
     HOME_VARIABLE, LOCAL_FOLDER, LOCAL_VARIABLE, ROAMING_FOLDER, ROAMING_VARIABLE, local_directory,
 };
-use crate::transcripts::opencode_credentials;
+use crate::transcripts::{editor_state, opencode_credentials};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 
 mod hermes;
+mod minimax_code;
 
 const FILE_LIMIT: u64 = 1024 * 1024;
 const OPENCODE: &str = "https://opencode.ai";
@@ -44,11 +45,13 @@ fn variables(source: Source) -> &'static [&'static str] {
 }
 
 pub(super) fn reads(source: Source) -> bool {
-    use web::Provider::{WorkBuddyCn, WorkBuddyInternational};
+    use web::Provider::{Cursor, WorkBuddyCn, WorkBuddyInternational};
     !variables(source).is_empty()
         || matches!(
             source,
-            Source::Hermes | Source::Web(WorkBuddyCn | WorkBuddyInternational)
+            Source::Hermes
+                | Source::MiniMaxCode(_)
+                | Source::Web(Cursor | WorkBuddyCn | WorkBuddyInternational)
         )
 }
 
@@ -129,6 +132,11 @@ fn read_with(source: Source, environment: &Environment) -> Result<Credential, Er
         Source::Cline => (cline(&cline_file(&set, home)?)?, String::new()),
         Source::Factory => (factory(&home()?.join(".factory/.env"))?, String::new()),
         Source::Hermes => (hermes::token(&set, &home()?)?, String::new()),
+        Source::MiniMaxCode(region) => {
+            let token = minimax_code::token(region, &set, &home()?)?;
+            (token, String::new())
+        }
+        Source::Web(web::Provider::Cursor) => (cursor(&set, home)?, String::new()),
         Source::Web(web) => workbuddy(web, &set, home)?,
         _ => return Err(Error::NoSignIn),
     };
@@ -203,6 +211,12 @@ fn file(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => Err(Error::NoSignIn),
         Err(_) => Err(Error::Unavailable),
     }
+}
+
+/// The same rule for a database, which SQLite opens itself.
+fn is_plain(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|file| file.is_file())
+        && path.parent().and_then(local_directory) == Some(true)
 }
 
 pub(super) fn document(bytes: &[u8]) -> Result<Document, Error> {
@@ -319,8 +333,7 @@ fn opencode_database(
             .into_iter()
             .find(|path| path.symlink_metadata().is_ok())?,
     };
-    let plain = path.symlink_metadata().is_ok_and(|file| file.is_file());
-    if !plain || path.parent().and_then(local_directory) != Some(true) {
+    if !is_plain(&path) {
         return None;
     }
     let saved = opencode_credentials(&path, ["opencode-go", "opencode"])?;
@@ -410,6 +423,31 @@ fn factory(path: &Path) -> Result<String, Error> {
         Some(clean(&value[..end])).filter(|value| !value.is_empty())
     });
     value.map(str::to_owned).ok_or(Error::NoSignIn)
+}
+
+/// The session of the Cursor app, as the cookie of its site. Some versions encrypt it for
+/// themselves. Then it isn't a signed token and is left alone.
+fn cursor(
+    set: &dyn Fn(&str) -> Option<String>,
+    home: impl FnOnce() -> Result<PathBuf, Error>,
+) -> Result<String, Error> {
+    let data = match set(ROAMING_VARIABLE) {
+        Some(data) => PathBuf::from(data),
+        None => home()?.join(ROAMING_FOLDER),
+    };
+    let path = data.join("Cursor/User/globalStorage/state.vscdb");
+    let token = is_plain(&path).then(|| editor_state(&path, "cursorAuth/accessToken"));
+    let token = token.flatten().ok_or(Error::NoSignIn)?;
+    let token = clean(&token);
+    let claims = claims(token).ok_or(Error::NoSignIn)?;
+    let subject = claims.0["sub"].as_str().unwrap_or_default();
+    let user = subject.find("user_").map(|at| &subject[at..]);
+    let user = user.filter(|user| valid_id(user)).ok_or(Error::NoSignIn)?;
+    let ends = super::readings::number(&claims.0["exp"]);
+    if ends.is_some_and(|at| at <= Utc::now().timestamp() as f64) {
+        return Err(Error::Unauthorized);
+    }
+    Ok(format!("WorkosCursorSessionToken={user}%3A%3A{token}"))
 }
 
 /// The WorkBuddy app's own session: its token, and the enterprise and user it belongs to.

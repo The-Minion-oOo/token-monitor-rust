@@ -1,9 +1,108 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 
 use super::{
-    Error, MAX_KEY_LENGTH,
+    Error, MAX_KEY_LENGTH, cli,
     readings::{Amount, Snapshot, meter},
 };
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// What Kiro says when nobody is signed in.
+const SIGNED_OUT: [&str; 5] = [
+    "not logged in",
+    "login required",
+    "failed to initialize auth portal",
+    "kiro-cli login",
+    "oauth error",
+];
+
+/// Asks the installed Kiro, which uses its own sign-in.
+pub(super) fn check(cancel: &AtomicBool) -> Result<Snapshot, Error> {
+    let exe = executable().ok_or(Error::MissingCli)?;
+    read(Utc::now(), |engine| {
+        let mut command = cli::command(&exe, &["KIRO_"])?;
+        command.args(["chat", "--no-interactive"]).args(engine);
+        command.arg("/usage").env("TERM", "xterm-256color");
+        // It can end with an error after a whole report.
+        cli::run_with(command, Duration::from_secs(20), cancel, cli::Run::Whole)
+    })
+}
+
+fn executable() -> Option<PathBuf> {
+    let installed = [("LOCALAPPDATA", "Programs/Kiro"), ("ProgramFiles", "Kiro")];
+    let installed = installed.into_iter().filter(|_| cfg!(windows));
+    let mut installed = installed.filter_map(|(root, folder)| {
+        let root = PathBuf::from(std::env::var_os(root)?);
+        Some(root.join(folder).join("kiro-cli.exe"))
+    });
+    cli::executable("kiro-cli").or_else(|| installed.find(|exe| exe.is_file()))
+}
+
+/// The engine is always named, because the newest one takes `/usage` for a question to the
+/// model, which costs credits.
+fn read(
+    now: DateTime<Utc>,
+    run: impl Fn(&[&str]) -> Result<Vec<u8>, Error>,
+) -> Result<Snapshot, Error> {
+    let run = |engine: &[&str]| run(engine).map(|text| plain(&String::from_utf8_lossy(&text)));
+    let mut report = run(&["--agent-engine=v2"])?;
+    // Only a version from before there was a choice doesn't know it.
+    let unknown = |line: &str| {
+        let line = line.strip_prefix("error: ").unwrap_or_default();
+        [
+            "unexpected argument",
+            "unrecognized option",
+            "unknown option",
+        ]
+        .iter()
+        .filter_map(|error| line.strip_prefix(error))
+        .any(|name| {
+            name.trim_start_matches([' ', '\'', '"'])
+                .starts_with("--agent-engine")
+        })
+    };
+    if report.lines().any(unknown) {
+        report = run(&[])?;
+    }
+    let short = |line: &str| line.starts_with("Plan:") && line.contains("usage breakdown");
+    if report.lines().any(short) && !report.contains(" covered in plan)") {
+        report = run(&["--agent-engine=v1", "--legacy-ui"])?;
+    }
+    let text = report.to_lowercase();
+    if SIGNED_OUT.iter().any(|sign| text.contains(sign)) {
+        return Err(Error::CliSignedOut);
+    }
+    let mut snapshot = import(&report, now)?;
+    snapshot.notices.clear();
+    Ok(snapshot)
+}
+
+/// The text without the colors and other commands for a terminal.
+fn plain(output: &str) -> String {
+    let mut text = String::with_capacity(output.len());
+    let mut rest = output.chars().peekable();
+    while let Some(ch) = rest.next() {
+        match ch {
+            '\u{1b}' => match rest.next() {
+                Some('[') => _ = rest.find(|ch| ('@'..='~').contains(ch)),
+                // A title or a link ends with a bell or with another escape and a backslash.
+                Some(']') => {
+                    while let Some(ch) = rest.next() {
+                        if ch == '\u{7}' || (ch == '\u{1b}' && rest.next().is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => (),
+            },
+            '\r' => text.push('\n'),
+            ch if ch.is_control() && !matches!(ch, '\n' | '\t') => (),
+            ch => text.push(ch),
+        }
+    }
+    text
+}
 
 pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, Error> {
     if report.len() > MAX_KEY_LENGTH
@@ -166,6 +265,52 @@ mod tests {
             import(&decimal, observed).unwrap().rows[0].amount,
             Amount::Used(4.375)
         );
+    }
+
+    #[test]
+    fn kiro_is_asked_with_an_engine_that_knows_the_command() {
+        let now = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z").unwrap();
+        let reports: Value = serde_json::from_str(REPORTS).unwrap();
+        let estimated = reports["estimated"].as_str().unwrap();
+        let colored = estimated.replace("Credits", "\u{1b}[1;32mCredits\u{1b}[0m");
+        let colored = format!("\u{1b}]0;kiro\u{7}⠋ Loading\r\n{colored}");
+        let read = |answers: &[(&str, &str)]| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let result = read(now.to_utc(), |engine| {
+                let engine = engine.join(" ");
+                let answer = answers.iter().find(|(own, _)| *own == engine);
+                asked.borrow_mut().push(engine);
+                Ok(answer.expect("a known engine").1.into())
+            });
+            (
+                result.map(|own| own.rows[0].detail.clone()),
+                asked.into_inner(),
+            )
+        };
+        let credits = Ok(Some("43.75 of 1000 credits used".into()));
+        let (v2, v1) = ("--agent-engine=v2", "--agent-engine=v1 --legacy-ui");
+        assert_eq!(read(&[(v2, &colored)]), (credits.clone(), vec![v2.into()]));
+        let short = "Plan: KIRO PRO | 2 usage breakdowns";
+        assert_eq!(
+            read(&[(v2, short), (v1, estimated)]),
+            (credits.clone(), vec![v2.into(), v1.into()])
+        );
+        let older = "error: unexpected argument '--agent-engine' found\n\nUsage: kiro-cli";
+        assert_eq!(
+            read(&[(v2, older), ("", estimated)]),
+            (credits, vec![v2.into(), String::new()])
+        );
+        // Nothing else is a reason to leave the engine out.
+        for (answer, error) in [
+            ("error: network", Error::KiroReport),
+            ("", Error::KiroReport),
+            (
+                "You are not logged in, run kiro-cli login",
+                Error::CliSignedOut,
+            ),
+        ] {
+            assert_eq!(read(&[(v2, answer)]), (Err(error), vec![v2.into()]));
+        }
     }
 
     #[test]

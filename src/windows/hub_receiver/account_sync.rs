@@ -25,6 +25,7 @@ pub(in crate::windows) enum Provider {
     Factory,
     Grok,
     Hermes,
+    MiniMax,
     Notion,
     OpenDesign,
     Qoder,
@@ -35,13 +36,14 @@ pub(in crate::windows) enum Provider {
 }
 
 impl Provider {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Antigravity,
         Self::Codex,
         Self::CommandCode,
         Self::Factory,
         Self::Grok,
         Self::Hermes,
+        Self::MiniMax,
         Self::Notion,
         Self::OpenDesign,
         Self::Qoder,
@@ -64,6 +66,7 @@ impl Provider {
             Self::Factory => "factory",
             Self::Grok => "grok",
             Self::Hermes => "hermes",
+            Self::MiniMax => "minimax",
             Self::Notion => "notion",
             Self::OpenDesign => "opendesign",
             Self::Qoder => "qoder",
