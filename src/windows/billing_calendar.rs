@@ -2,6 +2,7 @@ use super::appearance::Palette;
 use super::billing_cards::{self as cards, money};
 use super::billing_services as services;
 use super::billing_summary::{Data, Key};
+use super::currency::BillingRates;
 use super::subscriptions::{Event, EventKind, Record, events};
 use super::{
     BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark, limit_settings,
@@ -20,6 +21,12 @@ pub(super) enum Control {
     Earlier,
     Later,
     Pick(NaiveDate),
+}
+
+/// What the payments add up to. The day a plan ends is not one, so it needs no rate.
+pub(super) fn payments_usd(events: &[Event], records: &[Record], rates: BillingRates) -> f64 {
+    let payments = events.iter().filter(|event| event.kind != EventKind::Ends);
+    payments.map(|event| event.usd(records, rates)).sum()
 }
 
 #[derive(Default)]
@@ -113,10 +120,7 @@ impl Calendar {
             ui.add_space(8.0);
 
             let rates = data.key.frame.rates;
-            let total: f64 = entries
-                .iter()
-                .map(|entry| entry.usd(data.records, rates))
-                .sum();
+            let total = payments_usd(&entries, data.records, rates);
             let upcoming = &data.overview.upcoming;
             ui.horizontal(|ui| match self.selected {
                 Some(day) => {
@@ -387,6 +391,23 @@ fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data
     if !drawer::row_shown(ui, &row) {
         return row.clicked();
     }
+    let mut rect = row.rect.shrink2(drawer::INSET);
+    rect.min.x += 2.0;
+    let name = paint_payment(ui, rect, entry, upcoming, [12.0, 10.5, 12.5], data);
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    row.clicked()
+}
+
+/// Draws a payment with its name and detail and price in these sizes, and returns what
+/// it says.
+pub(super) fn paint_payment(
+    ui: &Ui,
+    mut rect: Rect,
+    entry: &Event,
+    upcoming: bool,
+    [title_size, detail_size, price_size]: [f32; 3],
+    data: Data<'_>,
+) -> String {
     let language = desktop_locale::language(ui);
     let state = match entry.kind {
         EventKind::TopUp => "Top-ups",
@@ -424,11 +445,8 @@ fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data
     ];
     let name = name.into_iter().filter(|part| !part.is_empty());
     let name = name.collect::<Vec<_>>().join(" ");
-    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    let mut rect = row.rect.shrink2(drawer::INSET);
     let color = services::color(record, Palette::workspace(ui));
-    let tile =
-        Align2::LEFT_CENTER.anchor_size(rect.left_center() + vec2(2.0, 0.0), Vec2::splat(20.0));
+    let tile = Align2::LEFT_CENTER.anchor_size(rect.left_center(), Vec2::splat(20.0));
     let service = services::shown(language, record);
     services::paint_tile(ui, tile, &record.provider, service, color);
     let end = rect.right_center();
@@ -436,14 +454,21 @@ fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data
         ui,
         end,
         &price,
-        12.5,
+        price_size,
         (&left, upcoming && days <= cards::SOON),
     );
     rect.min.x = tile.right() + 9.0;
     rect.max.x = start - 8.0;
     let quiet = Look::of(ui).muted;
-    cards::caption(ui, rect, &title, tags.as_slice(), (&detail, quiet));
-    row.clicked()
+    cards::caption_in(
+        ui,
+        rect,
+        &title,
+        tags.as_slice(),
+        (&detail, quiet),
+        [title_size, detail_size],
+    );
+    name
 }
 
 pub(super) fn first_of_month(day: NaiveDate) -> NaiveDate {

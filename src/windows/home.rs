@@ -1,6 +1,8 @@
 mod date_tabs;
 pub(super) mod model_rows;
 pub(super) mod session_rows;
+pub(super) mod tool_rows;
+pub(super) mod usage_lines;
 
 use super::limits_view::compact;
 use super::{
@@ -108,10 +110,11 @@ pub(super) fn empty(ui: &mut Ui) -> bool {
 
 /// The hairline between two sections.
 pub(super) fn rule(ui: &mut Ui) {
-    let size = egui::vec2(ui.available_width(), 14.5);
+    // 12 points on both sides.
+    let size = egui::vec2(ui.available_width(), 25.0 - 2.0 * usage_lines::LINE_GAP);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let line = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
-    ui.painter().hline(rect.x_range(), rect.top() + 8.0, line);
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
 }
 
 /// A hairline inside a section, which fades out at both ends.
@@ -153,7 +156,37 @@ pub(super) enum Section {
     Sessions,
     Trends,
     Activity,
+    Tools,
+    Devices,
+    Subscriptions,
 }
+
+/// Every section in the order of a new profile. Usage trends and the activity calendar are one
+/// section in Javis.
+const ORDER: [Section; 8] = [
+    Section::Limits,
+    Section::Tools,
+    Section::Models,
+    Section::Sessions,
+    Section::Devices,
+    Section::Activity,
+    Section::Trends,
+    Section::Subscriptions,
+];
+
+/// Javis starts without Tools and Devices too.
+const DEFAULT_HIDDEN: [bool; ORDER.len()] = [false, true, false, false, true, false, false, false];
+
+/// The sections that an older version can't read, with the names their places are saved under.
+/// A profile without them gets them last, in this order.
+const LATER: [(Section, [&str; 2]); 3] = [
+    (Section::Tools, ["toolsPosition", "toolsHidden"]),
+    (Section::Devices, ["devicesPosition", "devicesHidden"]),
+    (
+        Section::Subscriptions,
+        ["subscriptionsPosition", "subscriptionsHidden"],
+    ),
+];
 
 impl Section {
     pub(super) fn uses_activity(self) -> bool {
@@ -167,6 +200,9 @@ impl Section {
             Self::Sessions => "Sessions",
             Self::Trends => "Usage trends",
             Self::Activity => "Activity calendar",
+            Self::Tools => "Tools",
+            Self::Devices => "Devices",
+            Self::Subscriptions => "Subscriptions",
         }
     }
 }
@@ -193,8 +229,8 @@ pub(super) enum LimitDisplay {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
-    order: [Section; 5],
-    hidden: [bool; 5],
+    order: [Section; ORDER.len()],
+    hidden: [bool; ORDER.len()],
     #[serde(deserialize_with = "profile_json::read_known")]
     default_range: Period,
     #[serde(
@@ -223,9 +259,15 @@ struct Layout {
     #[serde(default, deserialize_with = "profile_json::read_known")]
     heatmap_metric: Metric,
     #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
+    tool_rows: u8,
+    #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
     model_rows: u8,
     #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
     session_rows: u8,
+    #[serde(default)]
+    detailed_sessions: bool,
+    #[serde(default = "default_device_rows", deserialize_with = "read_device_rows")]
+    device_rows: u8,
 }
 
 fn default_middle_range() -> Period {
@@ -244,11 +286,21 @@ fn default_row_count() -> u8 {
     HOME_DEFAULT_ROWS
 }
 
+fn default_device_rows() -> u8 {
+    4
+}
+
 fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
-    let value = serde_json::Value::deserialize(input)?;
-    Ok(value.as_i64().map_or(HOME_DEFAULT_ROWS, |count| {
-        count.clamp(1, i64::from(HOME_MAX_ROWS)) as u8
-    }))
+    Ok(row_count(&Value::deserialize(input)?).unwrap_or(HOME_DEFAULT_ROWS))
+}
+
+fn read_device_rows<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
+    Ok(row_count(&Value::deserialize(input)?).unwrap_or(default_device_rows()))
+}
+
+fn row_count(value: &Value) -> Option<u8> {
+    let count = value.as_i64()?;
+    Some(count.clamp(1, i64::from(HOME_MAX_ROWS)) as u8)
 }
 
 /// Puts the sessions among the sections an older version knows. Before they had a place of
@@ -265,44 +317,85 @@ fn place_sessions(layout: &mut Value) {
         |place| usize::try_from(place).ok(),
     );
     let place = place.unwrap_or(order.len());
-    let hidden = json!(layout["sessionsHidden"] == true);
-    for (list, value) in [("order", json!(Section::Sessions)), ("hidden", hidden)] {
+    let hidden = layout["sessionsHidden"] == true;
+    insert(layout, place, Section::Sessions, hidden);
+}
+
+/// Adds the sections of [`LATER`] to a layout with its sessions in place.
+fn place_later(layout: &mut Value) {
+    // A layout nobody changed gets the places and the hidden sections of a new profile.
+    let old: Vec<_> = ORDER
+        .into_iter()
+        .filter(|section| LATER.iter().all(|(later, _)| later != section))
+        .collect();
+    let shown = json!(vec![false; old.len()]);
+    if layout["order"] == json!(old)
+        && layout["hidden"] == shown
+        && layout["showLimits"] != false
+        && LATER.iter().all(|(_, [place, _])| layout[place].is_null())
+    {
+        layout["order"] = json!(ORDER);
+        layout["hidden"] = json!(DEFAULT_HIDDEN);
+        return;
+    }
+    let mut later = LATER.map(|(section, [place, hidden])| {
+        let place = layout[place].as_u64().map_or(usize::MAX, |place| {
+            usize::try_from(place).unwrap_or(usize::MAX)
+        });
+        (place, section, layout[hidden] == true)
+    });
+    later.sort_by_key(|(place, ..)| *place);
+    for (place, section, hidden) in later {
+        insert(layout, place, section, hidden);
+    }
+}
+
+fn insert(layout: &mut Value, place: usize, section: Section, hidden: bool) {
+    for (list, value) in [("order", json!(section)), ("hidden", json!(hidden))] {
         if let Some(list) = layout.get_mut(list).and_then(Value::as_array_mut) {
             list.insert(place.min(list.len()), value);
         }
     }
 }
 
-/// Takes the sessions out again, because an older version can't read a fifth section.
-fn split_sessions(layout: &mut Value) {
+/// Takes the later sections and then the sessions out again, because an older version reads
+/// exactly four sections.
+fn split_later(layout: &mut Value) {
+    let mut taken = Vec::new();
+    for (section, names) in LATER {
+        let order = layout["order"].as_array().into_iter().flatten();
+        let section = json!(section);
+        taken.push((order.into_iter().position(|row| *row == section), names));
+    }
+    // From the last to the first, so the places of the others still hold.
+    taken.sort_by_key(|(place, _)| std::cmp::Reverse(*place));
     let sessions = json!(Section::Sessions);
+    for (place, names) in taken {
+        split(layout, place, names);
+    }
     let order = layout["order"].as_array().into_iter().flatten();
-    let Some(place) = order.into_iter().position(|section| *section == sessions) else {
+    let place = order.into_iter().position(|section| *section == sessions);
+    split(layout, place, ["sessionsPosition", "sessionsHidden"]);
+}
+
+fn split(layout: &mut Value, place: Option<usize>, names: [&str; 2]) {
+    let Some(place) = place else {
         return;
     };
-    for list in ["order", "hidden"] {
-        let taken = layout[list]
-            .as_array_mut()
-            .map(|list| list.remove(place))
-            .unwrap_or_default();
-        if list == "hidden" {
-            layout["sessionsHidden"] = taken;
-        }
-    }
-    layout["sessionsPosition"] = place.into();
+    let mut take = |list: &str| {
+        let list = layout[list].as_array_mut();
+        list.map(|list| list.remove(place)).unwrap_or_default()
+    };
+    take("order");
+    layout[names[1]] = take("hidden");
+    layout[names[0]] = place.into();
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            order: [
-                Section::Limits,
-                Section::Models,
-                Section::Sessions,
-                Section::Activity,
-                Section::Trends,
-            ],
-            hidden: [false; 5],
+            order: ORDER,
+            hidden: DEFAULT_HIDDEN,
             default_range: Period::Today,
             middle_range: default_middle_range(),
             date_tabs: Vec::new(),
@@ -315,8 +408,11 @@ impl Default for Layout {
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
             heatmap_metric: Metric::default(),
+            tool_rows: HOME_DEFAULT_ROWS,
             model_rows: HOME_DEFAULT_ROWS,
             session_rows: HOME_DEFAULT_ROWS,
+            detailed_sessions: false,
+            device_rows: default_device_rows(),
         }
     }
 }
@@ -326,11 +422,9 @@ impl Layout {
         let mut saved: Value = profile_json::read_limited(path, FILE_LIMIT)?;
         let limits = saved["showLimits"] != false;
         place_sessions(&mut saved);
+        place_later(&mut saved);
         let mut layout: Self = serde_json::from_value(saved)?;
-        if !Self::default()
-            .order
-            .iter()
-            .all(|section| layout.order.contains(section))
+        if !ORDER.iter().all(|section| layout.order.contains(section))
             || !Period::HOME.contains(&layout.default_range)
         {
             return Err(io::ErrorKind::InvalidData.into());
@@ -360,7 +454,7 @@ impl Layout {
         let hidden = std::mem::take(&mut layout.hidden[place]);
         let mut layout = serde_json::to_value(layout)?;
         layout["showLimits"] = json!(!hidden);
-        split_sessions(&mut layout);
+        split_later(&mut layout);
         Ok(layout)
     }
 
@@ -536,8 +630,12 @@ impl Settings {
         self.saved.visible()
     }
 
+    pub(super) fn shows(&self, wanted: Section) -> bool {
+        self.sections().any(|section| section == wanted)
+    }
+
     pub(super) fn show_limits(&self) -> bool {
-        self.sections().any(|section| section == Section::Limits)
+        self.shows(Section::Limits)
     }
 
     /// `ordered` keeps the order the user gave the providers.
@@ -613,6 +711,18 @@ impl Settings {
         self.saved.session_rows
     }
 
+    pub(super) fn detailed_sessions(&self) -> bool {
+        self.saved.detailed_sessions
+    }
+
+    pub(super) fn tool_row_count(&self) -> usize {
+        usize::from(self.saved.tool_rows)
+    }
+
+    pub(super) fn device_row_count(&self) -> usize {
+        usize::from(self.saved.device_rows)
+    }
+
     /// The live rate switch, which Appearance shows with the other usage settings.
     pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
         let mut show_live_rate = self.saved.show_live_rate;
@@ -684,7 +794,9 @@ impl Settings {
             &metrics,
         );
         for (title, rows) in [
+            ("Tool rows", &mut self.draft.tool_rows),
             ("Model rows", &mut self.draft.model_rows),
+            ("Device rows", &mut self.draft.device_rows),
             ("Session rows", &mut self.draft.session_rows),
         ] {
             row(ui, title, None, 40.0, |ui, title| {
@@ -692,6 +804,16 @@ impl Settings {
                     .labelled_by(title);
             });
         }
+        note(
+            ui,
+            "Running and waiting sessions are always shown, even beyond this count.",
+        );
+        choices(
+            ui,
+            "Session display",
+            &mut self.draft.detailed_sessions,
+            &[(false, "Compact"), (true, "Detailed")],
+        );
         ui.add_space(6.0);
         note(ui, "Visible sections in display order");
         let labels = self.draft.order.map(Section::label);
@@ -1006,9 +1128,17 @@ mod tests {
             fs::write(&path, layout).unwrap();
             let settings = Settings::open(root.path());
             assert!(!settings.unreadable, "{order}");
+            // The sections added since then follow the ones the profile already had.
+            let expected = [expected, vec![Tools, Devices, Subscriptions]].concat();
             assert_eq!(settings.sections().collect::<Vec<_>>(), expected, "{order}");
-            settings.saved.save(&path).unwrap();
-            assert_eq!(Settings::open(root.path()).saved, settings.saved);
+            let mut layout = settings.saved;
+            layout.save(&path).unwrap();
+            assert_eq!(Settings::open(root.path()).saved, layout);
+            layout.move_row(7, 0);
+            layout.move_row(5, 6);
+            layout.hidden[0] = true;
+            layout.save(&path).unwrap();
+            assert_eq!(Settings::open(root.path()).saved, layout);
             // An older version reads exactly four sections.
             let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             for list in ["order", "hidden"] {
@@ -1017,6 +1147,45 @@ mod tests {
         }
         fs::write(&path, r#"{"order":3,"hidden":[],"defaultRange":"today"}"#).unwrap();
         assert!(Settings::open(root.path()).unreadable);
+    }
+
+    #[test]
+    fn a_layout_nobody_changed_hides_tools_and_devices_like_a_new_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("home-layout.json");
+        let write = |changes: Value| {
+            let mut layout = json!({
+                "order": ["summary", "models", "activity", "trends"],
+                "hidden": [false, false, false, false],
+                "sessionsPosition": 2,
+                "sessionsHidden": false,
+                "showLimits": true,
+                "defaultRange": "month",
+            });
+            for (key, value) in changes.as_object().unwrap() {
+                layout[key] = value.clone();
+            }
+            fs::write(&path, layout.to_string()).unwrap();
+            Settings::open(root.path()).saved
+        };
+        let untouched = write(json!({}));
+        assert_eq!(untouched.default_range, Period::Month);
+        assert_eq!((untouched.order, untouched.hidden), (ORDER, DEFAULT_HIDDEN));
+        assert_eq!((untouched.tool_rows, untouched.device_rows), (5, 4));
+        let last = [Section::Tools, Section::Devices, Section::Subscriptions];
+        for changes in [
+            json!({"hidden": [false, true, false, false]}),
+            json!({"showLimits": false}),
+            json!({"sessionsPosition": 0}),
+        ] {
+            let layout = write(changes.clone());
+            assert_eq!(layout.order[5..], last, "{changes}");
+            assert_eq!(layout.hidden[5..], [false; 3], "{changes}");
+        }
+        let counts = write(json!({"toolRows": 90, "deviceRows": 0}));
+        assert_eq!((counts.tool_rows, counts.device_rows), (HOME_MAX_ROWS, 1));
+        let counts = write(json!({"toolRows": "many", "deviceRows": null}));
+        assert_eq!((counts.tool_rows, counts.device_rows), (5, 4));
     }
 
     #[test]
@@ -1043,7 +1212,8 @@ mod tests {
                 Section::Models,
                 Section::Sessions,
                 Section::Activity,
-                Section::Trends
+                Section::Trends,
+                Section::Subscriptions
             ],
         );
         fs::write(
@@ -1104,6 +1274,7 @@ mod tests {
         draft.heatmap_metric = Metric::Tokens;
         draft.model_rows = 12;
         draft.session_rows = 32;
+        draft.detailed_sessions = true;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
@@ -1115,9 +1286,17 @@ mod tests {
         assert_eq!(reopened.heatmap_metric(), Metric::Tokens);
         assert_eq!(reopened.model_row_count(), 12);
         assert_eq!(reopened.session_row_count(), 32);
+        assert!(reopened.detailed_sessions());
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
-            [Section::Activity, Section::Models, Section::Limits]
+            [
+                Section::Activity,
+                Section::Models,
+                Section::Limits,
+                Section::Tools,
+                Section::Devices,
+                Section::Subscriptions
+            ]
         );
         Layout::default().save(&path).unwrap();
         assert_eq!(Settings::open(&root).saved, Layout::default());

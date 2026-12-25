@@ -1,6 +1,6 @@
-use super::{fading_line, jump_mark, section_open, text_column, tool_mark};
-use crate::desktop_locale::phrase;
-use crate::desktop_look::{bold, icons};
+use super::{fading_line, section_open, text_column, tool_mark, usage_lines};
+use crate::desktop_locale::{Language, Text, fill, language, phrase, text};
+use crate::desktop_look::icons;
 use crate::session_activity::State;
 use crate::transcripts::is_conversation_uuid;
 use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
@@ -12,7 +12,7 @@ use crate::windows::{
     surface::{client_animations_enabled, in_front},
 };
 use chrono::{DateTime, Utc};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
@@ -24,14 +24,19 @@ pub(in crate::windows) enum Open {
     ClaudeProcess(String),
 }
 
-pub(in crate::windows) fn claude_process_title(id: &str, title: Option<&str>) -> String {
+pub(in crate::windows) fn claude_process_title(
+    language: Language,
+    id: &str,
+    title: Option<&str>,
+) -> String {
     if let Some(title) = title {
         return title.to_owned();
     }
+    let name = language.phrase("Claude Code session");
     if is_conversation_uuid(id) {
-        format!("Claude Code session · {}", &id[..8])
+        format!("{name} · {}", &id[..8])
     } else {
-        "Claude Code session".to_owned()
+        name.to_owned()
     }
 }
 
@@ -96,38 +101,30 @@ pub(in crate::windows) fn show(
     processes: &BTreeMap<String, ClaudeProcessSession>,
     aliases: &Aliases,
     limit: usize,
+    // Every session keeps its details, in the order of their last activity.
+    detailed: bool,
 ) -> Option<Open> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let palette = Palette::workspace(ui);
-    let (active, recent): (Vec<_>, Vec<_>) =
-        preview_rows(rows, processes, now, limit).partition(|(_, state)| *state != State::Idle);
+    let (active, recent): (Vec<_>, Vec<_>) = preview_rows(rows, processes, now, limit)
+        .partition(|(_, state)| detailed || *state != State::Idle);
     let running = active
         .iter()
         .filter(|(_, state)| *state == State::Running)
         .count();
-    let heading = ui.horizontal(|ui| {
-        ui.label(bold(ui, "SESSIONS").color(ui.visuals().strong_text_color()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            jump_mark(ui, icons::SESSIONS, palette.secondary);
-            if running != 0 {
-                ui.small(
-                    RichText::new(format!("{running} running"))
-                        .monospace()
-                        .color(palette.secondary),
-                );
-            }
-        });
-    });
+    let note = (running != 0).then(|| fill(ui, "{count} running", &[("count", &running)]));
+    let title = text(ui, Text::Sessions);
+    let heading = usage_lines::heading(ui, title, note.as_deref(), icons::SESSIONS);
     let mut open = section_open(
         ui,
-        heading.response.rect,
+        heading,
         "home-sessions-list",
-        "Open Sessions",
+        phrase(ui, "Open Sessions"),
     )
     .then_some(Open::List);
     if rows.is_empty() && active.is_empty() {
-        ui.small(RichText::new("No recent sessions.").color(palette.secondary));
+        usage_lines::empty(ui, phrase(ui, "No sessions in this period"));
         return open;
     }
     if let Some(expiry) = rows
@@ -158,7 +155,7 @@ pub(in crate::windows) fn show(
     }
     for (row, state) in &active {
         let target = match row {
-            PreviewRow::Recorded(row) => session_row(ui, row, now, aliases, palette),
+            PreviewRow::Recorded(row) => session_row(ui, row, now, aliases, palette, detailed),
             PreviewRow::BeforeUsage(id, process) => {
                 unmeasured_row(ui, id, process, *state, palette)
             }
@@ -168,19 +165,39 @@ pub(in crate::windows) fn show(
         }
     }
     if !active.is_empty() && !recent.is_empty() {
-        let size = egui::vec2(ui.available_width(), 11.0);
+        let small = egui::TextStyle::Body.resolve(ui.style()).size * 9.0 / 11.0;
+        let label = usage_lines::line_height(small);
+        let size = egui::vec2(ui.available_width(), label + 17.0 - usage_lines::LINE_GAP);
         let (gap, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        fading_line(ui, gap.x_range(), gap.center().y);
-        ui.small(RichText::new("Recent").monospace().color(palette.secondary));
+        fading_line(ui, gap.x_range(), gap.top() + 4.0);
+        let line = egui::Rect::from_min_size(gap.min + egui::vec2(0.0, 13.0), size);
+        text_column(
+            ui,
+            line.with_max_y(line.top() + label),
+            line.left()..line.right(),
+            phrase(ui, "Recent"),
+            &egui::FontId::monospace(small),
+            palette.secondary,
+            egui::Align::Min,
+        );
     }
     for (row, _) in recent {
         if let PreviewRow::Recorded(row) = row
-            && let Some(target) = session_row(ui, row, now, aliases, palette)
+            && let Some(target) = session_row(ui, row, now, aliases, palette, false)
         {
             open = Some(target);
         }
     }
     open
+}
+
+/// Room for a session and its details.
+fn two_lines(ui: &mut Ui, font: f32, small: f32) -> (egui::Rect, [egui::Rect; 2]) {
+    let [top, lower] = [font, small].map(usage_lines::line_height);
+    let size = egui::vec2(ui.available_width(), top + 2.0 + lower);
+    let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let top = bounds.with_max_y(bounds.top() + top);
+    (bounds, [top, bounds.with_min_y(bounds.bottom() - lower)])
 }
 
 fn unmeasured_row(
@@ -190,26 +207,33 @@ fn unmeasured_row(
     state: State,
     palette: Palette,
 ) -> Option<Open> {
-    let name = claude_process_title(id, process.source.title.as_deref());
-    let status = if state == State::Waiting {
-        "Waiting"
-    } else {
-        "Running"
-    };
-    let heading = ui.horizontal(|ui| {
-        let (mark, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
-        tool_mark(ui, mark.center(), Tool::Claude, palette.text);
-        ui.add(egui::Label::new(RichText::new(&name).monospace()).truncate());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small("—");
-        });
-    });
-    ui.small(RichText::new(status).monospace().color(palette.secondary));
+    let name = claude_process_title(language(ui), id, process.source.title.as_deref());
+    let status = phrase(ui, activity_name(state));
+    let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
+    let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
+    let (bounds, [top, lower]) = two_lines(ui, font.size, small.size);
+    let mark = egui::pos2(bounds.left() + 5.0, top.center().y);
+    tool_mark(ui, mark, Tool::Claude, palette.text);
+    let (left, right) = (bounds.left() + 17.0, bounds.right());
+    let end = right - font.size * 2.0;
+    let color = palette.text;
+    text_column(ui, top, left..end, &name, &font, color, egui::Align::Min);
+    text_column(ui, top, end..right, "—", &small, color, egui::Align::Max);
+    let color = palette.secondary;
+    text_column(
+        ui,
+        lower,
+        left..right,
+        status,
+        &small,
+        color,
+        egui::Align::Min,
+    );
     section_open(
         ui,
-        heading.response.rect,
+        bounds,
         ("home-session", Tool::Claude.index(), id),
-        &format!("{name} · {status} · Tokens unavailable"),
+        &format!("{name} · {status} · {}", phrase(ui, "Tokens unavailable")),
     )
     .then(|| Open::ClaudeProcess(id.to_owned()))
 }
@@ -253,14 +277,16 @@ pub(in crate::windows) fn state_name(state: State, finished: bool) -> Option<&'s
 }
 
 /// The latest model with the number of others, and the reasoning effort.
-fn model_line(row: &HomeSession, aliases: &Aliases) -> String {
+fn model_line(language: Language, row: &HomeSession, aliases: &Aliases) -> String {
     let model = match (&row.model, &row.setup.model) {
         (Some(only), _) => model_label(aliases, only).to_owned(),
         (None, Some(latest)) if row.model_count > 1 => {
             let latest = model_label(aliases, latest);
             format!("{latest} +{}", row.model_count - 1)
         }
-        (None, _) if row.model_count > 1 => format!("{} models", row.model_count),
+        (None, _) if row.model_count > 1 => {
+            language.fill("{count} models", &[("count", &row.model_count)])
+        }
         (None, _) => String::new(),
     };
     [Some(model), row.setup.effort.clone()]
@@ -287,28 +313,28 @@ fn session_row(
     now: DateTime<Utc>,
     aliases: &Aliases,
     palette: Palette,
+    detailed: bool,
 ) -> Option<Open> {
     let state = row.state(now);
     let (tool, id) = &row.key;
     let title = session_name(row);
     let age = ago(row.last_active_ms, now);
-    let color = if state == State::Idle {
-        palette.secondary
-    } else {
+    // Details take a second line.
+    let active = detailed || state != State::Idle;
+    let color = if active {
         palette.text
+    } else {
+        palette.secondary
     };
     let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
     let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
-    let height = (font.size + 5.0).max(16.0);
-    let active = state != State::Idle;
-    let (bounds, _) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            if active { height * 2.0 - 2.5 } else { height },
-        ),
-        egui::Sense::hover(),
-    );
-    let top = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), height));
+    let (bounds, [top, lower]) = if active {
+        two_lines(ui, font.size, small.size)
+    } else {
+        let size = egui::vec2(ui.available_width(), usage_lines::line_height(font.size));
+        let (line, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        (line, [line, line])
+    };
     let marker_y = top.center().y;
     tool_mark(
         ui,
@@ -354,16 +380,15 @@ fn session_row(
         egui::Align::Max,
     );
     if active {
-        let model = model_line(row, aliases);
-        // Its mark already says that it just did something.
-        let age = Some(age).filter(|age| age != UNDER_A_MINUTE);
+        let model = model_line(language(ui), row, aliases);
+        // Without details its mark already says that it just did something.
+        let age = Some(age).filter(|age| detailed || age != UNDER_A_MINUTE);
         let age = age.unwrap_or_default();
         let details = match (model.is_empty(), age.is_empty()) {
             (false, false) => format!("{model} · {age}"),
             (false, true) => model,
             (true, _) => age,
         };
-        let lower = top.translate(egui::vec2(0.0, height - 1.5));
         let status_top = egui::pos2(right, lower.center().y - small.size * 0.6);
         let status = paint_status(ui, status_top, &small, RowLive::of(row, now), palette);
         text_column(
@@ -518,6 +543,7 @@ mod tests {
     }
     use crate::session_activity::{Context, Live, Setup};
     use crate::usage::{Session, Tokens};
+    use crate::windows::session_settings;
 
     #[test]
     fn rows_mark_each_state_and_show_context_or_cache_while_live() {
@@ -569,11 +595,22 @@ mod tests {
         ];
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(320.0);
-            show(ui, &rows, &BTreeMap::new(), &Aliases::default(), 5);
-        });
-        output.textures_delta.clear();
+        let draw = |detailed| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(320.0);
+                show(
+                    ui,
+                    &rows,
+                    &BTreeMap::new(),
+                    &Aliases::default(),
+                    5,
+                    detailed,
+                );
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let output = draw(false);
         let tree = output.platform_output.accesskit_update.unwrap();
         let mut marks: Vec<_> = tree
             .nodes
@@ -583,21 +620,37 @@ mod tests {
             .collect();
         marks.sort_unstable();
         assert_eq!(marks, ["Finished", "Running", "Waiting for you"]);
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|draw| match &draw.shape {
-                egui::epaint::Shape::Text(text) => Some(text.galley.text()),
+        let texts = |shapes: Vec<egui::epaint::ClippedShape>| -> Vec<_> {
+            let texts = shapes.iter().filter_map(|draw| match &draw.shape {
+                egui::epaint::Shape::Text(text) => Some(text.galley.text().to_owned()),
                 _ => None,
-            })
-            .collect();
-        assert!(texts.contains(&"model-b +1 · high"), "{texts:?}");
-        assert!(texts.contains(&"75%"), "{texts:?}");
-        assert!(texts.contains(&"Cache 5m"), "{texts:?}");
+            });
+            texts.collect()
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|shown| shown == text);
+        let just_now = |texts: &[String]| texts.iter().filter(|text| text.contains("<1m")).count();
+        let shown = texts(output.shapes);
+        for text in ["model-b +1 · high", "75%", "Cache 5m", "Recent"] {
+            assert!(has(&shown, text), "{text}: {shown:?}");
+        }
         // Only a row at rest says that it is under a minute old.
-        assert_eq!(texts.iter().filter(|text| text.contains("<1m")).count(), 1);
+        assert_eq!(just_now(&shown), 1, "{shown:?}");
         // The finished row keeps its single line.
-        assert!(!texts.contains(&"10%"), "{texts:?}");
+        assert!(!has(&shown, "10%"), "{shown:?}");
+
+        // With details, every row has them and keeps its place, however new it is.
+        let detailed = texts(draw(true).shapes);
+        assert!(
+            has(&detailed, "10%") && !has(&detailed, "Recent"),
+            "{detailed:?}"
+        );
+        assert_eq!(just_now(&detailed), 3, "{detailed:?}");
+
+        // The gauge can count what is left instead.
+        session_settings::set(&ctx, true, true);
+        let left = texts(draw(true).shapes);
+        assert!(has(&left, "25%") && has(&left, "90%"), "{left:?}");
+        assert!(!has(&left, "75%"), "{left:?}");
     }
 
     fn codex(id: &str, last_active_ms: i64) -> Session {

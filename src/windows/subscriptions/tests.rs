@@ -303,15 +303,86 @@ fn older_plans_and_top_ups_load_unchanged() {
     // Tools without a service of their own keep their name on a custom one.
     assert!(gemini.is_custom());
     assert_eq!(gemini.custom_name, crate::usage::Tool::Gemini.name());
-    assert_eq!(gemini.topped_up(day("2026-02-10")), 400_000);
+    assert_eq!(gemini.topped_up(), 400_000);
     assert_eq!(gemini.topped_up_in_month(day("2026-02-10")), 100_000);
     let rates = super::super::currency::Settings::open(root.path()).billing_rates();
-    let reading = gemini.balance(day("2026-02-10"), rates).unwrap();
+    let reading = gemini.balance(day("2026-01-20"), rates).unwrap();
     assert_eq!((reading.balance, reading.day), (200_000, day("2026-01-11")));
     // ¥1,000 went in 10 days, so ¥2,000 lasts 20 more.
     assert!((reading.share.unwrap() - 2.0 / 3.0).abs() < 1e-9);
     assert_eq!(reading.runs_out, Some(day("2026-01-31")));
+    let on = |today| gemini.balance(day(today), rates);
+    assert_eq!(on("2026-01-31").unwrap().runs_out, reading.runs_out);
+    // The next top-up adds to the balance, so the one noted before it no longer holds.
+    assert_eq!(on("2026-02-01"), None);
 
     let saved = serde_json::to_value(&document).unwrap();
     assert_eq!(Document::parse(saved), Ok(document));
+}
+
+/// Checked against `shared/subscriptionDisplay.js` of Javis v0.109.0.
+#[test]
+fn records_from_other_apps_are_read_the_way_javis_reads_them() {
+    let today = day("2026-02-10");
+    let entry = json!({"id": "t1", "date": "2026-01-05", "amountMinor": 500,
+                       "creditAmountMinor": 0, "creditCurrency": "EUR"});
+    let through = |list: &Record| {
+        let list = [list.clone()];
+        let found = events(&list, day("2026-01-01"), day("2026-04-30"), today);
+        let found = found
+            .iter()
+            .map(|event| (event.day.to_string(), event.kind));
+        found.collect::<Vec<_>>()
+    };
+
+    // An end date stops a plan that also says it renews.
+    let ending = plan("2026-01-31", json!({"endDate": "2026-03-20"}));
+    assert!(ending.terms.auto_renew);
+    assert_eq!(ending.status(today), Status::Cancelling);
+    assert_eq!(ending.covered_until(today), Some(day("2026-03-20")));
+    assert_eq!(
+        through(&ending),
+        [
+            ("2026-01-31".into(), EventKind::Charge),
+            ("2026-02-28".into(), EventKind::Charge),
+            ("2026-03-20".into(), EventKind::Ends)
+        ]
+    );
+
+    // Each kind counts only its own entries. The others stay in the file.
+    let mut mixed = shared("a", "codex", json!([period("per_1", "2026-01-31", 2000)]));
+    mixed["topUps"] = json!([entry]);
+    let subscription = record(mixed.clone());
+    assert_eq!(subscription.first_paid(today), Some(day("2026-01-31")));
+    assert!(
+        through(&subscription)
+            .iter()
+            .all(|(_, kind)| *kind == EventKind::Charge)
+    );
+    mixed["kind"] = json!("topup");
+    let ledger = record(mixed);
+    assert_eq!(ledger.next_charge(today), None);
+    assert_eq!(through(&ledger), [("2026-01-05".into(), EventKind::TopUp)]);
+    for record in [&subscription, &ledger] {
+        let saved = serde_json::to_value(record).unwrap();
+        assert_eq!(saved["topUps"][0], entry);
+        assert_eq!(saved["periods"][0]["startDate"], "2026-01-31");
+    }
+
+    // A credit of zero means none was given, so the amount paid counts.
+    let mut value = top_ups("b", "deepseek", json!([entry]));
+    value["balances"] = json!([{"date": "2026-01-15", "amountMinor": 250}]);
+    let root = tempfile::tempdir().unwrap();
+    let rates = super::super::currency::Settings::open(root.path()).billing_rates();
+    let on = |today| record(value.clone()).balance(day(today), rates).unwrap();
+    let reading = on("2026-01-25");
+    assert_eq!(
+        (reading.share, reading.runs_out),
+        (Some(0.5), Some(day("2026-01-25")))
+    );
+    // A date that has passed says nothing about when the balance runs out.
+    assert_eq!(
+        (on("2026-01-26").balance, on("2026-01-26").runs_out),
+        (250, None)
+    );
 }

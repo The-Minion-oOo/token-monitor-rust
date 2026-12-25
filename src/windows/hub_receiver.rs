@@ -100,6 +100,8 @@ pub(super) struct Receiver {
     shared: SharedSettingsView,
     accounts: AccountSync,
     title_sharing: Sharing,
+    /// Titles are off on this computer, so none are sent or shown.
+    titles_hidden: bool,
     outbound: Option<(u64, u64, [bool; 2])>,
     uploaded: Option<Uploaded>,
     /// How long the Hub can keep its totals while the scans for new ones are missing.
@@ -177,6 +179,7 @@ impl Receiver {
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
+            titles_hidden: false,
             outbound: None,
             uploaded: None,
             totals_due: None,
@@ -344,8 +347,12 @@ impl Receiver {
             })
     }
 
+    pub(super) fn hide_titles(&mut self, hidden: bool) {
+        self.titles_hidden = hidden;
+    }
+
     pub(super) fn title_owner(&self, own_hub: Option<SocketAddr>) -> Option<&str> {
-        if !self.shares_sessions(own_hub) {
+        if self.titles_hidden || !self.shares_sessions(own_hub) {
             return None;
         }
         self.title_sharing.owner(&self.profiles, self.active?)
@@ -844,6 +851,32 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn a_start_with_titles_off_sends_none() {
+        use crate::windows::{Options, TrayApp};
+        for hidden in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = crate::usage::Config::fixture(root.path());
+            let state = config.state_root();
+            std::fs::create_dir_all(&state).unwrap();
+            let saved = serde_json::json!({ "showTitles": !hidden });
+            std::fs::write(state.join("session-display.json"), saved.to_string()).unwrap();
+            let options = Options {
+                config,
+                benchmark: true,
+                claude_statusline: false,
+                claude_history_profile: None,
+                tray_start: false,
+                hub: None,
+                isolated_profile: true,
+                new_profile: true,
+                scanner_override: None,
+            };
+            let app = TrayApp::new(Context::default(), options, None).unwrap();
+            assert_eq!(app.hub_receiver.titles_hidden, hidden);
+        }
+    }
 
     #[test]
     fn a_proxy_change_reopens_only_a_hub_outside_the_local_network() {

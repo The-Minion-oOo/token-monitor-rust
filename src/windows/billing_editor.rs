@@ -714,10 +714,10 @@ impl Editor {
                     name = format!("{name} · {plan}");
                 }
                 let first = record
-                    .periods
+                    .plans()
                     .first()
                     .map(|plan| plan.start_date)
-                    .or_else(|| record.top_ups.last().map(|entry| entry.date))
+                    .or_else(|| record.payments().last().map(|entry| entry.date))
                     .filter(|day| *day <= data.key.today);
                 let since = first.map(|day| {
                     language.fill("Since {date}", &[("date", &language.numeric_date(day))])
@@ -763,10 +763,9 @@ impl Editor {
             format!("{} · {left}", language.numeric_date(day))
         };
         if record.kind == Kind::TopUp {
-            let made = record.top_ups.iter();
-            let count = made.filter(|entry| entry.date <= today).count();
+            let count = record.payments().len();
             let entries = language.fill("{count} entries", &[("count", &count)]);
-            let last = record.last_top_up(today).map(|entry| {
+            let last = record.last_top_up().map(|entry| {
                 let code = &record.terms.currency;
                 let paid = currency::spoken_price(language, code, entry.amount_minor);
                 format!("{} · {paid}", language.numeric_date(entry.date))
@@ -1193,7 +1192,7 @@ impl Editor {
         let code = &self.record.terms.currency;
         let top_ups = self.record.top_ups.iter().map(|entry| {
             let mut text = currency::recorded_price(code, entry.amount_minor);
-            if let Some(credit) = entry.credit_amount_minor {
+            if let Some(credit) = entry.credited() {
                 let credit = currency::recorded_price(entry.credited_in(code), credit);
                 text = format!("{text} → {credit}");
             }
@@ -1417,7 +1416,7 @@ impl Editor {
                     if digits(code) == 0 && entry.amount_minor % 100 != 0 {
                         return Err(whole(code));
                     }
-                    if digits(credit) == 0 && entry.credit_amount_minor.unwrap_or(0) % 100 != 0 {
+                    if digits(credit) == 0 && entry.credited().unwrap_or(0) % 100 != 0 {
                         return Err(whole(credit));
                     }
                 }

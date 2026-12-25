@@ -2,9 +2,9 @@
 
 Open **Home → Top-ups**, or choose **Top-ups** when adding a record on the Dashboard’s **Subscriptions** tab. Settings lists each ledger with its total this month and the last date, and **Edit top-ups** opens this page.
 
-A top-up has a date and the amount paid. **Credited** is optional, for services that add a different amount or use another currency. **Balance left** saves an amount you observed on that date, including zero. Something typed but not added yet is included when you save. An entry dated ahead counts from its date.
+A top-up has a date and the amount paid. **Credited** is optional, for services that add a different amount or use another currency. **Balance left** saves an amount you observed on that date, including zero. Something typed but not added yet is included when you save. A top-up dated ahead already counts in the total and in its month, as in Javis. A balance dated ahead counts from its date.
 
-The row shows the latest balance and the share of the credited money that is left. From the pace since the first top-up it also estimates when the balance runs out. Credits in another currency are converted for that estimate.
+The row shows the latest balance and the share of the credited money that is left. From the pace since the first top-up it also estimates when the balance runs out. Credits in another currency are converted for that estimate. A later top-up adds to the balance, so the row leaves the old balance out until you record a new one. A date that has passed isn’t shown.
 
 Codex’s App Server can also report credits. Open **Codex limits** to see its current number of credits or **Unlimited**. Credits are displayed in provider units. Balances you record stay in the ledger’s own currency.
 

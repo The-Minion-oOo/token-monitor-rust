@@ -917,7 +917,7 @@ pub(super) mod tests {
             Item::LiveRate { per_minute: true }.cell(facts, &style(false, false), Utc::now())
         });
         assert_eq!((active.label, active.value.as_str()), ("TPM", "12.3K"));
-        assert_eq!(texts(&active), ["42.5 tok/s", "12.3K TPM"]);
+        assert_eq!(texts(&active), ["43 tok/s", "12.3K TPM"]);
         assert_eq!(expiry, Some(reading.expires));
     }
 

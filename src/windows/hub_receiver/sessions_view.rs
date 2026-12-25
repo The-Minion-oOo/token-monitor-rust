@@ -1,4 +1,4 @@
-use super::super::{BenchmarkEvent, emit_benchmark, format_tokens};
+use super::super::{BenchmarkEvent, emit_benchmark, format_tokens, session_settings};
 use crate::desktop_look::marks::{self, Mark};
 use crate::hub_client::{Connection, NamedRange, SessionReport, SessionRequest, State, Status};
 use crate::usage::Tool;
@@ -127,10 +127,14 @@ impl SessionsView {
                         ui.selectable_value(&mut self.range, range, range.label());
                     }
                 });
+            let hidden = session_settings::titles_hidden(ui);
+            if hidden {
+                self.titles = None;
+            }
             let mut show_titles = self.titles.is_some();
             if ui
                 .add_enabled(
-                    generation.is_some() || show_titles,
+                    !hidden && (generation.is_some() || show_titles),
                     eframe::egui::Checkbox::new(&mut show_titles, "Show shared titles"),
                 )
                 .changed()

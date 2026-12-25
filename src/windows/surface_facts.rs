@@ -1,8 +1,6 @@
 //! What the Edge Dock, the floating bubble and the tray read from the app.
 
-use super::{
-    Period, RangeUsage, UsageView, export::Freshness, format_tokens, limit_readings::Quota,
-};
+use super::{Period, RangeUsage, UsageView, export::Freshness, limit_readings::Quota};
 use crate::desktop_ui::Compact;
 use crate::live_rate;
 use chrono::NaiveDate;
@@ -28,24 +26,13 @@ impl<'a> Facts<'a> {
     /// The rate and its unit. A dash stands for an idle meter.
     pub(super) fn rate_text(&self, per_minute: bool) -> (String, &'static str) {
         let value = self.rate.map(|reading| {
-            if per_minute {
-                let rate = reading.tokens_per_minute.round();
-                self.compact.tray_count(rate as u128)
+            self.compact.rate(if per_minute {
+                reading.tokens_per_minute
             } else {
-                format_rate(reading.tokens_per_second)
-            }
+                reading.tokens_per_second
+            })
         });
         (value.unwrap_or_else(|| "—".into()), rate_unit(per_minute))
-    }
-}
-
-fn format_rate(value: f64) -> String {
-    if value > 0.0 && value < 0.1 {
-        "<0.1".to_owned()
-    } else if value < 100.0 {
-        format!("{value:.1}")
-    } else {
-        format_tokens(value.round() as u128)
     }
 }
 

@@ -12,6 +12,7 @@ mod billing_editor;
 mod billing_history;
 mod billing_services;
 mod billing_summary;
+mod billing_upcoming;
 mod bubble;
 mod captures;
 pub(crate) mod child_job;
@@ -70,6 +71,7 @@ pub(crate) mod proxy;
 mod release_check;
 mod search_field;
 mod secret_clipboard;
+mod session_settings;
 mod sessions;
 mod settings;
 mod shortcuts;
@@ -431,6 +433,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
+            hide_titles: Default::default(),
             cadence: Default::default(),
             trend_interval: std::time::Duration::from_secs(
                 crate::collection::DEFAULT_TREND_MINUTES * 60,
@@ -2212,6 +2215,7 @@ struct TrayApp {
     surface_readings: (Vec<Quota>, Option<live_rate::Reading>, Compact),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
+    session_settings: session_settings::Settings,
     limit_providers: limit_providers::Providers,
     limit_credentials: limit_credentials::Credentials,
     limit_history: Arc<Archive>,
@@ -2371,6 +2375,10 @@ impl TrayApp {
             Arc::clone(&billing),
         );
         let mut limit_settings = limit_settings::Settings::open(&state_root);
+        let hide_titles = Arc::clone(&options.config.hide_titles);
+        let session_settings = session_settings::Settings::open(&state_root, &ctx, hide_titles);
+        let mut hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
+        hub_receiver.hide_titles(session_settings.titles_hidden());
         // A folder from the command line belongs to a test or a comparison.
         let first = options.new_profile && !options.benchmark && !options.isolated_profile;
         let found = first.then(|| limit_providers::found(&options.config));
@@ -2424,7 +2432,6 @@ impl TrayApp {
             let (settings, hub) = android_sync::AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
-        let hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
         let synced = sync_settings::synced(android_sync.as_ref(), hub.as_ref(), &hub_receiver);
         crate::calendar::set_week_start(desktop_locale::week_start(synced));
         let live_rate_enabled = home_settings.show_live_rate();
@@ -2479,6 +2486,7 @@ impl TrayApp {
             hub_receiver,
             synced,
             home_settings,
+            session_settings,
             appearance,
             model_settings,
             currency,
@@ -3478,6 +3486,13 @@ impl TrayApp {
     }
 
     fn home_ui(&mut self, ui: &mut Ui) {
+        if self.home_settings.shows(home::Section::Devices) {
+            self.read_devices(ui.ctx());
+        }
+        // Without a record, the section takes no room.
+        let mut billing = (self.home_settings.shows(home::Section::Subscriptions)
+            && !self.billing.lock().expect("Billing").is_empty())
+        .then(|| self.billing_frame());
         if let Some(hub) = &self.hub {
             ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
         }
@@ -3492,6 +3507,7 @@ impl TrayApp {
         );
         let snapshot = data.snapshot;
         let session_limit = usize::from(self.home_settings.session_row_count());
+        let titles = !self.session_settings.titles_hidden();
         let saved_sessions: Vec<_> = snapshot
             .filter(|_| self.snapshot_saved && self.home_sessions.is_empty())
             .into_iter()
@@ -3501,6 +3517,10 @@ impl TrayApp {
                     .iter()
                     .take(session_limit)
                     .map(HomeSession::new)
+                    .map(|mut session| {
+                        session.title = session.title.filter(|_| titles);
+                        session
+                    })
             })
             .collect();
         let home_sessions: &[HomeSession] = if saved_sessions.is_empty() {
@@ -3533,13 +3553,16 @@ impl TrayApp {
                 self.activity_view
                     .home(today, data.history, snapshot, lifetime_dates)
             });
-        let report = data
-            .detail_for_period(
-                self.period,
-                self.usage_freshness(),
-                &self.retained_history_days,
-            )
-            .pricing;
+        let usage = data.detail_for_period(
+            self.period,
+            self.usage_freshness(),
+            &self.retained_history_days,
+        );
+        let range_error = match self.period {
+            Period::Today => None,
+            Period::AllTime => self.lifetime_error,
+            _ => self.history_error,
+        };
 
         let mut destination = None;
         let mut sessions_destination = None;
@@ -3547,12 +3570,17 @@ impl TrayApp {
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y -= 1.5;
+                ui.spacing_mut().item_spacing.y = home::usage_lines::LINE_GAP;
                 let mut previous = None;
                 for section in self.home_settings.sections() {
+                    if section == home::Section::Subscriptions && billing.is_none() {
+                        continue;
+                    }
                     let joined = [home::Section::Activity, home::Section::Trends];
-                    if previous.is_some_and(|previous| [previous, section] != joined) {
-                        home::rule(ui);
+                    match previous {
+                        Some(previous) if [previous, section] == joined => ui.add_space(6.0),
+                        Some(_) => home::rule(ui),
+                        None => {}
                     }
                     previous = Some(section);
                     match section {
@@ -3568,7 +3596,33 @@ impl TrayApp {
                                 &self.session_view.claude_processes,
                                 &self.model_settings.aliases,
                                 session_limit,
+                                self.home_settings.detailed_sessions(),
                             );
+                        }
+                        home::Section::Tools => {
+                            let collecting = desktop_locale::text(ui, Text::CollectingUsage);
+                            let unavailable = self.message.or(range_error);
+                            if home::tool_rows::show(
+                                ui,
+                                usage.totals,
+                                unavailable
+                                    .map_or(collecting, |text| desktop_locale::phrase(ui, text)),
+                                self.home_settings.tool_row_count(),
+                            ) {
+                                destination = Some(Page::Tools);
+                            }
+                        }
+                        home::Section::Devices => {
+                            if self.devices.home(ui, self.home_settings.device_row_count()) {
+                                destination = Some(Page::Devices);
+                            }
+                        }
+                        home::Section::Subscriptions => {
+                            if let Some(frame) = billing.take()
+                                && self.billing.lock().expect("Billing").home(ui, frame)
+                            {
+                                destination = Some(Page::Subscriptions);
+                            }
                         }
                         home::Section::Models => {
                             let unavailable = match self.period {
@@ -3582,9 +3636,9 @@ impl TrayApp {
                             };
                             if home::model_rows::show(
                                 ui,
-                                report,
+                                usage.pricing,
                                 &self.model_settings.aliases,
-                                unavailable,
+                                desktop_locale::phrase(ui, unavailable),
                                 self.home_settings.model_row_count(),
                             ) {
                                 destination = Some(Page::Models);
@@ -3735,6 +3789,36 @@ impl TrayApp {
         }
     }
 
+    /// Shows the titles once a choice that could not be read allows them.
+    fn retry_session_settings(&mut self, ctx: &Context) {
+        if self.session_settings.retry(ctx) {
+            self.session_titles_changed();
+        }
+    }
+
+    /// Forgets what was read with the titles or without them, and reads it again.
+    fn session_titles_changed(&mut self) {
+        let hidden = self.session_settings.titles_hidden();
+        self.hub_receiver.hide_titles(hidden);
+        if hidden {
+            let mut shown = crate::usage::SessionPreviews {
+                recorded: self.home_sessions.to_vec(),
+                claude: std::mem::take(&mut self.session_view.claude_processes),
+            };
+            shown.remove_titles();
+            self.home_sessions = shown.recorded.into();
+            self.session_view.reset();
+            self.session_view.claude_processes = shown.claude;
+        } else {
+            self.session_view.index = None;
+        }
+        self.collector.titles_changed();
+        if self.detail_view == Some(DetailView::Sessions) {
+            self.refresh_detail();
+        }
+        self.dashboard_window.refresh_detail(&self.collector);
+    }
+
     fn invalidate_surfaces(&mut self) {
         self.tray.invalidate();
         self.edge_dock.invalidate();
@@ -3863,6 +3947,7 @@ impl eframe::App for TrayApp {
             });
         }
         self.currency.poll(ctx);
+        self.retry_session_settings(ctx);
         self.release_check.poll();
         if let Some(result) = self.export.poll()
             && self.benchmark
@@ -3897,8 +3982,12 @@ impl eframe::App for TrayApp {
                 }
                 Update::TrayQuota(reading) if self.quota_enabled => self.quota = reading,
                 Update::TrayQuota(_) => (),
-                Update::HomeSessions(day, preview) => {
+                Update::HomeSessions(day, mut preview) => {
                     if day == Local::now().date_naive() {
+                        // This can be from before the titles were turned off.
+                        if self.session_settings.titles_hidden() {
+                            preview.remove_titles();
+                        }
                         self.home_sessions = preview.recorded.into();
                         self.session_view.set_claude_processes(preview.claude);
                     }
@@ -5152,6 +5241,12 @@ mod tests {
         // days and a session from five hours ago.
         let limits = r#"{"codex":false,"claude":true}"#;
         std::fs::write(state.join("limits.json"), limits).unwrap();
+        // Home with every section.
+        let layout = serde_json::json!({
+            "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),
+            "toolsPosition": 1, "defaultRange": "today",
+        });
+        std::fs::write(state.join("home-layout.json"), layout.to_string()).unwrap();
         let paid = serde_json::json!({"version": 2, "updatedAt": "", "subscriptions": [
             subscriptions::tests::shared("a", "codex", serde_json::json!([
                 subscriptions::tests::period("per_1", "2020-01-01", 2000)
@@ -5171,6 +5266,7 @@ mod tests {
             scanner_override: None,
         };
         assert_eq!(options.config.state_root(), state);
+        assert_eq!(home::Settings::open(&state).sections().count(), 8);
         let now = Utc::now();
         let reset = now + chrono::TimeDelta::minutes(3 * 24 * 60 + 25);
         let quota = serde_json::json!({

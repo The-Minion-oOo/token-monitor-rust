@@ -6,6 +6,7 @@ use super::{
     chart_days, currency, data_card, emit_benchmark, history_date,
 };
 use crate::desktop_locale;
+use crate::history::History;
 use crate::usage::{DetailView, ModelTrends, Tool};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -112,6 +113,30 @@ pub(super) fn candles<T: Copy + PartialOrd>(values: &[Option<T>], stride: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::DailyTotal;
+
+    #[test]
+    fn the_day_before_thirty_days_comes_from_the_retained_history() {
+        let day = |date: &str| date.parse::<NaiveDate>().unwrap();
+        let today = day("2026-12-24");
+        let row = |date, tokens| DailyTotal::new(day(date), crate::usage::core_counts(tokens, 0));
+        let history = |days: Vec<DailyTotal>| History {
+            through: today,
+            days: days.into(),
+        };
+        // What `window_start` reads for the short ranges.
+        assert_eq!(crate::history::window_start(today), day("2026-11-25"));
+        let recent = history(vec![row("2026-11-25", 40)]);
+        let retained = history(vec![row("2026-11-24", 30), row("2026-11-25", 41)]);
+        let total = |date, retained, extended| {
+            day_before(day(date), Some(&recent), retained, extended).total()
+        };
+        assert_eq!(total("2026-11-24", Some(&retained), false), Some(30));
+        assert_eq!(total("2026-11-24", None, false), None);
+        // Each range prefers the history its own rows come from.
+        assert_eq!(total("2026-11-25", Some(&retained), false), Some(40));
+        assert_eq!(total("2026-11-25", Some(&retained), true), Some(41));
+    }
 
     #[test]
     fn candles_end_at_newest_slot_and_ignore_unavailable_days() {
@@ -371,6 +396,23 @@ impl PartialEq for Frame {
     }
 }
 
+/// The day before a range. The recent history starts with the longest short range, so that day
+/// often comes from the retained one, which the longer ranges read anyway.
+fn day_before(
+    date: NaiveDate,
+    recent: Option<&History>,
+    retained: Option<&History>,
+    extended: bool,
+) -> ChartDay {
+    let [first, then] = if extended {
+        [retained, recent]
+    } else {
+        [recent, retained]
+    };
+    let tokens = super::saved_tokens(first, date).or_else(|| super::saved_tokens(then, date));
+    ChartDay { date, tokens }
+}
+
 impl TrayApp {
     pub(super) fn prepare_trends(
         &self,
@@ -395,12 +437,13 @@ impl TrayApp {
             .filter(|_| query.extended != Some(ExtendedRange::All))
             .and_then(|day| day.date.pred_opt())
             .map(|date| {
-                let saved = query
-                    .extended
-                    .and_then(|_| activity.retained_history(today))
-                    .or(history);
-                let tokens = super::saved_tokens(saved, date);
-                Box::new(ChartDay { date, tokens })
+                let retained = activity.retained_history(today);
+                Box::new(day_before(
+                    date,
+                    history,
+                    retained,
+                    query.extended.is_some(),
+                ))
             });
         let model_start = if query.extended.is_some() {
             crate::calendar::activity_start(today)

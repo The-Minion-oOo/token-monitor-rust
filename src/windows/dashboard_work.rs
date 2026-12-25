@@ -5,7 +5,7 @@ use super::dashboard_drawer::{self as drawer, Mark};
 use super::home::session_rows::{state_mark, state_name};
 use super::model_settings::Aliases;
 use super::sessions::{RowLive, model_text, paint_status};
-use super::{currency, detail_tokens, token_rate};
+use super::{currency, detail_tokens, session_settings, token_rate};
 use crate::desktop_locale::{self, Language, Text, phrase};
 use crate::desktop_look::{self, Look, bold, bold_font, rows as controls};
 use crate::projects::Project;
@@ -240,8 +240,12 @@ impl Rows {
         entry: &WorkEntry,
     ) -> (Option<RowLive<'a>>, String) {
         let usage = report.usage(entry);
+        let language = desktop_locale::language(ui);
         if !matches!(entry.kind, None | Some(GroupKind::Subagents)) {
-            return (None, model_text(usage, &Setup::default(), data.aliases));
+            return (
+                None,
+                model_text(language, usage, &Setup::default(), data.aliases),
+            );
         }
         let head = entry.members[0];
         let item = self.live(data, head);
@@ -252,7 +256,7 @@ impl Rows {
         let latest = live.and_then(|live| live.setup);
         let latest = latest.filter(|setup| **setup != Setup::default());
         let setup = latest.unwrap_or(&report.setups[head]);
-        (live, model_text(usage, setup, data.aliases))
+        (live, model_text(language, usage, setup, data.aliases))
     }
 
     pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {
@@ -456,7 +460,8 @@ impl View {
                 let text = language.text(Text::DashboardCacheBadge);
                 text.replace("{minutes}", &minutes.to_string())
             });
-        let used = context.map(|context| format!("{}%", 100 - context.percent_left()));
+        let used =
+            context.map(|context| format!("{}%", session_settings::context_percent(ui, context)));
         let (tokens, cost) = figures(ui, data, report.tokens(entry), &usage.local_cost);
         let name = [
             Some(title),

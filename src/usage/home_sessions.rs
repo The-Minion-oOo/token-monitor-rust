@@ -87,6 +87,17 @@ pub(crate) struct HomeSession {
     lease: Option<claude_activity::Lease>,
 }
 
+impl SessionPreviews {
+    pub(crate) fn remove_titles(&mut self) {
+        for row in &mut self.recorded {
+            row.title = None;
+        }
+        for process in self.claude.values_mut() {
+            process.source.title = None;
+        }
+    }
+}
+
 impl HomeSession {
     pub(crate) fn new(session: &Session) -> Self {
         let mut models = session.models.iter().filter(|(_, value)| value.total() > 0);
@@ -431,11 +442,15 @@ impl HomeSessions {
                 // The Sessions list takes the model and effort that were just read.
                 || self.readings.contains_key(&row.key)
         });
-        self.name_projects(&mut rows, due, projects, cancelled);
-        let preview = SessionPreviews {
+        let mut preview = SessionPreviews {
             recorded: rows,
             claude,
         };
+        // Without its title, a session goes by its project.
+        if config.hides_titles() {
+            preview.remove_titles();
+        }
+        self.name_projects(&mut preview.recorded, due, projects, cancelled);
         (preview != self.last_published).then_some(preview)
     }
 
@@ -748,6 +763,7 @@ mod tests {
         titled.metadata.title = Some("Fix the map".into());
         let untitled = codex_session(&config, now, 2, 1, "task_started");
         let key = (untitled.tool, untitled.id.clone());
+        let first = (titled.tool, titled.id.clone());
         let mut home = HomeSessions::default();
         home.today(&Snapshot {
             day: now.date_naive(),
@@ -782,6 +798,34 @@ mod tests {
         let named = [title, (State::Running, Some("harbor-web".to_owned()))];
         let preview = home.update(&config, now, 5, &Default::default(), found, || false);
         assert_eq!(shown(preview), named);
+        // With titles off, the other session goes by its project too.
+        config
+            .hide_titles
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = |_: Sources, _| {
+            let project = |name: &str| {
+                Arc::new(Project {
+                    path: name.into(),
+                    label: name.into(),
+                })
+            };
+            [
+                (first.clone(), project("map-tools")),
+                (key.clone(), project("harbor-web")),
+            ]
+            .into()
+        };
+        let untitled = [
+            (State::Running, Some("map-tools".to_owned())),
+            named[1].clone(),
+        ];
+        assert_eq!(
+            shown(home.update(&config, now, 5, &Default::default(), project, || false)),
+            untitled
+        );
+        config
+            .hide_titles
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         // Neither the next update nor a later look at the titles asks for it again.
         let again = |_, _| panic!("asked again");
         assert_eq!(

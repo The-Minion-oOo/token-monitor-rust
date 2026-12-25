@@ -54,6 +54,8 @@ pub struct IndexedSession {
     pub title: String,
     /// The title came from the source rather than from the tool and project.
     pub titled: bool,
+    /// Titles are off, so its project doesn't stand in for one either.
+    pub title_hidden: bool,
     pub setup: Setup,
     pub review: bool,
     pub activity: String,
@@ -103,6 +105,7 @@ impl IndexedSession {
             session,
             title,
             titled,
+            title_hidden: false,
             setup: source.setup,
             review: source.review,
             activity,
@@ -552,6 +555,7 @@ impl SessionIndex {
                 },
                 title,
                 titled: true,
+                title_hidden: false,
                 setup: Setup::default(),
                 review: false,
                 activity: day.to_string(),

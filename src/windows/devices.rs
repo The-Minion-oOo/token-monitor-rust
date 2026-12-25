@@ -1,11 +1,15 @@
 //! The Devices view: what this computer and the devices on its Hub used in the date range.
 
 use super::dashboard_window::{DeviceFeed, DeviceSource, DeviceUsage};
+use super::home::{
+    Section, section_open,
+    usage_lines::{Line, empty, heading, percent},
+};
 use super::hub_receiver::{AGE_REFRESH, synced};
 use super::page_header::Headline;
 use super::project_rows::{self, Row};
 use super::{Page, Period, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
-use crate::desktop_locale::{self, Text, phrase};
+use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons};
 use crate::desktop_ui::format_tokens;
@@ -49,6 +53,14 @@ impl Device {
         self.id.is_empty()
     }
 
+    fn icon(&self) -> icons::Icon {
+        if self.system.starts_with("Windows") {
+            icons::WINDOWS
+        } else {
+            icons::DEVICES
+        }
+    }
+
     fn tokens(&self) -> u64 {
         let tokens = self.usage.tokens.unwrap_or(0);
         u64::try_from(tokens).unwrap_or(u64::MAX)
@@ -58,7 +70,12 @@ impl Device {
 impl TrayApp {
     /// Whether the open view adds up days that another Hub keeps.
     pub(super) fn devices_need_history(&self) -> bool {
-        self.visible && self.page == Page::Devices && self.period.derived().is_some()
+        let shown = match self.page {
+            Page::Devices => true,
+            Page::Usage => self.home_settings.shows(Section::Devices),
+            _ => false,
+        };
+        self.visible && shown && self.period.derived().is_some()
     }
 
     /// Brings the rows up to date before the total above them is drawn.
@@ -83,8 +100,13 @@ impl TrayApp {
             let peers = feed.peers();
             rows.extend(peers.map(|device| peer(feed, device, history, self.period, now)));
         }
+        // Home shows no ages. A connected Hub reports its changes, but this one is only read
+        // again with a frame, which matters while it has other devices.
+        let hosted = matches!(&feed, Some(feed) if feed.source == DeviceSource::Hosted);
+        if self.page == Page::Devices || (hosted && rows.len() > 1) {
+            ctx.request_repaint_after(AGE_REFRESH);
+        }
         self.devices.set(rows);
-        ctx.request_repaint_after(AGE_REFRESH);
     }
 
     /// This computer reads its own usage, so its row matches the other views.
@@ -232,6 +254,62 @@ impl View {
         partial.then_some(Text::DashboardPartialDevices)
     }
 
+    /// The section on Home. Returns true to open the Devices view.
+    pub(super) fn home(&self, ui: &mut Ui, limit: usize) -> bool {
+        let panel = ui.vertical(|ui| {
+            let title = desktop_locale::text(ui, Text::DashboardDevices);
+            heading(ui, title, None, icons::DEVICES);
+            let used = self.used();
+            if used.is_empty() {
+                // This computer has no reading yet, or nothing was used.
+                let read = self.rows.iter().any(|device| device.usage.tokens.is_some());
+                return empty(
+                    ui,
+                    match read {
+                        true => phrase(ui, "No devices yet"),
+                        false => desktop_locale::text(ui, Text::CollectingUsage),
+                    },
+                );
+            }
+            let total = used.iter().map(|device| u128::from(device.tokens())).sum();
+            for device in used.iter().take(limit) {
+                let tokens = device.tokens().into();
+                let line = Line {
+                    name: &device.name,
+                    badge: device.local().then_some("you"),
+                    tokens,
+                    // One device always has all of it.
+                    share: (used.len() > 1).then(|| percent(tokens, total)),
+                    quiet: device.stale,
+                };
+                let icon = device.icon();
+                let rect = line.show(ui, |ui, center, color| {
+                    let mark = Rect::from_center_size(center, vec2(10.0, 10.0));
+                    icons::paint(ui.painter(), icon, mark, color);
+                });
+                if device.stale {
+                    let id = ui.scope_id().with(("home-device", &device.id));
+                    let offline = phrase(ui, "Offline");
+                    ui.interact(rect, id, Sense::hover()).widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, offline)
+                    });
+                }
+            }
+        });
+        let label = phrase(ui, "Open devices");
+        section_open(ui, panel.response.rect, "home-device-rows", label)
+    }
+
+    /// The devices with usage. Equal ones put this computer first and offline ones last.
+    fn used(&self) -> Vec<&Device> {
+        let mut used: Vec<_> = self.rows.iter().filter(|row| row.tokens() > 0).collect();
+        used.sort_by_key(|device| {
+            let tokens = std::cmp::Reverse(device.tokens());
+            (tokens, !device.local(), device.stale)
+        });
+        used
+    }
+
     fn show(&mut self, ui: &mut Ui, aliases: &super::Aliases, currency: super::currency::Display) {
         let language = desktop_locale::language(ui);
         let peak = self.rows.iter().map(Device::tokens).max().unwrap_or(0);
@@ -259,11 +337,7 @@ impl View {
             let about = about.join(" · ");
             let count = tokens.map_or_else(|| "—".into(), format_tokens);
             let row = Row {
-                icon: if device.system.starts_with("Windows") {
-                    icons::WINDOWS
-                } else {
-                    icons::DEVICES
-                },
+                icon: device.icon(),
                 title: &device.name,
                 badge: device.local().then_some("you"),
                 tokens: tokens.map(|_| device.tokens()),
@@ -271,7 +345,11 @@ impl View {
                 expanded,
                 quiet: device.stale,
                 spans: &[(color, 0.0..share as f32)],
-                name: format!("{}, {count} tokens, {cost}", device.name),
+                name: format!(
+                    "{}, {}, {cost}",
+                    device.name,
+                    fill(ui, "{count} tokens", &[("count", &count)])
+                ),
                 description: Some(&about),
             }
             .show(ui, ("device", &device.id));
@@ -562,6 +640,49 @@ mod tests {
         assert!(view.note(unread).is_none());
         view.rows[2].usage = DeviceUsage::from_local(Some(0), None, None, None);
         assert!(view.note(view.headline(local)).is_none());
+    }
+
+    #[test]
+    fn home_lists_the_devices_with_usage_and_shares_all_of_it() {
+        let ctx = Context::default();
+        let texts = |view: &View, limit| {
+            let mut opened = false;
+            let mut draw = || {
+                super::super::usage_rows::tests::frame(&ctx, Vec::new(), |ui| {
+                    opened |= view.home(ui, limit);
+                })
+            };
+            // The first frames settle the layout, and then nothing asks for another.
+            draw();
+            draw();
+            let (texts, next) = draw();
+            assert!(!opened && next > AGE_REFRESH, "{next:?}");
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let mut view = view();
+        // The laptop reported nothing for today, so it has no row.
+        let shown = texts(&view, 4);
+        let wanted = [
+            "DEVICES", "81%", "Studio", "1.2K", "19%", "This one", "YOU", "290",
+        ];
+        assert_eq!(shown.len(), wanted.len(), "{shown:?}");
+        for text in wanted {
+            assert!(shown.iter().any(|shown| shown == text), "{text}: {shown:?}");
+        }
+        // A device beyond the row count still counts in the share.
+        let one = texts(&view, 1);
+        assert!(one.contains(&"81%".to_owned()) && !one.contains(&"This one".to_owned()));
+        // Equal devices put this computer first and offline ones last.
+        view.rows[2].usage = DeviceUsage::from_local(Some(1_200), None, None, None);
+        view.rows[1].usage = DeviceUsage::from_local(Some(1_200), None, None, None);
+        let order: Vec<_> = view.used().iter().map(|row| row.name.clone()).collect();
+        assert_eq!(order, ["This one", "Studio", "Travel laptop"]);
+        // A share says nothing about one device.
+        view.rows.retain(Device::local);
+        let alone = texts(&view, 4);
+        assert!(alone.iter().all(|text| !text.ends_with('%')), "{alone:?}");
+        view.rows[0].usage = DeviceUsage::from_local(Some(0), None, None, None);
+        assert_eq!(texts(&view, 4), ["DEVICES", "No devices yet"]);
     }
 
     #[test]

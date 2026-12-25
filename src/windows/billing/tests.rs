@@ -1,6 +1,6 @@
 use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
-use super::super::{dashboard_attribution, model_settings};
+use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
 use super::*;
 use crate::usage::{Tool, parse_lifetime};
 use serde_json::json;
@@ -75,7 +75,7 @@ fn older_files_stay_as_they_are_until_and_after_the_new_one_is_saved() {
     let again = Billing::open(root.path());
     assert_eq!(again.document, billing.document);
     assert_eq!(again.records()[0].note, "Seat");
-    assert_eq!(again.records()[1].topped_up(day("2026-02-10")), 500);
+    assert_eq!(again.records()[1].topped_up(), 500);
 }
 
 #[test]
@@ -822,10 +822,22 @@ fn a_row_in_settings_shows_the_plan_price_and_next_date() {
     });
     assert_eq!(title, "Codex · f***t@example.com");
     assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 4/30/26");
+    let mut line = |renews: bool, start: &str, end: &str| {
+        let plan = &mut value["periods"][0];
+        plan["autoRenew"] = json!(renews);
+        plan["startDate"] = json!(start);
+        plan["endDate"] = json!(end);
+        let list = record(value.clone());
+        draw(None, |ui| settings_text(ui, &list, today)).1
+    };
+    // The end date counts, whether or not the plan was renewing.
+    assert!(line(true, "2025-12-31", "2026-03-20").ends_with(" · ends 3/20/26"));
+    assert!(line(true, "2025-12-31", "2026-02-01").ends_with(" · Ended 2/1/26"));
+    assert!(line(true, "2026-02-20", "2026-05-20").ends_with(" · Starts 2/20/26"));
 }
 
 #[test]
-fn entries_dated_ahead_do_not_count_yet() {
+fn entries_dated_ahead_count_in_their_month() {
     let today = day("2026-02-10");
     let mut value = top_ups(
         "a",
@@ -839,15 +851,59 @@ fn entries_dated_ahead_do_not_count_yet() {
     ]);
     let ledger = record(value.clone());
     let root = tempfile::tempdir().unwrap();
-    assert_eq!(ledger.topped_up(today), 500);
-    assert_eq!(ledger.last_top_up(today).unwrap().id, "t1");
+    // As in Javis, the month's figures cover the whole month and the total covers every entry.
+    assert_eq!(
+        (ledger.topped_up_in_month(today), ledger.topped_up()),
+        (1400, 1400)
+    );
+    assert_eq!(ledger.topped_up_in_month(day("2026-03-01")), 0);
+    assert_eq!(ledger.last_top_up().unwrap().id, "t2");
+    // The calendar adds up the same entries.
+    let list = [ledger.clone()];
+    let month = subscriptions::events(&list, day("2026-02-01"), day("2026-02-28"), today);
+    let rates_now = rates(root.path());
+    assert_eq!(
+        month
+            .iter()
+            .map(|event| event.usd(&list, rates_now))
+            .sum::<f64>(),
+        14.0
+    );
+    assert_eq!(list[0].monthly_usd(today, rates_now), 14.0);
     let reading = ledger.balance(today, rates(root.path())).unwrap();
     assert_eq!((reading.balance, reading.day), (300, day("2026-02-05")));
     let (_, details) = draw(None, |ui| settings_text(ui, &ledger, today));
-    assert_eq!(details, "$5.00 USD this month · last 2/1/26");
+    assert_eq!(details, "$14.00 USD this month · last 2/20/26");
     // What another version wrote beside a balance stays.
     let saved = serde_json::to_value(&ledger).unwrap();
     assert_eq!(saved["balances"][0], value["balances"][0]);
+}
+
+#[test]
+fn an_ending_plan_without_a_rate_leaves_the_calendar_total_alone() {
+    let today = day("2026-02-10");
+    let root = tempfile::tempdir().unwrap();
+    let mut ending = plan("a", "codex", "2026-01-15", 2000);
+    ending["periods"][0]["currency"] = json!("XYZ");
+    ending["periods"][0]["autoRenew"] = json!(false);
+    let list = [
+        record(ending),
+        record(plan("b", "claude", "2026-01-20", 1500)),
+    ];
+    let total = |from, through| {
+        let entries = subscriptions::events(&list, day(from), day(through), today);
+        let ends = entries
+            .iter()
+            .filter(|entry| entry.kind == subscriptions::EventKind::Ends)
+            .count();
+        (
+            ends,
+            billing_calendar::payments_usd(&entries, &list, rates(root.path())),
+        )
+    };
+    assert_eq!(total("2026-02-01", "2026-02-28"), (1, 15.0));
+    // A payment that can't be converted still leaves no total.
+    assert!(total("2026-01-01", "2026-01-31").1.is_nan());
 }
 
 #[test]
@@ -920,4 +976,59 @@ fn emails_are_masked_wherever_the_page_shows_them() {
             assert!(!shown.contains(email) && !named.contains(email));
         }
     }
+}
+
+#[test]
+fn home_shows_the_next_payments_and_merges_close_ones() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(Billing::open(root.path()).is_empty());
+    let days = [
+        "2026-03-02",
+        "2026-03-03",
+        "2026-03-04",
+        "2026-03-04",
+        "2026-03-20",
+    ];
+    let records = days.iter().enumerate().map(|(index, start)| {
+        let provider = ["codex", "claude", "cursor", "gemini", "kimi"][index];
+        plan(provider, provider, start, 1_000)
+    });
+    save_shared(root.path(), records.collect());
+    let mut billing = Billing::open(root.path());
+    assert!(!billing.is_empty());
+    billing.replay_day = Some(day("2026-04-01"));
+    let rates = rates(root.path());
+    let frame = billing.frame(day("2026-04-01"), rates, None, None);
+    let ctx = eframe::egui::Context::default();
+    let texts = |billing: &mut Billing| {
+        let (texts, _) = super::super::usage_rows::tests::frame(&ctx, Vec::new(), |ui| {
+            assert!(!billing.home(ui, frame));
+        });
+        texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+    };
+    let shown = texts(&mut billing);
+    for wanted in [
+        "SUBSCRIPTIONS",
+        "$50 / mo",
+        "Today",
+        "4/16/26",
+        "5/1/26",
+        "Codex",
+        "Cursor",
+    ] {
+        assert!(
+            shown.iter().any(|text| text == wanted),
+            "{wanted}: {shown:?}"
+        );
+    }
+    // Three payments are listed. The first four share a pin with three tiles and a count, and
+    // the last one has its own.
+    assert!(!shown.iter().any(|text| text == "Kimi"), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "+1"), "{shown:?}");
+
+    save_shared(root.path(), json!([top_ups("codex", "codex", json!([]))]));
+    let mut idle = Billing::open(root.path());
+    idle.replay_day = Some(day("2026-04-01"));
+    let shown = texts(&mut idle);
+    assert_eq!(shown, ["SUBSCRIPTIONS", "$0 / mo", "No upcoming renewals"]);
 }

@@ -2,7 +2,7 @@ use super::*;
 use crate::windows::codex_limits::history::readings;
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::limit_checks::Wanted;
-use crate::windows::limit_credentials::{Credentials, Record};
+use crate::windows::limit_credentials::{Credentials, Record, tests::close};
 use crate::windows::limit_readings::{Account, Provider, Window};
 use crate::windows::tool_limits::Credential;
 use chrono::TimeDelta;
@@ -190,7 +190,7 @@ fn a_file_that_cant_be_used_is_left_alone_and_kept_beside_a_new_one() {
     *archive.saved.lock().unwrap() = Some(Vec::new());
     let now = Utc::now();
     let job = job(Origin::SignIn);
-    // Sealed for something else, as it looks to another Windows user.
+    // Sealed for something else.
     let other = format!(
         r#"{{"secret":"{}","accounts":{{}}}}"#,
         seal("other", &[7; 32]).unwrap()
@@ -206,6 +206,42 @@ fn a_file_that_cant_be_used_is_left_alone_and_kept_beside_a_new_one() {
         assert_eq!(fs::read_to_string(kept).unwrap(), text);
         assert_eq!(archive.read().unwrap().unwrap().1.accounts.len(), 1);
     }
+}
+
+#[test]
+fn a_secret_that_does_not_open_now_keeps_its_history() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let archive = archive(path.clone());
+    let now = Utc::now();
+    let job = job(Origin::SignIn);
+    let kept = |ago, used| {
+        let checked = now - TimeDelta::seconds(ago);
+        keep(&archive, &job, Some("ada"), checked, used)
+    };
+    let switch = || {
+        let mut saved: Value = profile_json::read(&path).unwrap();
+        close(&mut saved["secret"]);
+        profile_json::write(&path, &saved).unwrap();
+    };
+    let files = || fs::read_dir(root.path()).unwrap().count();
+    assert_eq!(kept(9, 10.0), [10.0]);
+    switch();
+    let closed = fs::read(&path).unwrap();
+    assert!(archive.prune(now).is_err() && kept(8, 20.0).is_empty());
+    assert_eq!((fs::read(&path).unwrap(), files()), (closed.clone(), 1));
+    switch();
+    assert_eq!(kept(7, 30.0), [30.0, 10.0]);
+
+    // Once it has nothing left to show, a new one starts beside it.
+    fs::write(&path, &closed).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let old = now - VISIBLE - TimeDelta::hours(1);
+    file.set_modified(old.into()).unwrap();
+    drop(file);
+    assert_eq!((kept(6, 40.0), files()), (vec![40.0], 2));
+    let beside = path.with_extension("unreadable-1.json");
+    assert_eq!(fs::read(beside).unwrap(), closed);
 }
 
 #[test]

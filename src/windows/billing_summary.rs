@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 /// How far ahead renewals are listed.
-const HORIZON: Days = Days::new(30);
+pub(super) const HORIZON: u64 = 30;
 
 /// Usage at API prices, and whether some of it has no price and is missing from the amount.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -197,7 +197,7 @@ pub(super) const ESTIMATED: &str = "estimated exchange rates";
 /// Whether adding these records up takes a rate that comes with the app.
 pub(super) fn estimated(records: &[Record], rates: BillingRates) -> bool {
     records.iter().any(|record| {
-        let plans = record.periods.iter().map(|plan| &plan.terms);
+        let plans = record.plans().iter().map(|plan| &plan.terms);
         std::iter::once(&record.terms)
             .filter(|_| record.kind == Kind::TopUp)
             .chain(plans)
@@ -316,7 +316,7 @@ fn accounts(records: &[Record], group: &Group) -> usize {
 }
 
 fn upcoming(records: &[Record], today: NaiveDate) -> Vec<Event> {
-    let through = today.checked_add_days(HORIZON).unwrap_or(today);
+    let through = today.checked_add_days(Days::new(HORIZON)).unwrap_or(today);
     let mut next: Vec<Option<Event>> = vec![None; records.len()];
     for event in events(records, today, through, today) {
         let held = &mut next[event.record];

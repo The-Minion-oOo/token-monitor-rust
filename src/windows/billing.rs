@@ -6,6 +6,7 @@ use super::billing_cards::{self as cards, Press};
 use super::billing_editor::{Armed, CLOSE, DISCARD, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
+use super::billing_upcoming as upcoming;
 use super::dashboard_drawer::{self as drawer, Drawer};
 use super::subscriptions::{Binding, Document, Kind, Record, Status, Unreadable};
 use super::{
@@ -426,6 +427,18 @@ impl Billing {
         self.overview = Some(held);
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.records().is_empty()
+    }
+
+    /// The section on Home. Returns true to open the Subscriptions view.
+    pub(super) fn home(&mut self, ui: &mut Ui, frame: Frame) -> bool {
+        let held = self.overview(ui.ctx(), frame);
+        let opened = upcoming::show(ui, self.data(&held));
+        self.overview = Some(held);
+        opened
+    }
+
     /// The Subscriptions page of the main window, or its Top-ups page.
     pub(super) fn page(&mut self, ui: &mut Ui, frame: Frame, kind: Kind) {
         let place = usize::from(kind == Kind::TopUp);
@@ -642,7 +655,7 @@ impl Billing {
                 price: currency::recorded_price(&terms.currency, terms.amount_minor),
                 next_renewal: record.next_renewal(today),
                 ends: record.ends(),
-                topped_up: record.topped_up(today),
+                topped_up: record.topped_up(),
                 topped_up_this_month: record.topped_up_in_month(today),
                 balance: balance.map(|reading| reading.balance),
             }
@@ -920,7 +933,7 @@ fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String)
         let code = &record.terms.currency;
         let month = currency::recorded_price(code, record.topped_up_in_month(today));
         let month = language.fill("{total} this month", &[("total", &month)]);
-        let last = record.last_top_up(today);
+        let last = record.last_top_up();
         let last = last.map(|entry| on("last {date}", entry.date));
         let parts: Vec<_> = std::iter::once(month).chain(last).collect();
         return (title, parts.join(" · "));
@@ -934,11 +947,7 @@ fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String)
     }
     let price = currency::recorded_price(&terms.currency, terms.amount_minor);
     parts.push(format!("{price} / {}", cards::cadence(language, terms)));
-    if let Some(renewal) = record.next_renewal(today) {
-        parts.push(on("renews {date}", renewal));
-    } else if let Some(end) = record.ends() {
-        parts.push(on("ends {date}", end));
-    }
+    parts.extend(cards::plan_date(language, record, today));
     (title, parts.join(" · "))
 }
 

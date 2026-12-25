@@ -1,7 +1,7 @@
 //! The history of the background checks. Its keys can't be guessed without a secret that
 //! only this Windows user can open.
 
-use super::{Accounts, FILE_LIMIT, Sample, add, clock, drop_oldest, expire, hash};
+use super::{Accounts, FILE_LIMIT, Sample, VISIBLE, add, clock, drop_oldest, expire, hash};
 use crate::dpapi;
 use crate::windows::codex_limits::rpc;
 use crate::windows::limit_checks::{Job, Origin};
@@ -97,13 +97,21 @@ impl Archive {
         if changed { self.write(file) } else { Ok(()) }
     }
 
-    /// The file and its opened secret. One that this version or this Windows user can't use
-    /// is `InvalidData`.
+    /// The file and its opened secret. A file that is damaged or from another version is
+    /// `InvalidData`. So is one that Windows still doesn't open when it has no reading left to
+    /// show, as after it was copied from another computer. Until then it may open later.
     fn read(&self) -> io::Result<Option<([u8; 32], File)>> {
         match profile_json::read_limited::<File>(&self.path, FILE_LIMIT) {
             Ok(file) => {
-                let secret = unseal(SCOPE, &file.secret);
-                let secret = secret.map_err(|_| io::ErrorKind::InvalidData)?;
+                let secret = unseal(SCOPE, &file.secret).map_err(|error| {
+                    let changed = std::fs::metadata(&self.path).and_then(|file| file.modified());
+                    let old = changed.is_ok_and(|at| Utc::now() - DateTime::from(at) > VISIBLE);
+                    if old {
+                        io::ErrorKind::InvalidData.into()
+                    } else {
+                        error
+                    }
+                })?;
                 Ok(Some((secret, file)))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

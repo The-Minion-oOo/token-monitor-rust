@@ -421,7 +421,7 @@ impl Settings {
         if view == Page::Models {
             models.ranking_ui(ui);
         }
-        if matches!(view, Page::Usage | Page::ProviderStatus) {
+        if matches!(view, Page::Usage | Page::Sessions | Page::ProviderStatus) {
             extra(ui, view);
         }
         ui.add_enabled(

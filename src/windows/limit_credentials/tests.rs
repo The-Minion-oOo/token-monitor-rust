@@ -181,7 +181,7 @@ fn damaged_values_are_kept_aside() {
 }
 
 /// Windows finds no key for it, as for another user or while its keys can't be read.
-fn close(sealed: &mut Value) {
+pub(in super::super) fn close(sealed: &mut Value) {
     let mut bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
     bytes[24] ^= 1;
     *sealed = json!(STANDARD.encode(bytes));

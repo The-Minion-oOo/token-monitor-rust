@@ -1743,10 +1743,32 @@ I compared both apps in Light and Dark at 480 × 900 with the same generated usa
 These parts are still different:
 
 - Rows without a price show a dash, where Javis shows $0.0000.
-- Home sections end a few pixels higher than in Javis.
 - Javis repeats the first date under a trend with two days of usage. Rust leaves the middle date out.
 - The Rust view menu also has **Overview**, a page for each kind of limit, Plugins and Top-ups.
 - The live rate covers this device only.
+
+## Windows Home sections
+
+Home has every section that Javis v0.109.0 has: **Limits**, **Tools**, **Models**, **Sessions**, **Devices**, **Activity**, **Trends** and **Subscriptions**. I compared both apps in Light and Dark at 380 × 1340 with all sections shown, the same generated usage, and an opaque background.
+
+| Theme | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Light | ![Javis Home with every section in Light mode](assets/windows-matched/home-sections-javis-light.jpg) | ![Rust Home with every section in Light mode](assets/windows-matched/home-sections-rust-light.jpg) |
+| Dark | ![Javis Home with every section in Dark mode](assets/windows-matched/home-sections-javis-dark.jpg) | ![Rust Home with every section in Dark mode](assets/windows-matched/home-sections-rust-dark.jpg) |
+
+- New profiles use the Javis order, with **Tools** and **Devices** hidden. A saved layout keeps its order and hidden sections, and the three new sections appear at its end.
+- Tools, Models, Sessions and Devices each have their own row count, from 1 to 50. The heading and rows open the matching view.
+- **Subscriptions** shows the next charges and plan ends, and takes no space until there is a record.
+- **Main → Sessions view** and **Main → Home** have the compact or detailed session display, the session titles switch, and used or remaining context. [Home settings](WINDOWS_HOME.md)
+- Headings, rows and the space between sections have the same height as in Javis. The Limits rows start 2 px lower in Rust, and every section after them stays 2 or 3 px lower.
+- With no session running, I counted no frames in 100 seconds, with every section shown and with every section hidden. With the window hidden there were none in 60 seconds.
+
+These parts are still different:
+
+- Rust writes **Claude Code** where Javis writes **Claude**, and shows the number of unpriced tokens beside the cost.
+- Turning session titles off in Rust also stops sending them to a Hub. Javis has a separate choice for that. Titles that a Hub already has stay there until they are removed on the Hub.
+
+Both apps ran without a network and show the same generated limits. Rust read them from the generated Codex sessions, and Javis from a stand-in for the Codex command.
 
 ## Windows Devices, Trends and Status views
 
@@ -1809,7 +1831,7 @@ These parts are still different:
 - Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
 - Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
 
-Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. The tray menu, its hover text, and the other pages still have some English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
+Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. Home, Sessions and the Codex accounts follow the language too. The tray menu, its hover text, and some scan errors are still in English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
 
 The ring beside a running session moves ten steps a second, where Javis moves it 30. It turns only while the window has focus and the row is on screen, because each step draws the whole window again. It holds still in the background, when Settings covers it, and when Windows animations are off.
 
