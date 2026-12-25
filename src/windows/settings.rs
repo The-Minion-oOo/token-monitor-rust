@@ -6,7 +6,7 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
-use crate::desktop_look::{Look, bold, icons, marks, scaled};
+use crate::desktop_look::{Look, bold, bold_font, icons, marks, scaled};
 use crate::desktop_plugins;
 use crate::usage::{Tool, snapshot_totals};
 use chrono::Local;
@@ -478,20 +478,20 @@ impl TrayApp {
                 rows::note(ui, about);
             });
         });
+        let about = "One live dashboard for every AI coding tool, synced across every machine.";
+        rows::note(ui, phrase(ui, about));
+        ui.add_space(2.0);
+        if star_button(ui).clicked() {
+            let url = egui::OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY"));
+            ui.ctx().open_url(url);
+        }
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            for (icon, name, page) in [
-                (icons::GLOBE, "GitHub", ""),
-                (
-                    icons::BUG,
-                    language.text(Text::ReportIssue),
-                    "/issues/new/choose",
-                ),
-            ] {
-                if ui.add(rows::link(icon, name)).clicked() {
-                    let url = env!("CARGO_PKG_REPOSITORY").to_owned() + page;
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
+            let report = rows::link(icons::BUG, language.text(Text::ReportIssue));
+            if ui.add(report).clicked() {
+                let url = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new/choose");
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
             self.support_report.toggle(ui);
         });
@@ -555,6 +555,45 @@ impl TrayApp {
 }
 
 /// `surfaces` marks the optional surfaces and whether each one is on.
+/// Opens the project's page. It doesn't show how many stars there are, which only GitHub knows.
+fn star_button(ui: &mut Ui) -> egui::Response {
+    let look = Look::of(ui);
+    let name = phrase(ui, "Star on GitHub");
+    let size = egui::vec2(ui.available_width(), scaled(ui, 32.0));
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, name));
+    let lit = if button.hovered() || button.has_focus() {
+        1.5
+    } else {
+        1.0
+    };
+    let tint = |strength: f32| look.accent.gamma_multiply(strength * lit);
+    // The fill gets weaker toward the bottom, one line at a time inside the round corners.
+    const RADIUS: f32 = 9.0;
+    let lines = rect.height().round().max(1.0);
+    for line in 0..lines as usize {
+        let y = line as f32 + 0.5;
+        let corner = (RADIUS - y.min(lines - y)).max(0.0);
+        let inset = RADIUS - (RADIUS * RADIUS - corner * corner).max(0.0).sqrt();
+        let color = tint(egui::lerp(0.14..=0.04, y / lines));
+        let across = rect.x_range().shrink(inset);
+        ui.painter().hline(across, rect.top() + y, (1.0, color));
+    }
+    let inside = egui::StrokeKind::Inside;
+    ui.painter()
+        .rect_stroke(rect, RADIUS, (1.0, tint(0.5)), inside);
+    let font = bold_font(ui, 11.0);
+    let text = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, look.accent);
+    let start = rect.center().x - (text.size().x + 20.0) / 2.0;
+    let mark = egui::pos2(start + 6.5, rect.center().y);
+    marks::paint_named(ui, "github", mark, 13.0, look.accent);
+    let at = egui::pos2(start + 20.0, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, look.accent);
+    button.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]) -> WindowSection {
     use egui::{Align, EventFilter, FocusDirection, Key, Layout, Modifiers, Role, UiBuilder};
 
@@ -677,7 +716,7 @@ fn paint_window_tab(
     } else {
         Stroke::new(1.0, border)
     };
-    painter.rect(rect, 10, fill, border, StrokeKind::Inside);
+    crate::desktop_look::bordered(&painter, rect, 10, fill, border);
     let display = Rect::from_min_size(rect.center_top() + vec2(-17.0, 8.0), vec2(34.0, 22.0));
     let taskbar = Rect::from_min_max(pos2(display.left(), display.bottom() - 4.0), display.max);
     painter.rect_filled(display, 4, look.line(0.06));
