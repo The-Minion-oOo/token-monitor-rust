@@ -13,6 +13,7 @@ mod billing_history;
 mod billing_services;
 mod billing_summary;
 mod billing_upcoming;
+mod billing_widget;
 mod bubble;
 mod captures;
 pub(crate) mod child_job;

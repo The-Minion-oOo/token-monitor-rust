@@ -69,7 +69,7 @@ pub(super) fn show(ui: &mut Ui, data: Data<'_>) -> bool {
 }
 
 /// Today at the left, and a pin on each day with a payment.
-fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
+pub(super) fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
     let look = Look::of(ui);
     let language = desktop_locale::language(ui);
     let today = data.key.today;

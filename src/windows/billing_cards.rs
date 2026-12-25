@@ -69,7 +69,7 @@ pub(super) fn money(language: Language, rates: currency::BillingRates, usd: f64)
 }
 
 /// What stands after a total that lacks some prices.
-fn partial(language: Language, usage: Cost) -> &'static str {
+pub(super) fn partial(language: Language, usage: Cost) -> &'static str {
     if usage.partial {
         language.phrase("(partial)")
     } else {
@@ -517,7 +517,7 @@ fn balance(heights: &[f32], count: usize) -> Vec<usize> {
 }
 
 /// The records of a service that fold away because others are still in use.
-fn folded(group: &Group) -> usize {
+pub(super) fn folded(group: &Group) -> usize {
     let ended = |member: &&super::billing_summary::Member| member.status == Status::Ended;
     if group.ended {
         0
@@ -708,17 +708,23 @@ fn card_value(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
 
 /// What a record's row says.
 #[derive(Debug, PartialEq)]
-struct RowText {
-    title: String,
-    tags: Vec<String>,
+pub(super) struct RowText {
+    pub title: String,
+    pub tags: Vec<String>,
     detail: String,
-    price: String,
-    unit: String,
+    pub price: String,
+    pub unit: String,
     /// Days until the next charge or the end of the plan.
-    days: Option<i64>,
+    pub days: Option<i64>,
 }
 
-fn row_text(ui: &Ui, data: Data<'_>, group: &Group, index: usize, status: Status) -> RowText {
+pub(super) fn row_text(
+    ui: &Ui,
+    data: Data<'_>,
+    group: &Group,
+    index: usize,
+    status: Status,
+) -> RowText {
     let language = desktop_locale::language(ui);
     let record = &data.records[index];
     let today = data.key.today;
@@ -886,7 +892,7 @@ fn record_row(
 
 /// Where a record stands: days left in its cycle, the share of a balance that is left, days until
 /// a plan starts, or a stop mark once it has ended. Returns that in words.
-fn ring(
+pub(super) fn ring(
     ui: &Ui,
     data: Data<'_>,
     record: &Record,
@@ -971,25 +977,30 @@ fn ring(
     title
 }
 
+/// What this page is for, with the button that starts it.
+pub(super) fn callout(ui: &mut Ui, size: f32) -> Option<Press> {
+    let mut press = None;
+    data_card(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(8.0);
+            ui.label(bold(ui, phrase(ui, "Track your AI subscriptions")).size(size));
+            let about = "Record recurring plans, plan history, top-ups and custom services, \
+                         with optional Limits account binding and value tracking.";
+            rows::note(ui, about);
+            ui.add_space(10.0);
+            if add_button(ui) {
+                press = Some(Press::Add);
+            }
+            ui.add_space(8.0);
+        });
+    });
+    press
+}
+
 fn empty(ui: &mut Ui) -> Option<Press> {
     let mut press = None;
     let narrow = ui.available_width() < CARD * 2.0;
-    let mut callout = |ui: &mut Ui| {
-        data_card(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(8.0);
-                ui.label(bold(ui, phrase(ui, "Track your AI subscriptions")).size(14.0));
-                let about = "Record recurring plans, plan history, top-ups and custom services, \
-                             with optional Limits account binding and value tracking.";
-                rows::note(ui, about);
-                ui.add_space(10.0);
-                if add_button(ui) {
-                    press = Some(Press::Add);
-                }
-                ui.add_space(8.0);
-            });
-        });
-    };
+    let mut callout = |ui: &mut Ui| press = callout(ui, 14.0);
     if narrow {
         callout(ui);
     } else {
@@ -1004,7 +1015,7 @@ fn empty(ui: &mut Ui) -> Option<Press> {
 }
 
 /// The outline of a service card.
-fn ghost(ui: &mut Ui) {
+pub(super) fn ghost(ui: &mut Ui) {
     let color = Look::of(ui).overlay(0.07);
     data_card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
