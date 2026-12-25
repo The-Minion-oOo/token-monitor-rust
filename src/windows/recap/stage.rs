@@ -279,6 +279,8 @@ pub(super) struct Stage {
     size: [f64; 2],
     quality: f64,
     costs: Vec<f64>,
+    /// The last frame asked for the next one at once.
+    moving: bool,
     pub light: bool,
     pub ink: [f64; 3],
     /// The room kept clear for the copy, and the room it is on its way to.
@@ -307,6 +309,7 @@ impl Stage {
             size: [0.0; 2],
             quality: 1.0,
             costs: Vec::new(),
+            moving: false,
             light: false,
             ink: [0.88, 0.92, 1.0],
             quiet: NO_ROOM,
@@ -495,8 +498,11 @@ impl Stage {
             || away(&spin.speed, &[0.0; 2], 0.002)
             || (want - pointer.on).abs() > 0.01
             || away(&pointer.lean, &goal, 0.001);
-        self.weigh(elapsed);
-        moves && !self.still
+        // After a rest the time since the last frame says nothing about the machine.
+        if std::mem::replace(&mut self.moving, moves && !self.still) {
+            self.weigh(elapsed);
+        }
+        self.moving
     }
 
     /// Sustained slow frames trade detail for motion, never the other way round. One long gap
