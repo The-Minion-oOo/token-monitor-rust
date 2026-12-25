@@ -380,7 +380,7 @@ pub(crate) mod tests {
             all.add(project);
         }
         if projects {
-            crate::hub_wire::add_projects(&mut summary, Some(&all));
+            crate::hub_wire::add_projects(&mut summary, Some(&all), details);
         }
         let prior = (1..=30).rev().map(|back| day(today - Days::new(back), now));
         let source = SessionSource {
