@@ -102,6 +102,20 @@ pub(crate) fn path_units(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
 }
 
+/// An absolute path without `.` and `..`, as Windows writes it. The path doesn't have to exist, and
+/// links stay as they are.
+pub(crate) fn absolute(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let mut plain = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == Component::ParentDir {
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    Ok(plain)
+}
+
 /// Whether a folder of this computer exists. `None` when the path isn't a folder. A link above it
 /// is fine, because some systems keep the home folders behind one.
 pub(crate) fn local_directory(path: &Path) -> Option<bool> {
@@ -227,6 +241,19 @@ mod tests {
         output.read_to_string(&mut text).unwrap();
         assert_eq!(text, "started\n");
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn an_absolute_path_has_no_steps_back() {
+        for (path, plain) in [
+            ("/repo/.git/worktrees/tree/../..", "/repo/.git"),
+            ("/home/./me/../app/", "/home/app"),
+            ("/../app", "/app"),
+        ] {
+            assert_eq!(absolute(path).unwrap(), Path::new(plain));
+        }
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(absolute("one/../two").unwrap(), here.join("two"));
     }
 
     #[test]

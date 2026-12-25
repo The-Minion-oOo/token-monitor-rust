@@ -143,6 +143,8 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     hash
 }
 
+pub(crate) use std::path::absolute;
+
 /// The exact path as numbers, for keys that must not mix up two paths.
 pub(crate) fn path_units(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().collect()
