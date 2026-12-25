@@ -2442,8 +2442,16 @@ impl TrayApp {
         limit_providers.share_switches(&mut limit_settings);
         let limits = limit_settings.saved();
         limit_settings::share(&ctx, limits);
-        let limit_credentials = limit_credentials::Credentials::open(&state_root);
-        let limit_wake = ctx.clone();
+        let limits_read = Arc::new(AtomicBool::default());
+        let announce = {
+            let (announced, ctx) = (Arc::clone(&limits_read), ctx.clone());
+            move || {
+                announced.store(true, Ordering::Relaxed);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        };
+        let limit_credentials =
+            limit_credentials::Credentials::open(&state_root).notify(announce.clone());
         let limit_history = Archive::open(
             state_root.join("limit-history.json"),
             limit_credentials.ids(),
@@ -2464,12 +2472,7 @@ impl TrayApp {
             history.keep(job, &mut quota);
             Ok(quota)
         };
-        let limits_read = Arc::new(AtomicBool::default());
-        let announced = Arc::clone(&limits_read);
-        let limit_checks = limit_checks::Checks::new(check, move || {
-            announced.store(true, Ordering::Relaxed);
-            limit_wake.request_repaint_of(egui::ViewportId::ROOT);
-        });
+        let limit_checks = limit_checks::Checks::new(check, announce);
         let claude_limits = codex_limits::Limits::new(
             codex_limits::Source::Claude,
             options.config.claude_home.clone(),

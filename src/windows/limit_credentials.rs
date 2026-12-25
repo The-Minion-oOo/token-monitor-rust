@@ -16,6 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -113,8 +116,9 @@ impl Record {
     }
 
     /// The credential, if it was saved here for the host it goes to. Only `InvalidData` is
-    /// final. After any other error it may open later.
+    /// final. After any other error it may open later. This can wait for the keyring.
     pub(super) fn open(&self) -> io::Result<Credential> {
+        vault::unlock(false)?;
         let credential = self.unseal()?;
         let host = tool_limits::destination(&self.check, &credential);
         (host == Some(self.host.as_str()))
@@ -163,8 +167,49 @@ fn load(path: &Path) -> io::Result<Saved> {
 pub(super) struct Credentials {
     saved: Stored<Saved>,
     names: BTreeMap<u64, String>,
-    /// Some names didn't open, because the keyring was locked or refused.
+    /// Some names wait for the keyring.
     closed_names: bool,
+    keyring: Keyring,
+}
+
+/// Asks the keyring away from the windows, which look at the answer later.
+struct Keyring {
+    is_open: Arc<dyn Fn() -> bool + Send + Sync>,
+    unlock: Arc<dyn Fn(bool) -> io::Result<()> + Send + Sync>,
+    /// Called on the asking thread after each answer.
+    answered: Arc<dyn Fn() + Send + Sync>,
+    /// Whether the question that is open now can make a key.
+    asking: Option<(bool, Receiver<()>)>,
+    asked: bool,
+}
+
+impl Default for Keyring {
+    fn default() -> Self {
+        Self {
+            is_open: Arc::new(vault::is_open),
+            unlock: Arc::new(vault::unlock),
+            answered: Arc::new(|| ()),
+            asking: None,
+            asked: false,
+        }
+    }
+}
+
+impl Keyring {
+    fn ask(&mut self, create: bool) {
+        let (done, asking) = mpsc::channel();
+        let (unlock, answered) = (Arc::clone(&self.unlock), Arc::clone(&self.answered));
+        self.asked = true;
+        self.asking = Some((create, asking));
+        // Without a thread the question counts as answered, and what needs the key fails.
+        let _ = thread::Builder::new()
+            .name("keyring".into())
+            .spawn(move || {
+                let _ = unlock(create);
+                drop(done);
+                answered();
+            });
+    }
 }
 
 impl Credentials {
@@ -174,30 +219,59 @@ impl Credentials {
             saved,
             names: BTreeMap::new(),
             closed_names: false,
+            keyring: Keyring::default(),
         };
         credentials.read_names();
         credentials
     }
 
+    /// `answered` runs on another thread when the keyring has answered.
+    pub(super) fn notify(mut self, answered: impl Fn() + Send + Sync + 'static) -> Self {
+        self.keyring.answered = Arc::new(answered);
+        self
+    }
+
     fn read_names(&mut self) {
         self.names.clear();
-        self.closed_names = false;
-        for account in &self.saved.value.accounts {
-            let Some(name) = &account.name else {
-                continue;
-            };
-            match unseal(NAME_SCOPE, name) {
-                Ok(name) => _ = self.names.insert(account.id, name),
-                Err(error) => self.closed_names |= error.kind() == io::ErrorKind::PermissionDenied,
-            }
+        let named = self.saved.value.accounts.iter();
+        let mut named = named.filter_map(|account| Some((account.id, account.name.as_ref()?)));
+        self.closed_names = !(self.keyring.is_open)() && named.clone().next().is_some();
+        if !self.closed_names {
+            let open = |(id, name): (u64, &String)| Some((id, unseal(NAME_SCOPE, name).ok()?));
+            self.names.extend(named.by_ref().filter_map(open));
         }
     }
 
-    /// Reads the names again that the keyring didn't open before.
+    /// Reads the names once the keyring is open. The first call asks it, without waiting.
     pub(super) fn open_names(&mut self) {
-        if self.closed_names {
+        if self.closed_names && (self.keyring.is_open)() {
             self.read_names();
+        } else if self.closed_names && !self.keyring.asked {
+            self.keyring.ask(false);
         }
+    }
+
+    /// Whether the keyring has answered, so that a change to the accounts doesn't wait for it.
+    /// The first call asks it. `create` is for a change that needs a key.
+    pub(super) fn answered(&mut self, create: bool) -> bool {
+        if (self.keyring.is_open)() {
+            self.keyring.asking = None;
+            self.open_names();
+            return true;
+        }
+        if let Some((creates, asking)) = &self.keyring.asking {
+            if asking.try_recv() == Err(TryRecvError::Empty) {
+                return false;
+            }
+            let enough = *creates || !create;
+            self.keyring.asking = None;
+            if enough {
+                return true;
+            }
+        }
+        vault::ask_again();
+        self.keyring.ask(create);
+        false
     }
 
     pub(super) fn name(&self, id: u64) -> Option<&str> {
@@ -219,7 +293,6 @@ impl Credentials {
         if name == self.name(id).unwrap_or_default() {
             return Ok(());
         }
-        vault::ask_again();
         let sealed = match name {
             "" => None,
             name => Some(seal(NAME_SCOPE, &name).map_err(unsealed)?),
@@ -248,7 +321,6 @@ impl Credentials {
         let host = tool_limits::destination(check, credential)
             .ok_or("Check the credential and the fields beside it.")?;
         let entry = limit_providers::find(check).ok_or(SAVE_ERROR)?;
-        vault::ask_again();
         let mut next = self.saved.value.clone();
         let mut lost = Vec::new();
         let mut same = None;

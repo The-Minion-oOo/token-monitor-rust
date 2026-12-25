@@ -583,6 +583,41 @@ fn accounts_are_paused_and_moved() {
 }
 
 #[test]
+fn a_saved_account_waits_for_the_keyring_and_the_page_does_not() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["deepseek"]);
+    let (credentials, answer, answered) = Credentials::open(profile.root.path()).behind_a_prompt();
+    profile.credentials = credentials;
+    let count = |profile: &Profile| profile.credentials.accounts("deepseek").count();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.click("DeepSeek", |ui| profile.ui(ui, &[]));
+    screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", SECRET, |ui| profile.ui(ui, &[]));
+    screen.click("Save", |ui| profile.ui(ui, &[]));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert!(screen.text.contains("Waiting for the keyring"));
+    assert_eq!(count(&profile), 0);
+    answer.send(true).unwrap();
+    answered.recv().unwrap();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 1);
+    assert!(!screen.text.contains("Waiting for the keyring"));
+
+    let (credentials, answer, answered) = Credentials::open(profile.root.path()).behind_a_prompt();
+    profile.credentials = credentials;
+    screen.click("Account actions", |ui| profile.ui(ui, &[]));
+    screen.click("Remove account", |ui| profile.ui(ui, &[]));
+    screen.click("Confirm remove", |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 1);
+    // Without the key it is removed all the same.
+    answer.send(false).unwrap();
+    answered.recv().unwrap();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 0);
+}
+
+#[test]
 fn a_check_that_sends_every_cookie_says_so() {
     for (id, says) in [
         ("qoder", true),

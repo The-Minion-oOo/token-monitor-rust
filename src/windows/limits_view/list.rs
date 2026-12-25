@@ -24,6 +24,8 @@ pub(in crate::windows) struct List {
     editor: Option<Editor>,
     /// The account whose removal waits for a second click.
     removing: Option<u64>,
+    /// What was confirmed is done once the keyring has answered.
+    waiting: bool,
     /// What went wrong, and for which provider.
     message: Option<(&'static str, &'static str)>,
 }
@@ -57,6 +59,7 @@ impl List {
     pub(in crate::windows) fn close(&mut self) {
         self.editor = None;
         self.removing = None;
+        self.waiting = false;
         self.message = None;
     }
 
@@ -476,15 +479,18 @@ impl List {
                 let confirm = RichText::new(phrase(ui, "Confirm remove"));
                 let confirm = confirm.color(ui.visuals().error_fg_color);
                 let confirm = ui.button(confirm);
-                if confirm.clicked() {
-                    self.removing = None;
-                    match parts.credentials.remove(slot) {
-                        Ok(()) => changed = true,
-                        Err(message) => self.message = Some((entry.id, message)),
+                if confirm.clicked() || self.waiting {
+                    self.waiting = !parts.credentials.answered(false);
+                    if !self.waiting {
+                        self.removing = None;
+                        match parts.credentials.remove(slot) {
+                            Ok(()) => changed = true,
+                            Err(message) => self.message = Some((entry.id, message)),
+                        }
                     }
                 }
                 if ui.button(phrase(ui, "Cancel")).clicked() {
-                    self.removing = None;
+                    self.close();
                 }
                 return;
             }
@@ -578,14 +584,18 @@ impl List {
         ui.add_space(4.0);
         rows::actions(ui, |ui| {
             let button = egui::Button::new(phrase(ui, "Save"));
-            save = ui.add_enabled(ready, button).clicked();
+            save = ui.add_enabled(ready && !self.waiting, button).clicked() || self.waiting;
             cancel = ui.button(phrase(ui, "Cancel")).clicked();
         });
         if cancel {
             self.close();
             return false;
         }
-        if !save {
+        self.waiting = save && !parts.credentials.answered(true);
+        if self.waiting {
+            note(ui, "Waiting for the keyring of this computer.");
+        }
+        if !save || self.waiting {
             return false;
         }
         let saved = editor.save(parts.credentials);
