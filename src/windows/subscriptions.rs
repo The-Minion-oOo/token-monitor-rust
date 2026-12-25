@@ -615,6 +615,11 @@ impl Document {
             }
             record.settle();
         }
+        // A list that was shared before there was a question stays shared.
+        let aside = document.set_aside.iter().map(|aside| &aside.hub);
+        for hub in aside.chain([&document.hub]).filter(|hub| !hub.is_empty()) {
+            document.shares.entry(hub.clone()).or_insert(true);
+        }
         document.version = VERSION;
         Ok(document)
     }
