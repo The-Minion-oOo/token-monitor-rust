@@ -22,6 +22,8 @@ const ARCHIVE_PREFIX: &str = "history-v1-";
 const LOCK_FILE: &str = "write.lock";
 const TODAY_FILE: &str = "today.json";
 const STAGING_FILE: &str = "pending.tmp";
+/// What is known of the sessions that the scanner can move to another day.
+const SETTLED_FILE: &str = "settled.json";
 /// The folders of deleted worktrees and the projects they belong to.
 pub(crate) const PROJECT_ROOTS_FILE: &str = "project-roots.json";
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
@@ -236,7 +238,8 @@ struct Day {
 /// to another day, as when the session goes on or a new version dates it better.
 const ONE_RECORD: [Tool; 5] = [Tool::Zed, Tool::Amp, Tool::Mistral, Tool::Droid, Tool::Fx];
 
-type DaySessions = BTreeMap<(Tool, String), u64>;
+type SessionKey = (Tool, String);
+type DaySessions = BTreeMap<SessionKey, u64>;
 
 /// What a scan found on one day in the tools of `ONE_RECORD`.
 fn one_record_sessions(snapshot: &Snapshot) -> DaySessions {
@@ -248,18 +251,36 @@ fn one_record_sessions(snapshot: &Snapshot) -> DaySessions {
         .collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 struct SavedDay {
+    /// A tuple can't name a field in JSON, so these are written as a list.
+    #[serde(serialize_with = "write_rows", deserialize_with = "read_rows")]
     sessions: DaySessions,
     amp_counted_once: bool,
 }
 
-/// Today is saved more often than the days before it, so its last scan is kept for them.
-struct LatestDay {
-    day: NaiveDate,
-    scanned: DaySessions,
-    /// What was saved when moved sessions were last looked for, or before the first scan.
-    saved: SavedDay,
+fn write_rows<S: serde::Serializer>(rows: &DaySessions, output: S) -> Result<S::Ok, S::Error> {
+    output.collect_seq(rows)
+}
+
+fn read_rows<'de, D: serde::Deserializer<'de>>(input: D) -> Result<DaySessions, D::Error> {
+    Ok(Vec::deserialize(input)?.into_iter().collect())
+}
+
+/// What was saved of the tools of `ONE_RECORD` when moved sessions were last looked for. A
+/// session that a scan has put on another day since then has no tokens on that day here, so that
+/// a quit or midnight in between can't make it count twice.
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+struct Settled {
+    amp: Option<String>,
+    days: BTreeMap<NaiveDate, SavedDay>,
+}
+
+impl Settled {
+    fn knows(&self, session: &SessionKey) -> bool {
+        let mut days = self.days.values();
+        days.any(|day| day.sessions.contains_key(session))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -368,7 +389,7 @@ impl Day {
             .collect();
         SavedDay {
             sessions,
-            amp_counted_once: self.amp_counted_once,
+            amp_counted_once: self.amp_counted_once || self.amp.is_empty(),
         }
     }
 
@@ -653,7 +674,7 @@ fn is_archive(name: &OsStr) -> bool {
 
 fn is_archive_file(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
-        [TODAY_FILE, STAGING_FILE].contains(&name)
+        [TODAY_FILE, STAGING_FILE, SETTLED_FILE].contains(&name)
             || name.strip_suffix(".json").is_some_and(|day| {
                 day.parse::<NaiveDate>()
                     .is_ok_and(|date| date.to_string() == day)
@@ -672,7 +693,10 @@ pub struct Store {
     totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
     pruned: Option<NaiveDate>,
     live: Option<BTreeMap<NaiveDate, DailyTotal>>,
-    latest: Option<LatestDay>,
+    /// Today is saved more often than the days before it, so its last scan is kept for them.
+    latest: Option<(NaiveDate, DaySessions)>,
+    /// What this run has already looked up in the settled days.
+    noted: BTreeSet<(NaiveDate, SessionKey)>,
 }
 
 impl Store {
@@ -699,6 +723,7 @@ impl Store {
             pruned: None,
             live: None,
             latest: None,
+            noted: BTreeSet::new(),
         }
     }
 
@@ -750,9 +775,9 @@ impl Store {
             .iter()
             .map(|snapshot| (snapshot.day, one_record_sessions(snapshot)))
             .collect();
-        if let Some(latest) = &self.latest {
-            let known = scanned.entry(latest.day);
-            known.or_insert_with(|| latest.scanned.clone());
+        if let Some((day, sessions)) = &self.latest {
+            let known = scanned.entry(*day);
+            known.or_insert_with(|| sessions.clone());
         }
         let mut totals = DaySessions::new();
         for (session, tokens) in scanned.values().flatten() {
@@ -763,24 +788,30 @@ impl Store {
             return Ok(());
         }
         let _lock = self.lock()?;
+        let before = self.read(&self.dir.join(SETTLED_FILE)).ok();
+        let mut settled = self.settled(before.clone());
         let mut saved = BTreeMap::new();
-        for &day in scanned.keys() {
-            if let Some(data) = self.recover_day(day)? {
-                saved.insert(day, data.one_record(&self.sources));
+        for (&day, scanned) in &scanned {
+            let Some(data) = self.recover_day(day)? else {
+                continue;
+            };
+            let mut file = data.one_record(&self.sources);
+            if let Some(known) = settled.days.get(&day) {
+                // A scan has already replaced what was saved for its sessions.
+                file.sessions.retain(|row, _| !scanned.contains_key(row));
+                for (row, &tokens) in &known.sessions {
+                    if scanned.contains_key(row) {
+                        file.sessions.insert(row.clone(), tokens);
+                    } else if let Some(saved) = file.sessions.get_mut(row) {
+                        *saved = tokens.max(*saved);
+                    }
+                }
+                file.amp_counted_once = known.amp_counted_once;
             }
-        }
-        // The scans of today have already replaced what was saved for it.
-        if let Some(latest) = &mut self.latest
-            && let Some(today) = saved.get_mut(&latest.day)
-        {
-            let scanned = &scanned[&latest.day];
-            today.sessions.retain(|row, _| !scanned.contains_key(row));
-            let before = std::mem::take(&mut latest.saved);
-            today.sessions.extend(before.sessions);
-            today.amp_counted_once = before.amp_counted_once;
+            saved.insert(day, file);
         }
 
-        let mut moved = BTreeMap::<NaiveDate, Vec<(Tool, String)>>::new();
+        let mut moved = BTreeMap::<NaiveDate, Vec<SessionKey>>::new();
         for (session, scanned_total) in totals {
             let mut saved_total = 0_u64;
             let mut two_copies = false;
@@ -823,13 +854,117 @@ impl Store {
             let (bytes, _) = self.encode_day(&mut data, FILE_LIMIT)?;
             self.write(&self.day_path(day), &bytes)?;
         }
-        if let Some(day) = self.latest.as_ref().map(|latest| latest.day)
-            && let Some(data) = self.recover_day(day)?
-            && let Some(latest) = &mut self.latest
-        {
-            latest.saved = data.one_record(&self.sources);
+        let mut elsewhere = settled.clone();
+        elsewhere.days.retain(|day, _| !scanned.contains_key(day));
+        for (day, mut scanned) in scanned {
+            // It can have come from a day that this scan didn't cover.
+            let before = settled.days.get(&day).map(|known| &known.sessions);
+            for (session, tokens) in &mut scanned {
+                let sure = before.and_then(|known| known.get(session)) > Some(&0);
+                if !sure && elsewhere.knows(session) {
+                    *tokens = 0;
+                }
+            }
+            let mut known = match self.recover_day(day)? {
+                Some(data) => data.one_record(&self.sources).sessions,
+                None => DaySessions::new(),
+            };
+            known.extend(scanned);
+            if known.is_empty() && !settled.days.contains_key(&day) {
+                continue;
+            }
+            let rows = known.keys().map(|session| (day, session.clone()));
+            self.noted.extend(rows);
+            let known = SavedDay {
+                sessions: known,
+                amp_counted_once: true,
+            };
+            settled.days.insert(day, known);
         }
-        Ok(())
+        if before.as_ref() == Some(&settled) {
+            return Ok(());
+        }
+        self.write_settled(&mut settled)
+    }
+
+    /// The settled days from their file, or from every saved day when there is none for these
+    /// sources. The caller owns the scope lock.
+    fn settled(&self, saved: Option<Settled>) -> Settled {
+        if let Some(saved) = saved.filter(|saved| saved.amp == self.sources.amp) {
+            return saved;
+        }
+        let names = fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let days = names.filter_map(|entry| {
+            let day = entry.path().file_stem()?.to_str()?.parse().ok()?;
+            Some((day, self.read_day(day).ok()?.one_record(&self.sources)))
+        });
+        Settled {
+            amp: self.sources.amp.clone(),
+            days: days.filter(|(_, day)| !day.sessions.is_empty()).collect(),
+        }
+    }
+
+    fn write_settled(&self, settled: &mut Settled) -> io::Result<()> {
+        let last = settled.days.last_key_value().map(|(day, _)| *day);
+        if let Some(first) = last.and_then(|day| day.checked_sub_days(Days::new(RETAIN_DAYS))) {
+            settled.days.retain(|day, _| *day > first);
+        }
+        self.write(&self.dir.join(SETTLED_FILE), &self.encode(&*settled)?)
+    }
+
+    /// Notes what was saved of a day before a scan replaces it. A session that is on no other day
+    /// can't have been moved, so its usage is known at once. The caller owns the scope lock.
+    fn note(&mut self, day: NaiveDate, scanned: &DaySessions, saved: &Day) -> io::Result<()> {
+        let new = scanned
+            .keys()
+            .filter(|session| !self.noted.contains(&(day, (*session).clone())));
+        let new: Vec<_> = new.cloned().collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let before = self.read(&self.dir.join(SETTLED_FILE)).ok();
+        let mut settled = self.settled(before.clone());
+        settled
+            .days
+            .entry(day)
+            .or_insert_with(|| saved.one_record(&self.sources));
+        for session in new {
+            let tokens = if settled.knows(&session) {
+                0
+            } else {
+                scanned[&session]
+            };
+            if let Some(known) = settled.days.get_mut(&day) {
+                known.sessions.entry(session.clone()).or_insert(tokens);
+            }
+            self.noted.insert((day, session));
+        }
+        if before.as_ref() == Some(&settled) {
+            return Ok(());
+        }
+        self.write_settled(&mut settled)
+    }
+
+    /// The days before `first` that hold a session which is also on a later day. Only a scan of
+    /// them can tell whether it is still there.
+    pub(crate) fn earlier_days(&self, first: NaiveDate) -> Vec<NaiveDate> {
+        let settled = match self.live {
+            None => self.read::<Settled>(&self.dir.join(SETTLED_FILE)),
+            Some(_) => return Vec::new(),
+        };
+        let Ok(settled) = settled else {
+            return Vec::new();
+        };
+        let later: BTreeSet<_> = settled
+            .days
+            .range(first..)
+            .flat_map(|(_, day)| day.sessions.keys())
+            .collect();
+        let earlier = settled.days.range(..first);
+        earlier
+            .filter(|(_, day)| day.sessions.keys().any(|session| later.contains(session)))
+            .map(|(day, _)| *day)
+            .collect()
     }
 
     fn day_path(&self, day: NaiveDate) -> PathBuf {
@@ -1017,7 +1152,16 @@ impl Store {
             amp: BTreeMap::new(),
             amp_counted_once: false,
         });
-        self.note_latest(snapshot, &data);
+        let scanned = one_record_sessions(snapshot);
+        // Without this note a moved session may count on both days, but the day itself is right.
+        let _ = self.note(day, &scanned, &data);
+        if self
+            .latest
+            .as_ref()
+            .is_none_or(|(latest, _)| *latest <= day)
+        {
+            self.latest = Some((day, scanned));
+        }
         let changed = data.observe(snapshot, &self.sources)? | data.settle_all(snapshot, self);
         let mut total = data.total(&self.sources)?;
         let path = self.day_path(day);
@@ -1035,21 +1179,6 @@ impl Store {
             self.totals.insert(day, (stamp, metadata.len(), total));
         }
         Ok(total)
-    }
-
-    fn note_latest(&mut self, snapshot: &Snapshot, saved: &Day) {
-        let scanned = one_record_sessions(snapshot);
-        match &mut self.latest {
-            Some(latest) if latest.day > snapshot.day => {}
-            Some(latest) if latest.day == snapshot.day => latest.scanned = scanned,
-            latest => {
-                *latest = Some(LatestDay {
-                    day: snapshot.day,
-                    scanned,
-                    saved: saved.one_record(&self.sources),
-                });
-            }
-        }
     }
 
     pub fn history(&mut self, through: NaiveDate) -> History {
@@ -1575,6 +1704,7 @@ mod tests {
                 let (bytes, _) = first.encode_day(&mut data, FILE_LIMIT).unwrap();
                 first.write(&first.day_path(day), &bytes).unwrap();
             }
+            let _ = fs::remove_file(first.dir.join(SETTLED_FILE));
         }
         let mut store = store();
         let scanned = scan(after);
@@ -1669,6 +1799,104 @@ mod tests {
         let history = store.history("2026-12-03".parse().unwrap());
         let tokens = |index: usize| history.days[index].tokens[Tool::Zed.index()];
         assert_eq!((tokens(1), tokens(2)), (0, 170));
+    }
+
+    fn one_zed(day: &str, tokens: u64) -> Snapshot {
+        let rows = [(Tool::Zed, Some("one"), tokens)];
+        snapshot(day, &rows[..usize::from(tokens > 0)])
+    }
+
+    /// Scans today and then the days before it, as the app does after its start.
+    fn scan_all(store: &mut Store, today: &Snapshot, before: &[Snapshot]) {
+        store.record(today).unwrap();
+        store.drop_moved(before).unwrap();
+        for day in before {
+            store.record(day).unwrap();
+        }
+    }
+
+    fn zed_on(store: &mut Store, day: &str) -> u64 {
+        let day = day.parse().unwrap();
+        let (history, _) = store.history_since(day, day);
+        history
+            .daily(day)
+            .map_or(0, |row| row.tokens[Tool::Zed.index()])
+    }
+
+    #[test]
+    fn a_moved_session_leaves_its_old_day_after_a_quit_or_midnight() {
+        let days = ["2026-12-01", "2026-12-02", "2026-12-03"];
+        let read = |store: &mut Store| days.map(|day| zed_on(store, day));
+        // The app stopped after it had saved today and before it looked at the other days.
+        let temp = Fixture::new();
+        temp.store().record(&one_zed(days[0], 100)).unwrap();
+        temp.store().record(&one_zed(days[2], 150)).unwrap();
+        let mut store = temp.store();
+        let before = [one_zed(days[0], 0), one_zed(days[1], 0)];
+        scan_all(&mut store, &one_zed(days[2], 150), &before);
+        assert_eq!(read(&mut store), [0, 0, 150]);
+        // The day ended in between.
+        let temp = Fixture::new();
+        temp.store().record(&one_zed(days[0], 100)).unwrap();
+        let mut store = temp.store();
+        store.record(&one_zed(days[1], 150)).unwrap();
+        let before = [one_zed(days[0], 0), one_zed(days[1], 150)];
+        scan_all(&mut store, &one_zed(days[2], 0), &before);
+        assert_eq!(read(&mut store), [0, 150, 0]);
+        // A log that lost its start says less than what was saved, so that stays.
+        let temp = Fixture::new();
+        temp.store().record(&one_zed(days[0], 100)).unwrap();
+        for tokens in [40, 40, 90] {
+            let before = [one_zed(days[0], 0), one_zed(days[1], 0)];
+            temp.store().record(&one_zed(days[2], tokens)).unwrap();
+            let mut store = temp.store();
+            scan_all(&mut store, &one_zed(days[2], tokens), &before);
+            assert_eq!(read(&mut store), [100, 0, tokens]);
+        }
+    }
+
+    #[test]
+    fn a_moved_session_leaves_a_day_that_the_history_scan_no_longer_covers() {
+        let temp = Fixture::new();
+        temp.store().record(&one_zed("2026-09-01", 100)).unwrap();
+        for _ in 0..2 {
+            let mut store = temp.store();
+            // The window of the scan starts here, and the days it asks for come with it.
+            let yesterday = one_zed("2026-12-02", 0);
+            let asked = store.earlier_days(yesterday.day);
+            let earlier = asked.iter().map(|day| one_zed(&day.to_string(), 0));
+            store.record(&one_zed("2026-12-03", 150)).unwrap();
+            let days: Vec<_> = earlier.chain([one_zed("2026-12-02", 0)]).collect();
+            store.drop_moved(&days).unwrap();
+            store.record(&yesterday).unwrap();
+        }
+        let mut store = temp.store();
+        let read = ["2026-09-01", "2026-12-03"].map(|day| zed_on(&mut store, day));
+        assert_eq!(read, [0, 150]);
+    }
+
+    #[test]
+    fn a_tool_that_is_no_longer_tracked_keeps_its_earlier_usage() {
+        let temp = Fixture::new();
+        let rows = [
+            (Tool::Codex, Some("one"), 100),
+            (Tool::Claude, Some("two"), 50),
+            (Tool::Claude, None, 5),
+        ];
+        let day = "2026-12-01";
+        temp.store().record(&snapshot(day, &rows)).unwrap();
+        let mut store = temp.store().with_sources(Sources {
+            untracked: [Tool::Claude].into(),
+            ..Sources::default()
+        });
+        let tokens =
+            |total: &DailyTotal| [Tool::Codex, Tool::Claude].map(|t| total.tokens[t.index()]);
+        let date = day.parse().unwrap();
+        assert_eq!(tokens(store.history(date).daily(date).unwrap()), [100, 55]);
+        let total = store.record(&snapshot(day, &rows[..1])).unwrap();
+        assert_eq!(tokens(&total), [100, 55]);
+        let kept = store.retained_sessions(date, &[], || false).rows;
+        assert_eq!(kept.len(), 2);
     }
 
     #[test]
