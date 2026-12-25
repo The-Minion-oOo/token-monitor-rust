@@ -421,18 +421,23 @@ impl Store {
         let on_disk = read_record(folder, &name)
             .ok()
             .filter(|record| record.writer == self.device.id && record.valid(now));
+        // A file from the future is written again, because the clock was corrected since.
+        let recent = |record: &Record, limit| {
+            let age = now.signed_duration_since(record.updated_at);
+            (Duration::zero()..limit).contains(&age)
+        };
         if on_disk.as_ref().is_some_and(|record| {
             &record.usage == usage
-                && now.signed_duration_since(record.updated_at) < HEARTBEAT
+                && recent(record, HEARTBEAT)
                 && previous.is_none_or(|prior| !preferred(prior, record))
         }) {
             return Ok(());
         }
         // The next look at the folder after that minute writes the newest usage.
-        if on_disk.as_ref().is_some_and(|record| {
-            let age = now.signed_duration_since(record.updated_at);
-            (Duration::zero()..WRITE_GAP).contains(&age)
-        }) {
+        if on_disk
+            .as_ref()
+            .is_some_and(|record| recent(record, WRITE_GAP))
+        {
             return Ok(());
         }
         if active().is_none() || !usage.valid(now) {
