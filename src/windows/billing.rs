@@ -936,11 +936,11 @@ impl Billing {
     }
 }
 
-/// A row in Settings, as in "Codex · Personal" over "Plus · $20.00 USD / mo · renews 3/31/26".
+/// A row in Settings, as in "Codex · Personal" over "Plus · $20.00 USD / mo · renews Mar 31".
 fn settings_text(ui: &Ui, record: &Record, today: NaiveDate) -> (String, String) {
     let language = desktop_locale::language(ui);
     let masked = |text: &str| limit_settings::account_label(ui.ctx(), text).into_owned();
-    let on = |text: &str, day| language.fill(text, &[("date", &language.numeric_date(day))]);
+    let on = |text: &str, day| language.fill(text, &[("date", &language.named_date(day, today))]);
     let account = if record.bound() {
         services::label(language, &record.binding)
     } else {

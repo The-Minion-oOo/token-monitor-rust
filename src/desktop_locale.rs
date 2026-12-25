@@ -108,6 +108,29 @@ impl Language {
         }
     }
 
+    /// A day with the name of its month, and with the year outside this one, as in
+    /// "Dec 28" or "Jan 9, 2027".
+    #[cfg(windows)]
+    pub(crate) fn named_date(self, date: NaiveDate, today: NaiveDate) -> String {
+        let (year, day, month) = (date.year(), date.day(), self.short_month(date));
+        let near = year == today.year();
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese | Self::Korean => {
+                if near {
+                    self.short_date(date)
+                } else {
+                    self.date(date)
+                }
+            }
+            Self::Portuguese if near => format!("{day} de {month}."),
+            Self::Portuguese => format!("{day} de {month}. de {year}"),
+            Self::Spanish if near => format!("{day} {month}"),
+            Self::Spanish => format!("{day} {month} {year}"),
+            _ if near => format!("{month} {day}"),
+            _ => format!("{month} {day}, {year}"),
+        }
+    }
+
     /// A date in figures, as in "1/9/27".
     #[cfg(windows)]
     pub(crate) fn numeric_date(self, date: NaiveDate) -> String {
@@ -392,6 +415,25 @@ mod tests {
             Language::from_preferences(["C.UTF-8", "de-DE"]),
             Language::English
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_named_date_has_its_year_only_outside_this_one() {
+        let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        let today = day(2026, 12, 24);
+        for (language, near, far) in [
+            (Language::English, "Sep 9", "Jan 28, 2027"),
+            (Language::TraditionalChinese, "9月9日", "2027年1月28日"),
+            (Language::SimplifiedChinese, "9月9日", "2027年1月28日"),
+            (Language::Korean, "9월 9일", "2027년 1월 28일"),
+            (Language::Japanese, "9月9日", "2027年1月28日"),
+            (Language::Portuguese, "9 de set.", "28 de jan. de 2027"),
+            (Language::Spanish, "9 sept", "28 ene 2027"),
+        ] {
+            assert_eq!(language.named_date(day(2026, 9, 9), today), near);
+            assert_eq!(language.named_date(day(2027, 1, 28), today), far);
+        }
     }
 
     #[test]
