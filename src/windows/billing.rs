@@ -765,12 +765,7 @@ impl Billing {
             .clone()
             .map(|record| record.monthly_usd(today, rates))
             .sum();
-        let total = if total.is_finite() {
-            rates.display().cost(total, 0, 0)
-        } else {
-            language.phrase("Unavailable").into()
-        };
-        (live.count(), total)
+        (live.count(), monthly_total(language, rates, total))
     }
 
     pub(super) fn settings_summary(
@@ -804,6 +799,15 @@ impl Billing {
             self.close();
             repaint(ctx);
         }
+    }
+}
+
+/// A total for one month with its cents, or that it is unavailable without a rate.
+fn monthly_total(language: Language, rates: currency::BillingRates, usd: f64) -> String {
+    if usd.is_finite() {
+        rates.display().cost(usd, 0, 0)
+    } else {
+        language.phrase("Unavailable").into()
     }
 }
 
