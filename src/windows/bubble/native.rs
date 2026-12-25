@@ -503,7 +503,7 @@ fn drawing(data: &Readout, dpi: u32) -> Option<composition::Picture> {
     composition::picture(
         &data.parts,
         px(DRAWING_HEIGHT, dpi),
-        composition::Look::on_card(data.palette),
+        composition::Look::on_bubble(data.palette),
     )
 }
 

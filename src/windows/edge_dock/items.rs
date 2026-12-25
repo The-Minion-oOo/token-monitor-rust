@@ -323,6 +323,8 @@ pub(super) fn editor(
 /// One row of a card. `meter` is what remains and the share to fill.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Line {
+    /// Whose logo is in front of the text.
+    pub(super) tool: Option<Tool>,
     pub(super) text: String,
     pub(super) meter: Option<Meter>,
     /// What the row shows when it opens.
@@ -338,9 +340,19 @@ pub(super) struct Meter {
 impl From<String> for Line {
     fn from(text: String) -> Self {
         Self {
+            tool: None,
             text,
             meter: None,
             history: None,
+        }
+    }
+}
+
+impl Line {
+    fn of(tool: Tool, text: String) -> Self {
+        Self {
+            tool: Some(tool),
+            ..text.into()
         }
     }
 }
@@ -418,8 +430,7 @@ impl Item {
                     cell.value = compact_tokens(total);
                     cell.rows
                         .push(format!("{} tokens", format_tokens(total)).into());
-                    cell.rows
-                        .extend(tool_rows(totals).into_iter().map(Line::from));
+                    cell.rows.extend(tool_rows(totals));
                     cell.rows.extend(cost_row(&usage, style).map(Line::from));
                 } else {
                     cell.rows.push("Usage unavailable".to_owned().into());
@@ -544,6 +555,7 @@ impl Item {
                         cell.rows.push(label.into());
                     }
                     let rows = quota.windows.iter().take(5).map(|window| Line {
+                        tool: None,
                         text: window.row(style.show_used),
                         meter: meter(window, style),
                         history: Chart::new(quota, window, now).filter(|_| style.history),
@@ -627,11 +639,12 @@ fn session_rows(mut sessions: Vec<&Session>, limit: usize, by_tool: bool) -> Vec
         let tokens = format!("{} tokens", format_tokens(session.total()));
         if by_tool {
             if heading.replace(session.tool) != Some(session.tool) {
-                rows.push(session.tool.name().to_owned().into());
+                rows.push(Line::of(session.tool, session.tool.name().into()));
             }
             rows.push(format!("    {time}{tokens}").into());
         } else {
-            rows.push(format!("{time}{} · {tokens}", session.tool.name()).into());
+            let text = format!("{time}{} · {tokens}", session.tool.name());
+            rows.push(Line::of(session.tool, text));
         }
     }
     rows
@@ -672,7 +685,7 @@ fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> O
     Some(row)
 }
 
-pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<String> {
+pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<Line> {
     let mut tools: Vec<_> = Tool::ALL
         .into_iter()
         .zip(counts)
@@ -688,15 +701,15 @@ pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<String> {
     }
     let mut rows: Vec<_> = tools
         .into_iter()
-        .map(|(tool, count)| format!("{} · {} tokens", tool.name(), format_tokens(count)))
+        .map(|(tool, count)| {
+            let text = format!("{} · {} tokens", tool.name(), format_tokens(count));
+            Line::of(tool, text)
+        })
         .collect();
     if !rest.is_empty() {
         let total: u128 = rest.iter().map(|(_, count)| count).sum();
-        rows.push(format!(
-            "{} other tools · {} tokens",
-            rest.len(),
-            format_tokens(total)
-        ));
+        let total = format_tokens(total);
+        rows.push(format!("{} other tools · {total} tokens", rest.len()).into());
     }
     rows
 }
@@ -1116,7 +1129,12 @@ pub(super) mod tests {
             if extra > 0 {
                 counts[extra + 1] = extra as u64;
             }
-            let rows = tool_rows(counts.map(u128::from));
+            let lines = tool_rows(counts.map(u128::from));
+            assert!(lines.iter().all(|line| match line.tool {
+                Some(tool) => line.text.starts_with(tool.name()),
+                None => line.text.contains("other tools"),
+            }));
+            let rows: Vec<_> = lines.into_iter().map(|line| line.text).collect();
             assert_eq!(rows.len(), (extra + 2).min(MAX_TOOL_ROWS));
             if extra + 2 <= MAX_TOOL_ROWS {
                 assert_eq!(

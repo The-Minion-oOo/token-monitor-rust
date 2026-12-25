@@ -4,6 +4,7 @@
 pub(super) mod draw;
 
 use crate::desktop_locale::{fill, phrase};
+use crate::desktop_look::marks;
 use crate::desktop_look::rows::{self, choices, menu, note};
 pub(super) use draw::{Look, Picture, fit, picture};
 
@@ -545,11 +546,12 @@ pub(super) fn editor(
     items: &[Item],
     parts: &[Part],
     quotas: &[Quota],
+    look: fn(Palette) -> Look,
 ) -> Option<Vec<Item>> {
     let mut next = items.to_vec();
     let marks = parts.iter().enumerate().map_while(|(index, part)| {
         let part = std::slice::from_ref(part);
-        let (texture, size) = texture(ui, (salt, index), part, 18.0, picture)?;
+        let (texture, size) = texture(ui, (salt, index), part, 18.0, picture, look)?;
         Some(ordered_rows::Mark::Picture(texture, size))
     });
     let composer = ordered_rows::Composer {
@@ -587,9 +589,10 @@ fn texture(
     parts: &[Part],
     height: f32,
     draw: Draw,
+    look: fn(Palette) -> Look,
 ) -> Option<(egui::TextureId, egui::Vec2)> {
     type Shown = (Vec<Part>, Look, i32, egui::TextureHandle);
-    let look = Look::on_card(Palette::active(ui.ctx()));
+    let look = look(Palette::active(ui.ctx()));
     let scale = ui.ctx().pixels_per_point();
     let height = (height * scale).round() as i32;
     let id = ui.make_persistent_id(salt);
@@ -611,17 +614,31 @@ fn texture(
     Some((texture.id(), texture.resolution_vec2() / scale))
 }
 
-/// The mark of a provider, as every surface draws it.
+/// The mark of a provider in the settings.
 pub(super) fn provider_mark(ui: &Ui, provider: Provider) -> Option<ordered_rows::Mark> {
     let part = [Part::Icon(Mark::Tool(provider))];
-    let (texture, size) = texture(ui, ("mark", provider.label()), &part, 16.0, picture)?;
+    let draw: Draw = |parts, size, look| match parts {
+        [Part::Icon(Mark::Tool(provider))] => {
+            let mark = marks::Mark::Provider(provider.entry().id);
+            Some(draw::logo(mark, size, look.palette))
+        }
+        _ => None,
+    };
+    let id = ("mark", provider.label());
+    let (texture, size) = texture(ui, id, &part, 16.0, draw, Look::on_card)?;
     Some(ordered_rows::Mark::Picture(texture, size))
 }
 
 /// Shows what the surface draws.
-pub(super) fn preview(ui: &mut Ui, salt: &str, parts: &[Part], draw: Draw) {
+pub(super) fn preview(
+    ui: &mut Ui,
+    salt: &str,
+    parts: &[Part],
+    draw: Draw,
+    look: fn(Palette) -> Look,
+) {
     ui.label(phrase(ui, "Live preview"));
-    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw) {
+    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw, look) {
         ordered_rows::strip(ui, |ui| {
             let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
             let share = |text: &Text| text.text.ends_with('%');

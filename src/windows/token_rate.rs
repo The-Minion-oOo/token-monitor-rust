@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::{bold, display};
+use crate::desktop_look::{
+    bold, display,
+    marks::{self, Mark},
+};
 use crate::live_rate::{Latest, RateUnit, Tracker};
 use crate::scanner_report::Counters;
 use eframe::egui::{
@@ -310,7 +313,8 @@ fn card(
         }
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(19.0, 12.0), Sense::hover());
-            home::tool_mark(ui, mark.left_center() + vec2(6.0, 0.0), tool, look.text);
+            let center = mark.left_center() + vec2(6.0, 0.0);
+            marks::paint(ui, Mark::Tool(tool), center, 12.0, look.text);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let value = reading(ui, usage, unit);
                 ui.label(RichText::new(value).color(look.muted));

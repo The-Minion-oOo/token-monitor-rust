@@ -222,6 +222,54 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
 }
 
 #[test]
+fn accounts_show_the_logo_of_the_service_behind_them() {
+    let logos = |ids: &[&str], home: bool| {
+        let window = Window::timed(300, 40.0, Some(Utc::now() + TimeDelta::hours(2)));
+        let states = ids
+            .iter()
+            .map(|id| state(id, Status::Ready, vec![window.clone()]));
+        let accounts = accounts(states.collect(), |_, _| (None, None));
+        let mut screen = Screen::new(420.0);
+        screen.frame(Vec::new(), |ui| {
+            if home {
+                let options = compact::Options {
+                    display: Default::default(),
+                    highlight: false,
+                    most: 5,
+                    names: false,
+                    ordered: false,
+                    dashboard: false,
+                };
+                compact::dashboard(ui, &accounts, options, 0.0);
+            } else {
+                provider(ui, &accounts);
+            }
+        });
+        let textures = screen.ctx.tex_manager();
+        let mut names: Vec<_> = textures
+            .read()
+            .allocated()
+            .map(|(_, texture)| texture.name.clone())
+            .filter(|name| !name.contains("font"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(logos(&["kimi"], false), ["kimi"]);
+    // The heading has the logo that all the accounts share, or the general one.
+    assert_eq!(logos(&["newapi-account", "newapi-key"], false), ["newapi"]);
+    let mixed = ["newapi-key", "sub2api", "custom-balance"];
+    let each = ["newapi", "sub2api", "thirdparty"];
+    assert_eq!(logos(&mixed, false), each);
+    assert_eq!(logos(&mixed, true), each);
+    // Grok Build has its own logo here, and xAI's in the rows of Home and the Dashboard.
+    assert_eq!(logos(&["grok"], false), ["grok"]);
+    assert_eq!(logos(&["grok"], true), ["xai"]);
+    // A provider without a logo keeps a letter.
+    assert!(logos(&["zed"], false).is_empty());
+}
+
+#[test]
 fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     let mut screen = Screen::new(420.0);
     let mut old = state(

@@ -57,6 +57,7 @@ mod limit_settings;
 mod limits_view;
 mod model_chart;
 mod model_settings;
+mod models_view;
 mod motion;
 mod ordered_rows;
 mod overflow_text;
@@ -86,6 +87,7 @@ mod tools_usage;
 mod top_ups;
 mod tray;
 mod trends;
+mod usage_rows;
 mod workspace_views;
 mod wsl_panel;
 
@@ -2288,7 +2290,8 @@ struct TrayApp {
     period: Period,
     message: Option<&'static str>,
     home_sessions: Arc<[HomeSession]>,
-    model_query: String,
+    models_view: models_view::View,
+    tools_view: tools_usage::View,
     visible: bool,
     quitting: bool,
     benchmark: bool,
@@ -2514,7 +2517,8 @@ impl TrayApp {
             period: default_range,
             message: None,
             home_sessions: Arc::default(),
-            model_query: String::new(),
+            models_view: models_view::View::default(),
+            tools_view: tools_usage::View::default(),
             visible: !tray_start,
             quitting: false,
             benchmark: options.benchmark,
@@ -3089,22 +3093,22 @@ impl TrayApp {
             if self.benchmark {
                 report_models_period(ui, self.period, self.home_settings.middle_range(), report);
             }
-            show_models(
-                ui,
-                report,
-                self.currency.display(),
-                &mut self.model_query,
-                &mut self.model_settings,
-            );
-        } else if range_error.is_none() {
-            let message = match self.period {
-                Period::AllTime if self.lifetime_reconciled => {
-                    "Model details unavailable for these totals."
-                }
-                Period::AllTime => "Reading all-time model usage…",
-                _ => recent_model_status(self.recent_models.as_ref(), self.recent_models_error),
+            let currency = self.currency.display();
+            self.models_view
+                .show(ui, report, currency, &self.model_settings);
+        } else {
+            let (error, read) = match self.period {
+                Period::AllTime => (None, self.lifetime_reconciled),
+                _ => (self.recent_models_error, self.recent_models.is_some()),
             };
-            ui.small(message);
+            let failed = range_error.or(error).is_some();
+            let pending = !failed && !read;
+            // The line below the total already tells about errors and missing totals.
+            let reason = (!failed && usage.totals.is_some()).then(|| match pending {
+                true => desktop_locale::text(ui, Text::CollectingUsage),
+                false => "Model details unavailable for these totals.",
+            });
+            usage_rows::ghosts(ui, reason, pending);
         }
     }
 
@@ -4961,157 +4965,6 @@ fn report_models_period(ui: &Ui, period: Period, middle: Period, report: &ModelR
     }
 }
 
-fn show_models(
-    ui: &mut Ui,
-    report: &ModelReport,
-    currency: currency::Display,
-    query: &mut String,
-    settings: &mut model_settings::Settings,
-) {
-    let language = desktop_locale::language(ui);
-    let palette = Palette::workspace(ui);
-    ui.horizontal_wrapped(|ui| {
-        let width = (ui.available_width() - 120.0).max(80.0);
-        ui.add(
-            crate::desktop_look::rows::text_edit(query)
-                .hint_text(language.text(Text::SearchModels))
-                .char_limit(256)
-                .desired_width(width),
-        );
-        let order = if settings.ranks_by_cost() {
-            Text::HighestModelCost
-        } else {
-            Text::MostModelTokens
-        };
-        if ui
-            .button(language.text(order))
-            .on_hover_text(language.text(Text::ChangeModelRanking))
-            .clicked()
-        {
-            settings.toggle_ranking();
-        }
-    });
-    if let Some(error) = settings.ranking_error() {
-        ui.small(error);
-    }
-    let models = home::model_rows::combine_models(report);
-    if models.is_empty() {
-        ui.small(language.text(Text::NoModelsInRange));
-        return;
-    }
-    let price_ranking =
-        settings.ranks_by_cost() && models.values().any(|usage| usage.cost_usd > 0.0);
-    let rank_value = |usage: &home::model_rows::ModelTotals| {
-        if price_ranking {
-            usage.cost_usd
-        } else {
-            usage.tokens as f64
-        }
-    };
-    let needle = query.trim().to_lowercase();
-    let mut rows: Vec<_> = models
-        .into_iter()
-        .filter_map(|(id, usage)| {
-            let label = model_label(&settings.aliases, id);
-            (needle.is_empty() || label.to_lowercase().contains(&needle))
-                .then_some((id, label, usage))
-        })
-        .collect();
-    let Some(peak) = rows
-        .iter()
-        .map(|(_, _, usage)| rank_value(usage))
-        .reduce(f64::max)
-    else {
-        ui.small(language.text(Text::NoMatchingModels));
-        return;
-    };
-    rows.sort_unstable_by(|(id_a, _, a), (id_b, _, b)| {
-        let tokens = b.tokens.cmp(&a.tokens);
-        let order = if price_ranking {
-            b.cost_usd.total_cmp(&a.cost_usd).then(tokens)
-        } else {
-            tokens
-        };
-        order.then_with(|| id_a.cmp(id_b))
-    });
-    let total = report.tool_totals().into_iter().sum::<u128>();
-    let row_height = 2.0 * ui.text_style_height(&egui::TextStyle::Body)
-        + ui.text_style_height(&egui::TextStyle::Small)
-        + 22.0;
-    egui::ScrollArea::vertical()
-        .id_salt("model-usage")
-        .show_rows(ui, row_height, rows.len(), |ui, visible| {
-            for row in visible {
-                let (id, label, usage) = &rows[row];
-                ui.allocate_ui(egui::vec2(ui.available_width(), row_height), |ui| {
-                    ui.set_min_height(row_height);
-                    ui.horizontal(|ui| {
-                        let share = (100.0 * usage.tokens as f64 / total.max(1) as f64).min(100.0);
-                        let mode = detail_tokens::Mode::read(ui);
-                        let count = mode.localized_count(usage.tokens, language);
-                        let share = format!("· {share:.1}%");
-                        let summary = ui.painter().layout_no_wrap(
-                            format!("{count} {share}"),
-                            egui::TextStyle::Body.resolve(ui.style()),
-                            palette.text,
-                        );
-                        let title_width =
-                            (ui.available_width() - summary.size().x - 14.0).max(40.0);
-                        let title = egui::vec2(title_width, summary.size().y);
-                        let (title, _) = ui.allocate_exact_size(title, egui::Sense::hover());
-                        let name = RichText::new(*label).strong().color(palette.text);
-                        let name = overflow_text::show(ui, title, name);
-                        if label != id {
-                            name.on_hover_text(*id);
-                        }
-                        if mode.enabled() {
-                            let scope = egui::Id::unique(("model-result-count", id));
-                            ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
-                                mode.label(ui, RichText::new(count), || {
-                                    format_tokens(usage.tokens)
-                                });
-                                ui.label(share);
-                            });
-                        } else {
-                            ui.label(summary);
-                        }
-                    });
-                    let cost = currency.localized_cost(
-                        language,
-                        usage.cost_usd,
-                        usage.tokens,
-                        usage.unpriced,
-                    );
-                    show_cost_metric(ui, (&cost, usage.cost_usd, usage.unpriced, currency));
-                    let color = palette.tool_color(usage.tool);
-                    usage_bar(ui, id, rank_value(usage), peak, color);
-                });
-            }
-        });
-}
-
-fn usage_bar(
-    ui: &mut Ui,
-    key: impl std::hash::Hash + std::fmt::Debug,
-    value: f64,
-    peak: f64,
-    color: egui::Color32,
-) {
-    let (bar, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-    let fraction = if value > 0.0 && peak > 0.0 {
-        (value / peak).clamp(0.02, 1.0) as f32
-    } else {
-        0.0
-    };
-    let fraction = motion::bar(ui, key, fraction, motion::watched(ui));
-    let fill = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, bar.height()));
-    let muted = Palette::workspace(ui).secondary.gamma_multiply(0.20);
-    ui.painter().rect_filled(bar, 2.0, muted);
-    ui.painter().rect_filled(fill, 2.0, color);
-    ui.add_space(6.0);
-}
-
 fn history_date(language: Language, date: NaiveDate) -> String {
     if language == Language::English {
         date.format("%b %-d, %Y").to_string()
@@ -5294,129 +5147,6 @@ mod tests {
                 publish.send(scan(9_000 + 100 * source)).unwrap();
                 assert!(settles(&mut app, focused), "{pane:?} after new usage");
             }
-        }
-    }
-
-    #[test]
-    fn models_view_ranks_tokens_and_costs_and_searches_display_aliases() {
-        use crate::usage::{ModelUsage, Tokens};
-        use egui::epaint::Shape;
-
-        let codex = ModelUsage {
-            tokens: Tokens {
-                input: 140,
-                ..Default::default()
-            },
-            cost_usd: 0.42,
-            unpriced_tokens: 35,
-        };
-        let claude = ModelUsage {
-            tokens: Tokens {
-                input: 260,
-                ..Default::default()
-            },
-            cost_usd: 0.17,
-            unpriced_tokens: 0,
-        };
-        let report = ModelReport {
-            day: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
-            tools: BTreeMap::from([(Tool::Codex, codex), (Tool::Claude, claude)]),
-            models: BTreeMap::from([
-                (Tool::Codex, BTreeMap::from([("gpt-5.4".into(), codex)])),
-                (
-                    Tool::Claude,
-                    BTreeMap::from([("claude-sonnet-4-6".into(), claude)]),
-                ),
-            ]),
-            timing: None,
-        };
-        let aliases = Aliases::from([
-            ("gpt-5.4".into(), "Daily Codex".into()),
-            ("claude-sonnet-4-6".into(), "Daily Claude".into()),
-        ]);
-        let root = tempfile::tempdir().unwrap();
-        profile_json::write(&root.path().join("model-aliases.json"), &aliases).unwrap();
-        let display = currency::Settings::open(root.path()).display();
-        let unpriced_row = |model: &ModelUsage| ModelUsage {
-            cost_usd: 0.0,
-            unpriced_tokens: model.tokens.total(),
-            ..*model
-        };
-        let without_prices = ModelReport {
-            day: report.day,
-            tools: report
-                .tools
-                .iter()
-                .map(|(&tool, model)| (tool, unpriced_row(model)))
-                .collect(),
-            models: report
-                .models
-                .iter()
-                .map(|(&tool, rows)| {
-                    let rows = rows
-                        .iter()
-                        .map(|(id, model)| (id.clone(), unpriced_row(model)))
-                        .collect();
-                    (tool, rows)
-                })
-                .collect(),
-            timing: None,
-        };
-
-        for (query, rank_cost, priced, order) in [
-            ("", false, true, &["Daily Claude", "Daily Codex"][..]),
-            ("", true, true, &["Daily Codex", "Daily Claude"][..]),
-            ("", true, false, &["Daily Claude", "Daily Codex"][..]),
-            ("", true, true, &["Daily Codex", "Daily Claude"][..]),
-            ("daily co", false, true, &["Daily Codex"][..]),
-        ] {
-            let ctx = Context::default();
-            let mut query = query.to_owned();
-            let mut settings = model_settings::Settings::open(root.path(), root.path());
-            if settings.ranks_by_cost() != rank_cost {
-                settings.toggle_ranking();
-            }
-            let mut settings = model_settings::Settings::open(root.path(), root.path());
-            assert_eq!(settings.ranks_by_cost(), rank_cost);
-            let report = if priced { &report } else { &without_prices };
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(340.0, 550.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| show_models(ui, report, display, &mut query, &mut settings),
-            );
-            output.textures_delta.clear();
-            let painted: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|item| match &item.shape {
-                    Shape::Text(text) => Some(text.galley.text()),
-                    _ => None,
-                })
-                .collect();
-            let models: Vec<_> = painted
-                .iter()
-                .copied()
-                .filter(|line| matches!(*line, "Daily Claude" | "Daily Codex"))
-                .collect();
-            assert_eq!(models, order, "{painted:?}");
-            assert!(painted.contains(&"140 · 35.0%"));
-            let unpriced = if priced { "35" } else { "140" };
-            assert!(painted.contains(&format!("{unpriced} unpriced tokens").as_str()));
-            assert_eq!(painted.iter().any(|line| line.contains("0.42")), priced);
-            assert_eq!(
-                painted.iter().any(|line| line.contains("0.17")),
-                priced && order.len() == 2
-            );
-            assert_eq!(painted.contains(&"260 · 65.0%"), order.len() == 2);
-            assert_eq!(
-                model_settings::Settings::open(root.path(), root.path()).ranks_by_cost(),
-                rank_cost
-            );
         }
     }
 

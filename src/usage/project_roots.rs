@@ -4,8 +4,8 @@ use super::wsl::{RunningDistributions, distribution_name};
 use super::{Config, Report, Tool, agent_sources::AgentRoots, session_source_roots};
 use crate::history::PROJECT_ROOTS_FILE;
 use crate::profile_json;
-use crate::transcripts::TitleCache;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::transcripts::{SessionSource, Sources, TitleCache};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -219,7 +219,7 @@ impl Projects {
         }
         // Without a path, the scanner's name for a workspace cannot say which folder it is. The
         // session's other rows can, or the folder its transcript recorded.
-        let mut unknown = BTreeSet::new();
+        let mut unknown = Sources::new();
         for row in &report.entries {
             let Some(id) = row.session_id.as_ref().filter(|id| !id.is_empty()) else {
                 continue;
@@ -230,22 +230,38 @@ impl Projects {
                 unknown.remove(&key);
                 projects.sessions.entry(key).or_insert(project);
             } else if !projects.sessions.contains_key(&key) {
-                unknown.insert(key);
+                unknown.insert(key, SessionSource::default());
             }
         }
+        let found = Self::of_sessions(unknown, config, agents, titles, roots, &running, cancelled);
+        projects.sessions.extend(found);
+        projects
+    }
+
+    /// The projects of sessions, from the folders their transcripts recorded.
+    pub(super) fn of_sessions(
+        sessions: Sources,
+        config: &Config,
+        agents: &AgentRoots,
+        titles: &mut TitleCache,
+        roots: &mut ProjectRoots,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) -> BTreeMap<(Tool, String), Arc<Project>> {
+        roots.load();
         let folders = titles.working_folders(
             config,
-            unknown,
+            sessions,
             || session_source_roots(config, agents, cancelled),
-            &running,
+            running,
             cancelled,
         );
-        for (key, folder) in folders {
-            if let Some(project) = roots.project(&folder, &running) {
-                projects.sessions.insert(key, project);
-            }
-        }
-        projects
+        let found = folders
+            .into_iter()
+            .filter_map(|(key, folder)| Some((key, roots.project(&folder, running)?)))
+            .collect();
+        roots.save();
+        found
     }
 
     fn workspace(&self, key: Option<&str>) -> Option<&Arc<Project>> {
@@ -612,11 +628,39 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_search_keeps_the_folders_of_known_transcripts() {
+        let mut fixture = Fixture::new();
+        fixture.claude("slug", "known", &[json!({"cwd": "Q:/first"})]);
+        let key = |id: &str| (Tool::Claude, id.to_owned());
+        let known = [key("known")].into_iter();
+        let mut sources = fixture
+            .titles
+            .scan_home(&fixture.config, known, || false)
+            .sources;
+        let stopped = std::cell::Cell::new(false);
+        sources.insert(key("missing"), SessionSource::default());
+        let folders = fixture.titles.working_folders(
+            &fixture.config,
+            sources,
+            || {
+                stopped.set(true);
+                fixture.config.roots()
+            },
+            &RunningDistributions::default(),
+            &|| stopped.get(),
+        );
+        assert_eq!(folders, [(key("known"), "Q:/first".to_owned())]);
+    }
+
+    #[test]
     fn folders_are_searched_again_only_for_a_new_session() {
         let mut fixture = Fixture::new();
         let searches = std::cell::Cell::new(0);
         let mut look = |ids: &[&str]| {
-            let sessions = ids.iter().map(|id| (Tool::Claude, (*id).to_owned()));
+            let sessions = ids.iter().map(|id| {
+                let key = (Tool::Claude, (*id).to_owned());
+                (key, SessionSource::default())
+            });
             let roots = || {
                 searches.set(searches.get() + 1);
                 fixture.config.roots()

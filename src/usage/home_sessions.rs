@@ -1,7 +1,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::project_roots::Project;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::session_activity::{Context, Live, Reading, Setup, State};
 use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
@@ -72,6 +74,8 @@ pub(crate) struct HomeSession {
     pub model: Option<String>,
     pub model_count: usize,
     pub title: Option<String>,
+    /// The name of its project, read for a session without a title.
+    pub project: Option<String>,
     pub(crate) setup: Setup,
     live: Live,
     lease: Option<claude_activity::Lease>,
@@ -90,6 +94,7 @@ impl HomeSession {
             model,
             model_count,
             title: session.metadata.title.clone(),
+            project: None,
             setup: Setup::default(),
             live: Live::default(),
             lease: None,
@@ -208,6 +213,8 @@ pub(super) struct HomeSessions {
     claude_titles: ClaudeActivityCatalog,
     sources: Sources,
     readings: BTreeMap<Key, Reading>,
+    /// The project of each untitled session that was looked at.
+    projects: BTreeMap<Key, Option<String>>,
     lookup_keys: BTreeSet<Key>,
     next_lookup: Option<Instant>,
     retry_at: Option<Instant>,
@@ -283,6 +290,7 @@ impl HomeSessions {
         config: &Config,
         now: DateTime<Utc>,
         limit: usize,
+        projects: impl FnOnce(Sources, Instant) -> BTreeMap<Key, Arc<Project>>,
         cancelled: impl Fn() -> bool,
     ) -> Option<SessionPreviews> {
         let now_ms = now.timestamp_millis();
@@ -303,12 +311,15 @@ impl HomeSessions {
             self.retries = 0;
             self.retry_at = None;
         }
+        let due = keys_changed || self.next_lookup.is_none_or(|when| when <= Instant::now());
         if keys.is_empty() {
             self.lookup_keys.clear();
             self.sources.clear();
-            self.next_lookup = None;
             self.retry_at = None;
-        } else if keys_changed || self.next_lookup.is_none_or(|when| when <= Instant::now()) {
+            if due {
+                self.next_lookup = Some(Instant::now() + LOOKUP_RETRY);
+            }
+        } else if due {
             self.lookup_keys = keys;
             let catalog = self
                 .titles
@@ -401,11 +412,51 @@ impl HomeSessions {
                 // The Sessions list takes the model and effort that were just read.
                 || self.readings.contains_key(&row.key)
         });
+        self.name_projects(&mut rows, due, projects, cancelled);
         let preview = SessionPreviews {
             recorded: rows,
             claude,
         };
         (preview != self.last_published).then_some(preview)
+    }
+
+    /// Names untitled sessions by their project. A name stays once it's found, and the others are
+    /// looked for again only with the titles or when there is a new session.
+    fn name_projects(
+        &mut self,
+        rows: &mut [HomeSession],
+        due: bool,
+        projects: impl FnOnce(Sources, Instant) -> BTreeMap<Key, Arc<Project>>,
+        cancelled: impl Fn() -> bool,
+    ) {
+        let untitled = rows.iter().filter(|row| row.title.is_none());
+        let untitled: BTreeSet<_> = untitled.map(|row| row.key.clone()).collect();
+        self.projects.retain(|key, _| untitled.contains(key));
+        if due || untitled.len() > self.projects.len() {
+            let nameless = |key: &Key| !matches!(self.projects.get(key), Some(Some(_)));
+            let nameless: Sources = untitled
+                .into_iter()
+                .filter(nameless)
+                .map(|key| {
+                    let source = self.sources.get(&key).cloned().unwrap_or_default();
+                    (key, source)
+                })
+                .collect();
+            if !nameless.is_empty() {
+                let keys: Vec<_> = nameless.keys().cloned().collect();
+                let found = projects(nameless, Instant::now() + LOOKUP_BUDGET);
+                for key in keys {
+                    let label = found.get(&key).map(|project| project.label.clone());
+                    // A search that newer usage stopped starts over after its scan.
+                    if label.is_some() || !cancelled() {
+                        self.projects.insert(key, label);
+                    }
+                }
+            }
+        }
+        for row in rows {
+            row.project = self.projects.get(&row.key).cloned().flatten();
+        }
     }
 
     fn measured_candidates(
@@ -518,6 +569,7 @@ impl HomeSessions {
 mod tests {
     use super::*;
     use crate::usage::Tokens;
+    use crate::usage::project_roots::{ProjectRoots, Projects};
 
     #[test]
     fn activity_expires_and_rejects_future_session_dates() {
@@ -529,6 +581,7 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
+            project: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Waiting,
@@ -557,6 +610,7 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
+            project: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Running,
@@ -594,6 +648,7 @@ mod tests {
             model: None,
             model_count: 0,
             title: None,
+            project: None,
             setup: Setup::default(),
             live: Live {
                 finished: true,
@@ -650,7 +705,7 @@ mod tests {
         let mut home = HomeSessions::default();
         let mut running = |config: &Config| {
             let shown = home
-                .update(config, Utc::now(), 5, || false)
+                .update(config, Utc::now(), 5, |_, _| BTreeMap::new(), || false)
                 .unwrap_or_default();
             (shown.claude.len(), home.retry_at().is_some())
         };
@@ -660,43 +715,130 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_session_past_the_row_limit_keeps_the_effort_read_from_its_transcript() {
+    fn a_stopped_project_search_leaves_the_rest_and_a_found_name_stays() {
         let root = tempfile::tempdir().unwrap();
-        let config = Config::fixture(root.path());
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let mut titled = codex_session(&config, now, 1, 1, "task_started");
+        titled.metadata.title = Some("Fix the map".into());
+        let untitled = codex_session(&config, now, 2, 1, "task_started");
+        let key = (untitled.tool, untitled.id.clone());
+        let mut home = HomeSessions::default();
+        home.today(&Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![titled, untitled],
+        });
+        let shown = |preview: Option<SessionPreviews>| {
+            let row = |row: HomeSession| (row.state(now), row.title.or(row.project));
+            let rows = preview.unwrap().recorded.into_iter().map(row);
+            rows.collect::<Vec<_>>()
+        };
+        let title = (State::Running, Some("Fix the map".to_owned()));
+        let stopped = std::cell::Cell::new(false);
+        let search = |sources: Sources, deadline: Instant| {
+            // The search gets the transcript that was already found, and little time.
+            assert!(sources.keys().eq([&key]) && sources[&key].transcript.is_some());
+            assert!(deadline <= Instant::now() + LOOKUP_BUDGET);
+            stopped.set(true);
+            BTreeMap::new()
+        };
+        let preview = home.update(&config, now, 5, search, || stopped.get());
+        assert_eq!(shown(preview), [title.clone(), (State::Running, None)]);
+
+        let project = Project {
+            path: "Q:/harbor-web".into(),
+            label: "harbor-web".into(),
+        };
+        let found = |_, _| BTreeMap::from([(key.clone(), Arc::new(project))]);
+        let named = [title, (State::Running, Some("harbor-web".to_owned()))];
+        let preview = home.update(&config, now, 5, found, || false);
+        assert_eq!(shown(preview), named);
+        // Neither the next update nor a later look at the titles asks for it again.
+        let again = |_, _| panic!("asked again");
+        assert_eq!(shown(home.update(&config, now, 5, again, || false)), named);
+        home.next_lookup = None;
+        assert_eq!(shown(home.update(&config, now, 5, again, || false)), named);
+    }
+
+    #[test]
+    fn a_session_without_a_project_is_looked_at_again_only_after_a_while() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let mut today = Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![codex_session(&config, now, 1, 1, "task_started")],
+        };
+        let mut home = HomeSessions::default();
+        let asked = |home: &mut HomeSessions| {
+            let mut count = 0;
+            let search = |sources: Sources, _| {
+                count = sources.len();
+                BTreeMap::new()
+            };
+            home.update(&config, now, 5, search, || false);
+            count
+        };
+        home.today(&today);
+        assert_eq!([asked(&mut home), asked(&mut home)], [1, 0]);
+        // Tools other than Codex and Claude Code have no titles to look for.
+        today.sessions[0].tool = Tool::Pi;
+        home.today(&today);
+        assert_eq!([asked(&mut home), asked(&mut home)], [1, 0]);
+        home.next_lookup = Some(Instant::now());
+        assert_eq!([asked(&mut home), asked(&mut home)], [1, 0]);
+    }
+
+    /// A session with a transcript of its own, last used some minutes ago in a project folder.
+    fn codex_session(
+        config: &Config,
+        now: DateTime<Utc>,
+        number: u32,
+        minutes: i64,
+        event: &str,
+    ) -> Session {
         let folder = config.codex_home.join("sessions/2026/12/14");
         std::fs::create_dir_all(&folder).unwrap();
-        let now = Utc::now();
-        let session = |number: i64, minutes| {
-            let id =
-                format!("rollout-2026-12-14T00-00-00-00000000-0000-4000-8000-00000000000{number}");
-            let at = now - chrono::TimeDelta::minutes(minutes);
-            let line = |kind, payload| {
-                serde_json::json!({"timestamp": at, "type": kind, "payload": payload}).to_string()
-            };
-            let lines = [
-                line(
-                    "turn_context",
-                    serde_json::json!({"model": "gpt-5.4", "effort": "high"}),
-                ),
-                line("event_msg", serde_json::json!({"type": "task_complete"})),
-            ];
-            std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
-            Session {
-                tool: Tool::Codex,
-                id,
-                last_active_ms: Some(at.timestamp_millis()),
-                tokens: Tokens {
-                    input: 10,
-                    ..Tokens::default()
-                },
-                models: BTreeMap::new(),
-                projects: Default::default(),
-                local_cost: Default::default(),
-                native_total: None,
-                recorded_calls: None,
-                metadata: Default::default(),
-            }
+        let project = config.home.join("harbor-web");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = format!("rollout-2026-12-14T00-00-00-00000000-0000-4000-8000-00000000000{number}");
+        let at = now - chrono::TimeDelta::minutes(minutes);
+        let line = |kind, payload| {
+            serde_json::json!({"timestamp": at, "type": kind, "payload": payload}).to_string()
         };
+        let lines = [
+            line(
+                "turn_context",
+                serde_json::json!({"model": "gpt-5.4", "effort": "high", "cwd": project}),
+            ),
+            line("event_msg", serde_json::json!({"type": event})),
+        ];
+        std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+        Session {
+            tool: Tool::Codex,
+            id,
+            last_active_ms: Some(at.timestamp_millis()),
+            tokens: Tokens {
+                input: 10,
+                ..Tokens::default()
+            },
+            models: BTreeMap::new(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+            metadata: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_quiet_session_past_the_row_limit_keeps_what_was_read_from_its_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let session =
+            |number, minutes| codex_session(&config, now, number, minutes, "task_complete");
         let mut home = HomeSessions::default();
         home.today(&Snapshot {
             day: now.date_naive(),
@@ -704,13 +846,31 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![session(1, 1), session(2, 28), session(3, 61)],
         });
-        let shown = home.update(&config, now, 1, || false).unwrap().recorded;
-        let efforts: Vec<_> = shown
+        let mut titles = TitleCache::default();
+        let mut roots = ProjectRoots::new(&config);
+        let projects = |sessions, _| {
+            let (agents, running) = Default::default();
+            Projects::of_sessions(
+                sessions,
+                &config,
+                &agents,
+                &mut titles,
+                &mut roots,
+                &running,
+                &|| false,
+            )
+        };
+        let shown = home.update(&config, now, 1, projects, || false);
+        let shown = shown.unwrap().recorded;
+        let read: Vec<_> = shown
             .iter()
-            .map(|row| (row.state(now), row.setup.effort.as_deref()))
+            .map(|row| {
+                let effort = row.setup.effort.as_deref();
+                (row.state(now), effort, row.project.as_deref())
+            })
             .collect();
         // The third was last used too long ago for its transcript to be read.
-        assert_eq!(efforts, [(State::Idle, Some("high")); 2]);
+        assert_eq!(read, [(State::Idle, Some("high"), Some("harbor-web")); 2]);
     }
 
     #[test]

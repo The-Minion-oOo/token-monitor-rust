@@ -52,6 +52,15 @@ impl Provider {
         limit_providers::find(self.0).expect("every provider is in the catalogue")
     }
 
+    /// The logo of the service behind it. A third-party account can be one of several.
+    pub(super) fn logo(self) -> &'static str {
+        match self.0 {
+            "newapi-account" | "newapi-key" => "newapi",
+            "sub2api" => "sub2api",
+            _ => self.entry().id,
+        }
+    }
+
     pub(super) fn short_label(self) -> &'static str {
         self.label().split(' ').next().unwrap_or_default()
     }

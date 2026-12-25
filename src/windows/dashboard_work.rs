@@ -476,7 +476,8 @@ impl View {
 
         let rect = click.rect.shrink2(vec2(8.0, 7.0));
         let middle = rect.center().y;
-        Mark::Tool(tool).paint(ui, pos2(rect.left() + 7.0, middle), palette.text);
+        let mark = pos2(rect.left() + 7.0, middle);
+        Mark::tool(tool).paint(ui, mark, 14.0, click.hovered());
         state_mark(
             ui,
             pos2(rect.left() + 24.0, middle),
@@ -588,7 +589,7 @@ impl View {
         let click = drawer::click_row(ui, "work-device", 53.0, &label);
         let rect = click.rect.shrink2(vec2(8.0, 7.0));
         let icon = pos2(rect.left() + 7.0, rect.center().y);
-        Mark::Device.paint(ui, icon, palette.text);
+        Mark::Device.paint(ui, icon, 13.0, false);
         if active > 0 {
             let dot = icon + vec2(6.0, -6.0);
             ui.painter().circle_filled(dot, 2.5, palette.success());
@@ -755,20 +756,20 @@ fn workspace_row(
     let small = desktop_look::font(ui, 10.5);
     let mut x = rect.left();
     for &(tool, tokens) in tools.iter().take(TOOL_MARKS) {
-        let swatch = egui::Rect::from_center_size(pos2(x + 2.5, line), vec2(5.0, 5.0));
+        let swatch = egui::Rect::from_center_size(pos2(x + 3.5, line), vec2(7.0, 2.5));
         ui.painter()
-            .rect_filled(swatch, 1.5, palette.tool_color(tool));
-        Mark::Tool(tool).paint(ui, pos2(x + 13.0, line), palette.text);
+            .rect_filled(swatch, 1.25, palette.tool_color(tool));
+        Mark::tool(tool).paint(ui, pos2(x + 16.25, line), 10.5, click.hovered());
         let share = drawer::text(
             ui,
-            pos2(x + 21.0, line),
+            pos2(x + 25.5, line),
             Align2::LEFT_CENTER,
             &percent(tokens),
             small.clone(),
             palette.secondary,
             60.0,
         );
-        x = share.right() + 9.0;
+        x = share.right() + 10.0;
     }
     if tools.len() > TOOL_MARKS {
         let more = format!("+{}", tools.len() - TOOL_MARKS);

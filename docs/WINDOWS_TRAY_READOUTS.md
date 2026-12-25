@@ -63,6 +63,8 @@ Limits come from readings the app already has, so a drawn icon never starts a pr
 
 **Custom…** in **Tray text** and **Bubble display** opens the same editor. The tray and the bubble each keep their own items, and picking another display keeps them for later. [Items and options](WINDOWS_FLOATING_BUBBLE.md#drawn-displays)
 
+Logos keep their own colours. One in a single colour is black or white to match the taskbar, and a logo on its own fills the icon.
+
 The tray wraps the items over up to three lines and scales them to the icon, so one to three work best. **Tooltip and menu** below the editor holds the text rows. Custom rows saved before this change load as they were and keep the app icon until I add items. If the file has items from a newer version, the first save copies it to `tray-layout.newer-1.json` in the same folder.
 
 ## Edge Dock from the tray

@@ -149,7 +149,7 @@ impl View {
                     Some(this_device),
                 ];
                 (
-                    Mark::Tool(row.session.tool),
+                    Mark::tool(row.session.tool),
                     row.title.as_str(),
                     join(parts.into_iter().flatten()),
                 )
@@ -165,7 +165,7 @@ impl View {
                     Some(this_device),
                 ];
                 (
-                    Mark::Tool(first.tool),
+                    Mark::tool(first.tool),
                     entry_title(language, report, entry),
                     join(parts.into_iter().flatten()),
                 )
@@ -177,7 +177,7 @@ impl View {
             ),
             Page::Attribution(_, row) => {
                 let (mark, kind) = match &row.key {
-                    attribution::Key::Tool(tool) => (Mark::Tool(*tool), Text::DashboardByTool),
+                    attribution::Key::Tool(tool) => (Mark::tool(*tool), Text::DashboardByTool),
                     attribution::Key::Model(model) => (
                         Mark::model(model, palette.model_color(model)),
                         Text::DashboardByModel,

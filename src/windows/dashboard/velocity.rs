@@ -204,7 +204,7 @@ fn models(ui: &mut Ui, models: &[ModelRate], unit: RateUnit) {
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
                 let mark = Mark::model(&row.model, palette.model_color(&row.model));
                 let left = place.left_center();
-                mark.paint(ui, left + egui::vec2(6.0, 0.0), palette.text);
+                mark.paint(ui, left + egui::vec2(5.0, 0.0), 10.0, false);
                 let font = desktop_look::font(ui, 11.0);
                 let value = drawer::text(
                     ui,

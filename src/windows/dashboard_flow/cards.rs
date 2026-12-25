@@ -13,7 +13,6 @@ use eframe::egui::{self, Align2, Color32, Rect, Response, RichText, Stroke, Ui, 
 pub(super) const HUB_HEIGHT: f32 = 57.5;
 pub(super) const ENDPOINT_HEIGHT: f32 = 51.0;
 const PADDING: egui::Vec2 = vec2(11.0, 8.0);
-const MARK: f32 = 12.0;
 
 /// The second line of a session card.
 struct Session<'a> {
@@ -188,18 +187,19 @@ pub(super) fn draw(
     );
     let inner = rect.shrink2(PADDING);
     let title = inner.top() + 7.0;
-    let mark = match &node.key {
-        Key::Device => Mark::Device,
-        Key::Workspace(_) => Mark::Workspace,
-        Key::Model(model) => Mark::model(model, palette.model_color(model)),
-        _ => node.accent.map_or(Mark::Swatch(accent), Mark::Tool),
+    let (mark, size) = match &node.key {
+        Key::Device => (Mark::Device, 12.0),
+        Key::Workspace(_) => (Mark::Workspace, 10.0),
+        Key::Tool(tool) => (Mark::tool(*tool), 13.0),
+        Key::Model(model) => (Mark::model(model, palette.model_color(model)), 14.0),
+        _ => (node.accent.map_or(Mark::Swatch(accent), Mark::tool), 14.0),
     };
-    let color = match mark {
-        Mark::Device | Mark::Workspace => palette.secondary,
-        _ => palette.text,
+    let size = match mark {
+        Mark::Swatch(_) => 8.0,
+        _ => size,
     };
-    mark.paint(ui, pos2(inner.left() + MARK * 0.5, title), color);
-    let mut x = inner.left() + MARK + 6.0;
+    mark.paint(ui, pos2(inner.left() + size * 0.5, title), size, active);
+    let mut x = inner.left() + size + 6.0;
     if let Some((state, finished)) = state {
         state_mark(ui, pos2(x + 5.5, title), state, finished, palette);
         x += 17.0;
@@ -250,7 +250,7 @@ pub(super) fn draw(
     });
     let mut x = inner.left();
     for &(tool, _) in marks {
-        Mark::Tool(tool).paint(ui, pos2(x + 5.25, line), palette.secondary);
+        Mark::tool(tool).paint(ui, pos2(x + 5.25, line), 10.5, active);
         x += 15.0;
     }
     if strong {

@@ -661,7 +661,7 @@ impl Editor {
                 };
                 let icon = rect.center_top() + vec2(0.0, 24.0);
                 let icon = Rect::from_center_size(icon, Vec2::splat(28.0));
-                services::paint_tile(ui, icon, letter, color);
+                services::paint_tile(ui, icon, id, letter, color);
                 let small = |size| font(ui, size);
                 let middle = rect.center_bottom() - vec2(0.0, 13.0);
                 let (center, room) = (Align2::CENTER_CENTER, tile - 6.0);
@@ -705,7 +705,7 @@ impl Editor {
         let color = services::color(&self.record, Palette::workspace(ui));
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 36.0));
         let tile = Rect::from_min_size(rect.min, Vec2::splat(36.0));
-        services::paint_tile(ui, tile, &name, color);
+        services::paint_tile(ui, tile, &self.record.provider, &name, color);
         let facts = match &self.saved {
             None => language.phrase("New record").into(),
             Some(record) => {

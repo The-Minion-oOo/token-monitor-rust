@@ -1,5 +1,7 @@
 use super::super::{BenchmarkEvent, emit_benchmark, format_tokens};
+use crate::desktop_look::marks::{self, Mark};
 use crate::hub_client::{Connection, NamedRange, SessionReport, SessionRequest, State, Status};
+use crate::usage::Tool;
 use eframe::egui::{ComboBox, ScrollArea, Ui};
 
 #[derive(Clone, Default, PartialEq)]
@@ -254,14 +256,24 @@ fn show(ui: &mut Ui, report: &SessionReport) {
         ui.label("No shared sessions in this range.");
         return;
     }
-    let row_height = 2.0 * ui.text_style_height(&eframe::egui::TextStyle::Body) + 8.0;
+    let line = ui.text_style_height(&eframe::egui::TextStyle::Body);
+    let row_height = 2.0 * line + 8.0;
     ScrollArea::vertical()
         .id_salt("remote-session-results")
         .auto_shrink([false, false])
         .show_rows(ui, row_height, report.rows.len(), |ui, positions| {
             for row in &report.rows[positions] {
                 ui.vertical(|ui| {
-                    ui.strong(row.title.as_deref().unwrap_or(&row.tool));
+                    // Every row is as high as the scroll area expects.
+                    ui.set_min_height(row_height);
+                    ui.spacing_mut().interact_size.y = line;
+                    ui.horizontal(|ui| {
+                        if let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.id() == row.tool)
+                        {
+                            marks::mark(ui, Mark::Tool(tool), 10.0);
+                        }
+                        ui.strong(row.title.as_deref().unwrap_or(&row.tool));
+                    });
                     ui.horizontal(|ui| {
                         if let Some(model) = &row.model {
                             ui.small(model);
@@ -276,6 +288,52 @@ fn show(ui: &mut Ui, report: &SessionReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::fixed_ranges::read::SessionRow;
+    use eframe::egui::{self, epaint::Shape};
+
+    #[test]
+    fn shared_sessions_show_the_logo_of_their_tool() {
+        let row = |tool: &str| SessionRow {
+            tool: tool.into(),
+            model: Some("model-a".into()),
+            title: Some(format!("Paint gate {tool}")),
+            last_used: None,
+            tokens: 70,
+        };
+        let report = SessionReport {
+            start: "2026-12-01".into(),
+            end: "2026-12-02".into(),
+            total: 210,
+            rows: ["codex", "claude", "from-a-later-version"].map(row).into(),
+            title_generation: None,
+        };
+        let ctx = egui::Context::default();
+        let mut step = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            step = 2.0 * line + 8.0 + ui.spacing().item_spacing.y;
+            show(ui, &report);
+        });
+        output.textures_delta.clear();
+        let mut logos = Vec::new();
+        let mut names = Vec::new();
+        for draw in &output.shapes {
+            match &draw.shape {
+                Shape::Text(text) if text.galley.text().starts_with("Paint") => {
+                    names.push(text.visual_bounding_rect().center().y);
+                }
+                shape if shape.texture_id() != egui::TextureId::default() => {
+                    logos.push(shape.visual_bounding_rect().center().y);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((names.len(), logos.len()), (3, 2));
+        assert!((names[2] - names[0] - 2.0 * step).abs() < 1.5, "{names:?}");
+        for (name, logo) in names.iter().zip(logos) {
+            assert!((name - logo).abs() < 2.0, "{name} {logo}");
+        }
+    }
 
     #[test]
     fn a_refresh_ends_when_there_is_nothing_to_ask_the_hub() {

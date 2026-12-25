@@ -9,7 +9,7 @@ use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
-    surface::client_animations_enabled,
+    surface::{client_animations_enabled, in_front},
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -271,6 +271,16 @@ fn model_line(row: &HomeSession, aliases: &Aliases) -> String {
         .join(" · ")
 }
 
+/// The title of a session, or its project, or the start of its ID.
+fn session_name(row: &HomeSession) -> String {
+    let named = row.title.as_ref().or(row.project.as_ref());
+    named.cloned().unwrap_or_else(|| {
+        let id = &row.key.1;
+        let stem = id.rsplit(['/', '\\']).next().unwrap_or(id);
+        stem.chars().take(12).collect()
+    })
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &HomeSession,
@@ -280,12 +290,7 @@ fn session_row(
 ) -> Option<Open> {
     let state = row.state(now);
     let (tool, id) = &row.key;
-    let fallback = || {
-        let stem = id.rsplit(['/', '\\']).next().unwrap_or(id);
-        let short: String = stem.chars().take(28).collect();
-        format!("{} · {short}", tool.name())
-    };
-    let title = row.title.as_deref().map_or_else(fallback, str::to_owned);
+    let title = session_name(row);
     let age = ago(row.last_active_ms, now);
     let color = if state == State::Idle {
         palette.secondary
@@ -388,8 +393,7 @@ fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: boo
     const TURN: f64 = 1.4;
     const STEPS: f64 = 14.0;
     let shown = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
-    let front = ui.input(|input| input.focused && input.viewport().visible() != Some(false));
-    let step = if front && animated && ui.is_rect_visible(shown) {
+    let step = if in_front(ui) && animated && ui.is_rect_visible(shown) {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(TURN / STEPS));
         (ui.input(|input| input.time) / TURN * STEPS).floor() % STEPS
@@ -590,14 +594,11 @@ mod tests {
         assert!(!texts.contains(&"10%"), "{texts:?}");
     }
 
-    #[test]
-    fn home_limit_keeps_newer_and_older_unmeasured_active_sessions() {
-        let now = Utc::now();
-        let now_ms = now.timestamp_millis();
-        let rows = [HomeSession::new(&Session {
+    fn codex(id: &str, last_active_ms: i64) -> Session {
+        Session {
             tool: Tool::Codex,
-            id: "recorded".into(),
-            last_active_ms: Some(now_ms - 1_000),
+            id: id.into(),
+            last_active_ms: Some(last_active_ms),
             tokens: Tokens {
                 input: 70,
                 ..Tokens::default()
@@ -608,7 +609,25 @@ mod tests {
             native_total: None,
             recorded_calls: None,
             metadata: Default::default(),
-        })];
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_title_shows_its_project_and_then_its_id() {
+        let id = "2026/12/rollout-2026-12-14T09-10-11-generated";
+        let mut row = HomeSession::new(&codex(id, 1));
+        assert_eq!(session_name(&row), "rollout-2026");
+        row.project = Some("harbor-web".into());
+        assert_eq!(session_name(&row), "harbor-web");
+        row.title = Some("Paint gate".into());
+        assert_eq!(session_name(&row), "Paint gate");
+    }
+
+    #[test]
+    fn home_limit_keeps_newer_and_older_unmeasured_active_sessions() {
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let rows = [HomeSession::new(&codex("recorded", now_ms - 1_000))];
         let mut processes = BTreeMap::from([(
             "older".into(),
             ClaudeProcessSession::fixture(State::Waiting, now_ms - 2_000),

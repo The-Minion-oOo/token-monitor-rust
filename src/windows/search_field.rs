@@ -1,6 +1,7 @@
 use super::page_header::action_button;
-use crate::desktop_look::icons;
-use eframe::egui::{Id, Key, Modifiers, TextEdit, Ui};
+use crate::desktop_locale::{Text, text};
+use crate::desktop_look::{Look, icons};
+use eframe::egui::{self, Id, Key, Modifiers, Rect, Sense, TextEdit, Ui, Vec2, vec2};
 
 #[derive(Default)]
 pub(super) struct SearchField {
@@ -35,10 +36,32 @@ impl SearchField {
         let Some(button) = self.button.filter(|_| self.open) else {
             return false;
         };
-        ui.horizontal(|ui| {
+        let look = Look::of(ui);
+        let id = ui.make_persistent_id(salt);
+        let focused = ui.memory(|memory| memory.has_focus(id));
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        let border = match focused {
+            true => look.tint(look.accent, 0.45),
+            false => look.line(0.22),
+        };
+        let border = egui::Stroke::new(1.0, border);
+        let fill = look.tint(look.sunken, 0.34);
+        let painter = ui.painter();
+        painter.rect(rect, 8, fill, border, egui::StrokeKind::Inside);
+        if focused {
+            let glow = egui::Stroke::new(2.0, look.tint(look.accent, 0.1));
+            painter.rect_stroke(rect.shrink(1.0), 7, glow, egui::StrokeKind::Inside);
+        }
+        let mark = Rect::from_center_size(rect.left_center() + vec2(15.5, 0.0), Vec2::splat(12.0));
+        icons::paint(painter, icons::SEARCH, mark, look.muted);
+        let inside = rect.with_min_x(rect.left() + 27.0);
+        let inside = inside.with_max_x(rect.right() - 4.0);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let inside = egui::UiBuilder::new().max_rect(inside).layout(layout);
+        ui.scope_builder(inside, |ui| {
             let has_query = !self.query.is_empty();
-            let width = ui.available_width() - if has_query { 56.0 } else { 0.0 };
-            let id = ui.make_persistent_id(salt);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let width = ui.available_width() - if has_query { 22.0 } else { 0.0 };
             let escape = ui
                 .memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
@@ -46,15 +69,18 @@ impl SearchField {
                 .add(
                     TextEdit::singleline(&mut self.query)
                         .id(id)
+                        .frame(egui::Frame::NONE)
                         .hint_text(hint)
-                        .desired_width(width.max(80.0))
+                        .desired_width(width)
+                        .min_size(vec2(0.0, 30.0))
+                        .align(egui::Align2::LEFT_CENTER)
                         .char_limit(256),
                 )
                 .labelled_by(button);
             if std::mem::take(&mut self.focus) {
                 input.request_focus();
             }
-            let clear = has_query && ui.button("Clear").clicked();
+            let clear = has_query && clear_button(ui);
             if escape && !has_query {
                 self.open = false;
                 ui.ctx()
@@ -69,4 +95,27 @@ impl SearchField {
         })
         .inner
     }
+}
+
+fn clear_button(ui: &mut Ui) -> bool {
+    let look = Look::of(ui);
+    let label = text(ui, Text::ClearSearch);
+    let (rect, button) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if button.hovered() {
+        ui.painter().rect_filled(rect, 5, look.overlay(0.08));
+    }
+    if button.has_focus() {
+        let ring = egui::Stroke::new(2.0, look.tint(look.accent, 0.32));
+        ui.painter()
+            .rect_stroke(rect, 5, ring, egui::StrokeKind::Inside);
+    }
+    let lit = button.hovered() || button.has_focus();
+    let color = if lit { look.text } else { look.muted };
+    for side in [-3.0, 3.0] {
+        let line = [vec2(-side, -3.0), vec2(side, 3.0)].map(|end| rect.center() + end);
+        ui.painter()
+            .line_segment(line, egui::Stroke::new(1.0, color));
+    }
+    button.on_hover_text(label).clicked()
 }

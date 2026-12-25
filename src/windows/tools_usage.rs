@@ -1,12 +1,15 @@
 use super::appearance::Palette;
+use super::usage_rows::{self, Row, Value};
 use super::{
-    BenchmarkEvent, Period, RangeUsage, TrayApp, emit_benchmark, model_settings, muted,
-    show_cost_metric, usage_bar,
+    BenchmarkEvent, Period, RangeUsage, TrayApp, UsageView, currency, emit_benchmark,
+    model_settings,
 };
-use crate::desktop_locale;
-use crate::scanner_report::ModelUsage;
-use crate::usage::Tool;
-use eframe::egui::{self, RichText, Ui};
+use crate::desktop_locale::{self, Text};
+use crate::desktop_look::marks::Mark;
+use crate::scanner_report::{ByTool, ModelUsage};
+use crate::usage::{ModelReport, Tool};
+use chrono::Local;
+use eframe::egui::{self, Ui};
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, serde::Serialize)]
@@ -80,138 +83,145 @@ fn report_tools(
 
 impl TrayApp {
     pub(super) fn tools_usage_ui(&mut self, ui: &mut Ui) {
+        self.tools_view.switch = false;
         let period = self.period;
-        let usage = self.current_usage().detail_for_period(
-            period,
-            self.usage_freshness(),
-            &self.retained_history_days,
+        let data = UsageView::current(
+            Local::now().date_naive(),
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
         );
+        let usage =
+            data.detail_for_period(period, self.usage_freshness(), &self.retained_history_days);
         let Some(totals) = usage.totals else {
+            let range_error = match period {
+                Period::Today => None,
+                Period::AllTime => self.lifetime_error,
+                _ => self.history_error,
+            };
+            // The line below the total tells what is missing.
+            usage_rows::ghosts(ui, None, self.message.or(range_error).is_none());
             return;
         };
         let tools = self.tool_list.listed(totals);
         if self.benchmark {
             report_tools(ui, period, &usage, &tools, &self.model_settings.aliases);
         }
+        self.tools_view.show(
+            ui,
+            &tools,
+            totals,
+            usage.pricing,
+            self.currency.display(),
+            &self.model_settings.aliases,
+        );
+    }
+}
+
+/// What the Tools view remembers: the open tool, and whether open tools list their models.
+#[derive(Default)]
+pub(super) struct View {
+    open: Option<String>,
+    models: bool,
+    /// Whether the open tool has both its tokens and its models to show.
+    pub(super) switch: bool,
+}
+
+impl View {
+    /// The switch for the open tool, for the row of buttons below the view.
+    pub(super) fn switch(&mut self, ui: &mut Ui) {
+        if let Some(models) = usage_rows::switch(ui, self.models) {
+            self.models = models;
+        }
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        tools: &[Tool],
+        totals: ByTool<u128>,
+        report: Option<&ModelReport>,
+        currency: currency::Display,
+        aliases: &model_settings::Aliases,
+    ) {
         let Some(peak) = tools.iter().map(|tool| totals[tool.index()]).max() else {
-            ui.small("No tool usage in this date range.");
+            let reason = "No tool usage in this period";
+            usage_rows::ghosts(ui, Some(reason), false);
             return;
         };
-        let total = totals.into_iter().sum::<u128>();
         let palette = Palette::workspace(ui);
-        let language = desktop_locale::language(ui);
-        let currency = self.currency.display();
-        let aliases = &self.model_settings.aliases;
+        let models = |tool: Tool| {
+            let models = report.and_then(|report| report.models.get(&tool));
+            models.filter(|models| !models.is_empty())
+        };
+        let open = tools
+            .iter()
+            .find(|tool| self.open.as_deref() == Some(tool.id()));
+        self.switch = open.is_some_and(|&tool| models(tool).is_some());
         egui::ScrollArea::vertical()
             .id_salt("tools-usage")
             .show(ui, |ui| {
-                for tool in tools {
+                for &tool in tools {
                     let tokens = totals[tool.index()];
-                    let share = 100.0 * tokens as f64 / total as f64;
-                    let mode = super::detail_tokens::Mode::read(ui);
-                    let report = usage.pricing;
-                    let body = |ui: &mut Ui| {
-                        if let Some(tool_price) = report.and_then(|report| report.tools.get(&tool))
-                        {
-                            let unpriced = u128::from(tool_price.unpriced_tokens);
-                            let price = currency.localized_cost(
-                                language,
-                                tool_price.cost_usd,
-                                tokens,
-                                unpriced,
-                            );
-                            show_cost_metric(ui, (&price, tool_price.cost_usd, unpriced, currency));
-                        }
-                        if let Some(models) = report.and_then(|report| report.models.get(&tool)) {
-                            for (model, value) in ordered_models(models) {
-                                ui.scope_builder(
-                                    egui::UiBuilder::new().scope_id(egui::Id::unique((
-                                        "tool-model-count",
-                                        tool.name(),
-                                        model,
-                                    ))),
-                                    |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(model_settings::label(aliases, model))
-                                                .on_hover_text(model);
-                                            let tokens = value.tokens.total();
-                                            let label = RichText::new(
-                                                mode.localized_count(tokens, language),
-                                            )
-                                            .color(muted(ui));
-                                            mode.label(ui, label, || {
-                                                crate::desktop_ui::format_tokens(tokens)
-                                            });
-                                        });
-                                    },
-                                );
-                            }
-                        } else {
-                            ui.small("No model breakdown is available for this range.");
-                        }
+                    let price = report.and_then(|report| report.tools.get(&tool));
+                    let row = Row {
+                        key: tool.id(),
+                        style: &|| (Mark::Tool(tool), palette.tool_color(tool)),
+                        name: tool.name(),
+                        hint: None,
+                        tokens,
+                        cost: price.map(|price| (price.cost_usd, price.unpriced_tokens.into())),
+                        length: usage_rows::length(tokens as f64, peak as f64),
                     };
-                    if mode.enabled() {
-                        let id = ui.make_persistent_id(tool.name());
-                        let mut state =
-                            egui::collapsing_header::CollapsingState::load_with_default_open(
-                                ui.ctx(),
-                                id,
-                                false,
-                            );
-                        let header = ui.scope_builder(
-                            egui::UiBuilder::new().scope_id(id.with("compact-header")),
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    let name = tool.name();
-                                    let icon = if state.is_open() { "⌄" } else { "›" };
-                                    let disclosure = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(format!("{icon}  {name}")).monospace(),
-                                        )
-                                        .frame_when_inactive(false),
-                                    );
-                                    if disclosure.clicked() {
-                                        state.toggle(ui);
-                                    }
-                                    disclosure.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::DisclosureTriangle,
-                                            ui.is_enabled(),
-                                            name,
-                                        )
-                                    });
-                                    ui.ctx().accesskit_node_builder(disclosure.id, |node| {
-                                        node.set_expanded(state.is_open());
-                                    });
-                                    mode.label(
-                                        ui,
-                                        RichText::new(mode.localized_count(tokens, language))
-                                            .monospace(),
-                                        || crate::desktop_ui::format_tokens(tokens),
-                                    );
-                                    ui.monospace(format!("· {share:.1}%"));
-                                })
-                            },
-                        );
-                        state.show_body_indented(&header.response, ui, body);
-                    } else {
-                        let heading =
-                            format!("{} · {} · {share:.1}%", tool.name(), language.count(tokens));
-                        egui::CollapsingHeader::new(RichText::new(heading).monospace())
-                            .id_salt(tool.name())
-                            .show(ui, body);
-                    }
-                    let color = palette.tool_color(tool);
-                    usage_bar(ui, tool.name(), tokens as f64, peak as f64, color);
+                    let detail = price.map(|price| {
+                        let models = models(tool).filter(|_| self.models);
+                        move |ui: &mut Ui| match models {
+                            Some(models) => show_models(ui, tokens, models, currency, aliases),
+                            None => usage_rows::categories(ui, tokens, price.tokens),
+                        }
+                    });
+                    usage_rows::show(ui, &row, currency, &mut self.open, detail);
                 }
             });
+    }
+}
+
+/// The models of an open tool, with their share of its tokens.
+fn show_models(
+    ui: &mut Ui,
+    total: u128,
+    models: &BTreeMap<String, ModelUsage>,
+    currency: currency::Display,
+    aliases: &model_settings::Aliases,
+) {
+    let share = |tokens| Some(usage_rows::percent(tokens, total));
+    let mut rest = total;
+    for (model, usage) in ordered_models(models) {
+        let tokens = u128::from(usage.tokens.total());
+        let name = model_settings::label(aliases, model);
+        if tokens > 0 {
+            usage_rows::metric(ui, name, share(tokens), Value::Tokens(tokens));
+        } else if usage.cost_usd > 0.0 {
+            let cost = currency.dashboard_cost(desktop_locale::language(ui), usage.cost_usd);
+            usage_rows::metric(ui, name, None, Value::Cost(cost));
+        }
+        rest = rest.saturating_sub(tokens);
+    }
+    if rest > 0 {
+        let name = desktop_locale::text(ui, Text::RibbonUnclassified);
+        usage_rows::metric(ui, name, share(rest), Value::Tokens(rest));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_locale::Language;
     use crate::scanner_report::Tokens;
+    use crate::windows::appearance::TextSize;
+    use crate::windows::usage_rows::tests::{frame, galleys, press};
+    use eframe::egui::{Context, RawInput, Rect};
 
     #[test]
     fn expanded_models_sort_by_tokens_then_cost_then_id() {
@@ -243,5 +253,167 @@ mod tests {
             401
         );
         assert!((rows.iter().map(|(_, row)| row.cost_usd).sum::<f64>() - 1.51).abs() < 1e-12);
+    }
+
+    fn usage(input: u64, cost_usd: f64) -> ModelUsage {
+        ModelUsage {
+            tokens: Tokens {
+                input,
+                ..Tokens::default()
+            },
+            cost_usd,
+            ..ModelUsage::default()
+        }
+    }
+
+    #[test]
+    fn an_open_tool_switches_between_its_tokens_and_models() {
+        let mut totals = [0; Tool::ALL.len()];
+        totals[Tool::Codex.index()] = 1000;
+        totals[Tool::Claude.index()] = 40;
+        let report = ModelReport {
+            timing: Default::default(),
+            day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+            tools: [
+                (Tool::Codex, usage(1000, 1.0)),
+                (Tool::Claude, usage(40, 0.1)),
+            ]
+            .into(),
+            models: [(
+                Tool::Codex,
+                BTreeMap::from([
+                    ("gpt-5.4".to_owned(), usage(700, 0.5)),
+                    ("gpt-5.4-mini".to_owned(), usage(5, 0.2)),
+                ]),
+            )]
+            .into(),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let aliases = [("gpt-5.4".to_owned(), "Daily".to_owned())].into();
+        let ctx = Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut view = View::default();
+        let mut draw = |events| {
+            let tools = [Tool::Codex, Tool::Claude];
+            let content = |ui: &mut Ui| {
+                view.show(ui, &tools, totals, Some(&report), currency, &aliases);
+                if view.switch {
+                    view.switch(ui);
+                }
+            };
+            frame(&ctx, events, content).0
+        };
+        let has = |texts: &[(String, Rect)], text| texts.iter().any(|(shown, _)| shown == text);
+        draw(Vec::new());
+        let texts = draw(Vec::new());
+        assert!(!has(&texts, "Models"));
+        draw(press(&texts, "Codex"));
+        let texts = draw(Vec::new());
+        assert!(has(&texts, "Input (Cache Miss)") && has(&texts, "100%"));
+        draw(press(&texts, "Models"));
+        let texts = draw(Vec::new());
+        assert!(!has(&texts, "Input (Cache Miss)"));
+        for text in [
+            "Daily",
+            "70%",
+            "700",
+            "gpt-5.4-mini",
+            "<1%",
+            "Unclassified",
+            "295",
+        ] {
+            assert!(has(&texts, text), "{text} {texts:?}");
+        }
+        // Claude Code has no models here, so it shows its tokens and no switch.
+        draw(press(&texts, "Claude Code"));
+        let texts = draw(Vec::new());
+        assert!(has(&texts, "Input (Cache Miss)") && !has(&texts, "Models"));
+    }
+
+    #[test]
+    fn an_open_tool_and_the_switch_fit_in_every_language_and_text_size() {
+        let mut totals = [0; Tool::ALL.len()];
+        totals[Tool::Claude.index()] = 1_234_567_890;
+        let used = usage(234_567_890, 1234.5);
+        let used = ModelUsage {
+            tokens: Tokens {
+                output: 1_000_000,
+                cache_read: 900_000_000,
+                ..used.tokens
+            },
+            ..used
+        };
+        let report = ModelReport {
+            timing: Default::default(),
+            day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+            tools: [(Tool::Claude, used)].into(),
+            models: [(
+                Tool::Claude,
+                [("claude-sonnet-4-6".to_owned(), used)].into(),
+            )]
+            .into(),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let aliases = Default::default();
+        for language in [
+            Language::English,
+            Language::TraditionalChinese,
+            Language::SimplifiedChinese,
+            Language::Korean,
+            Language::Japanese,
+            Language::Portuguese,
+            Language::Spanish,
+        ] {
+            let ctx = Context::default();
+            let mut locale = desktop_locale::Settings::open(root.path(), &ctx, true);
+            assert!(locale.choose(language, &ctx));
+            for size in TextSize::CHOICES {
+                size.apply(&ctx);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let mut view = View {
+                    open: Some(Tool::Claude.id().to_owned()),
+                    ..View::default()
+                };
+                let mut draw = || {
+                    let content = |ui: &mut Ui| {
+                        let tools = [Tool::Claude];
+                        view.show(ui, &tools, totals, Some(&report), currency, &aliases);
+                        view.switch(ui);
+                    };
+                    galleys(&ctx, RawInput::default(), content).0
+                };
+                draw();
+                let texts = draw();
+                let line = |name: &str| {
+                    let found = texts.iter().find(|(text, _)| text.text() == name);
+                    found
+                        .unwrap_or_else(|| panic!("{language:?} {size:?} {name}"))
+                        .1
+                };
+                let names = [
+                    "Input (Cache Hit)",
+                    "Input (Cache Miss)",
+                    "Output",
+                    "Tokens",
+                ];
+                let lines = names.map(|name| line(language.phrase(name)));
+                // A name on two lines moves the next one down.
+                for pair in lines.windows(2) {
+                    assert!(
+                        pair[0].bottom() <= pair[1].top() + 1.0,
+                        "{language:?} {size:?}"
+                    );
+                }
+                let models = line(language.text(Text::Models));
+                assert!(lines[3].right() + 10.0 <= models.left());
+                for (text, place) in &texts {
+                    let name = text.text();
+                    assert!(!text.elided, "{language:?} {size:?} {name}");
+                    assert!(place.right() <= 341.0, "{language:?} {size:?} {name}");
+                }
+            }
+        }
     }
 }

@@ -85,6 +85,7 @@ def main():
         content(ROOT / "src/desktop_locale/fonts/OFL.txt"),
         content(FALLBACK / "token-monitor-MIT.txt"),
         content(FALLBACK / "interface-icons.txt"),
+        content(FALLBACK / "logos.txt"),
         "Cargo package source archives are linked below. For MPL-2.0 covered files, "
         "use the linked archive to obtain that version's source code.",
     ]

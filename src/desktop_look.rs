@@ -2,6 +2,7 @@
 
 mod fonts;
 pub(crate) mod icons;
+pub(crate) mod marks;
 pub(crate) mod rows;
 
 use eframe::egui::{self, Color32, Context, Id, Rect, Response, Shape, Stroke, Theme, Ui};

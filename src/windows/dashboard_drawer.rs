@@ -6,42 +6,46 @@
 //! [`Drawer::show`] with any contents or [`Drawer::rest`] when nothing is open.
 
 use super::appearance::Palette;
+use super::motion;
 use super::theme;
-use super::{home, motion};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, bold, bold_font, icons, rows};
+use crate::desktop_look::{self, Look, bold, bold_font, icons, marks, rows};
 use crate::usage::Tool;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 
 #[derive(Clone, Copy)]
 pub(super) enum Mark {
-    Tool(Tool),
+    Logo(marks::Mark<'static>),
     Swatch(Color32),
     Workspace,
     Device,
 }
 
 impl Mark {
-    /// The mark of the tool whose company made `model`, or `color`.
-    pub(super) fn model(model: &str, color: Color32) -> Self {
-        let vendor = theme::model_vendor(model);
-        let tool = Tool::ALL.into_iter().find(|tool| Some(tool.id()) == vendor);
-        tool.map_or(Self::Swatch(color), Self::Tool)
+    pub(super) fn tool(tool: Tool) -> Self {
+        Self::Logo(marks::Mark::Tool(tool))
     }
 
-    pub(super) fn paint(self, ui: &Ui, center: egui::Pos2, color: Color32) {
+    /// The logo of the company that made `model`, or `color` when it isn't known.
+    pub(super) fn model(model: &str, color: Color32) -> Self {
+        theme::model_vendor(model).map_or(Self::Swatch(color), |vendor| {
+            Self::Logo(marks::Mark::Vendor(Some(vendor)))
+        })
+    }
+
+    /// Paints the mark in the color of logos, which is stronger on a `lit` row.
+    pub(super) fn paint(self, ui: &Ui, center: egui::Pos2, size: f32, lit: bool) {
         let paint = ui.painter();
-        let icon = |icon| {
-            let place = Rect::from_center_size(center, vec2(13.0, 13.0));
-            icons::paint(paint, icon, place, color);
-        };
+        let place = |size| Rect::from_center_size(center, egui::Vec2::splat(size));
+        let text = Palette::workspace(ui).text;
+        let color = text.gamma_multiply(if lit { 0.94 } else { 0.78 });
         match self {
-            Self::Tool(tool) => home::tool_mark(ui, center, tool, color),
+            Self::Logo(logo) => marks::paint(ui, logo, center, size, color),
             Self::Swatch(color) => {
-                paint.rect_filled(Rect::from_center_size(center, vec2(8.0, 8.0)), 2, color);
+                paint.rect_filled(place(8.0), 2, color);
             }
-            Self::Workspace => icon(icons::PROJECTS),
-            Self::Device => icon(icons::DEVICE),
+            Self::Workspace => icons::paint(paint, icons::PROJECT, place(size), color),
+            Self::Device => icons::paint(paint, icons::DEVICE, place(size), text),
         }
     }
 }
@@ -204,8 +208,8 @@ impl Drawer {
         ui.horizontal_top(|ui| {
             if let Some(mark) = head.mark {
                 let (icon, _) = ui.allocate_exact_size(vec2(25.0, 25.0), egui::Sense::hover());
-                ui.painter().rect_filled(icon, 7, palette.card);
-                mark.paint(ui, icon.center(), palette.text);
+                mark.paint(ui, icon.center(), 25.0, false);
+                ui.add_space(2.0);
             }
             let width = (ui.available_width() - 24.0 - ui.spacing().item_spacing.x).max(40.0);
             let column = egui::Layout::top_down(egui::Align::Min);
@@ -357,7 +361,7 @@ impl BarRow<'_> {
         height: f32,
     ) -> egui::Response {
         let row = click_row(ui, id, height, &self.name());
-        self.paint(ui, row.rect.shrink2(INSET), row.id);
+        self.paint(ui, row.rect.shrink2(INSET), row.id, row.hovered());
         row
     }
 
@@ -365,7 +369,7 @@ impl BarRow<'_> {
         let size = vec2(ui.available_width(), height);
         let (rect, row) = ui.allocate_exact_size(size, egui::Sense::hover());
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, self.name()));
-        self.paint(ui, rect, row.id);
+        self.paint(ui, rect, row.id, false);
     }
 
     fn name(&self) -> String {
@@ -376,12 +380,17 @@ impl BarRow<'_> {
             .join(" · ")
     }
 
-    fn paint(&self, ui: &Ui, rect: Rect, id: egui::Id) {
+    fn paint(&self, ui: &Ui, rect: Rect, id: egui::Id, lit: bool) {
         let palette = Palette::workspace(ui);
         let columns = Columns::new(rect);
         let y = rect.center().y;
         let (left, right) = (columns.name.min, columns.name.max);
-        self.mark.paint(ui, pos2(left + 4.0, y), palette.text);
+        let mark = match self.mark {
+            Mark::Swatch(_) => 8.0,
+            _ => 13.0,
+        };
+        self.mark.paint(ui, pos2(left + mark / 2.0, y), mark, lit);
+        let start = left + mark + 7.0;
         let font = desktop_look::font(ui, 12.0);
         let note = ui.painter().layout_no_wrap(
             self.note.to_owned(),
@@ -395,12 +404,12 @@ impl BarRow<'_> {
         };
         let label = text(
             ui,
-            pos2(left + 15.0, y),
+            pos2(start, y),
             Align2::LEFT_CENTER,
             self.label,
             font.clone(),
             palette.text,
-            right - left - 15.0 - kept,
+            right - start - kept,
         );
         let at = Align2::LEFT_CENTER.anchor_size(pos2(label.right() + 6.0, y), note.size());
         ui.painter().galley(at.min, note, palette.secondary);
@@ -657,6 +666,19 @@ pub(super) fn heading(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_have_the_logo_of_their_company_or_a_color() {
+        for (model, vendor) in [("glm-5", "zai"), ("gemini-3-pro-preview", "gemini")] {
+            let mark = Mark::model(model, Color32::RED);
+            let Mark::Logo(marks::Mark::Vendor(shown)) = mark else {
+                panic!("{model}");
+            };
+            assert_eq!(shown, Some(vendor));
+        }
+        let unknown = Mark::model("example-lab-1", Color32::RED);
+        assert!(matches!(unknown, Mark::Swatch(Color32::RED)));
+    }
 
     #[test]
     fn any_contents_can_grow_take_the_focus_and_answer() {

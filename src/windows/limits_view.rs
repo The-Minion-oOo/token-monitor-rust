@@ -7,13 +7,14 @@ pub(super) mod list;
 
 use super::TrayApp;
 use super::appearance::Palette;
-use super::home::{fading_line, text_column, tool_mark};
+use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
 use super::limit_settings;
 use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, Ui, vec2};
@@ -190,20 +191,6 @@ pub(super) fn accounts(
     accounts.into_iter().map(|(_, account)| account).collect()
 }
 
-/// The provider's mark. The brand logos replace it here.
-pub(super) fn mark(ui: &Ui, entry: &Entry, rect: Rect, color: Color32) {
-    let provider = Provider::find(entry.id);
-    let provider = provider.or_else(|| Provider::find(entry.adapters.first()?));
-    let scale = rect.width() / 10.0;
-    match provider.and_then(Provider::tool) {
-        Some(tool) => tool_mark(ui, rect.center(), tool, color),
-        None => {
-            ui.painter()
-                .circle_filled(rect.center(), 2.4 * scale, color);
-        }
-    }
-}
-
 /// The text beside a provider without a current reading.
 pub(super) fn status_text(status: Status) -> &'static str {
     match status {
@@ -364,7 +351,13 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     };
     let head = line(ui, 16.0);
     let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(12.0, 12.0), head);
-    mark(ui, entry, icon, look.text);
+    let logo = |ui: &Ui, id, rect: Rect| {
+        marks::paint(ui, Mark::Limit(id), rect.center(), 12.0, look.text);
+    };
+    // Third-party accounts of different services have their own logos below.
+    let service = first.provider.logo();
+    let mixed = own.iter().any(|account| account.provider.logo() != service);
+    logo(ui, if mixed { entry.id } else { service }, icon);
     let title = (phrase(ui, entry.label), &name, look.text);
     ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
     if first.status == Status::Pending && first.quota.is_none() {
@@ -383,7 +376,13 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
             let title = account.title(ui);
             let right = note_of(ui, account);
             let left = (title.as_str(), &font(ui, 11.0), look.text);
-            ends(ui, rect, 0.0, [left, (&right, &meta, look.muted)]);
+            let mut indent = 0.0;
+            if mixed {
+                let icon = Rect::from_min_size(rect.min, vec2(12.0, rect.height()));
+                logo(ui, account.provider.logo(), icon);
+                indent = 20.0;
+            }
+            ends(ui, rect, indent, [left, (&right, &meta, look.muted)]);
         }
         let Some(quota) = &account.quota else {
             continue;

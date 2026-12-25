@@ -234,7 +234,7 @@ pub(super) enum TextSize {
 }
 
 impl TextSize {
-    const CHOICES: [Self; 3] = [Self::Standard, Self::Larger, Self::Largest];
+    pub(super) const CHOICES: [Self; 3] = [Self::Standard, Self::Larger, Self::Largest];
 
     fn label(self) -> Text {
         match self {
@@ -252,7 +252,7 @@ impl TextSize {
         }
     }
 
-    fn apply(self, ctx: &Context) {
+    pub(super) fn apply(self, ctx: &Context) {
         ctx.all_styles_mut(|style| {
             for (kind, font) in &mut style.text_styles {
                 let size = match kind {

@@ -358,9 +358,11 @@ The Rust reply label fits within the layout at 340 and 900 egui points in Light 
 
 ## Windows Tools view
 
-Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The 65% and 35% shares are calculated from the 400-token total. [Focused replay](../benchmarks/windows_tools_usage.py)
+Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The bars compare each tool with the most used one, so Claude Code fills its bar and Codex reaches 54%. [Focused replay](../benchmarks/windows_tools_usage.py)
 
-The matched window capture and native keyboard checks remain open.
+Each row shows the tool's logo, name, tokens, estimated cost and bar. A press opens it to **Input (Cache Hit)**, **Input (Cache Miss)** and **Output**, and closes the row that was open. **Tokens** and **Models** next to the settings button switch an open tool between those numbers and its models. A row with unpriced tokens adds **+ ?** to its cost. A period without usage shows four empty rows under the reason. I compared the closed and open rows with Javis v0.108.0 at 480 × 900 in Light and Dark, and in Spanish at 340 × 690. [Rust rows test](../src/windows/usage_rows.rs)
+
+Native keyboard checks remain open.
 
 ## Expanded Tools model order
 
@@ -368,9 +370,17 @@ The generated Codex rows used 401 tokens and $1.51. Javis v0.109.0 and Rust orde
 
 ## Windows Models view
 
-The Javis v0.109.0 renderer and the Rust compact layout test placed Daily Claude first by tokens and Daily Codex first by estimated cost. The generated total was split 260 and 140 tokens, with estimated costs of $0.17 and $0.42. The fixture also included 35 unpriced Codex tokens. Searching for `daily co` kept Daily Codex in the Rust list. [Rust layout test](../src/windows.rs)
+The Javis v0.109.0 renderer and the Rust compact layout test placed Daily Claude first by tokens and Daily Codex first by estimated cost. The generated total was split 260 and 140 tokens, with estimated costs of $0.17 and $0.42. The fixture also included 35 unpriced Codex tokens. Searching for `daily co` kept Daily Codex in the Rust list. [Rust layout test](../src/windows/models_view.rs)
 
-The paired window captures, date-control comparison, and native keyboard checks remain open.
+Models uses the same rows as Tools, with the logo of the model's vendor. The search is behind the icon beside the cost, and **Clear search** appears when nothing matches. The ranking is only in Settings.
+
+| Javis v0.108.0 | Rust |
+| --- | --- |
+| ![Javis Models with an open row in Light mode](assets/windows-matched/logos-models-javis.jpg) | ![Rust Models with an open row in Light mode](assets/windows-matched/logos-models-rust.jpg) |
+
+Home, Limits, Sessions, the Dashboard, Subscriptions, Devices, Status, the tool and provider lists, the Edge Dock, the tray icon, the bubble, and the Hub’s sessions use the same logos. Where I found no clear terms for using a logo, as for Factory Droid and Zed, Rust shows the first letter. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
+
+The date-control comparison and native keyboard checks remain open.
 
 ## Saved Models ranking
 
@@ -823,7 +833,7 @@ I opened the same running Codex session in both apps, in Dark at 1180 × 900 and
 These parts of the drawer are still different:
 
 - The drawer has a plain background with a fainter outline. Javis blurs the page behind it.
-- Rust has no icons beside **Tokens** and **Cost**, and the tool’s mark sits in a small tile.
+- Rust has no icons beside **Tokens** and **Cost**.
 - Rust writes **This device** where Javis writes the computer’s name.
 
 ## Windows Dashboard Overview
@@ -842,7 +852,7 @@ These parts are still different:
 - Active cards in Live Flow have a fainter outline. Javis adds a soft glow around them.
 - Rust writes **≈** before the cost of a workspace with unpriced tokens, and **—** for a session without any price. Javis shows $0.0000 there.
 - An information icon beside **Total cost** says that some tokens have no price.
-- Rust uses simpler tool marks and writes **Claude Code** where Javis writes **Claude**.
+- Rust writes **Claude Code** where Javis writes **Claude**.
 - The selected tab of a switch has no outline.
 - The cards are up to five pixels higher or lower.
 
@@ -1064,6 +1074,8 @@ Rust puts search and sort beside the period cost. I cleared the query with Escap
 
 ## Windows Sessions row layout and focus
 
+Each row shows the logo of its tool. The logos under the list show the sessions of one tool, and a second press shows all of them again.
+
 I used the same two generated sessions on the same display with Total selected. Both apps showed 630 tokens. The 340-token Codex session showed two calls and 11% cache share. The 290-token Claude Code session showed two calls and 40% cache share. With Most tokens selected, the Codex bar filled the track and the Claude Code bar filled about 85%.
 
 In the compact view, searching for `wa` kept the 340-token result and the 630-token total. In Rust, I opened that result and pressed Escape. Windows reported keyboard focus on Warehouse count audit again. The regression test also moves a session below the viewport before returning from details.
@@ -1177,7 +1189,6 @@ Both lists show 1,925,800 tokens and $10.23, with the same tokens, calls, and sp
 These parts are still different:
 
 - Rust gives the number of tokens without a price beside the total and leaves the price of such a row empty. Javis shows $0.0000.
-- The marks for AI tools are drawn differently.
 - The selected tool filter has a filled background in Rust. In Javis only its color changes.
 - Rows are one pixel taller.
 - The last visible row fades out at the bottom of the list. Javis cuts it off.
@@ -1383,7 +1394,10 @@ I used the same generated usage and the same six items in both apps, in Dark at 
 
 These parts are still different:
 
-- Rust shows a provider’s first letter where Javis has its logo.
+- Rust draws the app icon where Javis draws **Σ**.
+- MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign always show one.
+- Kimi’s white K turns black on a light taskbar. The bubble’s logos have no glow around them.
+- Antigravity is one blue in the tray and the bubble, where Javis draws it in several colors.
 - The icon has no room to mark a partial cost, so Rust shows **--** there. Javis shows the priced amount.
 - Rust leaves a little more space between the items.
 - Rust keeps the rows of the tooltip and the menu under **Tooltip and menu**, and notes that one to three items work best in the tray.
@@ -1574,7 +1588,7 @@ I captured both apps at 480 × 900 with the same generated usage. Cursor, Antigr
 Rust keeps its extra source folders and a range for each export. These parts of the Javis section are still different:
 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
-- Most tools have a dot instead of their logo. The header names what the section holds, where Javis counts healthy tools and tools to review.
+- The header names what the section holds, where Javis counts healthy tools and tools to review.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
@@ -1625,7 +1639,7 @@ I used the same generated usage and limits in both apps, in Dark at 460 × 1000 
 
 These parts are still different:
 
-- Most providers have a dot instead of their logo.
+- Zed, Factory Droid, TypeSafe, Hark, and OpenDesign show a letter instead of their logo. Xiaomi MiMo does too, because its logo can’t be read at this size.
 - Rust leaves out the Claude plan here, because the readings from the Claude Code status line don't name it.
 
 Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
@@ -1643,7 +1657,7 @@ I used the same generated plans, top-ups, and usage in both apps, in Dark at 100
 
 These parts are still different:
 
-- Rust shows a service’s first letter where Javis has its logo.
+- A few services, such as Factory Droid and Zed, show their first letter instead of a logo.
 - Rust adds **(partial)** and **≥** when some usage has no price, and writes **<0.1×** where Javis rounds to 0.0×.
 - The page behind the drawer isn’t blurred, and dates in the form are written as year, month, and day.
 - **Change** appears beside the account only when there is another account to choose.
@@ -1728,8 +1742,8 @@ I compared both apps in Light and Dark at 480 × 900 with the same generated usa
 
 These parts are still different:
 
-- Tools and Models have their own row layout, and Models keeps its search field and sort button above the list.
-- Home sections end a few pixels higher than in Javis, and the marks for AI tools are drawn differently.
+- Rows without a price show a dash, where Javis shows $0.0000.
+- Home sections end a few pixels higher than in Javis.
 - Javis repeats the first date under a trend with two days of usage. Rust leaves the middle date out.
 - The Rust view menu also has **Overview**, a page for each kind of limit, Plugins and Top-ups.
 - The live rate covers this device only.
@@ -1763,7 +1777,7 @@ These parts are still different:
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
 - A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
-- Status shows a dot instead of the provider's logo. The age reads **just now** or minutes and hours, where Javis counts seconds.
+- Factory Droid and Zed show a letter instead of their logo. The age in Status reads **just now** or minutes and hours, where Javis counts seconds.
 - **Degraded** is orange in Rust and yellow in Javis, where it is hard to read in Light.
 - For a provider without an incident, the Status headline names the first affected part. Javis shows the page’s own summary there.
 

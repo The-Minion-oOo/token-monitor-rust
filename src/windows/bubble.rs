@@ -400,13 +400,25 @@ impl Bubble {
                     next.set_display(index);
                 }
                 if next.drawn == Some(Drawn::Custom)
-                    && let Some(items) =
-                        composition::editor(ui, "bubble-items", &next.items(), &self.parts, quotas)
+                    && let Some(items) = composition::editor(
+                        ui,
+                        "bubble-items",
+                        &next.items(),
+                        &self.parts,
+                        quotas,
+                        composition::Look::on_bubble,
+                    )
                 {
                     next.items = Some(items);
                 }
                 if next.enabled && next.drawn.is_some_and(|drawn| drawn != Drawn::Custom) {
-                    composition::preview(ui, "bubble", &self.parts, composition::picture);
+                    composition::preview(
+                        ui,
+                        "bubble",
+                        &self.parts,
+                        composition::picture,
+                        composition::Look::on_bubble,
+                    );
                 }
                 if ui
                     .add_enabled(

@@ -75,6 +75,13 @@ pub(crate) const PROJECTS: Icon = view(
     2.0,
     "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
 );
+/// The folder beside the name of a project.
+pub(crate) const PROJECT: Icon = Icon(
+    2.0,
+    20.0,
+    2.0,
+    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+);
 pub(crate) const SESSIONS: Icon = view(
     2.93,
     "M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2zM20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1",
@@ -361,6 +368,7 @@ mod tests {
             TOOLS,
             MODELS,
             PROJECTS,
+            PROJECT,
             SESSIONS,
             TRENDS,
             OVERVIEW,
