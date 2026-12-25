@@ -510,6 +510,7 @@ impl Plugins {
         self.reviewed().is_some_and(|(plugin, _)| self.has(plugin))
     }
 
+    #[cfg(windows)]
     fn installed_version(&self, plugin: Plugin) -> &'static str {
         let installed = self.saved.installation(plugin);
         installed
