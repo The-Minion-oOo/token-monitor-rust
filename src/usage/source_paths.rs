@@ -1,15 +1,12 @@
 use super::wsl::{RunningDistributions, path_is_available};
 use super::{Config, Tool};
+use crate::platform::{ROAMING_FOLDER, known_folder, local_app_data, roaming_app_data, user_home};
 use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, Read};
-use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
-};
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
 
 /// Every VS Code extension logs here. CodeBuddy is one of them.
 const CODE_LOGS: &str = "Code/logs";
@@ -157,27 +154,6 @@ fn opencode_databases_in(folder: &Path, running: &RunningDistributions) -> Vec<P
         .collect();
     paths.sort();
     paths
-}
-
-pub(super) fn roaming_app_data() -> Option<PathBuf> {
-    known_folder(&FOLDERID_RoamingAppData).or_else(|| env_path("APPDATA"))
-}
-
-pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    let mut raw = std::ptr::null_mut();
-    // The system returns a caller-owned, NUL-terminated UTF-16 path.
-    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
-    if raw.is_null() {
-        return None;
-    }
-    let path = (result >= 0).then(|| unsafe {
-        let len = (0..).take_while(|&index| *raw.add(index) != 0).count();
-        PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
-            raw, len,
-        )))
-    });
-    unsafe { CoTaskMemFree(raw.cast()) };
-    path
 }
 
 fn owned(
@@ -637,7 +613,7 @@ pub(crate) fn personal<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool
 
 /// The home folder itself, its folders with a dot, and the app data without its Temp folder.
 fn own_data(path: &Path) -> bool {
-    let Some(home) = known_folder(&FOLDERID_Profile).map(|home| resolved(&home)) else {
+    let Some(home) = user_home().map(|home| resolved(&home)) else {
         return true;
     };
     let path = resolved(path);
@@ -681,11 +657,11 @@ fn resolved(path: &Path) -> PathBuf {
 fn scanner_app_data(home: &Path) -> PathBuf {
     // An isolated scanner home has its own AppData. The native profile can
     // have a roaming folder redirected to a different drive.
-    known_folder(&FOLDERID_Profile)
+    user_home()
         .is_some_and(|profile| same_folder(home, &profile))
         .then(roaming_app_data)
         .flatten()
-        .unwrap_or_else(|| home.join("AppData/Roaming"))
+        .unwrap_or_else(|| home.join(ROAMING_FOLDER))
 }
 
 fn desktop_roots(home: &Path, xdg: &Path) -> [(Tool, PathBuf); 10] {
@@ -771,7 +747,7 @@ fn regional_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     }
     for base in [home.join("AppData/Local")]
         .into_iter()
-        .chain(known_folder(&FOLDERID_LocalAppData))
+        .chain(local_app_data())
     {
         let logs = base.join("CodeBuddyExtension/Logs");
         let paths = ["CodeBuddyIDE", "VSCode"].map(|name| logs.join(name));
@@ -880,7 +856,7 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     roots.extend(owned(Tool::Copilot, exporter));
     let zed_xdg = xdg.join("zed/threads/threads.db");
     let zed_native = (!zed_xdg.is_file())
-        .then(|| known_folder(&FOLDERID_LocalAppData))
+        .then(local_app_data)
         .flatten()
         .map(|root| root.join("Zed/threads/threads.db"));
     let macos = home.join("Library/Application Support");
@@ -1059,7 +1035,7 @@ mod tests {
     #[test]
     fn only_the_data_of_the_windows_user_is_personal() {
         let made = tempfile::tempdir().unwrap();
-        let own = known_folder(&FOLDERID_Profile).unwrap();
+        let own = user_home().unwrap();
         let local = own.join("AppData/Local");
         for path in [
             own.clone(),

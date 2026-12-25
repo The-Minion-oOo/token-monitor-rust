@@ -2,7 +2,6 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::{self, ErrorKind, Read};
-use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
@@ -14,9 +13,9 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::w;
 
-use super::claude_activity::local_directory;
-use super::{CREATE_NO_WINDOW, Tool};
+use super::Tool;
 use crate::history::Claim;
+use crate::platform::{in_background, local_directory};
 use crate::transcripts::ordinary;
 
 use snapshots::{Guard, Halted, Home, LIMITS};
@@ -448,13 +447,12 @@ fn list(arguments: &[&str]) -> Result<Vec<String>, NoAnswer> {
 }
 
 fn list_distros(mut command: Command) -> Result<Vec<String>, NoAnswer> {
-    let mut child = command
+    let mut child = in_background(&mut command)
         .env("WSL_UTF8", "1")
         .env_remove(crate::hub::SECRET_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| NoAnswer)?;
     let mut stdout = child

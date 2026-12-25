@@ -1,21 +1,14 @@
-use chrono::NaiveDateTime;
+use crate::platform::{
+    START_TOLERANCE, local_directory, open_ordinary, ordinary, process_domain, process_start,
+    recorded_start,
+};
+use crate::session_activity::State;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Component, Path, Prefix};
+use std::path::Path;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{FILETIME, WAIT_TIMEOUT};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW, SYNCHRONIZE,
-};
-use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
-};
-
-use crate::session_activity::State;
 
 const RECORD_BYTES: u64 = 64 * 1024;
 const RECORD_LIMIT: usize = 256;
@@ -78,16 +71,9 @@ impl Record {
 }
 
 fn read_record(path: &Path) -> Option<Record> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
+    let file = open_ordinary(path).ok()?;
     let info = file.metadata().ok()?;
-    if !info.is_file()
-        || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || info.len() > RECORD_BYTES
-    {
+    if !info.is_file() || !ordinary(&info) || info.len() > RECORD_BYTES {
         return None;
     }
     let mut bytes = Vec::with_capacity(info.len() as usize);
@@ -96,68 +82,6 @@ fn read_record(path: &Path) -> Option<Record> {
         return None;
     }
     serde_json::from_slice(&bytes).ok()
-}
-
-pub(super) fn process_start_ms(pid: u32) -> Option<i64> {
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return None;
-    }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    let [mut created, mut exited, mut kernel, mut user] = [FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    }; 4];
-    let raw = handle.as_raw_handle();
-    if unsafe { GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user) } == 0
-        || unsafe { WaitForSingleObject(raw, 0) } != WAIT_TIMEOUT
-    {
-        return None;
-    }
-    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-    i64::try_from(ticks.checked_sub(116_444_736_000_000_000)? / 10_000).ok()
-}
-
-fn recorded_start_ms(value: &str) -> Option<i64> {
-    ["%a %d %b %Y %H:%M:%S", "%a %b %e %H:%M:%S %Y"]
-        .into_iter()
-        .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
-        .map(|time| time.and_utc().timestamp_millis())
-}
-
-/// Whether a folder on a drive of this computer exists. `None` when the path leaves the
-/// computer, goes through a link or isn't a folder.
-pub(crate) fn local_directory(path: &Path) -> Option<bool> {
-    const DRIVE_REMOVABLE: u32 = 2;
-    const DRIVE_FIXED: u32 = 3;
-    const DRIVE_RAMDISK: u32 = 6;
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return None;
-    };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return None;
-    };
-    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return None;
-    }
-    let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
-    if !matches!(
-        unsafe { GetDriveTypeW(root.as_ptr()) },
-        DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK
-    ) {
-        return None;
-    }
-
-    let parents: Vec<_> = path.ancestors().filter(|dir| dir.is_absolute()).collect();
-    for dir in parents.into_iter().rev() {
-        match fs::symlink_metadata(dir) {
-            Ok(info)
-                if info.is_dir() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
-            _ => return None,
-        }
-    }
-    Some(true)
 }
 
 pub(super) fn read(
@@ -184,6 +108,7 @@ pub(super) fn read(
         std::env::temp_dir().join("token-monitor-claude-probe"),
     ]
     .map(|path| path.to_string_lossy().replace('/', "\\"));
+    let domain = process_domain();
     let mut verified = BTreeMap::<String, (i64, State)>::new();
     let mut records = 0;
     let mut complete = true;
@@ -217,7 +142,7 @@ pub(super) fn read(
             continue;
         };
         if record.pid != pid
-            || record.pid_domain != "win32"
+            || Some(&record.pid_domain) != domain.as_ref()
             || matches!(record.session_id.as_str(), "" | "." | "..")
             || record.session_id.len() > 256
             || record.session_id.contains(['/', '\\', ':'])
@@ -229,14 +154,14 @@ pub(super) fn read(
         {
             continue;
         }
-        let (Some(state), Some(declared)) = (record.state(), recorded_start_ms(&record.proc_start))
+        let (Some(state), Some(declared)) = (record.state(), recorded_start(&record.proc_start))
         else {
             continue;
         };
-        let Some(actual) = process_start_ms(pid) else {
+        let Some(actual) = process_start(pid) else {
             continue;
         };
-        if declared.abs_diff(actual) <= 1_000
+        if declared.abs_diff(actual) <= START_TOLERANCE
             && verified
                 .get(&record.session_id)
                 .is_none_or(|(start, _)| actual > *start)
@@ -298,7 +223,7 @@ mod tests {
                 .unwrap(),
         );
         let pid = child.0.id();
-        let start = process_start_ms(pid).unwrap();
+        let start = process_start(pid).unwrap();
         let stamp = |timestamp| {
             DateTime::<Utc>::from_timestamp_millis(timestamp)
                 .unwrap()
