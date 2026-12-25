@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-const ROW: f32 = 29.5;
+const ROW: f32 = 31.7;
 const HEAD: f32 = 27.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -186,9 +186,10 @@ pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Op
     head(ui, page, view, list.len());
     ui.add_space(12.0);
     explorer::draw(ui, page, &mut view.explorer, press);
-    ui.add_space(8.0);
+    ui.add_space(20.0);
     if let Some(profile) = &page.profile {
         estimate::draw(ui, page, profile);
+        ui.add_space(10.0);
     }
     if list.is_empty() {
         let widths = List::widths(ui, page, view);
@@ -245,7 +246,14 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
         180.0
     };
     let toggles = [words.efficient, words.mine, words.heatmap].map(toggle_width);
-    let filters = toggles.iter().sum::<f32>() + 155.0 + search + 24.0;
+    let provider = view
+        .provider
+        .as_deref()
+        .map_or(words.providers, vendor_name)
+        .to_owned();
+    let menu = galley(ui, &provider, 12.0, false, muted, f32::INFINITY);
+    let menu = (menu.size().x + 40.0).min(155.0);
+    let filters = toggles.iter().sum::<f32>() + menu + search + 24.0;
     ui.horizontal_wrapped(|ui| {
         ui.set_min_height(28.0);
         ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
@@ -261,11 +269,7 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
                 .iter()
                 .map(|vendor| (Some(vendor.clone()), vendor_name(vendor).to_owned())),
         );
-        let provider = view
-            .provider
-            .as_deref()
-            .map_or(words.providers, vendor_name);
-        if let Some(chosen) = select(ui, words.providers, provider, 155.0, options) {
+        if let Some(chosen) = select(ui, words.providers, &provider, menu, options) {
             view.provider = chosen;
         }
         let field = rows::text_edit(&mut view.search)
@@ -528,14 +532,7 @@ fn row(
     } else {
         look.text
     };
-    let name = galley(
-        ui,
-        &model.name,
-        12.0,
-        slot == Some("A"),
-        color,
-        f32::INFINITY,
-    );
+    let name = galley(ui, &model.name, 12.0, false, color, f32::INFINITY);
     let mut left = left + 21.0;
     let width = name.size().x;
     painter.galley(pos2(left, middle - name.size().y / 2.0), name, color);

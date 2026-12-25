@@ -253,7 +253,7 @@ fn draw_labels(
                 job.append(&slot, 0.0, format(bold_font(ui, 11.0)));
             }
             if let Some(name) = name {
-                job.append(name, 0.0, format(font(ui, 11.0)));
+                job.append(name, 0.0, format(bold_font(ui, 11.0)));
             }
             let label = ui.painter().layout_job(job);
             let size = label.size();
