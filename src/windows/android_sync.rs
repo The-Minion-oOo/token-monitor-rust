@@ -1,10 +1,12 @@
 use super::appearance::Palette;
+use super::own_hub::Choices;
 use super::secret_clipboard;
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
 use crate::desktop_look::{Look, icons};
 use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
+use crate::hub_client::Endpoint;
 use crate::profile_json;
 use eframe::egui::{self, Color32, RichText, Ui};
 use reqwest::Url;
@@ -38,6 +40,13 @@ struct SavedPairing {
     protected_secret: Vec<u8>,
     #[serde(default)]
     accept_titles: bool,
+    /// What this computer shows of its own sessions on this Hub.
+    #[serde(default)]
+    share_sessions: bool,
+    #[serde(default)]
+    share_details: bool,
+    #[serde(default)]
+    share_projects: bool,
     /// Where a reverse proxy on this PC serves the Hub, or empty. The Hub itself then only
     /// listens on this PC, whatever `address` says.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -73,6 +82,21 @@ impl SavedPairing {
         file.sync_all()?;
         drop(file);
         fs::rename(staging, path)
+    }
+
+    /// The details and the names of projects belong to the sessions.
+    fn choices(&self) -> Choices {
+        Choices {
+            sessions: self.share_sessions,
+            details: self.share_sessions && self.share_details,
+            projects: self.share_sessions && self.share_projects,
+        }
+    }
+
+    fn choose(&mut self, choices: Choices) {
+        self.share_sessions = choices.sessions;
+        self.share_details = choices.sessions && choices.details;
+        self.share_projects = choices.sessions && choices.projects;
     }
 
     fn secret(&self) -> io::Result<Zeroizing<String>> {
@@ -422,14 +446,18 @@ impl AndroidSync {
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
         self.tried_port = port;
-        let next = SavedPairing {
+        let mut next = SavedPairing {
             version: SETTINGS_VERSION,
             enabled: true,
             address: SocketAddrV4::new(address, port),
             protected_secret,
             accept_titles: self.accepts_titles(),
+            share_sessions: false,
+            share_details: false,
+            share_projects: false,
             https,
         };
+        next.choose(self.choices());
         // Only what devices are told changes, so the running Hub keeps its socket.
         if hub
             .as_ref()
@@ -516,6 +544,69 @@ impl AndroidSync {
 
     pub fn accepts_titles(&self) -> bool {
         self.saved.as_ref().is_some_and(|saved| saved.accept_titles)
+    }
+
+    pub(super) fn choices(&self) -> Choices {
+        self.saved
+            .as_ref()
+            .map_or_else(Choices::default, SavedPairing::choices)
+    }
+
+    /// The secret as it is saved. It changes with the secret of the Hub.
+    pub(super) fn protected_secret(&self) -> Option<&[u8]> {
+        self.saved
+            .as_ref()
+            .map(|saved| saved.protected_secret.as_slice())
+    }
+
+    /// Where this app reaches its own Hub.
+    pub(super) fn endpoint(&self, hub: &Hub) -> Option<Endpoint> {
+        let secret = self.saved.as_ref()?.secret().ok()?;
+        Endpoint::new(&format!("http://{}", hub.address), &secret).ok()
+    }
+
+    /// What this computer shows of its own sessions on the hosted Hub.
+    pub(super) fn sessions_ui(&mut self, ui: &mut Ui) {
+        let old = self.choices();
+        let mut choices = old;
+        note(ui, "What this computer adds to the Hub it hosts:");
+        switch_row(ui, "Session usage", &mut choices.sessions);
+        note(ui, "Send token counts for each session without its name.");
+        ui.add_enabled_ui(choices.sessions, |ui| {
+            switch_row(ui, "Session details", &mut choices.details);
+        });
+        note(
+            ui,
+            "Send the time, models and cost of each session and which one started it.",
+        );
+        ui.add_enabled_ui(choices.sessions, |ui| {
+            switch_row(ui, "Project names", &mut choices.projects);
+        });
+        note(
+            ui,
+            "Let other devices show the tokens, models and cost of each project. Folders are never sent.",
+        );
+        if choices != old {
+            self.choose(choices);
+        }
+    }
+
+    fn choose(&mut self, choices: Choices) {
+        let Some(saved) = &mut self.saved else {
+            return;
+        };
+        let old = saved.choices();
+        saved.choose(choices);
+        if saved.save(&self.path).is_err() {
+            // An end to the sharing counts for this run even if it can't be saved.
+            let both = |old, new| old && new;
+            saved.choose(Choices {
+                sessions: both(old.sessions, choices.sessions),
+                details: both(old.details, choices.details),
+                projects: both(old.projects, choices.projects),
+            });
+            self.message = Some((true, "Could not save the Hub permission. Try again."));
+        }
     }
 
     /// The Additional sync switch for a hosted Hub.
@@ -896,6 +987,44 @@ mod tests {
         listener.local_addr().unwrap().port()
     }
 
+    #[test]
+    fn sessions_on_the_own_hub_are_three_choices_that_start_off() {
+        let profile = profile();
+        let mut saved = pairing(false, Ipv4Addr::LOCALHOST, DEFAULT_PORT);
+        saved.accept_titles = true;
+        // A file from before has none of them.
+        let mut file = serde_json::to_value(&saved).unwrap();
+        for field in ["share_sessions", "share_details", "share_projects"] {
+            file.as_object_mut().unwrap().remove(field);
+        }
+        fs::write(profile.0.join("android-sync.json"), file.to_string()).unwrap();
+        let (mut sync, _) = AndroidSync::open(&profile.0);
+        assert!(sync.accepts_titles());
+        assert_eq!(sync.choices(), Choices::default());
+        let labels = rows::drawn(|ui| sync.sessions_ui(ui));
+        assert!(labels["Session usage"]);
+        assert!(!labels["Session details"] && !labels["Project names"]);
+
+        let all = Choices {
+            sessions: true,
+            details: true,
+            projects: true,
+        };
+        sync.choose(all);
+        assert_eq!(AndroidSync::open(&profile.0).0.choices(), all);
+        let labels = rows::drawn(|ui| sync.sessions_ui(ui));
+        assert!(labels["Session details"] && labels["Project names"]);
+        // Without the sessions, the other two are off as well.
+        sync.choose(Choices {
+            sessions: false,
+            ..all
+        });
+        assert_eq!(
+            AndroidSync::open(&profile.0).0.choices(),
+            Choices::default()
+        );
+    }
+
     fn pairing(enabled: bool, ip: Ipv4Addr, port: u16) -> SavedPairing {
         SavedPairing {
             version: SETTINGS_VERSION,
@@ -903,6 +1032,9 @@ mod tests {
             address: SocketAddrV4::new(ip, port),
             protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
             accept_titles: false,
+            share_sessions: false,
+            share_details: false,
+            share_projects: false,
             https: String::new(),
         }
     }

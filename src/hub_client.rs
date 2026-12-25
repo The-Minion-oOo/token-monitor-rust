@@ -393,6 +393,50 @@ impl Connection {
     }
 }
 
+/// Sends the usage of this computer to one Hub and reads nothing from it.
+pub(crate) struct Producer {
+    offers: watch::Sender<Option<Arc<Offer>>>,
+    _cancel: oneshot::Sender<()>,
+}
+
+impl Producer {
+    pub(crate) fn start(endpoint: Endpoint) -> io::Result<Self> {
+        let (offers, taken) = watch::channel(None);
+        let (cancel, cancelled) = oneshot::channel();
+        thread::Builder::new()
+            .name("token-monitor-own-usage".to_owned())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                let client = crate::outbound::current()
+                    .hub_client(&endpoint.stream)
+                    .connect_timeout(Duration::from_secs(8))
+                    .build();
+                let (Ok(runtime), Ok(client)) = (runtime, client) else {
+                    return;
+                };
+                let (uploads, requests) = watch::channel(None);
+                let (status, _reader) = watch::channel(UploadStatus::Idle);
+                runtime.block_on(async {
+                    tokio::select! {
+                        _ = cancelled => (),
+                        _ = offer::build(taken, uploads) => (),
+                        _ = sender::run(&client, &endpoint, requests, status, &|| ()) => (),
+                    }
+                });
+            })?;
+        Ok(Self {
+            offers,
+            _cancel: cancel,
+        })
+    }
+
+    pub(crate) fn offer(&self, offer: Option<Offer>) {
+        self.offers.send_replace(offer.map(Arc::new));
+    }
+}
+
 fn report(
     send: &watch::Sender<State>,
     status: Status,

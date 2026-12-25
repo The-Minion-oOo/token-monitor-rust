@@ -2,7 +2,7 @@
 
 Open **Settings → Multi-device Sync**, connect to a Hub, and open **Hub projects**. Choose **Today**, **This month**, or **All Time**, then choose **Show Hub projects**. The view combines shared rows with the same project label and shows their tokens and reported cost. A coverage note appears if a device has withheld a report or sent only part of it.
 
-The Hub accepts project reports from connected producers. It reads an inline project rollup when supplied and can derive recent projects from shared session labels. This computer only sends its own project names to a saved Hub after you turn on **Project names** under **Additional sync**. The Hub that this app hosts never names the projects of its own computer. [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
+The Hub accepts project reports from connected producers. It reads an inline project rollup when supplied and can derive recent projects from shared session labels. This computer only sends its own project names after you turn on **Project names** under **Additional sync**. A saved Hub and the Hub that this app hosts each have their own switch. [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
 
 The Dashboard shows the same projects next to the ones of this computer. Choose another device or **All devices** there, and a workspace lists the tokens of each device. All Time combines a device’s own project list with its sessions of this month, so the page marks it as partial.
 

@@ -231,19 +231,34 @@ impl TrayApp {
             .android_sync
             .as_mut()
             .filter(|_| method == Method::Host);
-        let accepts = host.as_ref().map(|sync| sync.accepts_titles());
+        let host_switches = host.as_ref().map(|sync| {
+            let own = sync.choices();
+            [
+                sync.accepts_titles(),
+                own.sessions,
+                own.details,
+                own.projects,
+            ]
+        });
+        let host_switches = host_switches.as_ref().map(<[bool; 4]>::as_slice);
         let mut change = Change::None;
         wide_frame(ui, |ui| {
             if client {
                 self.hub_receiver.this_device_ui(ui);
             }
-            change = self
-                .hub_receiver
-                .additional_ui(ui, &mut self.model_settings, accepts, |ui| {
+            change = self.hub_receiver.additional_ui(
+                ui,
+                &mut self.model_settings,
+                host_switches,
+                |ui| {
                     if let Some(sync) = &mut host {
-                        sync.titles_ui(ui, self.hub.as_ref());
+                        ui.push_id("own-hub", |ui| {
+                            sync.titles_ui(ui, self.hub.as_ref());
+                            sync.sessions_ui(ui);
+                        });
                     }
-                });
+                },
+            );
         });
         if client {
             self.hub_receiver.remote_usage_ui(ui);
