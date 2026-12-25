@@ -284,7 +284,9 @@ impl Usage {
         };
         let mut changed = today.tools.iter().filter(|tool| tool.tokens != old(tool));
         let only = changed.next().filter(|_| changed.next().is_none());
-        let tool = only.filter(|tool| tool.id.is_some() && tool.tokens - old(tool) == added);
+        // A tool can have less than before while another way of counting raised the total.
+        let more = |tool: &Share| tool.tokens.checked_sub(old(tool));
+        let tool = only.filter(|tool| tool.id.is_some() && more(tool) == Some(added));
         Some(News::Added {
             tokens: added,
             tool: tool.map(|tool| (tool.label.clone(), tool.color)),
@@ -606,6 +608,16 @@ mod tests {
             })
         );
         assert_eq!(old.news(Some(&one)), Some(News::Revised));
+        // The total can grow although the only tool that changed has less.
+        let mut fewer = usage("2026-12-24", json!({"codex": 9, "claude": 5}));
+        fewer.periods[0].total = 20;
+        assert_eq!(
+            fewer.news(Some(&old)),
+            Some(News::Added {
+                tokens: 5,
+                tool: None
+            })
+        );
         let next = usage("2026-12-25", json!({"codex": 1}));
         assert_eq!(next.news(Some(&one)), Some(News::Read));
     }
