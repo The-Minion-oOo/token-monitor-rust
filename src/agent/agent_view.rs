@@ -665,7 +665,7 @@ pub(super) mod tests {
             "Cost $98.76 + ?   Messages 1,234   Active 1h 2m",
             "Cache hit 79%",
             "Last 30 days",
-            "Average 14.5K    Peak 29K",
+            "Avg 14.5K/day    Peak 29K",
             "■ Codex",
             "8M  65%",
             "Claude Sonnet 4.6",

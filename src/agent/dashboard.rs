@@ -355,6 +355,7 @@ impl Board {
             agent: agent.map(|(device, host)| AgentState {
                 device,
                 host,
+                events: vec![event("·", None, look.say(Word::StartingScan))],
                 ..AgentState::default()
             }),
             hub: hub.map(|(address, local)| HubState {
@@ -433,7 +434,7 @@ impl Board {
         agent.usage = Some(usage);
         let news = match news {
             None => return,
-            Some(News::Read) => event("·", None, look.say(Word::LocalUsageRead)),
+            Some(News::Read) => event("·", None, look.say(Word::UsageUpdated)),
             Some(News::Revised) => event("·", None, look.say(Word::TotalsRevised)),
             Some(News::Added { tokens, tool }) => {
                 let (name, color) =
@@ -662,7 +663,14 @@ mod tests {
             let events = board.agent.as_ref().unwrap().events.iter();
             events.map(|event| event.text.clone()).collect::<Vec<_>>()
         };
-        assert_eq!(told(&board), ["Sent to the Hub", "Local usage read"]);
+        assert_eq!(
+            told(&board),
+            [
+                "Sent to the Hub",
+                "Local usage updated",
+                "Starting local scan"
+            ]
+        );
         let mut more = usage.clone();
         more.periods[0].total += 1_500;
         more.periods[0].tools[0].tokens += 1_500;
@@ -672,7 +680,7 @@ mod tests {
         let expected = [
             "Sent to the Hub",
             "Codex  +1,500 tokens",
-            "Local usage read",
+            "Local usage updated",
         ];
         assert_eq!(told(&board), expected);
         let error = io::Error::other("generated");

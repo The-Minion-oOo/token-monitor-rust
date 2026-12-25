@@ -401,10 +401,15 @@ impl Look {
         let average = values.iter().map(|&value| u128::from(value)).sum::<u128>()
             / values.len().max(1) as u128;
         let average = self.compact(u64::try_from(average).unwrap_or(u64::MAX));
+        let per = if months {
+            Word::AverageMonth
+        } else {
+            Word::AverageDay
+        };
         let peak = self.compact(values.iter().copied().max().unwrap_or(0));
         let hint = format!(
             "{}    {}",
-            Word::Average.with(self.language, &average),
+            per.with(self.language, &average),
             Word::Peak.with(self.language, &peak)
         );
         let title = self.say(if months {

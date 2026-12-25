@@ -214,7 +214,7 @@ impl Plan {
     }
 }
 
-/// The tokens and cost of all devices, and how many are live, idle or offline.
+/// The tokens and cost of all devices, how many there are, and how many are live, idle or offline.
 fn counts(look: &Look, period: &Period, devices: &[&Device], width: usize) -> Line {
     let total = look.number(period.total);
     let tokens = Word::CountTokens.with(look.language, "");
@@ -225,6 +225,18 @@ fn counts(look: &Look, period: &Period, devices: &[&Device], width: usize) -> Li
     }
     let end = |named: bool| {
         let mut line = Line::default();
+        if named {
+            let count = devices.len().to_string();
+            let text = match devices.len() {
+                1 => look.say(Word::OneDevice).to_owned(),
+                _ => Word::CountDevices.with(look.language, &count),
+            };
+            let (before, after) = text.split_once(&count).unwrap_or(("", &text));
+            line = look
+                .muted(before)
+                .and(&count, Style::PLAIN)
+                .then(look.muted(after));
+        }
         for status in [Status::Live, Status::Idle, Status::Offline] {
             let count = devices.iter().filter(|device| device.status == status);
             let count = count.count();
@@ -611,7 +623,7 @@ mod tests {
         for part in [
             "● Listening on 192.168.100.100:17324",
             "12,000,000 tokens  ·  $12.00 + ?",
-            "● 1 live   ◐ 1 idle   ○ 1 offline",
+            "3 devices   ● 1 live   ◐ 1 idle   ○ 1 offline",
             "❯ ◐ laptop · this device",
             "Windows",
             "4d ago",
