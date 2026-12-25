@@ -156,6 +156,7 @@ pub(super) struct Group {
     pub monthly: f64,
     /// Every charge and top-up so far.
     pub paid: f64,
+    pub paid_this_year: f64,
     /// `None` when this month's usage isn't current or the service has none.
     pub usage: Option<Cost>,
     pub accounts: usize,
@@ -183,11 +184,16 @@ pub(super) struct Overview {
     pub monthly: f64,
     pub paid_this_year: f64,
     pub paid: f64,
+    /// How many payments these two totals hold.
+    pub payments_this_year: usize,
+    pub payments: usize,
     pub since: Option<NaiveDate>,
     pub month_worth: Option<Worth>,
     pub year_worth: Option<Worth>,
     /// The next payment of each plan, or the day it ends.
     pub upcoming: Vec<Event>,
+    /// Every charge in that time. A plan that bills twice counts twice.
+    pub upcoming_usd: f64,
     /// Some amounts are converted at a rate that comes with the app.
     pub estimated: bool,
 }
@@ -218,6 +224,7 @@ impl Overview {
                 records: Vec::new(),
                 monthly: 0.0,
                 paid: 0.0,
+                paid_this_year: 0.0,
                 usage: services::index(service)
                     .and_then(|index| Some(key.frame.month?[index]))
                     .filter(|cost| *cost != Cost::default()),
@@ -265,26 +272,36 @@ impl Overview {
 
         let new_year = new_year(today);
         let mut paid_this_year = 0.0;
-        let mut service_year = vec![0.0; groups.len()];
+        let (mut payments_this_year, mut payments) = (0, 0);
         for event in events(records, NaiveDate::MIN, today, today) {
             let usd = event.usd(records, rates);
             let group = group_of[event.record];
             groups[group].paid += usd;
+            let paid = usize::from(event.kind != EventKind::Ends && event.amount > 0);
+            payments += paid;
             if event.day >= new_year {
+                payments_this_year += paid;
                 paid_this_year += usd;
-                service_year[group] += usd;
+                groups[group].paid_this_year += usd;
             }
         }
+        let through = today.checked_add_days(Days::new(HORIZON)).unwrap_or(today);
+        let coming = events(records, today, through, today);
+        let charges = coming
+            .iter()
+            .filter(|event| event.kind == EventKind::Charge);
+        let upcoming_usd = charges.map(|event| event.usd(records, rates)).sum();
         let month_worth = Worth::total(groups.iter().filter_map(Group::worth));
-        let year_worth =
-            key.frame.year.and_then(|costs| {
-                Worth::total(groups.iter().zip(service_year).filter_map(|(group, paid)| {
-                    Worth::new(paid, costs[services::index(&group.key)?])
-                }))
-            });
+        let year_worth = key.frame.year.and_then(|costs| {
+            Worth::total(groups.iter().filter_map(|group| {
+                Worth::new(group.paid_this_year, costs[services::index(&group.key)?])
+            }))
+        });
         Self {
             monthly: groups.iter().map(|group| group.monthly).sum(),
             paid_this_year,
+            payments_this_year,
+            payments,
             paid: groups.iter().map(|group| group.paid).sum(),
             since: records
                 .iter()
@@ -292,7 +309,8 @@ impl Overview {
                 .min(),
             month_worth,
             year_worth,
-            upcoming: upcoming(records, today),
+            upcoming: upcoming(records, coming),
+            upcoming_usd,
             estimated: estimated(records, rates),
             groups,
             group_of,
@@ -315,10 +333,9 @@ fn accounts(records: &[Record], group: &Group) -> usize {
     bound.len() + unbound
 }
 
-fn upcoming(records: &[Record], today: NaiveDate) -> Vec<Event> {
-    let through = today.checked_add_days(Days::new(HORIZON)).unwrap_or(today);
+fn upcoming(records: &[Record], coming: Vec<Event>) -> Vec<Event> {
     let mut next: Vec<Option<Event>> = vec![None; records.len()];
-    for event in events(records, today, through, today) {
+    for event in coming {
         let held = &mut next[event.record];
         match event.kind {
             EventKind::Charge if event.amount > 0 => {

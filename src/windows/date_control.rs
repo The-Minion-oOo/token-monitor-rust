@@ -23,14 +23,131 @@ pub(super) fn label(period: Period, language: Language) -> String {
     }
 }
 
-fn text(period: Period, language: Language) -> RichText {
-    RichText::new(label(period, language)).monospace().small()
+/// Tabs of one width in a rounded bar.
+pub(super) struct TabBar<T> {
+    /// What each tab chooses, what it says and what it means.
+    tabs: Vec<(T, String, String)>,
+}
+
+impl<T: Copy + PartialEq> TabBar<T> {
+    pub(super) fn new(tabs: impl IntoIterator<Item = (T, String, String)>) -> Self {
+        Self {
+            tabs: tabs.into_iter().collect(),
+        }
+    }
+
+    /// Every tab is as wide as the widest one needs.
+    fn tab_width(&self, ui: &Ui) -> f32 {
+        use egui::emath::GuiRounding;
+        let count = self.tabs.len() as f32;
+        let even = ((count * 44.0).max(148.0) - 2.0 * EDGE - (count - 1.0) * GAP) / count;
+        let even = even.floor_ui();
+        let padding = 2.0 * ui.spacing().button_padding.x;
+        let widest = |width: f32, (_, label, _): &(T, String, String)| {
+            let text = egui::WidgetText::from(text(label)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Button,
+            );
+            width.max(text.size().x + padding)
+        };
+        self.tabs.iter().fold(even, widest)
+    }
+
+    pub(super) fn width(&self, ui: &Ui) -> f32 {
+        let count = self.tabs.len() as f32;
+        (count * self.tab_width(ui) + (count - 1.0) * GAP + 2.0 * EDGE).ceil()
+    }
+
+    /// Draws the tabs, then what belongs to them.
+    pub(super) fn show<R>(
+        &self,
+        ui: &mut Ui,
+        selected: &mut T,
+        add: impl FnOnce(&mut Ui, &[egui::Response]) -> R,
+    ) -> R {
+        let look = Look::of(ui);
+        let width = self.tab_width(ui);
+        egui::Frame::new()
+            .fill(look.overlay(0.026))
+            .stroke(egui::Stroke::new(1.0, look.line(0.09)))
+            .corner_radius(10)
+            .inner_margin(3)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(GAP);
+                let visuals = ui.visuals_mut();
+                visuals.selection.bg_fill = egui::Color32::TRANSPARENT;
+                visuals.selection.stroke.color = look.accent;
+                // The theme's own text color would win over the muted tabs.
+                visuals.override_text_color = None;
+                visuals.widgets.inactive.fg_stroke.color = look.muted;
+                ui.horizontal_wrapped(|ui| {
+                    let tabs = self.tabs_ui(ui, width, selected);
+                    add(ui, &tabs)
+                })
+                .inner
+            })
+            .inner
+    }
+
+    fn tabs_ui(&self, ui: &mut Ui, width: f32, selected: &mut T) -> Vec<egui::Response> {
+        let previous = *selected;
+        // Javis blurs what lies behind each tab, which draws the surface a second time.
+        let behind = ui.painter().add(egui::Shape::Noop);
+        let marker = ui.painter().add(egui::Shape::Noop);
+        let active = ui.visuals().widgets.active;
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|(value, label, title)| {
+                let tab = egui::Button::selectable(*value == previous, text(label))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(width, HEIGHT));
+                // egui outlines a focused button by itself.
+                let clicked = pointer_last(ui.ctx());
+                let plain = ui.visuals().widgets.inactive;
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.active = if clicked { plain } else { active };
+                let tab = ui.add(tab).on_hover_text(title);
+                if tab.clicked() {
+                    *selected = *value;
+                    tab.request_focus();
+                }
+                tab
+            })
+            .collect();
+        let look = Look::of(ui);
+        let surface =
+            |tab: &egui::Response| egui::Shape::rect_filled(tab.rect, 6, look.overlay(0.026));
+        let surfaces = tabs.iter().map(surface).collect();
+        ui.painter().set(behind, egui::Shape::Vec(surfaces));
+        if let Some(index) = self.tabs.iter().position(|(value, ..)| value == selected) {
+            let mut rect = tabs[index].rect;
+            // The marker slides between tabs that share a line.
+            let line = tabs.iter().all(|tab| tab.rect.top() == rect.top());
+            let left = motion::slide(ui, "date-marker", rect.left(), line && motion::allowed());
+            rect = rect.translate(egui::vec2(left - rect.left(), 0.0));
+            let stroke = egui::Stroke::new(1.0, look.line(0.24));
+            let fill = look.overlay(0.12);
+            let shape =
+                egui::epaint::RectShape::new(rect, 6, fill, stroke, egui::StrokeKind::Inside);
+            let shapes = vec![shape.into(), look.inset(rect, 6.0, 0.15)];
+            ui.painter().set(marker, egui::Shape::Vec(shapes));
+        }
+        tabs
+    }
+}
+
+fn text(label: &str) -> RichText {
+    RichText::new(label).monospace().small()
 }
 
 /// Three tabs, where the middle one opens the other ranges when it's already chosen, or
 /// the tabs chosen in Settings.
 pub(super) struct DateControl {
     tabs: Vec<Period>,
+    /// Whether the middle tab opens the other ranges.
     menu: bool,
 }
 
@@ -53,106 +170,30 @@ impl DateControl {
         }
     }
 
-    /// Every tab is as wide as the widest one needs.
-    fn tab_width(&self, ui: &Ui) -> f32 {
+    fn bar(&self, ui: &Ui) -> TabBar<Period> {
         let language = desktop_locale::language(ui);
-        use egui::emath::GuiRounding;
-        let count = self.tabs.len() as f32;
-        let even = ((count * 44.0).max(148.0) - 2.0 * EDGE - (count - 1.0) * GAP) / count;
-        let even = even.floor_ui();
-        let padding = 2.0 * ui.spacing().button_padding.x;
-        let widest = |width: f32, &period: &Period| {
-            let text = egui::WidgetText::from(text(period, language)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Button,
-            );
-            width.max(text.size().x + padding)
+        let tab = |&period: &Period| {
+            let title = language.text(period.title()).to_owned();
+            (period, label(period, language), title)
         };
-        self.tabs.iter().fold(even, widest)
+        TabBar::new(self.tabs.iter().map(tab))
     }
 
     pub(super) fn width(&self, ui: &Ui) -> f32 {
-        let count = self.tabs.len() as f32;
-        (count * self.tab_width(ui) + (count - 1.0) * GAP + 2.0 * EDGE).ceil()
+        self.bar(ui).width(ui)
     }
 
     /// Returns the range that the middle tab should remember.
     pub(super) fn show(&self, ui: &mut Ui, selected: &mut Period) -> Option<Period> {
-        let look = Look::of(ui);
-        let width = self.tab_width(ui);
-        egui::Frame::new()
-            .fill(look.overlay(0.026))
-            .stroke(egui::Stroke::new(1.0, look.line(0.09)))
-            .corner_radius(10)
-            .inner_margin(3)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::splat(GAP);
-                let visuals = ui.visuals_mut();
-                visuals.selection.bg_fill = egui::Color32::TRANSPARENT;
-                visuals.selection.stroke.color = look.accent;
-                // The theme's own text color would win over the muted tabs.
-                visuals.override_text_color = None;
-                visuals.widgets.inactive.fg_stroke.color = look.muted;
-                ui.horizontal_wrapped(|ui| self.tabs_ui(ui, width, selected))
-                    .inner
-            })
-            .inner
-    }
-
-    fn tabs_ui(&self, ui: &mut Ui, width: f32, selected: &mut Period) -> Option<Period> {
-        let language = desktop_locale::language(ui);
         let previous = *selected;
-        // Javis blurs what lies behind each tab, which draws the surface a second time.
-        let behind = ui.painter().add(egui::Shape::Noop);
-        let marker = ui.painter().add(egui::Shape::Noop);
-        let active = ui.visuals().widgets.active;
-        let tabs: Vec<_> = self
-            .tabs
-            .iter()
-            .map(|&period| {
-                let tab = egui::Button::selectable(period == previous, text(period, language))
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .min_size(egui::vec2(width, HEIGHT));
-                // egui outlines a focused button by itself.
-                let clicked = pointer_last(ui.ctx());
-                let plain = ui.visuals().widgets.inactive;
-                let widgets = &mut ui.visuals_mut().widgets;
-                widgets.active = if clicked { plain } else { active };
-                let tab = ui.add(tab).on_hover_text(language.text(period.title()));
-                if tab.clicked() {
-                    *selected = period;
-                    tab.request_focus();
-                }
-                tab
-            })
-            .collect();
-        let look = Look::of(ui);
-        let surface =
-            |tab: &egui::Response| egui::Shape::rect_filled(tab.rect, 6, look.overlay(0.026));
-        let surfaces = tabs.iter().map(surface).collect();
-        ui.painter().set(behind, egui::Shape::Vec(surfaces));
-        if let Some(index) = self.tabs.iter().position(|period| period == selected) {
-            let mut rect = tabs[index].rect;
-            // The marker slides between tabs that share a line.
-            let line = tabs.iter().all(|tab| tab.rect.top() == rect.top());
-            let left = motion::slide(ui, "date-marker", rect.left(), line && motion::allowed());
-            rect = rect.translate(egui::vec2(left - rect.left(), 0.0));
-            let stroke = egui::Stroke::new(1.0, look.line(0.24));
-            let fill = look.overlay(0.12);
-            let shape =
-                egui::epaint::RectShape::new(rect, 6, fill, stroke, egui::StrokeKind::Inside);
-            let shapes = vec![shape.into(), look.inset(rect, 6.0, 0.15)];
-            ui.painter().set(marker, egui::Shape::Vec(shapes));
-        }
-        if !self.menu {
-            return None;
-        }
-        let [day, middle, total] = &tabs[..] else {
-            return None;
-        };
-        let choice = range_menu(ui, middle, self.tabs[1], previous, [day, total]);
+        let choice = self.bar(ui).show(ui, selected, |ui, tabs| {
+            let [day, middle, total] = tabs else {
+                return None;
+            };
+            self.menu
+                .then(|| range_menu(ui, middle, self.tabs[1], previous, [day, total]))
+                .flatten()
+        });
         if let Some(period) = choice {
             *selected = period;
         }

@@ -10,6 +10,12 @@ Every record has a row with its price, its next charge or end date, and a ring f
 
 The figures above the services are the monthly spend, the amounts paid this year and to date, and this year’s usage at API prices with its multiple. Usage from before a service’s first payment is left out of the year. When an amount is converted with a rate that comes with the app rather than a downloaded one or your own, the total says so.
 
+## In the main window
+
+**Home → Subscriptions** has the same records in a narrow page. The total stays at the top, and **MONTH**, **YEAR** and **TOTAL** choose between the monthly spend, the amounts paid this year and everything paid so far. A bar below shows which services it goes to. The page then lists the next three payments, a card for each service and the spend of the last twelve months. Point at a month to see its amount.
+
+The usage at API prices follows the chosen range. For **TOTAL** it only appears when the first payment was this year, because earlier usage isn’t kept by service.
+
 ## Adding and editing
 
 **Add subscription** opens a list of services in the Dashboard’s drawer. Select a record to see its plan, next charge and history there, and **Edit** to change it. A click outside the drawer closes it, except while a form is open. Leaving a form with changes asks **Discard changes?** first, and closing the Dashboard keeps the form for the next time. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.

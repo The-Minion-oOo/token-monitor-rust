@@ -134,6 +134,11 @@ pub(super) fn count(
     }
 }
 
+/// Counts to a new amount of money.
+pub(super) fn figure(ui: &Ui, id: &str, amount: f64, animated: bool) -> f64 {
+    tween(ui, Id::unique(id), amount, 0.8, ease_out_quart, animated)
+}
+
 /// Every window counts its time from its own start.
 fn view_opened(ctx: &Context) -> Id {
     Id::unique("view-opened").with(ctx.viewport_id())

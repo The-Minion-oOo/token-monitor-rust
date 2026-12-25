@@ -7,6 +7,7 @@ use super::billing_editor::{Armed, CLOSE, DISCARD, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
 use super::billing_upcoming as upcoming;
+use super::billing_widget::{self as widget, Scope};
 use super::dashboard_drawer::{self as drawer, Drawer};
 use super::subscriptions::{Binding, Document, Kind, Record, Status, Unreadable};
 use super::{
@@ -115,7 +116,9 @@ pub(super) struct Billing {
     owner: Option<ViewportId>,
     /// The row in Settings whose delete button waits for a second press.
     armed: Armed<String>,
-    pages: [cards::View; 2],
+    /// The Subscriptions page and the Top-ups page of the main window.
+    widget: widget::View,
+    top_ups: cards::View,
     replay_day: Option<NaiveDate>,
     replay_pending: bool,
 }
@@ -179,7 +182,8 @@ impl Billing {
             editor: None,
             owner: None,
             armed: Armed(None),
-            pages: [Filter::All, Filter::TopUps].map(cards::View::filtered),
+            widget: widget::View::default(),
+            top_ups: cards::View::filtered(Filter::TopUps),
             replay_day: None,
             replay_pending: false,
         }
@@ -455,6 +459,18 @@ impl Billing {
         opened
     }
 
+    /// What the total of the Subscriptions page counts.
+    pub(super) fn scope(&mut self) -> &mut Scope {
+        &mut self.widget.scope
+    }
+
+    /// The total above the Subscriptions page.
+    pub(super) fn hero(&mut self, ui: &mut Ui, frame: Frame) {
+        let held = self.overview(ui.ctx(), frame);
+        widget::hero(ui, self.data(&held), self.widget.scope);
+        self.overview = Some(held);
+    }
+
     /// The Subscriptions page of the main window, or its Top-ups page.
     pub(super) fn page(&mut self, ui: &mut Ui, frame: Frame, kind: Kind) {
         let place = usize::from(kind == Kind::TopUp);
@@ -468,12 +484,20 @@ impl Billing {
                     self.finish(ui.ctx(), outcome);
                 } else {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let mut view = std::mem::take(&mut self.pages[place]);
-                    let data = self.data(&held);
-                    let press = cards::kpis(ui, data);
-                    ui.add_space(cards::GAP);
-                    let press = cards::list(ui, data, &mut view).or(press);
-                    self.pages[place] = view;
+                    let press = if kind == Kind::Subscription {
+                        let mut view = std::mem::take(&mut self.widget);
+                        let press = widget::page(ui, self.data(&held), &mut view);
+                        self.widget = view;
+                        press
+                    } else {
+                        let mut view = std::mem::take(&mut self.top_ups);
+                        let data = self.data(&held);
+                        let press = cards::kpis(ui, data);
+                        ui.add_space(cards::GAP);
+                        let press = cards::list(ui, data, &mut view).or(press);
+                        self.top_ups = view;
+                        press
+                    };
                     self.press(ui.ctx(), press, kind);
                 }
                 if std::mem::take(&mut self.replay_pending) {
