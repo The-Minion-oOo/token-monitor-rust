@@ -1,14 +1,15 @@
 use super::appearance::Palette;
 use super::{
-    BenchmarkEvent, Page, PluginPageAction, TrayApp, UsageView, collection_settings::Change,
-    emit_benchmark, frame_window, limits_view, model_settings,
+    BenchmarkEvent, Page, Period, PluginPageAction, TrayApp, UsageView,
+    collection_settings::Change, emit_benchmark, frame_window, limits_view, model_settings,
+    tool_details,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
 use crate::desktop_look::{Look, bold, bold_font, icons, marks, scaled};
 use crate::desktop_plugins;
-use crate::usage::{Tool, snapshot_totals};
+use crate::usage::{ModelReport, Snapshot, Tool, snapshot_totals};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
@@ -113,6 +114,17 @@ impl Navigation {
     }
 }
 
+fn has_usage<'a>(
+    snapshot: Option<&Snapshot>,
+    lifetime: Option<&'a ModelReport>,
+) -> impl Fn(Tool) -> bool + use<'a> {
+    let totals = snapshot.map(snapshot_totals);
+    move |tool| {
+        totals.is_some_and(|totals| totals[tool.index()] > 0)
+            || lifetime.is_some_and(|report| report.tools.contains_key(&tool))
+    }
+}
+
 impl TrayApp {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let language = desktop_locale::language(ui);
@@ -130,6 +142,12 @@ impl TrayApp {
             .settings_summary(self.currency.billing_rates(), language);
         let sync = self.sync_summary(language);
         let plugins = self.plugins.summary(language);
+        self.collection_settings.look(ui);
+        let collection = self.collection_settings.summary(
+            language,
+            &self.tool_list,
+            has_usage(self.snapshot.as_ref(), self.lifetime.as_ref()),
+        );
         let sections = [
             (
                 Section::General,
@@ -150,7 +168,7 @@ impl TrayApp {
             (
                 Section::Collection,
                 language.text(Text::Collection),
-                "Sources, models and export",
+                collection.as_str(),
             ),
             (
                 Section::Limits,
@@ -500,26 +518,52 @@ impl TrayApp {
     }
 
     fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let totals = self.snapshot.as_ref().map(snapshot_totals);
-        let lifetime = self.lifetime.as_ref();
-        let used = |tool: Tool| {
-            totals.is_some_and(|totals| totals[tool.index()] > 0)
-                || lifetime.is_some_and(|report| report.tools.contains_key(&tool))
+        let language = desktop_locale::language(ui);
+        let display = self.currency.display();
+        let compact = super::detail_tokens::compact(ui.ctx());
+        let view = UsageView::current(
+            Local::now().date_naive(),
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let usage = |tool: Tool| {
+            let period = |period| {
+                let range = view.for_period(period);
+                let tokens = range.totals?[tool.index()];
+                let price = range.pricing.and_then(|report| report.tools.get(&tool));
+                let cost = price.filter(|_| tokens > 0).map(|price| {
+                    let unpriced = price.unpriced_tokens.into();
+                    display.reported_cost(language, price.cost_usd, tokens, unpriced)
+                });
+                Some((compact.count(tokens), cost))
+            };
+            let index = tool.index();
+            let today = view.snapshot.map(snapshot_totals);
+            let last_day = match today {
+                Some(tokens) if tokens[index] > 0 => Some(view.today),
+                _ => view.history.and_then(|history| {
+                    let mut days = history.days.iter().rev();
+                    days.find(|day| day.tokens[index] > 0).map(|day| day.day)
+                }),
+            };
+            tool_details::Usage {
+                periods: [Period::Today, Period::Month, Period::AllTime].map(period),
+                last_day,
+            }
         };
-        let change = self.collection_settings.ui(ui, &mut self.tool_list, used);
-        self.change_collection(change, ui.ctx());
+        let used = has_usage(self.snapshot.as_ref(), self.lifetime.as_ref());
+        let change = self
+            .collection_settings
+            .ui(ui, &mut self.tool_list, used, usage);
         self.export.ui(
             ui,
             super::frame_window(frame).unwrap_or_default(),
-            UsageView::current(
-                Local::now().date_naive(),
-                self.snapshot.as_ref(),
-                self.history.as_ref(),
-                self.recent_models.as_ref(),
-                self.lifetime.as_ref(),
-            ),
+            view,
             (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
         );
+        self.change_collection(change, ui.ctx());
     }
 
     pub(super) fn change_collection(&mut self, change: Change, ctx: &egui::Context) {
@@ -554,7 +598,6 @@ impl TrayApp {
     }
 }
 
-/// `surfaces` marks the optional surfaces and whether each one is on.
 /// Opens the project's page. It doesn't show how many stars there are, which only GitHub knows.
 fn star_button(ui: &mut Ui) -> egui::Response {
     let look = Look::of(ui);

@@ -1,16 +1,18 @@
-//! Which tools have a source folder on this device, for the tool list in Collection settings.
+//! Where the usage of each tool is on this device, for the tool list in Collection settings.
 
-use crate::usage::{Config, Tool, installed_tools};
+use crate::usage::{Config, Tool, ToolSource, tool_sources};
 use eframe::egui::Ui;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+
+type Sources = BTreeMap<Tool, Vec<ToolSource>>;
 
 /// Looks when the list opens and after a scan, on its own thread. It has no timer.
 #[derive(Default)]
 pub(super) struct Finder {
-    found: Option<BTreeSet<Tool>>,
-    check: Option<Receiver<BTreeSet<Tool>>>,
+    found: Option<Sources>,
+    check: Option<Receiver<Sources>>,
     /// The frame that showed the list last.
     frame: Option<u64>,
     /// Whether the last check is too old, because the list opened or a scan ended.
@@ -22,8 +24,8 @@ impl Finder {
         self.stale = true;
     }
 
-    /// The tools of the last check, or `None` before the first one ends.
-    pub(super) fn found(&self) -> Option<&BTreeSet<Tool>> {
+    /// What the last check found, or `None` before the first one ends.
+    pub(super) fn found(&self) -> Option<&Sources> {
         self.found.as_ref()
     }
 
@@ -50,7 +52,7 @@ impl Finder {
         let started = thread::Builder::new()
             .name("installed-tools".into())
             .spawn(move || {
-                if send.send(installed_tools(&config)).is_ok() {
+                if send.send(tool_sources(&config)).is_ok() {
                     ctx.request_repaint();
                 }
             });
@@ -82,7 +84,8 @@ mod tests {
                 }
             });
             output.textures_delta.clear();
-            found.is_some_and(|found| found.contains(&Tool::Grok))
+            found
+                .is_some_and(|found: Sources| found[&Tool::Grok].iter().any(|source| source.exists))
         };
         let settle = |finder: &mut Finder, shown: &mut dyn FnMut(&mut Finder, bool) -> bool| {
             let end = Instant::now() + Duration::from_secs(20);

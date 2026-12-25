@@ -112,9 +112,19 @@ pub(super) fn version(output: &[u8]) -> Option<Version> {
 }
 
 fn open_profile(path: &Path) -> bool {
-    if !path.is_absolute() || std::fs::create_dir_all(path).is_err() || !path.is_dir() {
+    path.is_absolute() && std::fs::create_dir_all(path).is_ok() && open_folder(path)
+}
+
+/// Shows a folder in Explorer, or the one that a file is in.
+pub(super) fn open_folder(path: &Path) -> bool {
+    let folder = if path.is_dir() {
+        Some(path)
+    } else {
+        path.parent().filter(|folder| folder.is_dir())
+    };
+    let Some(path) = folder.filter(|folder| folder.is_absolute()) else {
         return false;
-    }
+    };
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // Shell extensions use the calling thread's apartment. Pass the terminated
     // folder path separately from the optional command arguments.
