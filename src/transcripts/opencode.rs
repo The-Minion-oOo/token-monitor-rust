@@ -1,5 +1,5 @@
 use super::{
-    DatabaseRevision, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
+    DatabaseRevision, Operation, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
     finish_turns, model_name, ordinary, sqlite::Database,
 };
 use crate::usage::{Config, Session, Tokens, Tool};
@@ -144,6 +144,7 @@ impl Message {
                 add_tool(&mut tools, name);
             }
         }
+        let summary = value["summary"] == true;
         let turn = (kind == Kind::Reply
             || (kind == Kind::Compaction && (tokens.is_object() || cost.is_some())))
         .then(|| Turn {
@@ -155,6 +156,8 @@ impl Message {
             cache_write: count(&tokens["cache"]["write"]),
             reasoning: count(&tokens["reasoning"]),
             reported_cost: cost,
+            operation: (summary || kind == Kind::Compaction)
+                .then_some(Operation::CompactionSummary),
             tools,
             ..Turn::default()
         });
@@ -167,7 +170,7 @@ impl Message {
                 .as_str()
                 .filter(|id| id.len() <= 512)
                 .map(str::to_owned),
-            summary: value["summary"] == true,
+            summary,
             time,
         }
     }
@@ -299,6 +302,10 @@ fn reconcile(
             if let Some(part) = parts.get(&message.id) {
                 if message.kind == Kind::Prompt {
                     message.prompt = preview(&part.prompt);
+                    // OpenCode asks for a compaction in a message of its own.
+                    if part.compaction && message.prompt.is_none() {
+                        message.kind = Kind::Other;
+                    }
                 }
                 if let Some(turn) = &mut message.turn {
                     turn.tools.clone_from(&part.tools);
@@ -450,5 +457,89 @@ fn reconcile_reasoning(rows: &mut [Turn], summary: Tokens) {
         for row in rows {
             row.reasoning_separate = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcripts::{Backing, sqlite::write_fixture};
+
+    fn read(statements: &[&str]) -> Turns {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("opencode.db");
+        write_fixture(&path, statements);
+        let revision = DatabaseRevision {
+            session: "ses_1".into(),
+            tokens: Default::default(),
+            last_active_ms: None,
+            wal: None,
+        };
+        let source = Transcript {
+            tool: Tool::OpenCode,
+            root: path.parent().unwrap().to_owned(),
+            path,
+            modified: None,
+            len: 0,
+            backing: Backing::OpenCode(revision),
+        };
+        super::super::read_turns(&source, || false).unwrap()
+    }
+
+    /// Each prompt with the number of its replies, and the kind and input of each row.
+    fn outline(turns: &Turns) -> (Vec<(Option<&str>, usize)>, Vec<(Option<Operation>, u64)>) {
+        let groups = turns.groups.iter();
+        let rows = turns.rows.iter();
+        (
+            groups
+                .map(|group| (group.title.as_deref(), group.reply_count))
+                .collect(),
+            rows.map(|row| (row.operation, row.input)).collect(),
+        )
+    }
+
+    #[test]
+    fn a_compaction_is_not_a_reply() {
+        let turns = read(&[
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)",
+            r#"INSERT INTO session_message VALUES
+                ('m1','ses_1','user',1,1,'{"text":"Sort the shelves"}'),
+                ('m2','ses_1','assistant',2,2,'{"tokens":{"input":10,"output":1}}'),
+                ('m3','ses_1','compaction',3,3,'{"tokens":{"input":70,"output":7}}'),
+                ('m4','ses_1','assistant',4,4,'{"tokens":{"input":20,"output":2}}')"#,
+        ]);
+        assert!(turns.complete);
+        let summary = Some(Operation::CompactionSummary);
+        assert_eq!(
+            outline(&turns),
+            (
+                vec![(Some("Sort the shelves"), 2)],
+                vec![(None, 10), (summary, 70), (None, 20)]
+            )
+        );
+    }
+
+    #[test]
+    fn an_older_compaction_is_neither_a_prompt_nor_a_reply() {
+        let turns = read(&[
+            "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+            "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+            r#"INSERT INTO message VALUES
+                ('m1','ses_1',1,'{"role":"user"}'),
+                ('m2','ses_1',2,'{"role":"assistant","parentID":"m1","tokens":{"input":10}}'),
+                ('m3','ses_1',3,'{"role":"user"}'),
+                ('m4','ses_1',4,'{"role":"assistant","parentID":"m3","summary":true,"tokens":{"input":70}}')"#,
+            r#"INSERT INTO part VALUES
+                ('p1','m1','ses_1',1,'{"type":"text","text":"Sort the shelves"}'),
+                ('p2','m3','ses_1',3,'{"type":"compaction","auto":true}')"#,
+        ]);
+        let summary = Some(Operation::CompactionSummary);
+        assert_eq!(
+            outline(&turns),
+            (
+                vec![(Some("Sort the shelves"), 1)],
+                vec![(None, 10), (summary, 70)]
+            )
+        );
     }
 }

@@ -233,6 +233,15 @@ fn without_task_line(request: &str) -> &str {
     if named { rest } else { request }
 }
 
+/// How the reply starts. The rest of a long one is left out.
+fn reply_text(response: &Fields) -> Option<String> {
+    let text = [8, 1].map(|field| response.text(field));
+    let text = text.iter().find(|text| !text.is_empty())?;
+    let start = &text[..text.floor_char_boundary(1024)];
+    let more = if start.len() < text.len() { "…" } else { "" };
+    Some(format!("{start}{more}"))
+}
+
 /// One answer of a model, as the scanner counts it.
 struct Generation {
     response: String,
@@ -437,7 +446,8 @@ fn events(
         }
         debug_assert_eq!(row.integer(1), Some(PLANNER_RESPONSE));
         let response = payload.message(20);
-        let said = [8, 1].iter().any(|field| !response.text(*field).is_empty());
+        let text = reply_text(&response);
+        let said = text.is_some();
         let time = details.message(1).time();
         let step = row.integer(0).and_then(|step| step.try_into().ok());
         let place = generations.of(
@@ -459,12 +469,14 @@ fn events(
             Turn {
                 time: turn.time.or(time).or(started),
                 operation: (!said).then_some(Operation::Usage),
+                text,
                 ..turn
             }
         } else if said {
             Turn {
                 time,
                 unavailable: true,
+                text,
                 ..Turn::default()
             }
         } else {
@@ -634,6 +646,9 @@ mod tests {
                 (300, 11, false, None),
             ]
         );
+        let texts: Vec<_> = turns.rows.iter().map(|row| row.text.as_deref()).collect();
+        let last = Some("Sorted.");
+        assert_eq!(texts, [Some("Done."), Some("One more thing."), None, last]);
         let first = &turns.rows[0];
         assert_eq!((first.reasoning, first.total()), (5, 151));
         assert_eq!(first.time.unwrap().timestamp(), 1_798_000_100);
@@ -641,6 +656,13 @@ mod tests {
             first.model.as_deref(),
             Some(shared_model_label("claude-opus-4-7"))
         );
+    }
+
+    #[test]
+    fn a_long_antigravity_reply_keeps_its_start() {
+        let turns = read(&[asked(0, "Hello"), answer(1, &"é".repeat(2_000), "")]).unwrap();
+        let text = turns.rows[0].text.as_deref().unwrap();
+        assert_eq!(text, "é".repeat(512) + "…");
     }
 
     #[test]

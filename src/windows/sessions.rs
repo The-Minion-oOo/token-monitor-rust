@@ -2732,6 +2732,12 @@ fn reply_ui(
                     if !note.is_empty() {
                         label.on_hover_text(note);
                     }
+                    if let Some(text) = &turn.text {
+                        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let line = RichText::new(line).small().color(palette.secondary);
+                        ui.add(egui::Label::new(line).truncate())
+                            .on_hover_text(text);
+                    }
                 });
             },
         );
@@ -3265,6 +3271,38 @@ mod tests {
                 .any(|(_, node)| [node.label(), node.value()].contains(&Some(notice)));
             assert!(shown, "{notice}");
         }
+    }
+
+    #[test]
+    fn a_reply_shows_its_words_on_the_line_of_its_title() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let text = format!("Sorted.\n\n{}", "All shelves are done. ".repeat(20));
+        let mut frame = |text: Option<&String>| {
+            let mut turn = Turn::default();
+            turn.input = 10;
+            turn.text = text.cloned();
+            let mut height = 0.0;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(340.0);
+                let palette = Palette::workspace(ui);
+                reply_ui(ui, &turn, 1, None, palette, &Aliases::default());
+                assert!(ui.min_rect().width() <= 341.0);
+                height = ui.min_rect().height();
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let shown = tree.nodes.iter().any(|(_, node)| {
+                let named = [node.label(), node.value()].into_iter().flatten();
+                named
+                    .into_iter()
+                    .any(|text| text.starts_with("Sorted. All"))
+            });
+            (shown, height)
+        };
+        let (shown, height) = frame(Some(&text));
+        assert!(shown);
+        assert_eq!(frame(None), (false, height));
     }
 
     #[test]
