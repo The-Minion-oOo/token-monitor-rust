@@ -125,7 +125,7 @@ impl Device {
             app: display_text(&raw["agentRuntime"], 40),
             limits: raw
                 .get("limits")
-                .map(|limits| limits::Summary::read(limits).received(now)),
+                .map(|limits| limits::Summary::read(limits).received(updated, now)),
         }
     }
 
@@ -1427,6 +1427,11 @@ mod tests {
         let raw = json!({"limits":{"updatedAt":"2027-01-01T00:00:00Z", "providers":[row]}});
         let limits = format!("{:?}", Device::new("peer", &raw, now).limits);
         assert_eq!(limits.matches("2026-12-24T12:00:00").count(), 2, "{limits}");
+        // A clock that is half a day ahead sends a reading from ten minutes before.
+        let row = json!({"provider":"codex", "status":"ok", "updatedAt":"2026-12-24T23:50:00Z"});
+        let raw = json!({"updatedAt":"2026-12-25T00:00:00Z", "limits":{"providers":[row]}});
+        let limits = format!("{:?}", Device::new("peer", &raw, now).limits);
+        assert!(limits.contains("2026-12-24T11:50:00"), "{limits}");
     }
 
     #[test]
