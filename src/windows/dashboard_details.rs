@@ -2,7 +2,7 @@
 
 use super::appearance::Palette;
 use super::dashboard_attribution::{self as attribution, share_text};
-use super::dashboard_drawer::{self as drawer, BarRow, Drawer, Head, Mark};
+use super::dashboard_drawer::{self as drawer, BarRow, DRAWER_COLUMNS, Drawer, Head, Mark};
 use super::dashboard_ribbon::{cache_hit, composition};
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::sessions::{RowLive, model_text};
@@ -138,7 +138,7 @@ impl View {
         }
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
-        let this_device = language.text(Text::DashboardThisDevice);
+        let this_device = super::devices::computer_name();
         let (mark, title, subtitle) = match &page {
             Page::Session(report, position) => {
                 let row = &report.sessions[*position];
@@ -193,6 +193,7 @@ impl View {
             subtitle: &subtitle,
             tall: false,
             form: false,
+            sheet: false,
         };
         let back = self
             .back
@@ -594,6 +595,7 @@ fn workspace(
             color,
             value: &units.compact_count(tokens.into(), language),
             share: &share_text(Some(share)),
+            columns: DRAWER_COLUMNS,
         }
         .label(ui, drawer::BAR_ROW);
     };
@@ -610,7 +612,7 @@ fn workspace(
         .map(|(id, &tokens)| (tokens, *names.get(id).unwrap_or(&id.as_str())))
         .collect();
     let here = total.saturating_sub(project.devices.values().sum());
-    used.push((here, language.text(Text::DashboardThisDevice)));
+    used.push((here, super::devices::computer_name()));
     used.retain(|(tokens, _)| *tokens > 0);
     used.sort_by_key(|&(tokens, _)| Reverse(tokens));
     for (tokens, device) in used {
@@ -669,6 +671,7 @@ fn shared(
                 color,
                 value: &units.compact_count(other.usage.tokens, language),
                 share: &share_text(Some(share)),
+                columns: DRAWER_COLUMNS,
             };
             if bar
                 .button(ui, ("drawer-linked", other.key.id()), drawer::BAR_ROW)
@@ -774,6 +777,7 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
             color,
             value: &units.compact_count(row.usage.tokens, language),
             share: &share_text(Some(share)),
+            columns: DRAWER_COLUMNS,
         }
         .label(ui, drawer::BAR_ROW);
     }
@@ -989,24 +993,24 @@ mod tests {
         );
         let opened = page.click("Ship the basket page");
         assert_eq!(opened.focus, node(&opened, "Close"));
-        assert!(page.shows("Codex · shop · 1 subagents · This device"));
+        assert!(page.shows("Codex · shop · 1 subagents · TEST-PC"));
         let parts = labels(&opened, Role::Label);
         for part in ["Cache read · 1.8K · 60.0%", "Output · 300 · 10.0%"] {
             assert!(parts.iter().any(|(_, label)| *label == part), "{parts:?}");
         }
 
         let member = page.click("Check the totals · ");
-        assert!(page.shows("Codex · shop · This device"));
+        assert!(page.shows("Codex · shop · TEST-PC"));
         assert_eq!(member.focus, node(&member, "Close"));
         let back = page.click("‹ Ship the basket page");
-        assert!(page.shows("Codex · shop · 1 subagents · This device"));
+        assert!(page.shows("Codex · shop · 1 subagents · TEST-PC"));
         assert_eq!(back.focus, node(&back, "Close"));
 
         assert_eq!(page.escape().focus, row);
         page.draw(Vec::new());
         assert_eq!(page.draw(Vec::new()).focus, row);
         assert_eq!(page.repaint, Duration::MAX);
-        assert!(!page.shows("Codex · shop · 1 subagents · This device"));
+        assert!(!page.shows("Codex · shop · 1 subagents · TEST-PC"));
     }
 
     #[test]
@@ -1032,7 +1036,7 @@ mod tests {
         assert!(!page.cut.iter().any(|text| text == title));
         // Its own page has it as the title.
         page.click(title);
-        assert!(page.shows("Codex · shop · This device"));
+        assert!(page.shows("Codex · shop · TEST-PC"));
         assert!(page.wrapped.iter().any(|text| text == title));
     }
 
@@ -1047,13 +1051,13 @@ mod tests {
         assert_eq!(model.focus, node(&model, "Close"));
         assert!(page.shows("By model"));
         page.click("Codex Auto Review · 100");
-        assert!(page.shows("2 background runs · This device"));
+        assert!(page.shows("2 background runs · TEST-PC"));
 
         page.report = None;
         page.draw(Vec::new());
         let gone = page.draw(Vec::new());
         assert_eq!(gone.focus, node(&gone, "Codex · 3.1K · 66.7%"));
-        assert!(!page.shows("2 background runs · This device"));
+        assert!(!page.shows("2 background runs · TEST-PC"));
     }
 
     #[test]
@@ -1064,7 +1068,7 @@ mod tests {
             ("All", "docs · "),
             ("All", "Codex · 1 session"),
             ("Workspaces", "shop · "),
-            ("Devices", "This device · 42"),
+            ("Devices", "TEST-PC · 42"),
         ] {
             page.click(list);
             page.click(row);
@@ -1095,7 +1099,7 @@ mod tests {
                 page.escape();
             }
             page.click("Devices");
-            page.click("This device · 42");
+            page.click("TEST-PC · 42");
             assert!(page.shows("Partial pricing"));
         }
     }
@@ -1108,11 +1112,11 @@ mod tests {
         // 4,040 of 4,650 tokens.
         assert!(page.shows("86.9%"));
         assert!(page.shows("69%"));
-        let device = page.painted.iter().rposition(|text| text == "This device");
+        let device = page.painted.iter().rposition(|text| text == "TEST-PC");
         assert_eq!(page.painted[device.unwrap() - 1], "Devices");
         page.escape();
         page.click("Devices");
-        page.click("This device · 42 tok/s · Windows · 4.7K · 100%");
+        page.click("TEST-PC · 42 tok/s · Windows · 4.7K · 100%");
         for text in ["42 tok/s", "Windows", "$1.28"] {
             assert!(page.shows(text), "{text}");
         }

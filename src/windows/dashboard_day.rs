@@ -68,6 +68,7 @@ pub(super) fn contents(ui: &mut Ui, days: &[DayDetail], display: currency::Displ
                 color: *color,
                 value: &units.compact_count(amount.tokens, language),
                 share: "",
+                columns: [1.5, 48.0, 42.0],
             };
             row.label(ui, 26.0);
         }

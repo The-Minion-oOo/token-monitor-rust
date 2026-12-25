@@ -2,7 +2,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, bold, icons, scaled};
+use crate::desktop_look::{self, Look, heavy_font, icons, scaled};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -90,7 +90,7 @@ impl Summary {
             ui.columns(columns, |cells| {
                 for (index, (ui, (label, value))) in cells.iter_mut().zip(rows).enumerate() {
                     let cell = ui.max_rect();
-                    ui.spacing_mut().item_spacing.y = 5.0;
+                    ui.spacing_mut().item_spacing.y = 6.5;
                     self.value(ui, *label, value.as_deref().unwrap_or("—"), display);
                     ui.vertical_centered(|ui| {
                         let name = RichText::new(language.text(*label)).size(scaled(ui, 10.5));
@@ -141,9 +141,14 @@ impl Summary {
             value.to_owned()
         };
         let mark = if missing.is_some() { 18.0 } else { 0.0 };
-        let size = egui::vec2(ui.available_width(), scaled(ui, 21.0));
+        let size = egui::vec2(ui.available_width(), scaled(ui, 22.0));
         let (cell, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let text = egui::WidgetText::from(bold(ui, value).size(scaled(ui, 17.0))).into_galley(
+        let text = egui::WidgetText::from(
+            RichText::new(value)
+                .font(heavy_font(ui, 17.0))
+                .color(Palette::workspace(ui).text),
+        )
+        .into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
             (cell.width() - mark - 8.0).max(0.0),
