@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 /// How long to wait after a number of failures in a row. The wait doubles up to 64 times
 /// the first one, because a report in an unknown format fails the same way every time.
+#[cfg(desktop)]
 pub(crate) fn retry_after(first: std::time::Duration, failures: u32) -> std::time::Duration {
     first * (1 << failures.saturating_sub(1).min(6))
 }
@@ -582,7 +583,7 @@ impl Tokens {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelReport {
     pub day: NaiveDate,
     pub tools: BTreeMap<Tool, ModelUsage>,

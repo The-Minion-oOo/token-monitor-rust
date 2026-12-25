@@ -357,7 +357,7 @@ struct Desktop {
     login: LoginItem,
     login_error: Option<String>,
     reports: Option<Reports>,
-    error: Option<io::Error>,
+    error: Option<&'static str>,
     visible: bool,
     quitting: bool,
     first_frame: bool,
@@ -395,7 +395,7 @@ impl Desktop {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
             .unwrap_or_else(|| options.profile.join("codex"));
-        let collector = Collector::new(ctx.clone(), options.scanner, options.profile)?;
+        let collector = Collector::new(ctx.clone(), options.scanner, &options.profile)?;
         let (sender, actions) = mpsc::channel();
         let tray = tray(&sender, ctx)
             .map_err(|error| eprintln!("Could not create the menu bar item: {error}"))
@@ -484,7 +484,7 @@ impl Desktop {
                 }
             }
             Action::Refresh => {
-                let _ = self.collector.refresh.try_send(());
+                self.collector.refresh();
             }
             Action::CheckProviderStatus => {
                 if self.visible && self.page == Page::Status {
@@ -799,37 +799,22 @@ impl eframe::App for Desktop {
             self.applied_mode = Some(mode);
             self.pending_report = true;
         }
-        while let Ok(update) = self.collector.updates.try_recv() {
-            match update {
-                Ok(None) => {
-                    // Keeps the time of the widget's snapshot current.
-                    if let Some((widgets, reports)) =
-                        self.widgets.as_ref().zip(self.reports.as_ref())
-                    {
-                        widgets.record(reports);
-                    }
-                    continue;
+        if let Some(news) = self.collector.poll(self.reports.as_ref()) {
+            let changed = news.reports.is_some() || self.error != news.error;
+            if news.reports.is_some() {
+                self.reports = news.reports;
+                self.generation += 1;
+            }
+            self.error = news.error;
+            if let Some(widgets) = &self.widgets {
+                match &self.reports {
+                    // This also keeps the time of the widget's snapshot current.
+                    Some(reports) if self.error.is_none() => widgets.record(reports),
+                    _ => widgets.stale(),
                 }
-                Ok(Some(reports)) => {
-                    if let Some(widgets) = &self.widgets {
-                        widgets.record(&reports);
-                    }
-                    if let Some(icloud) = &self.icloud {
-                        icloud.record(Some(&reports));
-                    }
-                    self.reports = Some(reports);
-                    self.error = None;
-                    self.generation += 1;
-                }
-                Err(error) => {
-                    if let Some(widgets) = &self.widgets {
-                        widgets.stale();
-                    }
-                    if let Some(icloud) = &self.icloud {
-                        icloud.record(None);
-                    }
-                    self.error = Some(error);
-                }
+            }
+            if let Some(icloud) = self.icloud.as_ref().filter(|_| changed) {
+                icloud.record(self.reports.as_ref().filter(|_| self.error.is_none()));
             }
             self.pending_report = true;
         }
@@ -955,7 +940,7 @@ impl eframe::App for Desktop {
                 ui,
                 &mut self.period,
                 self.reports.as_ref(),
-                self.error.as_ref(),
+                self.error,
                 self.page == Page::Dashboard,
             );
             if let Some(icloud) = &self.icloud {

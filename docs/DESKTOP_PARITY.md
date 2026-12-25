@@ -17,14 +17,13 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 ## Collection on macOS and Linux
 
-Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes. A scan that keeps failing is repeated less often each time.
-
-I'm moving both apps to the collector of the Windows app, so that every tool counts there too:
+Both apps use the collector of the Windows app, so every tool counts there too. It watches the files of the tools and reads them again when something changes, on a new day and after Refresh. This Month and All Time follow Today between their own scans. A scan that keeps failing is repeated less often each time. These are the parts:
 
 - [x] One place for what reading usage needs from the system: child processes that end with the app, the identity of files, the folders of the user, and the processes that run.
 - [x] The databases, folders and transcripts of every tool, and a watch on them.
 - [x] The collector with its history, projects, sessions, Hub client, live rate and Recap.
-- [ ] Usage from this collector in both apps, with existing profiles kept.
+- [x] Usage from this collector in both apps, with existing profiles kept.
+- [ ] Totals of each tool checked on a Mac and on Linux.
 
 Windows and macOS come with SQLite. The Linux app brings its own copy, so it reads the databases of the tools the same way on every distribution, and the AppImage needs nothing from the system for it. The folders of the tools follow Javis v0.114.0 on each system: Application Support on macOS, and the XDG folders on Linux. CatPaw and the Kimi app have no Linux version.
 

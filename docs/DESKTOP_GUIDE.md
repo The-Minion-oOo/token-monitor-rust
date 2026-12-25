@@ -40,7 +40,7 @@ This guide describes the current source. Some of it came after Preview 5 and wil
 
 On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.sh` from the repository. Extract the ZIP from `dist` and open **Token Monitor Rust.app**. Use the menu bar item to open Home or Dashboard, refresh usage, or quit. Its menu uses the language chosen in Settings.
 
-The macOS build reads local Codex and Claude Code usage for Today, This Month, and All Time. The bundle includes the pinned Tokscale scanner. [macOS checklist](PARITY_CHECKLIST.md#14-macos-desktop)
+The macOS build reads the local usage of every supported tool for Today, This Month, and All Time. The bundle includes the pinned Tokscale scanner. [macOS checklist](PARITY_CHECKLIST.md#14-macos-desktop)
 
 In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at login shows the status reported by macOS.
 
@@ -64,7 +64,7 @@ On Ubuntu 24.04 x64, install `binutils`, `desktop-file-utils`, `librsvg2-bin`, a
 
 On Linux x64, build the desktop app with `cargo build --release --locked --features linux-desktop --bin token-monitor-rust`. Make the pinned Linux Tokscale binary executable, then run `target/release/token-monitor-rust --scanner /path/to/tokscale`. With `tokscale` on `PATH`, you can omit `--scanner`. [Pinned Tokscale release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-8ec6738d)
 
-The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from local Codex and Claude Code logs. The scanner cache lives under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](PARITY_CHECKLIST.md#15-linux-desktop)
+The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from the local files of every supported tool. The scanner cache and the kept history live under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](PARITY_CHECKLIST.md#15-linux-desktop)
 
 Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actions in the language chosen in Settings. On X11, **Hide to tray** is available while the tray is connected. On Wayland, restore the window with the desktop's window controls. Turn on **Start at login** to run the app when you sign in. If you move the AppImage, open it from its new location, then turn **Start at login** off and back on. Starting from the login entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
 
