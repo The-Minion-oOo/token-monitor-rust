@@ -3311,7 +3311,7 @@ impl TrayApp {
                 let usage = request.map(|(period, scope)| usage_query::Reply {
                     period,
                     scope,
-                    answer: self.model_totals(Plugin::ModelIntelligence, period),
+                    answer: self.model_totals(Plugin::ModelIntelligence, period, ctx),
                 });
                 let frame = model_intelligence::Frame { reading, usage };
                 self.dashboard_window.publish_model_intelligence(ctx, frame);

@@ -1,12 +1,17 @@
 use super::parse_date;
+use crate::hub::devices::day_models;
 use crate::hub::{DeviceAccounting, DeviceSummary};
 use crate::session_history::SessionRange;
+use crate::usage::ModelTotal;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) mod trends;
+
+/// The newest days that keep their models. No range is longer than 30 days.
+const MODEL_DAYS: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DerivedRange {
@@ -66,6 +71,8 @@ impl DeviceHistories {
 pub(crate) struct DeviceHistory {
     overview: Option<OverviewDays>,
     trends: Option<Arc<trends::TrendDays>>,
+    /// The tokens and the models of the newest days.
+    models: BTreeMap<NaiveDate, (u64, Box<[ModelTotal]>)>,
     missing_detail: Arc<[NaiveDate]>,
     snapshot_day: Option<NaiveDate>,
     ends_at: Option<DateTime<Utc>>,
@@ -120,10 +127,22 @@ impl DeviceHistory {
                 missing.then_some(date)
             })
             .collect();
+        let mut models = BTreeMap::new();
+        for day in history["daily"].as_array().into_iter().flatten() {
+            if let Some(date) = day["date"].as_str().and_then(parse_date)
+                && let Some(day) = day_models(day)
+            {
+                models.insert(date, day);
+                if models.len() > MODEL_DAYS {
+                    models.pop_first();
+                }
+            }
+        }
         let clock = &row["periodWindows"];
         Some(Self {
             overview,
             trends,
+            models,
             missing_detail,
             snapshot_day: clock["today"]["key"].as_str().and_then(parse_date),
             ends_at: clock["today"]["endsAt"]
@@ -297,6 +316,28 @@ impl DeviceHistory {
             return None;
         }
         Some(selected)
+    }
+
+    /// The models behind `derived`, or nothing when a day with usage has no models that match it.
+    pub(crate) fn models(
+        &self,
+        device: &DeviceSummary,
+        range: DerivedRange,
+        now: DateTime<Utc>,
+    ) -> Option<Vec<ModelTotal>> {
+        let mut rows = Vec::new();
+        let days = self.derived(device, range, now)?.into_iter();
+        for (day, usage) in days.filter(|(_, usage)| usage.tokens > 0) {
+            let live = device.raw_accounting("today");
+            let models = if live.is_some_and(|live| std::ptr::eq(live, usage)) {
+                device.models("today")?
+            } else {
+                let (tokens, models) = self.models.get(&day)?;
+                (*tokens == usage.tokens).then_some(models)?
+            };
+            rows.extend_from_slice(models);
+        }
+        Some(rows)
     }
 }
 

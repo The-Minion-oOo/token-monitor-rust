@@ -313,6 +313,11 @@ impl Receiver {
         cache.ready.clone()
     }
 
+    /// Whether the first answer about the history of the devices is still on its way.
+    pub(super) fn reads_dashboard_history(&self) -> bool {
+        self.dashboard_history.requested && self.dashboard_history.retry.is_none()
+    }
+
     fn share_usage(&mut self, enabled: bool) {
         let Some(id) = self.active else {
             return;
