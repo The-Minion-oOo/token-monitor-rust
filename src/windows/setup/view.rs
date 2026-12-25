@@ -8,7 +8,7 @@ use crate::desktop_look::{self, Look, bold, icons, rows, sans_style};
 use crate::windows::appearance::Palette;
 use crate::windows::dashboard_backdrop::Background;
 use crate::windows::theme::{Choice, hex, is_light};
-use crate::windows::{currency, detail_tokens, motion, paint_app_icon};
+use crate::windows::{currency, detail_tokens, motion};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Id, Key, Label, Layout, Popup, Rect, Response,
     RichText, Role, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2,
@@ -314,7 +314,7 @@ impl View {
             let min = pos2(center - width / 2.0, area.top() + top);
             Rect::from_min_size(min, vec2(width, height))
         };
-        paint_app_icon(ui.painter(), row(83.5, 66.0, 66.0));
+        marks::paint_app(ui, row(83.5, 66.0, 66.0));
         let title = bold(ui, "Token Monitor").size(29.0).color(look.text);
         centered(ui, row(170.0, 38.0, 600.0), title);
         let tagline = "One live dashboard for every AI coding tool, synced across every machine.";
