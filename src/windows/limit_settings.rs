@@ -26,6 +26,8 @@ pub(super) struct Saved {
     pub(super) show_source: bool,
     mask_emails: bool,
     pub(super) show_used: bool,
+    /// Asks codex-resets.com, so it is off until somebody turns it on.
+    reset_forecast: bool,
 }
 
 impl Default for Saved {
@@ -38,6 +40,7 @@ impl Default for Saved {
             show_source: false,
             mask_emails: false,
             show_used: false,
+            reset_forecast: false,
         }
     }
 }
@@ -95,6 +98,17 @@ impl Settings {
     pub(super) fn set_enabled(&mut self, codex: bool, claude: bool) {
         self.saved.value.codex = codex;
         self.saved.value.claude = claude;
+    }
+
+    /// The switch in the Codex row. Returns true after a saved change.
+    pub(super) fn reset_forecast_ui(&mut self, ui: &mut Ui) -> bool {
+        let mut next = self.saved.value;
+        switch_row(ui, "Reset forecast", &mut next.reset_forecast);
+        note(
+            ui,
+            "Shows the codex-resets.com reset forecast below Codex limits. This data is not provided by OpenAI.",
+        );
+        self.saved.save(next, load)
     }
 
     pub(super) fn summary(&self, language: Language, enabled: usize) -> String {
@@ -160,6 +174,11 @@ fn shared(ctx: &Context) -> Saved {
 /// Whether limit bars count what is used instead of what remains.
 pub(super) fn show_used(ctx: &Context) -> bool {
     shared(ctx).show_used
+}
+
+/// Whether the reset forecast for Codex is on.
+pub(super) fn reset_forecast(ctx: &Context) -> bool {
+    shared(ctx).reset_forecast
 }
 
 /// Whether a reading names where it comes from.
@@ -236,6 +255,17 @@ pub(super) mod tests {
         );
     }
 
+    pub(in crate::windows) fn set_forecast(ctx: &Context, reset_forecast: bool) {
+        let saved = shared(ctx);
+        share(
+            ctx,
+            Saved {
+                reset_forecast,
+                ..saved
+            },
+        );
+    }
+
     fn saved(root: &Path) -> Saved {
         Settings::open(root).saved()
     }
@@ -250,6 +280,7 @@ pub(super) mod tests {
         let defaults = settings.saved();
         assert!(defaults.codex && defaults.claude && !defaults.adaptive);
         assert!(!defaults.show_source && !defaults.mask_emails && !defaults.show_used);
+        assert!(!defaults.reset_forecast);
     }
 
     #[test]
@@ -271,6 +302,20 @@ pub(super) mod tests {
             edit(&mut expected);
             assert_eq!(saved(root.path()), expected, "{control}");
         }
+    }
+
+    #[test]
+    fn the_reset_forecast_is_on_only_after_a_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("limits.json");
+        std::fs::write(&path, r#"{"codex":true,"refresh_minutes":5}"#).unwrap();
+        let mut settings = Settings::open(root.path());
+        assert!(!click_frame(None, |ui| settings.reset_forecast_ui(ui)));
+        assert!(!settings.saved().reset_forecast);
+        assert!(click_frame(Some("Reset forecast"), |ui| {
+            settings.reset_forecast_ui(ui)
+        }));
+        assert!(saved(root.path()).reset_forecast);
     }
 
     #[test]

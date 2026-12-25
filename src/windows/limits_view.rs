@@ -13,6 +13,7 @@ use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window, reading};
 use super::limit_settings;
+use super::reset_forecast;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
@@ -25,6 +26,7 @@ use std::time::Duration;
 impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
         self.plugins.show_quota_alert(ui);
+        self.reset_forecast.follow(ui.ctx());
         match page(ui, &self.limit_accounts) {
             Some(CODEX) => {
                 self.codex_limits.refresh(ui.ctx());
@@ -353,6 +355,9 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
                 let block = ui.push_id(id, |ui| {
                     ui.add_space(if index == 0 { 0.0 } else { 12.0 });
                     let button = provider(ui, own);
+                    if id == CODEX {
+                        reset_forecast::ui(ui, [&font(ui, 11.0), &font(ui, 9.0)]);
+                    }
                     ui.add_space(12.5);
                     button
                 });

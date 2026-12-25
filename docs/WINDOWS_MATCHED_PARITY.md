@@ -1649,7 +1649,7 @@ Tests check the defaults, reopen the settings after each edit, and confirm that 
 These parts are still different:
 
 - Javis can sign in to some providers through a browser window. Rust takes a pasted credential or the sign-in of an installed tool.
-- Javis has options of its own for some providers and a forecast for Codex resets. Rust has neither.
+- Javis has options of its own for some providers. Rust has the forecast for Codex resets, and not the other options yet.
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
 
 For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
