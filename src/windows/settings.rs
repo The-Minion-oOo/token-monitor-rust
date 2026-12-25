@@ -579,6 +579,7 @@ impl TrayApp {
     }
 
     pub(super) fn restart_collection(&mut self, ctx: &egui::Context, clear_archive: bool) {
+            Change::SeparateQoder(separate) => self.display.separate_qoder(ctx, separate),
         let wake = ctx.clone();
         self.refreshing_prices = false;
         self.price_message = None;

@@ -1,6 +1,7 @@
 //! What a tool in Collection settings shows when it is open: where its usage is read from, how,
 //! and what was counted.
 
+use super::display_options;
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::{Look, icons, rows, scaled};
 use crate::usage::ToolSource;
@@ -31,12 +32,15 @@ pub(super) struct Details<'a> {
     pub(super) usage: Usage,
     pub(super) today: NaiveDate,
     pub(super) scanning: bool,
+    /// For Qoder, whether its two versions have their own rows in the Tools list.
+    pub(super) separate: Option<bool>,
 }
 
 pub(super) enum Press {
     Scan,
     Reveal(PathBuf),
     Remove(PathBuf),
+    Separate(bool),
 }
 
 impl Details<'_> {
@@ -85,6 +89,17 @@ impl Details<'_> {
                         press = Some(Press::Reveal(source.path.clone()));
                     }
                 });
+                if let Some(mut separate) = self.separate {
+                    let first = display_options::Options::default().separate_qoder;
+                    let before = separate;
+                    rows::undo_switch(ui, "Show versions separately", &mut separate, first);
+                    let note =
+                        "When enabled, international and CN usage appear as two separate rows.";
+                    text(ui, phrase(ui, note), look.muted, 10.0);
+                    if separate != before {
+                        press = Some(Press::Separate(separate));
+                    }
+                }
             });
         ui.add_space(4.0);
         press
@@ -281,6 +296,7 @@ mod tests {
                     usage: Usage::default(),
                     today: NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),
                     scanning: false,
+                    separate: Some(false),
                 };
                 press = details.ui(ui).or(press.take());
             });
@@ -293,6 +309,8 @@ mod tests {
         let logs = Path::new(r"D:\Logs");
         let shown = press("Show in file manager", false);
         assert!(matches!(shown, Some(Press::Reveal(path)) if path == logs));
+        let apart = press("Show versions separately", true);
+        assert!(matches!(apart, Some(Press::Separate(true))));
         let removed = press(r"Remove custom source: D:\Logs", true);
         assert!(matches!(removed, Some(Press::Remove(path)) if path == logs));
     }

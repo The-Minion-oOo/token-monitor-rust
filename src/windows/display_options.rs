@@ -42,6 +42,8 @@ pub(super) struct Options {
     pub(super) home_vendor_colors: bool,
     /// Whether the app opens with the page and the date range it closed with.
     pub(super) reopen_last: bool,
+    /// Whether the Tools list has one row for each version of Qoder.
+    pub(super) separate_qoder: bool,
 }
 
 impl Default for Options {
@@ -55,16 +57,19 @@ impl Default for Options {
             swap_buttons: false,
             home_vendor_colors: false,
             reopen_last: true,
+            separate_qoder: false,
         }
     }
 }
 
 impl Options {
-    /// A profile from before there was a choice keeps counting and opens as before.
+    /// A profile from before there was a choice keeps counting, opens as before and
+    /// lists the same rows.
     fn earlier() -> Self {
         Self {
             numbers: Numbers::Count,
             reopen_last: false,
+            separate_qoder: true,
             ..Self::default()
         }
     }
@@ -155,6 +160,17 @@ impl Settings {
         if self.0.save(options, load) {
             self.0.value.apply(ctx);
         }
+    }
+
+    pub(super) fn separate_qoder(&mut self, ctx: &Context, separate_qoder: bool) {
+        let options = self.0.value;
+        self.change(
+            ctx,
+            Options {
+                separate_qoder,
+                ..options
+            },
+        );
     }
 
     pub(super) fn motion_ui(&mut self, ui: &mut Ui) {
