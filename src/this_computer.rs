@@ -127,6 +127,20 @@ pub(crate) fn device(folder: &Path) -> Option<String> {
     chosen.or_else(|| Some(saved.id?.to_string()))
 }
 
+/// The ID from Settings that this computer has instead of this `random` one.
+#[cfg(windows)]
+pub(crate) fn chosen(folder: &Path, random: &str) -> Option<String> {
+    let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
+    let same = saved.id.is_some_and(|id| id.to_string() == random);
+    saved.chosen.filter(|id| same && valid_id(id))
+}
+
+/// The random ID of this computer, which versions without a chosen one use.
+pub(crate) fn random(folder: &Path) -> Option<String> {
+    let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
+    Some(saved.id?.to_string())
+}
+
 pub(crate) fn set_device(folder: &Path, id: &str) -> io::Result<()> {
     if device(folder).as_deref() == Some(id) {
         return Ok(());

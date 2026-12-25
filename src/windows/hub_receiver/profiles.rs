@@ -48,12 +48,16 @@ struct TitleCleanup {
     id: u64,
     address: String,
     protected_secret: Vec<u8>,
+    /// The random ID, because earlier versions read no file with another one here.
     device: String,
+    /// The one from Settings, if the titles are under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen: Option<String>,
     owner: String,
 }
 
-/// A Hub that got names of projects which it must not keep, or that has this computer under an
-/// ID it no longer uses.
+/// A Hub that got something about sessions or projects which it must not keep, or that has this
+/// computer under an ID it no longer uses.
 #[derive(Clone, Deserialize, Serialize)]
 struct NameCleanup {
     key: String,
@@ -80,6 +84,10 @@ fn endpoint(id: u64, address: &str, protected_secret: &[u8]) -> Result<Endpoint,
     );
     let secret = std::str::from_utf8(&secret).map_err(|_| SECRET_ERROR)?;
     Endpoint::new(address, secret).map_err(|_| SECRET_ERROR)
+}
+
+fn new_uuid() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 fn valid_uuid(text: &str) -> bool {
@@ -148,6 +156,24 @@ impl ProfileFile {
         self.device_id.as_ref().or(self.producer_id.as_ref())
     }
 
+    /// Lets a Hub forget the titles that it has from this computer under the ID `device`.
+    fn clean_titles(&mut self, index: usize, device: String, owner: String) {
+        let hub = &self.hubs[index];
+        let random = || self.producer_id.clone().unwrap_or_else(new_uuid);
+        let (device, chosen) = match valid_uuid(&device) {
+            true => (device, None),
+            false => (random(), Some(device)),
+        };
+        self.title_cleanup.push(TitleCleanup {
+            id: hub.id,
+            address: hub.address.clone(),
+            protected_secret: hub.protected_secret.clone(),
+            device,
+            chosen,
+            owner,
+        });
+    }
+
     fn valid(&self) -> bool {
         if self.version != VERSION
             || self.next_id == 0
@@ -172,6 +198,7 @@ impl ProfileFile {
                 && !job.protected_secret.is_empty()
                 && valid_uuid(&job.owner)
                 && valid_id(&job.device)
+                && job.chosen.as_deref().is_none_or(valid_id)
                 && owners.insert(job.owner.as_str())
                 && Endpoint::address(&job.address)
                     .is_ok_and(|address| address.as_str() == job.address)
@@ -214,37 +241,29 @@ impl ProfileFile {
 
     fn archive_titles(&mut self, index: usize) {
         let device = self.own_id().cloned();
-        let hub = &mut self.hubs[index];
-        if let (Some(grant), Some(device)) = (hub.title_grant.take(), device)
+        if let (Some(grant), Some(device)) = (self.hubs[index].title_grant.take(), device)
             && grant.armed
         {
-            self.title_cleanup.push(TitleCleanup {
-                id: hub.id,
-                address: hub.address.clone(),
-                protected_secret: hub.protected_secret.clone(),
-                device,
-                owner: grant.owner,
-            });
+            self.clean_titles(index, device, grant.owner);
         }
     }
 
-    /// Ends what depends on sharing sessions with a Hub. It has to give the names back.
+    /// Ends the sharing of sessions with a Hub and what depends on it. The Hub has to give back
+    /// what it got.
     fn end_sessions(&mut self, index: usize) {
-        self.end_names(index);
         self.archive_titles(index);
         let hub = &mut self.hubs[index];
-        (hub.share_sessions, hub.share_details) = (false, false);
+        (hub.share_details, hub.share_projects) = (false, false);
+        self.end(index, |hub| &mut hub.share_sessions);
     }
 
-    fn end_names(&mut self, index: usize) {
-        let hub = &mut self.hubs[index];
-        if !std::mem::take(&mut hub.share_projects) {
-            return;
+    /// Turns a choice off. What the Hub got through it has to go.
+    fn end(&mut self, index: usize, choice: fn(&mut HubProfile) -> &mut bool) {
+        if std::mem::take(choice(&mut self.hubs[index]))
+            && let Some(device) = self.own_id().cloned()
+        {
+            self.clean_up(index, device, false);
         }
-        let Some(device) = self.own_id().cloned() else {
-            return;
-        };
-        self.clean_up(index, device, false);
     }
 
     fn clean_up(&mut self, index: usize, device: String, removes: bool) {
@@ -253,7 +272,7 @@ impl ProfileFile {
         self.name_cleanup
             .retain(|job| job.address != hub.address || job.removes && job.device != device);
         self.name_cleanup.push(NameCleanup {
-            key: uuid::Uuid::new_v4().to_string(),
+            key: new_uuid(),
             id: hub.id,
             address: hub.address.clone(),
             protected_secret: hub.protected_secret.clone(),
@@ -267,6 +286,29 @@ impl ProfileFile {
     fn sends_to(&self, active: Option<u64>, address: &str) -> bool {
         let mut hubs = self.hubs.iter();
         hubs.any(|hub| Some(hub.id) == active && hub.share_usage && hub.address == address)
+    }
+
+    /// Removes the device with the random ID from the Hubs with usage under a chosen one. An
+    /// earlier version sends under the random ID, and the usage would count twice.
+    fn retire_random(&mut self, only: Option<u64>) -> bool {
+        let Some(random) = self
+            .producer_id
+            .clone()
+            .filter(|_| self.device_id.is_some())
+        else {
+            return false;
+        };
+        let mut found = false;
+        for index in 0..self.hubs.len() {
+            let hub = &self.hubs[index];
+            let known = (self.name_cleanup.iter())
+                .any(|job| job.removes && job.device == random && job.address == hub.address);
+            if hub.share_usage && !known && only.is_none_or(|id| id == hub.id) {
+                self.clean_up(index, random.clone(), true);
+                found = true;
+            }
+        }
+        found
     }
 
     fn index(&self, id: u64) -> Result<usize, &'static str> {
@@ -287,13 +329,24 @@ pub(super) struct Profiles {
 impl Profiles {
     pub fn open(root: &Path) -> Self {
         let path = root.join("hub-profiles.json");
-        let file = profile_json::read::<ProfileFile>(&path)
+        let mut file = profile_json::read::<ProfileFile>(&path)
             .ok()
             .filter(ProfileFile::valid);
+        // An earlier version leaves out the chosen ID when it saves this file.
+        if let Some(file) = &mut file
+            && file.device_id.is_none()
+            && let Some(random) = &file.producer_id
+            && let Some(chosen) = this_computer::chosen(root, random)
+        {
+            file.device_id = Some(chosen);
+            file.retire_random(None);
+            // Without that, the next start finds it again.
+            let _ = profile_json::write(&path, file);
+        }
         let own = file.as_ref().and_then(ProfileFile::own_id).cloned();
         let computer = own
             .or_else(|| this_computer::device(root))
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            .unwrap_or_else(new_uuid);
         // Without that file, only an agent can't know the ID.
         let _ = this_computer::set_device(root, &computer);
         Self {
@@ -366,7 +419,7 @@ impl Profiles {
         };
         if next.device_id.is_none() {
             let random = Some(self.computer.clone()).filter(|id| valid_uuid(id));
-            let random = random.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let random = random.unwrap_or_else(new_uuid);
             next.producer_id.get_or_insert(random);
         }
         let own = next.own_id().cloned().unwrap_or_default();
@@ -376,14 +429,7 @@ impl Profiles {
         let old = self.computer.clone();
         for index in 0..next.hubs.len() {
             if let Some(grant) = next.hubs[index].title_grant.take_if(|grant| grant.armed) {
-                let hub = &next.hubs[index];
-                next.title_cleanup.push(TitleCleanup {
-                    id: hub.id,
-                    address: hub.address.clone(),
-                    protected_secret: hub.protected_secret.clone(),
-                    device: old.clone(),
-                    owner: grant.owner,
-                });
+                next.clean_titles(index, old.clone(), grant.owner);
             }
             if next.hubs[index].share_usage {
                 next.clean_up(index, old.clone(), true);
@@ -396,6 +442,26 @@ impl Profiles {
         let _ = this_computer::set_device(self.path.parent().unwrap_or(&self.path), &own);
         self.computer = own;
         Ok(())
+    }
+
+    /// Has the Hub remove this computer under its random ID if it is one of the `devices` there.
+    pub(super) fn retire_random<'a>(
+        &mut self,
+        id: u64,
+        mut devices: impl Iterator<Item = &'a str>,
+    ) -> Result<(), &'static str> {
+        let file = self.file.as_ref().filter(|file| file.device_id.is_some());
+        let Some(random) = file.and_then(|file| file.producer_id.as_deref()) else {
+            return Ok(());
+        };
+        if !devices.any(|device| device == random) || self.removes_device(random) {
+            return Ok(());
+        }
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        match next.retire_random(Some(id)) {
+            true => self.install(next),
+            false => Ok(()),
+        }
     }
 
     /// Whether a Hub is still about to remove the device with this ID.
@@ -421,7 +487,7 @@ impl Profiles {
                 self.computer.clone()
             } else {
                 next.device_id = Some(self.computer.clone());
-                uuid::Uuid::new_v4().to_string()
+                new_uuid()
             };
             next.producer_id.get_or_insert(random);
         } else {
@@ -444,8 +510,9 @@ impl Profiles {
             return Err("Turn on local usage sharing for this Hub first.");
         }
         if profile.share_sessions != enabled {
-            profile.share_sessions = enabled;
-            if !enabled {
+            if enabled {
+                profile.share_sessions = true;
+            } else {
                 next.end_sessions(index);
             }
             self.install(next)?;
@@ -467,7 +534,11 @@ impl Profiles {
             return Err("Turn on session usage sharing for this Hub first.");
         }
         if profile.share_details != enabled {
-            profile.share_details = enabled;
+            if enabled {
+                profile.share_details = true;
+            } else {
+                next.end(index, |hub| &mut hub.share_details);
+            }
             self.install(next)?;
         }
         Ok(())
@@ -493,7 +564,7 @@ impl Profiles {
                 next.name_cleanup
                     .retain(|job| job.removes || job.address != address);
             } else {
-                next.end_names(index);
+                next.end(index, |hub| &mut hub.share_projects);
             }
             self.install(next)?;
         }
@@ -509,7 +580,7 @@ impl Profiles {
     pub(super) fn end_projects(&mut self) -> Result<(), &'static str> {
         let mut next = self.file.clone().ok_or(READ_ERROR)?;
         for index in 0..next.hubs.len() {
-            next.end_names(index);
+            next.end(index, |hub| &mut hub.share_projects);
         }
         self.install(next)
     }
@@ -518,6 +589,15 @@ impl Profiles {
     pub(super) fn name_jobs(&self) -> impl Iterator<Item = (&str, bool)> {
         let jobs = self.file.iter().flat_map(|file| &file.name_cleanup);
         jobs.map(|job| (job.key.as_str(), job.removes))
+    }
+
+    /// Whether a normal upload to the `active` Hub does this job.
+    pub(super) fn upload_does(&self, key: &str, active: Option<u64>) -> bool {
+        self.file.as_ref().is_some_and(|file| {
+            let mut jobs = file.name_cleanup.iter();
+            let job = jobs.find(|job| job.key == key && !job.removes);
+            job.is_some_and(|job| file.sends_to(active, &job.address))
+        })
     }
 
     pub(super) fn finish_names(&mut self, key: &str) -> Result<(), &'static str> {
@@ -596,7 +676,7 @@ impl Profiles {
         if next.hubs[index].title_grant.is_some() {
             return Err("Title sharing is already selected for this Hub.");
         }
-        let owner = uuid::Uuid::new_v4().to_string();
+        let owner = new_uuid();
         next.hubs[index].title_grant = Some(TitleGrant {
             owner: owner.clone(),
             ready: false,
@@ -669,7 +749,7 @@ impl Profiles {
         Ok(Job {
             endpoint: endpoint(job.id, &job.address, &job.protected_secret)?,
             profile: job.id,
-            device: job.device.clone(),
+            device: job.chosen.as_ref().unwrap_or(&job.device).clone(),
             owner: job.owner.clone(),
             intent: Intent::Revoke,
         })
@@ -1039,6 +1119,92 @@ mod tests {
         assert_eq!(jobs(&profiles).len(), 1);
         profiles.abandon_names(true).unwrap();
         assert!(jobs(&Profiles::open(&root.0)).is_empty());
+    }
+
+    #[test]
+    fn an_earlier_version_reads_the_file_after_an_id_was_chosen() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let random = profiles.computer().to_owned();
+        let hub = profiles.save(None, "First", FIRST, "fixture-first-secret");
+        let id = hub.unwrap().0;
+        profiles.share_usage(id, true).unwrap();
+        profiles.share_sessions(id, true).unwrap();
+        for name in ["Desk PC", "Laptop"] {
+            let owner = profiles.enable_titles(id).unwrap();
+            profiles.mark_title_grant(id, &owner, true).unwrap();
+            profiles.choose_id(name).unwrap();
+        }
+        let owner = profiles.enable_titles(id).unwrap();
+        profiles.mark_title_grant(id, &owner, true).unwrap();
+        profiles.disable_titles(id).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&fs::read(root.0.join("hub-profiles.json")).unwrap()).unwrap()
+        };
+        let mut saved = read();
+        // It wants a random ID everywhere, or else it knows none of the Hubs.
+        assert_eq!(saved["producer_id"], *random);
+        let titles = saved["title_cleanup"].as_array().unwrap();
+        assert!(titles.len() == 3 && titles.iter().all(|job| job["device"] == *random));
+        let mut devices: Vec<_> = (profiles.cleanup_owners())
+            .map(|owner| profiles.cleanup_job(owner).unwrap().device)
+            .collect();
+        devices.sort();
+        let mut names = ["Desk PC", "Laptop", &random];
+        names.sort_unstable();
+        assert_eq!(devices, names);
+
+        // It leaves out what it doesn't know, and sends under the random ID.
+        profiles.abandon_names(true).unwrap();
+        for field in ["device_id", "name_cleanup"] {
+            saved.as_object_mut().unwrap().remove(field);
+        }
+        fs::write(&profiles.path, saved.to_string()).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert_eq!(profiles.hubs().len(), 1);
+        assert_eq!(profiles.usage_device(id), Some("Laptop"));
+        assert!(profiles.removes_device(&random) && read()["device_id"] == "Laptop");
+        // If it saved nothing, the list of the Hub shows that it was there.
+        profiles.abandon_names(true).unwrap();
+        profiles.retire_random(id, ["Laptop"].into_iter()).unwrap();
+        assert!(!profiles.removes_device(&random));
+        let listed = ["Laptop", &random];
+        for _ in 0..2 {
+            profiles.retire_random(id, listed.into_iter()).unwrap();
+            assert_eq!(profiles.name_jobs().count(), 1);
+        }
+        assert!(profiles.removes_device(&random));
+        // A random ID that is in use stays.
+        profiles.choose_id("").unwrap();
+        profiles.retire_random(id, listed.into_iter()).unwrap();
+        assert!(!profiles.removes_device(&random));
+    }
+
+    #[test]
+    fn a_hub_gives_sessions_back_when_any_part_of_their_sharing_ends() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let hub = profiles.save(None, "First", FIRST, "fixture-first-secret");
+        let id = hub.unwrap().0;
+        profiles.share_usage(id, true).unwrap();
+        profiles.share_usage(id, false).unwrap();
+        assert_eq!(profiles.name_jobs().count(), 0);
+        type Choice = fn(&mut Profiles, u64, bool) -> Result<(), &'static str>;
+        let ends: [Choice; 4] = [
+            Profiles::share_details,
+            Profiles::share_sessions,
+            Profiles::share_usage,
+            |profiles, id, _| profiles.remove(id),
+        ];
+        for end in ends {
+            profiles.share_usage(id, true).unwrap();
+            profiles.share_sessions(id, true).unwrap();
+            profiles.share_details(id, true).unwrap();
+            assert_eq!(profiles.name_jobs().count(), 0);
+            end(&mut profiles, id, false).unwrap();
+            assert_eq!(profiles.name_jobs().count(), 1);
+            profiles.abandon_names(false).unwrap();
+        }
     }
 
     #[test]

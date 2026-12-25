@@ -1,5 +1,5 @@
-//! Takes the names of projects back from a Hub that gets no more usage from this computer, and
-//! removes this computer where it has an ID that it no longer uses.
+//! Takes sessions and the names of projects back from a Hub that gets no more usage from this
+//! computer, and removes this computer where it has an ID that it no longer uses.
 
 use super::sender::{SessionPages, Upload, deliver};
 use super::{Client, Endpoint, MAX_FRAME, delete_device, get_json};
@@ -18,15 +18,15 @@ pub(crate) struct Job {
     pub device: String,
     /// The Hub shall forget the device and not only its names.
     pub removes: bool,
-    /// The last totals of this computer, which name no projects. None if another upload goes there.
+    /// The last totals of this computer without sessions and projects, if they are known.
     pub summary: Option<Bytes>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Outcome {
-    /// The Hub says itself that it has no names of this device.
+    /// The Hub doesn't have the device, or took totals without sessions and names for it.
     Cleared,
-    /// The Hub took the summary. The next look tells whether that was enough.
+    /// The Hub removed the device. The next look tells whether it stayed away.
     Sent,
     Waiting,
 }
@@ -86,8 +86,7 @@ async fn remove(client: &Client, job: &Job) -> Outcome {
         return Outcome::Waiting;
     };
     // A removed device must not come back through this summary.
-    let device = devices.iter().find(|row| row["deviceId"] == *job.device);
-    if device.is_none_or(|row| !job.removes && row["projectsEnabled"] == false) {
+    if (devices.iter()).all(|row| row["deviceId"] != *job.device) {
         return Outcome::Cleared;
     }
     if job.removes {
@@ -109,7 +108,8 @@ async fn remove(client: &Client, job: &Job) -> Outcome {
         titles: None,
     };
     match deliver(client, &job.endpoint, &upload, false).await {
-        Ok(_) => Outcome::Sent,
+        // Not every Hub says what it has now. Its answer is the only sign that they all give.
+        Ok(_) => Outcome::Cleared,
         Err(_) => Outcome::Waiting,
     }
 }
@@ -135,7 +135,7 @@ mod tests {
         hub.publish_and_wait(&empty, Utc::now(), false);
         let summary = |names: bool| {
             let mut device = json!({
-                "deviceId": "laptop", "updatedAt": Utc::now(), "projectsEnabled": names,
+                "deviceId": "laptop", "updatedAt": Utc::now(),
                 "periods": {"allTime": {"totalTokens": 70, "clients": {"codex": 70}}},
                 "periodWindows": {"today": {"key": day}},
             });
@@ -183,9 +183,10 @@ mod tests {
         let sent = deliver(&client, &named.endpoint, &upload, false);
         assert!(runtime.block_on(sent).is_ok());
         assert!(device().to_string().contains("Shop"));
-        assert_eq!(remove(), Outcome::Sent);
+        // This Hub doesn't say that it has no names, and one answer is enough all the same.
         assert_eq!(remove(), Outcome::Cleared);
         let kept = device();
+        assert_eq!(kept["projectsEnabled"], Value::Null);
         assert!(!kept.to_string().contains("Shop"));
         assert_eq!(kept["periods"]["allTime"]["totalTokens"], 70);
 

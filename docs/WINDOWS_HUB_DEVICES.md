@@ -6,6 +6,8 @@ Open **Settings → Multi-device Sync**. **Devices** lists the devices on the Hu
 
 After a change, each Hub that gets this computer’s usage removes the device with the old ID, so nothing counts twice. If a Hub can’t be reached, the app tries again, and Settings says so until it is done. **Stop trying** ends that, and you can still remove the old device from the list. Your sharing choices stay. Session titles are sent again only to the connected Hub. For other saved Hubs, turn them on again. The terminal agent uses the same ID from its next start.
 
+A version from before this choice sends under the random ID. If you go back to one, it still knows your saved Hubs, but the Hub then counts this computer under both IDs. Remove the device with the chosen name there. When you return to a newer version, it takes up your chosen ID again and removes the device with the random one.
+
 Each upload also names the type of the computer, such as laptop, desktop or server. The app reads it from the firmware on Windows and Linux, and from the model on a Mac. A Hub keeps the last type when an upload has none, and a type it doesn’t know is shown as a computer.
 
 Choose **Remove** on an offline device, then **Confirm removal** within three seconds. The combined total updates when the Hub removes that device. Its old upload revision receives `409`. The Hub still accepts full snapshots from producers with the shared secret, including uploads still in flight. The built-in Windows collector stays on the device list.

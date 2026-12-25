@@ -2323,6 +2323,8 @@ struct TrayApp {
     detail_view: Option<DetailView>,
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
+    /// The sessions, details and projects that the last summary could have.
+    hub_choices: (SessionSharing, bool),
     hub_stale: bool,
     /// For the Hub in this app and for the connected one. An agent can send to one of them.
     usage_senders: [crate::this_computer::Sender; 2],
@@ -2586,6 +2588,7 @@ impl TrayApp {
             detail_view: None,
             detail_revision: 0,
             hub_observed_at: None,
+            hub_choices: Default::default(),
             hub_stale: false,
             usage_senders: [&state_root; 2]
                 .map(|folder| crate::this_computer::Sender::new(folder.clone())),
@@ -3717,6 +3720,8 @@ impl TrayApp {
                 costs: None,
             };
             let interval = self.collection_settings.interval();
+            // A Hub can keep the pages of sessions until the totals have another time.
+            let at = at + chrono::TimeDelta::milliseconds(1);
             let mut device = crate::hub_wire::sender_device(id, usage, at, interval);
             // The Hub keeps the days that it has.
             device.as_object_mut()?.remove("history");
@@ -3729,6 +3734,12 @@ impl TrayApp {
             .watch_hub_session_days(sharing.max(own.sharing()));
         let details = self.hub_receiver.shares_details();
         let sharing_sessions = sharing != SessionSharing::Off;
+        let (shared, detailed) = std::mem::replace(&mut self.hub_choices, (sharing, details));
+        if sharing < shared || (detailed && !details) {
+            // The same for the Hub that still gets usage.
+            let at = &mut self.hub_observed_at;
+            *at = at.map(|at| at + chrono::TimeDelta::milliseconds(1));
+        }
         if !sharing_sessions && !own.sessions {
             self.hub_session_days = None;
         }
@@ -3839,6 +3850,9 @@ impl TrayApp {
                 })
             },
         );
+        if let Some(wait) = self.own_hub.wait() {
+            ctx.request_repaint_after(wait);
+        }
     }
 
     /// Keeps the subscriptions in step with the connected Hub, or else with the one this app runs.

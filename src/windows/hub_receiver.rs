@@ -596,6 +596,13 @@ impl Receiver {
         Duration::from_secs(u64::from(self.profiles.upload_minutes()) * 60)
     }
 
+    /// Whether the Hub has a summary with only what is shared now.
+    fn upload_arrived(&self) -> bool {
+        let choices = self.outbound.map(|(_, _, choices)| choices);
+        choices.is_some_and(|choices| self.uploaded.is_some_and(|last| last.choices == choices))
+            && (self.connection.as_ref()).is_some_and(|connection| !connection.upload_waits())
+    }
+
     fn upload_due(&self) -> Option<Instant> {
         self.uploaded
             .map(|last| last.at + self.upload_interval())
@@ -671,7 +678,21 @@ impl Receiver {
             .flatten();
         self.title_sharing
             .poll(&mut self.profiles, title_profile, ctx);
-        self.name_removal.poll(&mut self.profiles, ctx);
+        if let Some(id) = self.active
+            && self.state.status == Status::Connected
+        {
+            let devices = self
+                .state
+                .snapshot
+                .iter()
+                .flat_map(|all| all.devices.iter());
+            let known = devices.map(|device| device.id.as_str());
+            if let Err(error) = self.profiles.retire_random(id, known) {
+                self.error = Some(error);
+            }
+        }
+        let uploads = (self.active, self.upload_arrived());
+        self.name_removal.poll(&mut self.profiles, uploads, ctx);
         self.sessions.poll(
             self.connection.as_ref(),
             &self.state,
