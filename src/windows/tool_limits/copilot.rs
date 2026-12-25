@@ -140,9 +140,28 @@ async fn read(exe: &Path, token: &str, cancelled: &AtomicBool) -> Result<Snapsho
 }
 
 fn command(exe: &Path, home: &Path) -> Result<Command, Error> {
-    let mut command = Command::new(exe);
+    let command = if cfg!(windows) {
+        // It needs no more than this there.
+        let system = [
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "COMSPEC",
+        ];
+        let names = system.into_iter().chain(proxy::VARIABLES);
+        let mut command = std::process::Command::new(exe);
+        command
+            .env_clear()
+            .envs(names.filter_map(|name| Some((name, env::var_os(name)?))));
+        proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
+        command
+    } else {
+        cli::command(exe, &[])?
+    };
+    let mut command = Command::from(command);
     command
-        .env_clear()
         .current_dir(home)
         .kill_on_drop(true)
         .env("COPILOT_HOME", home)
@@ -151,24 +170,6 @@ fn command(exe: &Path, home: &Path) -> Result<Command, Error> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for name in [
-        "SYSTEMROOT",
-        "SYSTEMDRIVE",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "COMSPEC",
-    ]
-    .into_iter()
-    .chain(proxy::VARIABLES)
-    {
-        if let Some(value) = env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    #[cfg(unix)]
-    cli::add_folder(command.as_std_mut(), exe);
-    proxy::apply(command.as_std_mut()).map_err(|_| Error::Unavailable)?;
     Ok(command)
 }
 
