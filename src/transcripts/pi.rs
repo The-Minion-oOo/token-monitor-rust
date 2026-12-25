@@ -1,4 +1,4 @@
-use super::{Operation, Turn, clean_title, model_name};
+use super::{Operation, Turn, clean_title, model_name, preview};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -8,27 +8,12 @@ pub(super) fn prompt(entry: &Value) -> Option<String> {
         return None;
     }
     if let Some(text) = message["content"].as_str() {
-        return clean_title(&text[..text.floor_char_boundary(text.len().min(512))]);
+        return preview([text]);
     }
     let parts = message["content"].as_array()?;
-    let mut text = String::new();
-    let mut images = 0;
-    for part in parts {
-        if part["type"] == "image" {
-            images += 1;
-        }
-        if part["type"] == "text"
-            && let Some(part) = part["text"].as_str().filter(|part| !part.trim().is_empty())
-        {
-            let end = part.floor_char_boundary(part.len().min(512 - text.len()));
-            text.push_str(&part[..end]);
-            if text.len() == 512 {
-                break;
-            }
-            text.push(' ');
-        }
-    }
-    clean_title(&text).or_else(|| match images {
+    let images = parts.iter().filter(|part| part["type"] == "image").count();
+    let texts = parts.iter().filter(|part| part["type"] == "text");
+    preview(texts.filter_map(|part| part["text"].as_str())).or_else(|| match images {
         0 => None,
         1 => Some("[image]".to_owned()),
         _ => Some(format!("[{images} images]")),

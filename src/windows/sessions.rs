@@ -18,7 +18,7 @@ use crate::session_activity::{Context, Setup, State};
 use crate::session_history::{
     GroupKind, IndexedSession, SessionGroup, SessionIndex, SessionRange, SessionTotals, local_time,
 };
-use crate::transcripts::{Turn, Turns, is_conversation_uuid};
+use crate::transcripts::{Turn, Turns, is_conversation_uuid, process_tool, transcript_id};
 use crate::usage::{ClaudeProcessSession, HomeSession, Session, Tokens, Tool};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -70,7 +70,7 @@ impl SessionView {
             .as_ref()
             .map(|index| &index.rows[position].session);
         let lease = session
-            .filter(|session| session.tool == Tool::Claude)
+            .filter(|session| session.tool == process_tool(&session.id))
             .and_then(|session| self.claude_processes.get(&session.id))
             .and_then(|process| process.state(now.timestamp_millis()));
         if let Some(state) = lease {
@@ -146,7 +146,7 @@ impl SessionView {
             && let Some(index) = &self.index
         {
             for (position, row) in index.rows.iter().enumerate() {
-                if row.session.tool == Tool::Claude
+                if row.session.tool == process_tool(&row.session.id)
                     && self.claude_processes.contains_key(&row.session.id)
                 {
                     self.claude_positions
@@ -188,15 +188,13 @@ impl SessionView {
         let Some((_, _, period)) = &self.period else {
             return;
         };
-        let pending = self
+        let pending: Vec<_> = self
             .pending_claude(today, now.timestamp_millis())
-            .next()
-            .is_some();
+            .map(|(id, ..)| process_tool(id))
+            .collect();
         let mut available: Vec<_> = Tool::ALL
             .into_iter()
-            .filter(|tool| {
-                period.tools[tool.index()].is_some() || (pending && *tool == Tool::Claude)
-            })
+            .filter(|tool| period.tools[tool.index()].is_some() || pending.contains(tool))
             .collect();
         if available.len() < 2 {
             return;
@@ -302,10 +300,12 @@ impl SessionView {
             self.period = Some((today, self.range, index.period(self.range, today)));
         }
         if let (Some(tool), Some((_, _, report))) = (self.tool, &self.period) {
-            let pending = self.pending_claude(today, now_ms).next().is_some();
-            let available = |tool: Tool| {
-                report.tools[tool.index()].is_some() || (pending && tool == Tool::Claude)
-            };
+            let pending: Vec<_> = self
+                .pending_claude(today, now_ms)
+                .map(|(id, ..)| process_tool(id))
+                .collect();
+            let available =
+                |tool: Tool| report.tools[tool.index()].is_some() || pending.contains(&tool);
             if !available(tool)
                 || !Tool::ALL
                     .into_iter()
@@ -395,7 +395,7 @@ impl SessionView {
         if let Some(id) = &self.selected_claude_process {
             let recorded = self.index.as_ref().and_then(|index| {
                 index.rows.iter().position(|row| {
-                    row.session.tool == Tool::Claude
+                    row.session.tool == process_tool(id)
                         && row.session.id == *id
                         && row.coverage(self.range, today).is_some()
                 })
@@ -533,23 +533,26 @@ impl SessionView {
         let now_ms = now.timestamp_millis();
         let query = self.search.query.trim();
         let mut pending = Vec::new();
-        if !self.claude_processes.is_empty() && self.tool.is_none_or(|tool| tool == Tool::Claude) {
+        if !self.claude_processes.is_empty() {
             let lowercase = query.to_lowercase();
             let language = desktop_locale::language(ui);
             for (id, process, state) in self.pending_claude(scope.1, now_ms) {
+                let tool = process_tool(id);
+                if self.tool.is_some_and(|only| only != tool) {
+                    continue;
+                }
                 let title = home::session_rows::claude_process_title(
                     language,
                     id,
                     process.source.title.as_deref(),
                 );
                 if lowercase.is_empty() || {
-                    let visible_id = if is_conversation_uuid(id) { id } else { "" };
-                    let searchable = format!(
-                        "{title} {} {visible_id} {}",
-                        Tool::Claude.search_name(),
-                        scope.1
-                    )
-                    .to_lowercase();
+                    let visible_id = transcript_id(tool, id);
+                    let visible_id = Some(visible_id).filter(|id| is_conversation_uuid(id));
+                    let visible_id = visible_id.unwrap_or_default();
+                    let searchable =
+                        format!("{title} {} {visible_id} {}", tool.search_name(), scope.1)
+                            .to_lowercase();
                     lowercase
                         .split_whitespace()
                         .all(|term| searchable.contains(term))
@@ -634,7 +637,7 @@ impl SessionView {
             }
         }
         let focus_position = focus.as_ref().and_then(|(tool, id)| {
-            if *tool == Tool::Claude
+            if *tool == process_tool(id)
                 && let Some((position, ..)) =
                     pending.iter().find(|(_, pending_id, ..)| pending_id == id)
             {
@@ -702,7 +705,7 @@ impl SessionView {
                             .as_ref()
                             .is_none_or(|(focused, _, _)| *focused != response.id)
                     {
-                        focused = Some((response.id, Tool::Claude, id.clone()));
+                        focused = Some((response.id, process_tool(id), id.clone()));
                     }
                     if response.clicked() {
                         let pointer = response.clicked_by(egui::PointerButton::Primary);
@@ -931,14 +934,15 @@ impl SessionView {
         }
         if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             if !back.clicked_by(egui::PointerButton::Primary) {
-                self.focus_result = Some((Tool::Claude, id.clone()));
+                self.focus_result = Some((process_tool(id), id.clone()));
             }
             self.selected_claude_process = None;
             ui.ctx().request_repaint();
             return;
         }
-        if is_conversation_uuid(id) {
-            session_id_line(ui, id, Palette::workspace(ui));
+        let native = transcript_id(process_tool(id), id);
+        if is_conversation_uuid(native) {
+            session_id_line(ui, native, Palette::workspace(ui));
         }
         ui.small(phrase(ui, "This device"));
         let process = self.live_claude_detail(now_ms);
@@ -1493,7 +1497,8 @@ fn claude_process_row(
         - ui.available_rect_before_wrap().left())
     .max(0.0);
     let (_, area) = ui.allocate_space(egui::vec2(width, layout.height()));
-    let id = ui.make_persistent_id(("session-result", Tool::Claude.index(), id));
+    let tool = process_tool(id);
+    let id = ui.make_persistent_id(("session-result", tool.index(), id));
     let response = ui.interact(area, id, egui::Sense::click());
     let status = phrase(ui, activity_name(state));
     let tokens = phrase(ui, "Tokens unavailable");
@@ -1514,7 +1519,7 @@ fn claude_process_row(
     let left = area.left() + 17.0;
     let right = area.right() - SessionRowLayout::END;
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
-    marks::paint(ui, Mark::Tool(Tool::Claude), mark, 11.0, palette.text);
+    marks::paint(ui, Mark::Tool(tool), mark, 11.0, palette.text);
     let live = RowLive {
         state,
         ..Default::default()
