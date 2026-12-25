@@ -3,6 +3,7 @@ use super::hover::{Change, Hover, Pointer, View};
 use super::items::{Cell, Item, Line, Meter};
 use super::places::{Home, Spot, nearest};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
+use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
 use crate::windows::{
     BenchmarkEvent,
@@ -783,6 +784,17 @@ fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> P
     picture
 }
 
+/// One line, or two when the text is wider than the room for it.
+fn lines_of<'a>(text: &'a str, font: &Font, room: i32) -> Vec<&'a str> {
+    let wide = font.measure_width(text).is_some_and(|width| width > room);
+    let spaces = text.match_indices(' ').map(|(at, _)| at);
+    let middle = spaces.min_by_key(|at| at.abs_diff(text.len() / 2));
+    match middle.filter(|_| wide) {
+        Some(at) => vec![&text[..at], &text[at + 1..]],
+        None => vec![text],
+    }
+}
+
 /// What was left over time above what each day used.
 fn paint_history(
     dc: HDC,
@@ -790,7 +802,7 @@ fn paint_history(
     chart: &Chart,
     color: Color32,
     palette: Palette,
-    (font, dpi): (&Font, u32),
+    (language, font, dpi): (Language, &Font, u32),
 ) {
     let scale = |points: f32| points * dpi as f32 / 96.0;
     let (width, height) = (area.right - area.left, area.bottom - area.top);
@@ -814,15 +826,31 @@ fn paint_history(
         );
     };
     if chart.is_empty() {
-        let note = "History starts with successful readings.";
-        text(dc, font, area, note, palette.secondary, false);
+        let note = language.phrase("History starts with successful readings.");
+        let lines = lines_of(note, font, width);
+        let top = (area.top + area.bottom - line * lines.len() as i32) / 2;
+        for (index, note) in lines.into_iter().enumerate() {
+            let top = top + line * index as i32;
+            let bounds = RECT {
+                top,
+                bottom: top + line,
+                ..area
+            };
+            text(dc, font, bounds, note, palette.secondary, false);
+        }
         return;
     }
     let today = chart.today();
-    let today = today.as_deref().unwrap_or("Insufficient data");
-    caption(area.top, "Remaining over time", "");
-    let used = format!("Today · {today}");
-    caption(area.bottom - line, "Daily quota usage", &used);
+    let today = today
+        .as_deref()
+        .unwrap_or(language.phrase("Insufficient data"));
+    caption(area.top, language.phrase("Remaining over time"), "");
+    let used = format!("{} · {today}", language.phrase("Today"));
+    caption(
+        area.bottom - line,
+        language.phrase("Daily quota usage"),
+        &used,
+    );
     let mut picture = Picture::new(width, height - 2 * line);
     let middle = picture.height as f32 / 2.0;
     let across = width as f32 - scale(2.0);
@@ -932,7 +960,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     }
     if data.cells.is_empty() {
         let row = rect(rail);
-        text(dc, &label.1, row, "Empty", palette.secondary, true);
+        let empty = data.language.phrase("Empty");
+        text(dc, &label.1, row, empty, palette.secondary, true);
     }
     // Dots mark the end of a rail that scrolls.
     let more = [
@@ -1015,7 +1044,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     chart,
                     color,
                     palette,
-                    (&label, geometry.scales.card),
+                    (data.language, &label, geometry.scales.card),
                 );
             }
         }
@@ -1167,6 +1196,7 @@ mod tests {
         };
         let readouts = Readouts {
             cells: Vec::new(),
+            language: Language::English,
             palette: Palette::for_dark(true),
             text_size: Default::default(),
         };
@@ -1232,6 +1262,7 @@ mod tests {
             state.displays = displays;
             state.data = Some(Readouts {
                 cells: Vec::new(),
+                language: Language::English,
                 palette: Palette::for_dark(true),
                 text_size: Default::default(),
             });
@@ -1267,6 +1298,7 @@ mod tests {
         opened: Option<bool>,
     ) -> Vec<[u8; 3]> {
         use super::super::items::{cells, tests::style};
+        use crate::desktop_ui::Compact;
         use crate::windows::surface_facts::{Facts, tests::with_facts};
         let work = Rect {
             x: 0,
@@ -1278,9 +1310,23 @@ mod tests {
         let style = style(false, layout.items.is_none());
         let quota =
             opened.map(|_| crate::windows::limit_history::tests::weekly(chrono::Utc::now()));
+        let named = |language: &Language| name.ends_with(&format!("-{}", language.tag()));
+        let language = Language::CHOICES
+            .into_iter()
+            .find(named)
+            .unwrap_or_default();
+        let compact = Compact {
+            language,
+            ..Compact::default()
+        };
         let cells = with_facts(None, |facts| {
             let quotas = quota.as_ref().map_or(facts.quotas, std::slice::from_ref);
-            cells(&items, &Facts { quotas, ..*facts }, &style).cells
+            let facts = Facts {
+                quotas,
+                compact,
+                ..*facts
+            };
+            cells(&items, &facts, &style).cells
         });
         let rows = cells[active].rows.len();
         let more = |more| if more { HISTORY_LINES } else { 0 };
@@ -1304,6 +1350,7 @@ mod tests {
         state.history = opened.filter(|opened| *opened).map(|_| 0);
         state.data = Some(Readouts {
             cells,
+            language,
             palette: Palette::for_dark(!name.contains("light")),
             text_size: Default::default(),
         });
@@ -1323,6 +1370,93 @@ mod tests {
         let colors: std::collections::BTreeSet<_> = picture.iter().collect();
         assert!(colors.len() > 20, "{name} has text and marks");
         picture
+    }
+
+    #[test]
+    fn the_texts_fit_the_rail_and_the_card_in_every_language() {
+        use super::super::items::{Detail, cells, tests, tool_rows};
+        use crate::desktop_ui::Compact;
+        use crate::usage::Tool;
+        use crate::windows::limit_readings::{self, Window};
+        use crate::windows::surface_facts::{Facts, tests::with_facts};
+        use chrono::{TimeDelta, Utc};
+
+        let font = |points: f32, weight| Font::new(points as i32, weight);
+        let [caption, detail] = [font(9.0, 600), font(9.5, 400)];
+        let [title, row, small] = [font(16.0, 600), font(14.0, 400), font(12.0, 400)];
+        let mut long = Vec::new();
+        let mut check = |language, font: &Font, room: i32, text: &str| {
+            let width = font.measure_width(text).unwrap();
+            if width > room {
+                long.push(format!("{language:?}: {text} is {width} of {room}"));
+            }
+        };
+        let (rail, card) = (64 - 8, 280 - 30);
+        let reset = Some(Utc::now() + TimeDelta::days(20));
+        let spent = Window::timed(300, 100.0, reset);
+        let quotas = [Provider::CODEX, Provider::CLAUDE, Provider::CLAUDE]
+            .map(|provider| limit_readings::tests::quota(provider, vec![spent.clone()]));
+        let mut items = tests::every_item();
+        for detail in [Detail::Tools, Detail::Rate] {
+            items.push(Item::Sessions {
+                running_only: true,
+                by_tool: false,
+                detail,
+            });
+        }
+        for language in Language::CHOICES {
+            let compact = Compact {
+                language,
+                ..Compact::default()
+            };
+            let style = tests::style(false, false);
+            for (quotas, empty) in [(&quotas[..], false), (&[], false), (&[], true)] {
+                let cells = with_facts(None, |facts| {
+                    let mut facts = Facts {
+                        quotas,
+                        compact,
+                        ..*facts
+                    };
+                    if empty {
+                        facts.usage.snapshot = None;
+                        facts.usage.lifetime = None;
+                    }
+                    cells(&items, &facts, &style).cells
+                });
+                for cell in &cells {
+                    check(language, &caption, rail, cell.caption);
+                    check(
+                        language,
+                        &detail,
+                        rail,
+                        cell.detail.as_deref().unwrap_or(""),
+                    );
+                    let logo = if cell.provider.is_some() { 21 } else { 0 };
+                    check(language, &title, card - logo, &cell.title);
+                    check(language, &small, card, cell.hint);
+                    for line in &cell.rows {
+                        let logo = if line.tool.is_some() { 19 } else { 0 };
+                        check(language, &row, card - logo, &line.text);
+                    }
+                }
+            }
+            let counts = std::array::from_fn::<_, { Tool::ALL.len() }, _>(|_| 12_345_678);
+            for line in tool_rows(language, counts) {
+                let logo = if line.tool.is_some() { 19 } else { 0 };
+                check(language, &row, card - logo, &line.text);
+            }
+            let phrase = |text| language.phrase(text);
+            check(language, &caption, rail, phrase("Empty"));
+            check(language, &small, card, phrase("Remaining over time"));
+            let note = phrase("History starts with successful readings.");
+            for note in lines_of(note, &small, card) {
+                check(language, &small, card, note);
+            }
+            let [today, none] = ["Today", "Insufficient data"].map(phrase);
+            let days = format!("{} {today} · {none}", phrase("Daily quota usage"));
+            check(language, &small, card, &days);
+        }
+        assert!(long.is_empty(), "{long:#?}");
     }
 
     #[test]
@@ -1357,6 +1491,12 @@ mod tests {
                 [index, 0],
                 None,
             );
+        }
+        for language in [Language::Japanese, Language::Portuguese, Language::Spanish] {
+            let named = |card: &str| format!("dock-{card}-{}", language.tag());
+            assert_ne!(top, dock(&named("top"), custom(), 288, [1, 0], None));
+            let open = Some(true);
+            dock(&named("history"), Layout::default(), 96, [2, 0], open);
         }
         let before = handles();
         for _ in 0..100 {

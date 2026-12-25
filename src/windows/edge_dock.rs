@@ -15,7 +15,7 @@ use super::{
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
 };
-use crate::desktop_locale::{self, Text, language, phrase};
+use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
 use crate::desktop_look::rows::{card, choices, hero, menu, note, slider, surface, switch_row};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
@@ -302,6 +302,7 @@ where
 #[derive(Clone, Debug, PartialEq)]
 struct Readouts {
     cells: Vec<Cell>,
+    language: Language,
     palette: Palette,
     text_size: TextSize,
 }
@@ -319,7 +320,7 @@ pub(super) struct Dock {
     /// Whether `windows` has the docks that the settings and displays need.
     placed: bool,
     sender: Sender<Action>,
-    last_style: Option<(Palette, TextSize, currency::Display, bool)>,
+    last_style: Option<(Palette, Language, TextSize, currency::Display, bool)>,
     expiry: Option<Instant>,
     dirty: bool,
     benchmark: bool,
@@ -589,7 +590,8 @@ impl Dock {
         let now = Instant::now();
         let palette = Palette::active(ctx);
         let show_used = limit_settings::show_used(ctx);
-        let style = (palette, text_size, currency, show_used);
+        let language = language_of(ctx);
+        let style = (palette, language, text_size, currency, show_used);
         if !self.dirty
             && self.last_style == Some(style)
             && self.expiry.is_none_or(|when| now < when)
@@ -619,6 +621,7 @@ impl Dock {
         }
         let readouts = Readouts {
             cells,
+            language,
             palette,
             text_size,
         };
