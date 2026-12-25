@@ -905,9 +905,9 @@ impl Store {
     }
 
     fn write_settled(&self, settled: &mut Settled) -> io::Result<()> {
-        let last = settled.days.last_key_value().map(|(day, _)| *day);
-        if let Some(first) = last.and_then(|day| day.checked_sub_days(Days::new(RETAIN_DAYS))) {
-            settled.days.retain(|day, _| *day > first);
+        // By their number, because a wrong clock can add a day that is far ahead of the others.
+        while settled.days.len() > RETAIN_DAYS as usize {
+            settled.days.pop_first();
         }
         self.write(&self.dir.join(SETTLED_FILE), &self.encode(&*settled)?)
     }
@@ -1799,6 +1799,30 @@ mod tests {
         let history = store.history("2026-12-03".parse().unwrap());
         let tokens = |index: usize| history.days[index].tokens[Tool::Zed.index()];
         assert_eq!((tokens(1), tokens(2)), (0, 170));
+    }
+
+    #[test]
+    fn a_day_far_ahead_does_not_remove_the_others() {
+        let temp = Fixture::new();
+        let store = temp.store();
+        let _lock = store.lock().unwrap();
+        let first: NaiveDate = "2026-12-01".parse().unwrap();
+        let far = "2099-01-01".parse().unwrap();
+        for (days, kept) in [(3, 4), (RETAIN_DAYS as usize, RETAIN_DAYS as usize)] {
+            let day = SavedDay {
+                sessions: DaySessions::new(),
+                amp_counted_once: true,
+            };
+            let days = first.iter_days().take(days).chain([far]);
+            let mut settled = Settled {
+                amp: store.sources.amp.clone(),
+                days: days.map(|date| (date, day.clone())).collect(),
+            };
+            store.write_settled(&mut settled).unwrap();
+            assert_eq!(settled.days.len(), kept);
+            assert!(settled.days.contains_key(&far));
+            assert_eq!(settled.days.contains_key(&first), kept == 4);
+        }
     }
 
     fn one_zed(day: &str, tokens: u64) -> Snapshot {
