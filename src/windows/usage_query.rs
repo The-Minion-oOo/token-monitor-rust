@@ -8,6 +8,7 @@ use super::{Period, TrayApp};
 use crate::desktop_plugins::Plugin;
 use crate::usage::{ModelReport, ModelTotal, Tokens};
 use chrono::Utc;
+use eframe::egui::Context;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,6 +18,8 @@ pub(super) enum Answer {
     /// The usage is still being read.
     Checking,
     Unavailable,
+    /// Another device did not send its models for these days.
+    Missing,
     Ready(Vec<ModelTotal>),
 }
 
@@ -30,15 +33,36 @@ pub(super) struct Reply {
 }
 
 impl TrayApp {
-    pub(super) fn model_totals(&self, plugin: Plugin, period: Period) -> Answer {
+    pub(super) fn model_totals(&mut self, plugin: Plugin, period: Period, ctx: &Context) -> Answer {
         if !self.plugins.reads_models(plugin) {
             return Answer::Denied;
         }
-        let local = || self.local_model_totals(period);
-        match self.dashboard_window.device_scope() {
-            Some(scope) => scope.model_totals(period, local, Utc::now()),
-            None => local(),
+        let Some(scope) = self.dashboard_window.device_scope() else {
+            return self.local_model_totals(period);
+        };
+        let now = Utc::now();
+        // Days before today come from the history of the other devices.
+        let mut days = Err(Answer::Missing);
+        if period.derived().is_some() {
+            let history = if scope.uses_hosted_hub() {
+                self.dashboard_window.dashboard_hosted_history()
+            } else {
+                self.hub_receiver.dashboard_history(true, ctx)
+            };
+            if let Some(history) = &history
+                && let Some(end) = scope.next_history_day(history, now)
+                && let Ok(wait) = (end - now).to_std()
+            {
+                ctx.request_repaint_after(wait);
+            }
+            days = history.ok_or(if self.hub_receiver.reads_dashboard_history() {
+                Answer::Checking
+            } else {
+                Answer::Missing
+            });
         }
+        let days = days.as_deref().map_err(Answer::clone);
+        scope.model_totals(period, || self.local_model_totals(period), days, now)
     }
 
     fn local_model_totals(&self, period: Period) -> Answer {

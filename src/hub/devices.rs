@@ -493,24 +493,59 @@ impl DeviceTool {
 #[cfg(windows)]
 fn model_totals(period: &Value) -> Option<Box<[ModelTotal]>> {
     let total = count(field(period, "totalTokens", "total_tokens"))?;
-    let empty = Map::new();
-    let models = period["models"].as_object().unwrap_or(&empty);
+    let models = period["models"].as_object().into_iter().flatten();
+    let models = models.map(|(model, tokens)| {
+        let part = |map: &str| &period[map][model];
+        let parts = [
+            part("modelOutputs"),
+            part("modelCacheReads"),
+            part("modelCacheWrites"),
+            part("modelUnclassifiedTokens"),
+        ];
+        (model, tokens, parts)
+    });
+    read_models(total, models)
+}
+
+/// The tokens and the models of a day in a history, with the same rule.
+#[cfg(windows)]
+pub(super) fn day_models(day: &Value) -> Option<(u64, Box<[ModelTotal]>)> {
+    let total = count(&day["tokens"])?;
+    let models = day["perModel"].as_object().into_iter().flatten();
+    let models = models.map(|(model, fields)| {
+        let parts = [
+            &fields["outputTokens"],
+            &fields["cacheReadTokens"],
+            &fields["cacheWriteTokens"],
+            &fields["unclassifiedTokens"],
+        ];
+        (model, &fields["tokens"], parts)
+    });
+    Some((total, read_models(total, models)?))
+}
+
+/// Reads each model with its tokens, output, cache reads and writes, and unclassified tokens.
+#[cfg(windows)]
+fn read_models<'a>(
+    total: u64,
+    models: impl Iterator<Item = (&'a String, &'a Value, [&'a Value; 4])>,
+) -> Option<Box<[ModelTotal]>> {
     let mut rows = Vec::new();
     let mut sum = 0_u64;
-    for (model, value) in models {
-        let tokens = count(value)?;
+    for (model, tokens, parts) in models {
+        let tokens = count(tokens)?;
         sum = sum.checked_add(tokens)?;
-        let part = |map: &str| match &period[map][model] {
+        let part = |value: &Value| match value {
             Value::Null => Some(None),
             value => count(value).map(Some),
         };
         let row = ModelTotal {
             name: clean(model, 120).unwrap_or_default(),
             tokens,
-            output: part("modelOutputs")?,
-            cache_read: part("modelCacheReads")?,
-            cache_write: part("modelCacheWrites")?,
-            unclassified: part("modelUnclassifiedTokens")?,
+            output: part(parts[0])?,
+            cache_read: part(parts[1])?,
+            cache_write: part(parts[2])?,
+            unclassified: part(parts[3])?,
         };
         let parts = [
             row.output,

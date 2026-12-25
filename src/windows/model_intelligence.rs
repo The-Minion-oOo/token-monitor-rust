@@ -186,6 +186,10 @@ impl<'a> Page<'a> {
             None => self.words.empty,
             Some(Answer::Checking) => self.words.checking,
             Some(Answer::Unavailable) => self.words.unavailable,
+            Some(Answer::Missing) => phrase(
+                ui,
+                "Another device has not shared its models for all of these days",
+            ),
             Some(Answer::Ready(_)) => self.words.unused,
             Some(Answer::Denied) => phrase(
                 ui,
@@ -1457,6 +1461,10 @@ mod tests {
         assert!(names.has("Checking…"));
         for (answer, text) in [
             (Answer::Unavailable, "Model usage unavailable"),
+            (
+                Answer::Missing,
+                "Another device has not shared its models for all of these days",
+            ),
             (
                 Answer::Ready(Vec::new()),
                 "No matching models with recorded usage",
