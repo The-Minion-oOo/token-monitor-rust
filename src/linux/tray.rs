@@ -1,3 +1,4 @@
+use crate::desktop_locale::{Text, language_of};
 use crate::desktop_ui::icon_pixels;
 use crate::desktop_usage::TITLE;
 use eframe::egui::Context;
@@ -73,11 +74,14 @@ impl Tray for Item {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        let language = language_of(&self.ctx);
         let entries: [(&str, fn() -> Action); 4] = [
-            ("Home", || Action::Open(Page::Home)),
-            ("Dashboard", || Action::Open(Page::Dashboard)),
-            ("Refresh", || Action::Refresh),
-            ("Quit", || Action::Quit),
+            (language.text(Text::Home), || Action::Open(Page::Home)),
+            (language.text(Text::Dashboard), || {
+                Action::Open(Page::Dashboard)
+            }),
+            (language.text(Text::Refresh), || Action::Refresh),
+            (language.phrase("Quit"), || Action::Quit),
         ];
         entries
             .into_iter()
@@ -129,6 +133,7 @@ impl Worker {
                         if !handle.is_closed() {
                             item.send(Action::TrayReady(true));
                         }
+                        let mut shown = language_of(&item.ctx);
                         while !handle.is_closed() {
                             tokio::select! {
                                 biased;
@@ -140,6 +145,12 @@ impl Worker {
                                 }
                                 if !host_available(&connection).await {
                                     break;
+                            }
+                            // An update makes the menu again.
+                            let language = language_of(&item.ctx);
+                            if language != shown {
+                                shown = language;
+                                handle.update(|_| {}).await;
                             }
                         }
                         item.send(Action::TrayReady(false));
@@ -168,5 +179,34 @@ impl Drop for Worker {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_locale::{Language, Settings};
+
+    #[test]
+    fn the_menu_follows_the_language() {
+        let (root, ctx) = (tempfile::tempdir().unwrap(), Context::default());
+        let mut settings = Settings::open(root.path(), &ctx, false);
+        let (sender, _actions) = std::sync::mpsc::channel();
+        let item = Item {
+            sender,
+            ctx: ctx.clone(),
+        };
+        let mut labels = |language| {
+            assert!(settings.choose(language, &ctx));
+            let entries = item.menu().into_iter().map(|entry| match entry {
+                ksni::MenuItem::Standard(entry) => entry.label,
+                _ => unreachable!("only plain entries"),
+            });
+            entries.collect::<Vec<_>>()
+        };
+        let english = labels(Language::English);
+        assert_eq!(english, ["Home", "Dashboard", "Refresh", "Quit"]);
+        let spanish = labels(Language::Spanish);
+        assert_eq!(spanish, ["Inicio", "Panel", "Actualizar", "Salir"]);
     }
 }

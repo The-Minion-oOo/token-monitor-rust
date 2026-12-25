@@ -188,20 +188,24 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
     }
 }
 
-fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+fn menu(language: Language) -> Result<Menu, tray_icon::menu::Error> {
     let menu = Menu::new();
     for (id, label) in [
-        ("home", "Home"),
-        ("dashboard", "Dashboard"),
-        ("settings", "Settings"),
-        ("refresh", "Refresh"),
-        ("quit", "Quit"),
+        ("home", language.text(Text::Home)),
+        ("dashboard", language.text(Text::Dashboard)),
+        ("settings", language.text(Text::Settings)),
+        ("refresh", language.text(Text::Refresh)),
+        ("quit", language.phrase("Quit")),
     ] {
         menu.append(&MenuItem::with_id(id, label, true, None))?;
     }
+    Ok(menu)
+}
+
+fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let tray = TrayIconBuilder::new()
         .with_tooltip(TITLE)
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu(desktop_locale::language_of(ctx))?))
         .with_menu_on_left_click(false)
         .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
         .build()?;
@@ -330,6 +334,7 @@ struct Desktop {
     collector: Collector,
     tray: Option<TrayIcon>,
     menu_title: Option<String>,
+    menu_language: Language,
     actions: Receiver<Action>,
     page: Page,
     period: usize,
@@ -410,6 +415,7 @@ impl Desktop {
             collector,
             tray,
             menu_title: None,
+            menu_language: desktop_locale::language_of(ctx),
             actions,
             page: Page::Home,
             period: 0,
@@ -865,6 +871,13 @@ impl eframe::App for Desktop {
         if let Some(tray) = &self.tray {
             let next = self.preferences.saved.menu_readout.text(reports);
             self.pending_report |= readout::update_title(tray, &mut self.menu_title, next);
+            let language = desktop_locale::language_of(ctx);
+            if language != self.menu_language
+                && let Ok(menu) = menu(language)
+            {
+                tray.set_menu(Some(Box::new(menu)));
+                self.menu_language = language;
+            }
         }
         if open_home || bubble.opened {
             self.action(ctx, frame, Action::Open(Page::Home));
