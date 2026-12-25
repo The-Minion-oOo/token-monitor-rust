@@ -889,7 +889,7 @@ impl Archive {
             let looked = state.look(scan, day);
             state.in_vain_at = missing(state).then(Instant::now);
             if (scan.cancelled)() {
-                return looked.and(Err("The scanner stopped before returning a report."));
+                return looked.and(Err(super::STOPPED));
             }
         }
         let unclear = missing(state);

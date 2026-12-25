@@ -89,6 +89,7 @@ const MODEL_SPACING: Duration = wait_millis(30_000);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const STOPPED: &str = "The scanner stopped before returning a report.";
 const LIVE_THREADS: usize = 4;
 const REPORT_LIMIT: u64 = if cfg!(test) {
     1024 * 1024
@@ -1697,7 +1698,7 @@ fn read_live<T: Output + Send + 'static>(
     codex_work::leave_out_logged(config, &wsl::RunningDistributions::default());
     let clients = scanner_clients(config, cursor);
     command.arg("--client").arg(&clients);
-    let wsl = if config.scan_wsl {
+    let mut wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
         wsl::Roots::default()
@@ -1712,7 +1713,7 @@ fn read_live<T: Output + Send + 'static>(
     // The scanner refuses an empty list, as when Cursor is the only tracked tool and its
     // exports can't be read.
     let empty = clients.is_empty().then(|| empty_report(&arguments));
-    if !wsl.has_copies() {
+    if !wsl.has_homes() {
         let result = match empty {
             Some(report) => read(&mut report.as_slice()),
             None => read_scanner(config, command, &wsl, limit, read, &cancelled)?,
@@ -1720,15 +1721,35 @@ fn read_live<T: Output + Send + 'static>(
         verify()?;
         return Ok(result);
     }
-    // Reports of copied homes can only be added to a complete report.
+    // Reports of single homes can only be added to a complete report.
     let report = match empty {
         Some(report) => report,
-        None => read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
-            .map_err(|_| UNREADABLE_OUTPUT)?,
+        None => {
+            let again = same_command(&command);
+            let mut report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled);
+            if matches!(report, Err(STOPPED)) && wsl.joined() && !cancelled() {
+                // A slow distribution must not hold up the usage of Windows.
+                config.wsl_sources.separate(&mut wsl);
+                report = read_scanner(config, again, &wsl, limit, read_bytes, &cancelled);
+            }
+            report?.map_err(|_| UNREADABLE_OUTPUT)?
+        }
     };
     verify()?;
-    let report = wsl::add_copies(config, &arguments, &wsl, report, limit, &cancelled)?;
+    let report = wsl::add_homes(config, &arguments, &wsl, report, limit, &cancelled)?;
     Ok(read(&mut report.as_slice()))
+}
+
+fn same_command(command: &Command) -> Command {
+    let mut same = Command::new(command.get_program());
+    same.args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => same.env(name, value),
+            None => same.env_remove(name),
+        };
+    }
+    same
 }
 
 /// What the scanner returns for these arguments when it finds nothing.
@@ -1905,7 +1926,7 @@ fn read_scanner<T: Output + Send + 'static>(
     cancelled: impl Fn() -> bool,
 ) -> Result<T, &'static str> {
     if cancelled() {
-        return Err("The scanner stopped before returning a report.");
+        return Err(STOPPED);
     }
     let extra = config.scan_path_env(wsl.scan_paths());
     command
@@ -1940,12 +1961,20 @@ fn read_scanner<T: Output + Send + 'static>(
         let value = read(&mut report);
         (value, report.limit() == 0)
     });
+    let time_limit = SCAN_TIMEOUT;
+    #[cfg(all(test, windows))]
+    let time_limit = config
+        .wsl_sources
+        .time_limit
+        .lock()
+        .unwrap()
+        .unwrap_or(time_limit);
     let start = Instant::now();
     let result = loop {
-        if cancelled() || start.elapsed() >= SCAN_TIMEOUT {
+        if cancelled() || start.elapsed() >= time_limit {
             let _ = child.kill();
             let _ = child.wait();
-            break Err("The scanner stopped before returning a report.");
+            break Err(STOPPED);
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.success()),
