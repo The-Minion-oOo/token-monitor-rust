@@ -19,7 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::sync::watch;
 
-use store::{Folder, Store, Summary, Usage};
+use store::{Folder, Store, Summary, Usage, machine};
 
 const POLL: Duration = Duration::from_secs(10);
 
@@ -371,7 +371,7 @@ async fn run(
     output: Arc<Mutex<View>>,
     ctx: Context,
 ) {
-    let mut store: Option<(Store, Subscriptions)> = None;
+    let mut store: Option<(Store, String, Subscriptions)> = None;
     let mut view = View::default();
     loop {
         let current = input.borrow_and_update().clone();
@@ -385,12 +385,13 @@ async fn run(
         }
         if let Some(folder) = current.folder {
             if store.is_none() {
-                store = Store::open(&state, folder).ok().map(|store| {
-                    let subscriptions = Subscriptions::new(&state, &store.writer());
-                    (store, subscriptions)
+                store = Store::open(&state, folder, machine()).ok().map(|store| {
+                    let writer = store.writer();
+                    let subscriptions = Subscriptions::new(&state, &writer);
+                    (store, writer, subscriptions)
                 });
             }
-            if let Some((store, subscriptions)) = &mut store {
+            if let Some((store, writer, subscriptions)) = &mut store {
                 let now = Utc::now();
                 let active = || {
                     let live = input.borrow();
@@ -406,6 +407,11 @@ async fn run(
                         view.waiting = true;
                         view.summary = store.summary(current.usage.as_ref(), now, true);
                     }
+                }
+                if *writer != store.writer() {
+                    // Another Mac had the same name, and its documents are not from here.
+                    *writer = store.writer();
+                    *subscriptions = Subscriptions::new(&state, writer);
                 }
                 if current.subscriptions
                     && let Ok(shelf) = store.shelf(active)
