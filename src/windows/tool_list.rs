@@ -415,7 +415,7 @@ impl Settings {
         let middle = rect.center().y;
         let title = lay(group_label(ui, name.clone()));
         let action = phrase(ui, if open { "Collapse" } else { "Show all" });
-        let action = lay(RichText::new(action).small());
+        let action = lay(RichText::new(action).small().color(look.muted));
         let chevron = Rect::from_center_size(pos2(rect.right() - 6.0, middle), vec2(12.0, 12.0));
         let icon = if open {
             icons::CHEVRON_UP
