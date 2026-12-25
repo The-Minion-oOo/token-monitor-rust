@@ -9,7 +9,7 @@ use super::summary::{Change, Fleet, News, Usage};
 use super::term::{self, Input, Key, Raw};
 use super::words::Word;
 use super::{Note, Report};
-use crate::hub::Watch;
+use crate::hub::{Published, Watch};
 use crate::language::{Language, preferred_languages};
 use crate::source_stamp::{LONGEST_SKIP, Sources, Stamp};
 use chrono::{Local, Utc};
@@ -102,12 +102,14 @@ impl Dashboard {
         }
         let mut minute = tokio::time::interval(Duration::from_secs(60));
         let mut resized = Resized::new()?;
+        let mut passed = false;
         loop {
             if let Some(hub) = &mut hub
                 && let Some(published) = hub.latest()
             {
-                self.board.borrow_mut().served(&published.stats);
+                self.board.borrow_mut().follow(published, passed);
             }
+            passed = false;
             if !term::open() {
                 // A background task crashed and its message is on the screen. Ctrl+C still ends
                 // the program.
@@ -128,7 +130,7 @@ impl Dashboard {
                 () = resized.wait() => (),
                 () = changed(&mut hub) => (),
                 // The time since an upload is part of what is shown.
-                _ = minute.tick() => (),
+                _ = minute.tick() => passed = true,
             }
         }
     }
@@ -329,6 +331,8 @@ struct Board {
     hub_first: bool,
     /// Whether the Hub was seen. What it has at the start is not news.
     seen: bool,
+    /// What the Hub served when it was read last.
+    published: Option<Arc<Published>>,
     selection: Option<String>,
     agent: Option<AgentState>,
     hub: Option<HubState>,
@@ -346,6 +350,7 @@ impl Board {
             tab: 0,
             hub_first: hub.is_some(),
             seen: false,
+            published: None,
             selection: None,
             agent: agent.map(|(device, host)| AgentState {
                 device,
@@ -468,6 +473,16 @@ impl Board {
             }
         };
         remember(&mut agent.events, news);
+    }
+
+    /// Every key brings this here too, so only something new is read, or the same after a
+    /// minute, when a device can have become quiet.
+    fn follow(&mut self, published: Arc<Published>, minute: bool) {
+        let same = |last: &Arc<Published>| Arc::ptr_eq(last, &published);
+        if minute || !self.published.as_ref().is_some_and(same) {
+            self.served(&published.stats);
+            self.published = Some(published);
+        }
     }
 
     /// What the Hub of this computer serves now.
@@ -593,6 +608,31 @@ mod tests {
         let mut hub = Board::new(LOOK, None, Some(hub));
         assert!(hub.press(Key::Tab));
         assert!(page(&hub).contains("Listening on"));
+    }
+
+    #[test]
+    fn what_a_hub_serves_is_read_once_and_after_each_minute() {
+        let published = |tokens| {
+            Arc::new(Published {
+                stats: stats(&[device("a", tokens)]),
+                devices: json!([]),
+                history: json!({}),
+            })
+        };
+        let mut board = both();
+        // Forgets what was read, so that it shows whether it is read again.
+        let mut reads = |published: &Arc<Published>, minute| {
+            board.hub.as_mut().unwrap().fleet = Fleet::default();
+            board.follow(published.clone(), minute);
+            !board.hub.as_ref().unwrap().fleet.devices.is_empty()
+        };
+        let first = published(30);
+        assert!(reads(&first, false));
+        assert!(!reads(&first, false), "a key was pressed");
+        assert!(reads(&first, true));
+        assert!(!reads(&first, false));
+        // An equal one that was served later is a new one.
+        assert!(reads(&published(30), false));
     }
 
     #[test]
