@@ -305,6 +305,12 @@ Open **Settings → Appearance** to set zoom from 70% to 160%. Text size stays s
 
 I replayed the Windows Appearance settings with generated Codex and Claude Code usage. Javis v0.109.0 and Rust both reopened at 125% zoom with Largest text and 400 Today tokens. The Javis renderer reported a device scale of 1.25 at 100% Windows scaling. The Rust layout test checked the date controls at the logical width of a 340-pixel window with Largest text and 160% zoom. The zoom shortcuts leave the recorded key combination available while the shortcut recorder is open. Native drag, mixed-DPI interaction, and updated captures remain open. [Appearance replay](../benchmarks/windows_appearance.py) · [Profile import replay](../benchmarks/desktop_import_replay.py)
 
+### Dashboard text size
+
+The Dashboard follows the text size too. I set it to Largest in both apps and captured the Overview at 1180 × 900 with the same generated usage. Javis ran v0.114.0. The large totals keep their size in both.
+
+![Rust and Javis v0.114.0 side by side: the Dashboard with the largest text size.](assets/windows-matched/dashboard-text-size.jpg)
+
 ### Window level
 
 The Windows caption pin, the tray menu, and Settings → Window share the saved Floating, Normal, and Desktop Pinned selection. The tests reopened all three modes, checked an unreadable preference, and verified that a failed save keeps the existing selection.
@@ -1617,6 +1623,12 @@ The three Codex Work switches have the same names, order, and defaults as in Jav
 ![Rust and Javis v0.114.0 side by side: the Codex Work switches in the Collection settings.](assets/windows-matched/codex-work-settings.jpg)
 
 Javis has the switches inside the opened Codex row and explains them in a hint under the pointer. Rust has no page for a single tool, so they have a card of their own. It says before you turn a switch on what the app connects to, what it reads, and what it doesn't send. [Tasks from ChatGPT](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
+
+### Cursor usage
+
+I show only the Rust card, because the two apps sign in to Cursor in different ways. On the right is the sync with its switch turned on and no saved token, so the app contacted nobody. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md)
+
+![The Cursor usage card in Rust with account exports, and with the sync turned on.](assets/windows-matched/cursor-usage.jpg)
 
 For a capture with a generated profile, start the app with `--benchmark` and send `settings-collection` on standard input.
 
