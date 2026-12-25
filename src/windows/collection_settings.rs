@@ -1,4 +1,5 @@
 use super::cursor_sync::Sync;
+use super::display_options::Options;
 use super::installed_tools::Finder;
 use super::limit_credentials::Credentials;
 use super::profile_json::{self, Stored};
@@ -263,6 +264,8 @@ pub(super) enum Change {
     Restart,
     FullScan,
     ClearArchive,
+    /// Whether the Tools list keeps the two versions of Qoder apart.
+    SeparateQoder(bool),
 }
 
 impl Settings {
@@ -521,6 +524,8 @@ impl Settings {
                 usage: usage(tool),
                 today: Local::now().date_naive(),
                 scanning: self.scan == Scan::Running,
+                separate: matches!(tool, Tool::Qoder | Tool::QoderCn)
+                    .then(|| Options::of(ui.ctx()).separate_qoder),
             };
             press = details.ui(ui).map(|press| (tool, press)).or(press.take());
         };
@@ -535,6 +540,7 @@ impl Settings {
                 self.scan = Scan::Running;
                 change = Change::FullScan;
             }
+            Some((_, Press::Separate(separate))) => change = Change::SeparateQoder(separate),
             Some((_, Press::Reveal(path))) => {
                 super::advanced_settings::open_folder(&path);
             }
