@@ -251,6 +251,11 @@ pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
     FontId::new(scaled(ui, size), family)
 }
 
+/// The bold face that also draws the app's mark.
+pub(crate) fn mark_font(ctx: &Context) -> FontFamily {
+    named(ctx, BOLD)
+}
+
 fn scale_id() -> eframe::egui::Id {
     eframe::egui::Id::unique("text-scale")
 }

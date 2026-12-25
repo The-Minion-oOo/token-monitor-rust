@@ -125,6 +125,7 @@ pub(super) fn draw(
         tab(Pane::Overview, language.text(Text::Overview)),
         tab(Pane::Trends, language.text(Text::Trends)),
         tab(Pane::Subscriptions, language.text(Text::Subscriptions)),
+        tab(Pane::Recap, language.phrase("Recap")),
     ];
     let pages = content.pages.iter();
     let pages = pages.map(|&page| tab(Pane::Plugin(page), language.phrase(page.title())));
@@ -226,7 +227,7 @@ pub(super) fn draw(
     }
 
     let date_bounds = bounds.dates.shrink2(vec2(0.0, 0.5));
-    let dates_visible = rendered_pane != Pane::Subscriptions && date_bounds.width() > 0.0;
+    let dates_visible = rendered_pane.dated() && date_bounds.width() > 0.0;
     if dates_visible {
         rows::segment_strip(ui, date_bounds);
         let mut ranges = scope(ui, "ranges", date_bounds.shrink(STRIP_INSET));

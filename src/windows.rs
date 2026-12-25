@@ -2289,6 +2289,7 @@ struct TrayApp {
     synced: bool,
     home_settings: home::Settings,
     recap_invite: recap::Invite,
+    recap_desk: recap::Desk,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
@@ -2544,6 +2545,7 @@ impl TrayApp {
             synced,
             home_settings,
             recap_invite: recap::Invite::open(&state_root),
+            recap_desk: recap::Desk::default(),
             session_settings,
             appearance,
             model_settings,
@@ -3128,6 +3130,8 @@ impl TrayApp {
 
     fn open_recap(&mut self, ctx: &Context) {
         self.open_dashboard_window(ctx);
+        self.dashboard_window.play_recap(ctx);
+        self.sync_detail_visibility(ctx);
         self.recap_invite.settle(Local::now().date_naive());
     }
 
@@ -3227,7 +3231,7 @@ impl TrayApp {
                 self.model_trends_error = None;
                 self.model_trends = None;
             }
-            Some(DetailView::DashboardWork(_)) | None => (),
+            Some(DetailView::DashboardWork(_) | DetailView::Recap) | None => (),
         }
         self.detail_revision = self
             .collector
@@ -3333,6 +3337,9 @@ impl TrayApp {
     fn publish_dashboard_window(&mut self, ctx: &Context) {
         let page = self.dashboard_window.plugin_page();
         let models = page == Some(DashboardPage::ModelIntelligence);
+        if !self.dashboard_window.showing_recap() {
+            self.recap_desk.clear();
+        }
         let pages = self.plugins.dashboard_pages();
         self.dashboard_window.limit_models(
             pages.contains(&DashboardPage::ModelIntelligence),
@@ -3356,21 +3363,14 @@ impl TrayApp {
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let derived = period.derived();
-                let needed = derived.is_some() && !scope.uses_hosted_hub();
-                let needed = needed || self.devices_need_history();
-                let external = self.hub_receiver.dashboard_history(needed, ctx);
+                let histories = self.device_histories(&scope, derived.is_some(), ctx);
                 let local = if scope.local_usage() {
                     self.dashboard_device_accounting(period, derived)
                 } else {
                     dashboard_window::DeviceUsage::default()
                 };
                 let usage = if let Some(range) = derived {
-                    let history = if scope.uses_hosted_hub() {
-                        self.dashboard_window.dashboard_hosted_history()
-                    } else {
-                        external
-                    };
-                    history
+                    histories
                         .as_deref()
                         .and_then(|history| {
                             let now = Utc::now();
@@ -3443,13 +3443,7 @@ impl TrayApp {
         } else if let Some(query) = self.dashboard_window.trend_query() {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let today = Local::now().date_naive();
-                let needed = !scope.uses_hosted_hub() || self.devices_need_history();
-                let external = self.hub_receiver.dashboard_history(needed, ctx);
-                let source = if scope.uses_hosted_hub() {
-                    self.dashboard_window.dashboard_hosted_history()
-                } else {
-                    external
-                };
+                let source = self.device_histories(&scope, true, ctx);
                 let report = self
                     .dashboard_window
                     .prepare_scoped_trends(&scope, source, today);
@@ -3479,7 +3473,58 @@ impl TrayApp {
         } else if self.dashboard_window.showing_subscriptions() {
             let frame = self.billing_frame();
             self.dashboard_window.publish_subscriptions(ctx, frame);
+        } else if self.dashboard_window.showing_recap() {
+            let frame = self.recap_frame(ctx);
+            self.dashboard_window.publish_recap(ctx, frame);
         }
+    }
+
+    /// The histories of the devices on a Hub. The recap keeps what it can only learn now.
+    fn device_histories(
+        &mut self,
+        scope: &dashboard_window::DeviceState,
+        needed: bool,
+        ctx: &Context,
+    ) -> Option<Arc<crate::hub::history::dashboard::DeviceHistories>> {
+        let hosted = scope.uses_hosted_hub();
+        let external = needed && !hosted || self.devices_need_history();
+        let external = self.hub_receiver.dashboard_history(external, ctx);
+        let histories = if hosted {
+            needed
+                .then(|| self.dashboard_window.dashboard_hosted_history())
+                .flatten()
+        } else {
+            external
+        }?;
+        self.recap_invite.note_devices(scope, &histories);
+        Some(histories)
+    }
+
+    /// What the page of the recap tells, once it is known.
+    fn recap_frame(&mut self, ctx: &Context) -> Option<Result<recap::Frame, &'static str>> {
+        // Whoever opens the page has seen the recap.
+        self.recap_invite.settle(Local::now().date_naive());
+        let scope = self.dashboard_window.device_scope();
+        let histories = match &scope {
+            Some(scope) => Some(self.device_histories(scope, true, ctx)?),
+            None => None,
+        };
+        let report = match self.dashboard_window.recap_report()? {
+            Ok(report) => report,
+            Err(error) => return Some(Err(error)),
+        };
+        let billing = self.billing.lock().expect("Billing");
+        let rates = self.currency.billing_rates();
+        let every = self.dashboard_window.every_device();
+        let data = self.recap_desk.gather(
+            report,
+            scope.as_ref().zip(histories),
+            Local::now().date_naive(),
+            desktop_locale::language_of(ctx),
+            every.then_some((&*billing, rates)),
+            &self.recap_invite,
+        );
+        Some(Ok(recap::Frame::new(data, self.currency.display())))
     }
 
     fn dashboard_ui(&mut self, ui: &mut Ui) {
@@ -4011,7 +4056,10 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
-            Some(DetailView::ModelTrends { .. } | DetailView::DashboardWork(_)) | None => (),
+            Some(
+                DetailView::ModelTrends { .. } | DetailView::DashboardWork(_) | DetailView::Recap,
+            )
+            | None => (),
         }
     }
 
@@ -4353,7 +4401,7 @@ impl eframe::App for TrayApp {
                             Ok(DetailReport::Projects(report)) => {
                                 self.project_view.update(Ok(report))
                             }
-                            Ok(DetailReport::DashboardWork(_)) => (),
+                            Ok(DetailReport::DashboardWork(_) | DetailReport::Recap(_)) => (),
                             Ok(DetailReport::Activity(report)) => {
                                 self.activity_view.update(report);
                             }
@@ -4373,7 +4421,7 @@ impl eframe::App for TrayApp {
                                     self.model_trends_error = Some(error);
                                     self.model_trends = None;
                                 }
-                                Some(DetailView::DashboardWork(_)) | None => (),
+                                Some(DetailView::DashboardWork(_) | DetailView::Recap) | None => (),
                             },
                         }
                     }
@@ -4436,6 +4484,10 @@ impl eframe::App for TrayApp {
                         .map_or((None, None, None), |report| {
                             (Some(report.models), report.today, report.overview)
                         });
+                    let overview = self.lifetime_overview.as_ref();
+                    let note = overview.and_then(|overview| overview.recap_note);
+                    let note = note.map(|note| (recap::HERE.to_owned(), note));
+                    self.recap_invite.note(note.into_iter());
                     // Usage may have changed since the displayed Today was read.
                     if let Some(known) = self.lifetime_follows() {
                         self.lifetime_reconciled = known;
@@ -5787,12 +5839,15 @@ mod tests {
             dashboard_window::Pane::Overview,
             dashboard_window::Pane::Trends,
             dashboard_window::Pane::Subscriptions,
+            dashboard_window::Pane::Recap,
             dashboard_window::Pane::Plugin(DashboardPage::ModelIntelligence),
         ] {
             app.dashboard_window.set_pane(&ctx, pane);
             app.sync_detail_visibility(&ctx);
             assert!(settles(&mut app, true), "{pane:?}");
-            assert!(app.dashboard_window.has_frame(), "{pane:?}");
+            // The recap waits for a scan that never ends here. Its story has its own tests.
+            let waits = pane == dashboard_window::Pane::Recap;
+            assert_ne!(app.dashboard_window.has_frame(), waits, "{pane:?}");
             for (source, focused) in [(3, true), (4, false)] {
                 scan(9_000 + 100 * source);
                 assert!(settles(&mut app, focused), "{pane:?} after new usage");

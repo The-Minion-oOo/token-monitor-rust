@@ -146,6 +146,17 @@ pub(crate) const ZAP: Icon =
 pub(crate) const SWAP: Icon = line("M3 7h18M17 3l4 4-4 4M21 17H3M7 13l-4 4 4 4");
 pub(crate) const CHEVRON_LEFT: Icon = line("m15 6-6 6 6 6");
 pub(crate) const CHEVRON_RIGHT: Icon = line("m9 6 6 6-6 6");
+/// Drawn for this app, for the bar of the yearly recap.
+pub(crate) const PREVIOUS: Icon = Icon(0.0, 16.0, 1.4, "M10 3.5L5.5 8L10 12.5");
+pub(crate) const NEXT: Icon = Icon(0.0, 16.0, 1.4, "M6 3.5L10.5 8L6 12.5");
+pub(crate) const RECAP_PLAY: Icon = Icon(0.0, 16.0, 1.4, "M5.5 3.8v8.4L12 8z");
+pub(crate) const RECAP_PAUSE: Icon = Icon(0.0, 16.0, 1.4, "M6 4v8M10 4v8");
+pub(crate) const REPLAY: Icon = Icon(
+    0.0,
+    16.0,
+    1.4,
+    "M12.5 8a4.5 4.5 0 1 1-1.6-3.4M11.2 2.2v2.6H8.6",
+);
 /// The bell of the Quota alerts plugin.
 pub(crate) const BELL: Icon = Icon(
     0.0,
@@ -407,6 +418,11 @@ mod tests {
             SEARCH,
             CHEVRON_LEFT,
             CHEVRON_RIGHT,
+            PREVIOUS,
+            NEXT,
+            RECAP_PLAY,
+            RECAP_PAUSE,
+            REPLAY,
             CIRCLE,
             ARROW_UP,
             ARROW_DOWN,

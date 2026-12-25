@@ -12,7 +12,7 @@ use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history, model_intelligence};
+use super::{billing_calendar, billing_history, model_intelligence, recap};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 pub(super) use devices::{
     Evidence as DeviceEvidence, Feed as DeviceFeed, Mode as DeviceMode, RetainedTrends,
-    Source as DeviceSource, Usage as DeviceUsage,
+    Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
 };
 pub(super) use header::LayoutEvidence as HeaderLayout;
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
@@ -155,7 +155,15 @@ pub(super) enum Pane {
     Overview,
     Trends,
     Subscriptions,
+    Recap,
     Plugin(DashboardPage),
+}
+
+impl Pane {
+    /// Whether the page shows the chosen dates.
+    fn dated(self) -> bool {
+        !matches!(self, Self::Subscriptions | Self::Recap)
+    }
 }
 
 enum Frame {
@@ -164,6 +172,7 @@ enum Frame {
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(Box<billing::Frame>),
+    Recap(Result<recap::Frame, &'static str>),
     ModelIntelligence(model_intelligence::Frame),
 }
 
@@ -224,6 +233,7 @@ struct WindowContent {
     overview: Overview,
     billing_view: billing::DashboardView,
     model_intelligence: model_intelligence::View,
+    recap: recap::Page,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
     /// The shared style and the Dashboard's own style made from it.
@@ -263,6 +273,7 @@ impl WindowContent {
             overview: Overview::default(),
             billing_view: billing::DashboardView::default(),
             model_intelligence: model_intelligence::View::default(),
+            recap: recap::Page::default(),
             frame: None,
             observation: None,
             style: None,
@@ -321,6 +332,7 @@ pub(super) struct Window {
     work: Option<Arc<crate::usage::WorkReport>>,
     work_error: Option<&'static str>,
     models: Option<Arc<crate::usage::ModelTrends>>,
+    recap: Option<Arc<crate::recap::Report>>,
     fetch_error: Option<&'static str>,
     benchmark_state: Option<(bool, bool)>,
     native_viewport: bool,
@@ -399,6 +411,7 @@ impl Window {
             work: None,
             work_error: None,
             models: None,
+            recap: None,
             fetch_error: None,
             benchmark_state: None,
             native_viewport: false,
@@ -452,11 +465,15 @@ impl Window {
             self.display_retry_until = None;
             self.background_native = dashboard_backdrop::Native::default();
             self.background_retry_until = None;
-            self.content
-                .lock()
-                .expect("Dashboard content")
-                .settings_popup = settings_popup::View::default();
+            let mut content = self.content.lock().expect("Dashboard content");
+            content.settings_popup = settings_popup::View::default();
+            content.recap.rest();
+            content
+                .frame
+                .take_if(|frame| matches!(frame, Frame::Recap(_)));
+            drop(content);
             self.builder = None;
+            self.recap = None;
             self.hosted_history = None;
             self.scoped_trends = None;
             self.local_trends = dashboard_trends::scoped::LocalDays::default();
@@ -516,6 +533,7 @@ impl Window {
                 send(Action::ObserveDashboardWindow(observation));
             }
             if observation.closed || observation.minimized {
+                content.recap.rest();
                 return;
             }
             let pointer = if observation.native && ctx.current_pass_index() == 0 {
@@ -549,6 +567,8 @@ impl Window {
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     palette.workspace_style(ui, false);
+                    // The recap's picture lies behind the header too.
+                    let back = ui.painter().add(egui::Shape::Noop);
                     refresh =
                         header::draw(ui, &mut content, &mut pane, &mut period, &send, benchmark);
                     if content.settings_error {
@@ -569,10 +589,10 @@ impl Window {
                             });
                             content.reported_stage = Some(selected_stage);
                         }
-                        let order = if pane == Pane::Subscriptions {
-                            Vec::new()
-                        } else {
+                        let order = if pane.dated() {
                             content.range_buttons.clone()
+                        } else {
+                            Vec::new()
                         };
                         let state = (
                             pane,
@@ -601,6 +621,7 @@ impl Window {
                         trends,
                         billing_view,
                         model_intelligence: models,
+                        recap,
                         period: previous_period,
                         devices,
                         ..
@@ -654,6 +675,15 @@ impl Window {
                                 ui.small(desktop_locale::phrase(ui, "Reading subscriptions…"));
                             }
                         }
+                        Pane::Recap => match frame {
+                            Some(Frame::Recap(Ok(frame))) => recap.show(ui, frame, back),
+                            Some(Frame::Recap(Err(error))) => {
+                                ui.small(desktop_locale::phrase(ui, error));
+                            }
+                            _ => {
+                                ui.small(desktop_locale::text(ui, Text::CollectingUsage));
+                            }
+                        },
                         Pane::Plugin(DashboardPage::ModelIntelligence) => {
                             let frame = match frame {
                                 Some(Frame::ModelIntelligence(frame)) => Some(&*frame),
@@ -673,6 +703,7 @@ impl Window {
                 content.trends.close_day();
                 content.overview.close_drawer();
                 content.overview.close_flow();
+                content.recap.rest();
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
@@ -1044,9 +1075,18 @@ impl Window {
         };
         self.pane = pane;
         if content.pane != pane {
+            content.recap.rest();
             content.pane = pane;
             content.frame = None;
         }
+    }
+
+    /// Opens the recap and plays the default year from its beginning.
+    pub(super) fn play_recap(&mut self, ctx: &Context) {
+        self.set_pane(ctx, Pane::Recap);
+        let mut content = self.content.lock().expect("Dashboard content");
+        content.recap.play_from_start();
+        ctx.request_repaint_of(id());
     }
 
     /// Shows the pages of the running plugins. A page that ends leaves nothing behind.
@@ -1216,6 +1256,31 @@ impl Window {
         (self.reading() && self.pane == Pane::Trends).then_some(self.trend_query)
     }
 
+    /// What the recap of this computer tells about, while its page is open.
+    pub(super) fn recap_report(&self) -> Option<Result<&Arc<crate::recap::Report>, &'static str>> {
+        self.recap.as_ref().map(Ok).or(self.fetch_error.map(Err))
+    }
+
+    pub(super) fn showing_recap(&self) -> bool {
+        self.reading() && self.pane == Pane::Recap
+    }
+
+    pub(super) fn publish_recap(
+        &self,
+        ctx: &Context,
+        frame: Option<Result<recap::Frame, &'static str>>,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        let shown = match &content.frame {
+            Some(Frame::Recap(shown)) => Some(shown),
+            _ => None,
+        };
+        if content.pane == Pane::Recap && shown != frame.as_ref() {
+            content.frame = frame.map(Frame::Recap);
+            ctx.request_repaint_of(id());
+        }
+    }
+
     pub(super) fn sync_devices(
         &mut self,
         ctx: &Context,
@@ -1265,6 +1330,12 @@ impl Window {
     pub(super) fn device_scope(&self) -> Option<devices::State> {
         let content = self.content.lock().expect("Dashboard content");
         content.devices.scoped().then(|| content.devices.clone())
+    }
+
+    /// Whether the usage of every device is chosen.
+    pub(super) fn every_device(&self) -> bool {
+        let content = self.content.lock().expect("Dashboard content");
+        content.devices.mode() == DeviceMode::All
     }
 
     pub(super) fn publish_device_usage(
@@ -1660,6 +1731,7 @@ impl Window {
         self.work = None;
         self.work_error = None;
         self.models = None;
+        self.recap = None;
         self.fetch_error = None;
         self.activity = ActivityView::default();
         self.invalidate_activity_frame();
@@ -1673,7 +1745,10 @@ impl Window {
     }
 
     pub(super) fn refresh_detail(&mut self, collector: &Collector) {
+        // A story goes on with what it knows until there is more to tell.
+        let recap = self.recap.take();
         self.clear_detail();
+        self.recap = recap;
         if self.demand.is_some() {
             self.revision = collector.watch_detail(DetailSurface::Dashboard, self.demand);
         }
@@ -1686,7 +1761,9 @@ impl Window {
     }
 
     fn desired_detail(&self) -> Option<DetailView> {
-        if let Some(query) = self.trend_query() {
+        if self.showing_recap() {
+            Some(DetailView::Recap)
+        } else if let Some(query) = self.trend_query() {
             match self.device_scope().map(|scope| scope.mode()) {
                 Some(DeviceMode::All) => Some(DetailView::ModelTrends {
                     pricing: true,
@@ -1748,6 +1825,7 @@ impl Window {
             self.demand = demand;
             self.invalidate_activity_frame();
             self.models = None;
+            self.recap = None;
             self.fetch_error = None;
             if matches!(
                 demand,
@@ -1768,6 +1846,7 @@ impl Window {
             self.fetch_error = None;
             match result {
                 Ok(DetailReport::Activity(report)) => self.activity.update(report),
+                Ok(DetailReport::Recap(report)) => self.recap = Some(Arc::from(report)),
                 Ok(DetailReport::ModelTrends { report, activity }) => {
                     self.models = Some(Arc::new(report));
                     if let Some(activity) = activity {

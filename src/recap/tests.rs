@@ -250,13 +250,9 @@ fn devices_are_added_up_and_only_one_of_them_holds_the_record() {
     };
     first.records = records(4.0, 100.0);
     second.records = records(3.0, 900.0);
-    let unused = ("idle".into(), run("2026-03-01", &[]));
+    let unused = run("2026-03-01", &[]);
     let devices = |first: &History, second: &History| {
-        History::together(vec![
-            ("a".into(), first.clone()),
-            ("b".into(), second.clone()),
-            unused.clone(),
-        ])
+        History::together([("a", first), ("b", second), ("idle", &unused)].into_iter())
     };
     let both = devices(&first, &second);
     assert_eq!(both.records, records(4.0, 900.0));
@@ -323,4 +319,16 @@ fn sessions_come_from_the_rows_of_the_session_list() {
             ("", 40.0, true, false),
         ]
     );
+}
+
+#[test]
+fn a_codex_session_starts_when_its_file_was_named() {
+    let start = named_start("2026/12/rollout-2026-12-14T09-10-11-generated").unwrap();
+    assert_eq!(
+        start.naive_local(),
+        day("2026-12-14").and_hms_opt(9, 10, 11).unwrap()
+    );
+    for id in ["rollout-fixture-1", "rollout-2026", "2026-12-14T09-10-11"] {
+        assert_eq!(named_start(id), None);
+    }
 }

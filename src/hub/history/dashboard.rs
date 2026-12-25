@@ -62,6 +62,12 @@ impl DeviceHistories {
         self.0.len() == devices.len() && devices.iter().all(|row| self.0.contains_key(&row.id))
     }
 
+    pub(crate) fn devices(&self) -> impl Iterator<Item = (&str, &DeviceHistory)> {
+        self.0
+            .iter()
+            .filter_map(|(id, history)| Some((&**id, history.as_ref()?)))
+    }
+
     pub(crate) fn device(&self, id: &str) -> Option<&DeviceHistory> {
         self.0.get(id)?.as_ref()
     }
@@ -80,6 +86,7 @@ pub(crate) struct DeviceHistory {
     cutoff: Option<NaiveDate>,
     snapshot_today: Option<DeviceAccounting>,
     retained_activity: bool,
+    pub recap: crate::recap::History,
 }
 
 #[derive(Debug)]
@@ -154,6 +161,7 @@ impl DeviceHistory {
             cutoff: row["historyThrough"].as_str().and_then(parse_date),
             retained_activity,
             snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
+            recap: crate::recap::History::read(history),
         })
     }
 

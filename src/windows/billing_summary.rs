@@ -4,7 +4,8 @@
 use super::billing_services::{self as services, Account, SERVICES};
 use super::currency::BillingRates;
 use super::subscriptions::{Event, EventKind, Kind, Record, Status, events};
-use crate::usage::{ModelReport, ModelUsage, YearUsage, empty_tool_counts};
+use crate::recap;
+use crate::usage::{ModelReport, ModelUsage, Tool, YearUsage, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -49,18 +50,64 @@ pub(super) fn month_costs(report: &ModelReport) -> ServiceCosts {
 
 /// This year's cost by service, from each service's first payment on.
 pub(super) fn year_costs(records: &[Record], today: NaiveDate, usage: &YearUsage) -> ServiceCosts {
+    let days = usage.days.iter().flat_map(|(day, tools)| {
+        let costs = tools.iter().map(|(tool, usage)| (*tool, usage.into()));
+        costs.map(|(tool, cost)| (*day, tool, cost))
+    });
+    costs_until(records, today, days)
+}
+
+fn costs_until(
+    records: &[Record],
+    today: NaiveDate,
+    days: impl Iterator<Item = (NaiveDate, Tool, Cost)>,
+) -> ServiceCosts {
     let from = SERVICES.map(|(id, _)| year_start(records, id, today));
     let mut costs = [Cost::default(); SERVICES.len()];
-    for (day, tools) in usage.days.range(..=today) {
-        for (&tool, usage) in tools {
-            if let Some(index) = services::for_tool(tool)
-                && from[index].is_some_and(|from| *day >= from)
-            {
-                costs[index].add(usage.into());
-            }
+    for (day, tool, cost) in days.filter(|(day, ..)| *day <= today) {
+        if let Some(index) = services::for_tool(tool)
+            && from[index].is_some_and(|from| day >= from)
+        {
+            costs[index].add(cost);
         }
     }
     costs
+}
+
+/// What the subscriptions returned in the year that ends or stands at `today`.
+pub(super) fn year_value(
+    records: &[Record],
+    rates: BillingRates,
+    today: NaiveDate,
+    days: &[recap::Day],
+) -> Option<recap::YearValue> {
+    let days = days.iter().flat_map(|day| {
+        day.tool_costs.iter().filter_map(|(id, &usd)| {
+            let tool = Tool::ALL.into_iter().find(|tool| tool.id() == id)?;
+            let cost = Cost {
+                usd,
+                partial: false,
+            };
+            Some((day.date, tool, cost))
+        })
+    });
+    let frame = Frame {
+        day: today,
+        rates,
+        month: None,
+        year: Some(costs_until(records, today, days)),
+    };
+    let key = Key {
+        revision: 0,
+        today,
+        frame,
+    };
+    let worth = Overview::new(records, &key).year_worth?;
+    Some(recap::YearValue {
+        multiple: worth.multiple(),
+        paid: worth.paid,
+        usage: worth.usage.usd,
+    })
 }
 
 /// January 1, or the service's first payment when that came later.

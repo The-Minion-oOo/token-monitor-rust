@@ -182,7 +182,7 @@ pub(in crate::windows) struct Evidence {
 }
 
 impl State {
-    pub(super) fn sync(&mut self, feed: Option<Feed>) -> bool {
+    pub(in crate::windows) fn sync(&mut self, feed: Option<Feed>) -> bool {
         if feed == self.feed {
             return false;
         }
@@ -206,6 +206,24 @@ impl State {
 
     fn peer(&self, id: &str) -> Option<&DeviceSummary> {
         self.feed.as_ref()?.peers().find(|peer| peer.id == id)
+    }
+
+    /// The other devices that are chosen.
+    pub(in crate::windows) fn peers(&self) -> impl Iterator<Item = &DeviceSummary> {
+        let peers = self.feed.iter().flat_map(Feed::peers);
+        peers.filter(|peer| match &self.scope {
+            Scope::All => true,
+            Scope::Local => false,
+            Scope::Peer(id) => id == &peer.id,
+        })
+    }
+
+    /// Two Hubs can each know a device by the same ID, usually the name of the computer.
+    pub(in crate::windows) fn note_key(&self, id: &str) -> String {
+        match self.feed.as_ref().map(|feed| feed.source) {
+            Some(Source::Connected(hub)) => format!("{hub}:{id}"),
+            _ => format!("host:{id}"),
+        }
     }
 
     pub(super) fn available(&self) -> bool {
@@ -242,7 +260,7 @@ impl State {
         }
     }
 
-    pub(super) fn select(&mut self, index: usize) -> bool {
+    pub(in crate::windows) fn select(&mut self, index: usize) -> bool {
         if !self.available() {
             return false;
         }
@@ -349,10 +367,7 @@ impl State {
             Scope::All => return None,
             Scope::Peer(_) => Usage::default(),
         };
-        for peer in feed.peers().filter(|peer| match &self.scope {
-            Scope::Peer(id) => id == &peer.id,
-            _ => true,
-        }) {
+        for peer in self.peers() {
             let rows = histories.device(&peer.id)?.derived(peer, range, now)?;
             let (sources, reported) = (total.sources + 1, total.reported + 1);
             total.tokens.get_or_insert(0);
@@ -370,14 +385,7 @@ impl State {
         histories: &DeviceHistories,
         now: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
-        self.feed
-            .as_ref()?
-            .peers()
-            .filter(|peer| match &self.scope {
-                Scope::Peer(id) => id == &peer.id,
-                Scope::All => true,
-                Scope::Local => false,
-            })
+        self.peers()
             .filter_map(|peer| histories.device(&peer.id)?.next_day_change(now))
             .min()
     }

@@ -1,14 +1,11 @@
 //! The year behind the recap. Every figure a chapter shows is computed here, once, from the
 //! usage of each day and the sessions. The thresholds are those of Javis's recap.
 
-// The page that tells the story comes next.
-#![cfg_attr(not(test), expect(dead_code))]
-
 pub(crate) mod formations;
 
 use crate::scanner_report::{Graph, shared_model_label};
 use crate::usage::WorkReport;
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Timelike};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Reverse;
@@ -34,6 +31,12 @@ pub(crate) struct Records {
     pub longest_ms: f64,
 }
 
+/// What the scanner told about this computer.
+pub(crate) struct Report {
+    pub history: History,
+    pub sessions: Vec<Session>,
+}
+
 /// What a year's recap can only learn during that year.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +44,45 @@ pub(crate) struct YearNote {
     pub last_day: NaiveDate,
     pub max_concurrent: f64,
     pub longest_ms: f64,
+}
+
+pub(crate) type Notes = BTreeMap<i32, YearNote>;
+
+/// The most sessions at once and the longest run are lifetime figures that cannot be split by
+/// year afterwards, so a year's are noted while it is still all there is.
+pub(crate) fn year_note(
+    [first, last_day]: [NaiveDate; 2],
+    records: Records,
+) -> Option<(i32, YearNote)> {
+    let note = YearNote {
+        last_day,
+        max_concurrent: records.sessions,
+        longest_ms: records.longest_ms,
+    };
+    (first.year() == last_day.year()).then_some((first.year(), note))
+}
+
+/// The notes of several devices as one. A year has none as long as one of its devices could
+/// have done better.
+pub(crate) fn shared_notes(devices: &[(&History, Notes)]) -> Notes {
+    let years = devices.iter().flat_map(|(_, notes)| notes.keys());
+    let note = |&year: &i32| {
+        let mut shared: Option<YearNote> = None;
+        for (history, notes) in devices {
+            let used = |day: &&Day| day.tokens > 0.0 && day.date.year() <= year;
+            let Some(last) = history.days.iter().rfind(used) else {
+                continue;
+            };
+            let note = notes.get(&year).filter(|note| note.last_day >= last.date)?;
+            shared = Some(shared.map_or(*note, |best| YearNote {
+                last_day: best.last_day.max(note.last_day),
+                max_concurrent: best.max_concurrent.max(note.max_concurrent),
+                longest_ms: best.longest_ms.max(note.longest_ms),
+            }));
+        }
+        Some((year, shared?))
+    };
+    years.filter_map(note).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +97,7 @@ pub(crate) struct Day {
     output: f64,
     unclassified: f64,
     pub tools: Mix,
-    tool_costs: Mix,
+    pub tool_costs: Mix,
     pub models: Mix,
     model_costs: Mix,
 }
@@ -359,7 +401,7 @@ fn read_days(history: &Value) -> Vec<Day> {
 }
 
 impl Records {
-    fn read(metrics: &Value) -> Option<Self> {
+    pub(crate) fn read(metrics: &Value) -> Option<Self> {
         metrics.is_object().then(|| Self {
             sessions: number(&metrics["maxConcurrentSessions"]).round(),
             longest_ms: number(&metrics["longestContinuousMs"]),
@@ -433,7 +475,8 @@ impl History {
 
     /// Several devices together. Peaks on two devices need not have met, so the most sessions
     /// at once is that of a single device.
-    pub(crate) fn together(devices: Vec<(String, Self)>) -> Self {
+    pub(crate) fn together<'a>(devices: impl Iterator<Item = (&'a str, &'a Self)>) -> Self {
+        let devices: Vec<_> = devices.collect();
         let mut days = BTreeMap::<NaiveDate, Day>::new();
         let mut years = BTreeMap::new();
         for (_, history) in &devices {
@@ -466,7 +509,7 @@ impl History {
                 .into_iter()
                 .map(|(id, history)| {
                     let days = history.days.iter().map(|day| (day.date, day.tokens));
-                    (id, days.collect())
+                    (id.to_owned(), days.collect())
                 })
                 .collect(),
         }
@@ -481,22 +524,19 @@ impl History {
                 >= self.years.get(&year).copied().unwrap_or(0.0)
     }
 
-    /// The most sessions at once and the longest run are lifetime figures that cannot be split
-    /// by year afterwards, so a year's are noted while it is still all there is.
     pub(crate) fn note(&self) -> Option<(i32, YearNote)> {
         let mut active = self.days.iter().filter(|day| day.tokens > 0.0);
         let first = active.next()?.date;
-        let last_day = active.next_back().map_or(first, |day| day.date);
-        let records = self.records.filter(|_| self.complete)?;
-        (first.year() == last_day.year()).then_some((
-            first.year(),
-            YearNote {
-                last_day,
-                max_concurrent: records.sessions,
-                longest_ms: records.longest_ms,
-            },
-        ))
+        let last = active.next_back().map_or(first, |day| day.date);
+        year_note([first, last], self.records.filter(|_| self.complete)?)
     }
+}
+
+/// When Codex created a session's file. That can be before the first event with usage in it.
+fn named_start(id: &str) -> Option<DateTime<Local>> {
+    let time = id.split_once("rollout-")?.1.get(..19)?;
+    let time = NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H-%M-%S").ok()?;
+    time.and_local_timezone(Local).earliest()
 }
 
 /// The sessions of a report. Each automated run counts toward usage on its own day and
@@ -506,6 +546,7 @@ pub(crate) fn sessions(report: &WorkReport) -> Vec<Session> {
     let read = |member: usize, automated: bool| {
         let session = &report.sessions[member].session;
         let started = session.metadata.started_ms.and_then(local);
+        let started = started.into_iter().chain(named_start(&session.id)).min();
         let when = started.or_else(|| session.seen_ms().and_then(local))?;
         Some(Session {
             automated,
@@ -620,7 +661,7 @@ fn select_range(history: &History, today: NaiveDate, requested: Option<Range>) -
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
 pub(crate) enum Chapter {
     Open,
     Year,
@@ -995,7 +1036,7 @@ pub(crate) struct Options<'a> {
     pub range: Option<Range>,
     pub sessions: &'a [Session],
     pub values: &'a dyn Fn(i32) -> Option<YearValue>,
-    pub notes: &'a BTreeMap<i32, YearNote>,
+    pub notes: &'a Notes,
 }
 
 impl Snapshot {
