@@ -59,7 +59,7 @@ pub(crate) fn run() -> eframe::Result {
         },
         Box::new(move |context| {
             let ctx = &context.egui_ctx;
-            let collector = Collector::new(ctx.clone(), scanner, profile.clone())?;
+            let collector = Collector::new(ctx.clone(), scanner, &profile)?;
             let settings = settings::Settings::open(ctx, &profile);
             let provider_status = crate::desktop_status::Status::open(&profile, benchmark);
             let discord = crate::discord_presence::Presence::open(&profile, benchmark);
@@ -262,7 +262,7 @@ struct Desktop {
     page: Page,
     period: usize,
     reports: Option<Reports>,
-    error: Option<io::Error>,
+    error: Option<&'static str>,
     actions: Receiver<Action>,
     _tray: Option<tray::Worker>,
     tray_ready: bool,
@@ -278,7 +278,7 @@ struct Desktop {
 
 impl Desktop {
     fn refresh(&self) {
-        let _ = self.collector.refresh.try_send(());
+        self.collector.refresh();
     }
 
     fn can_hide(&self) -> bool {
@@ -441,16 +441,12 @@ impl eframe::App for Desktop {
             && ctx.input(|input| input.viewport().minimized != Some(true));
         self.pending_report |= self.provider_status.update(ctx, visible_status);
         self.pending_report |= self.plugins.poll(ctx);
-        for result in self.collector.updates.try_iter() {
-            match result {
-                Ok(None) => continue,
-                Ok(Some(reports)) => {
-                    self.reports = Some(reports);
-                    self.error = None;
-                    self.generation += 1;
-                }
-                Err(error) => self.error = Some(error),
+        if let Some(news) = self.collector.poll(self.reports.as_ref()) {
+            if news.reports.is_some() {
+                self.reports = news.reports;
+                self.generation += 1;
             }
+            self.error = news.error;
             self.pending_report = true;
         }
         let discord_today = self
@@ -540,7 +536,7 @@ impl eframe::App for Desktop {
                 ui,
                 &mut self.period,
                 self.reports.as_ref(),
-                self.error.as_ref(),
+                self.error,
                 self.page == Page::Dashboard,
             );
         });

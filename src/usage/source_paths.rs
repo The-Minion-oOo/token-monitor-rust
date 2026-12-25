@@ -457,6 +457,10 @@ fn extra_cli_tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
         },
         |root| vec![root],
     );
+    if !cfg!(windows) {
+        let runs = headless.iter().map(|root| root.join("codex"));
+        roots.extend(owned(Tool::Codex, runs));
+    }
     let mut mcode: Vec<_> = headless.iter().map(|root| root.join("mcode")).collect();
 
     if let Some(path) = ["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"]

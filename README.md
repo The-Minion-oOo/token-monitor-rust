@@ -51,7 +51,7 @@
 
 <p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show the current development build, which is newer than Preview 5.</sub></p>
 
-**Works with 46 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds read Codex and Claude Code for now. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
+**Works with 46 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds from source count the same tools, but I’ve checked the totals of each tool only on Windows. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
 
 ## Small and quick
 
@@ -69,7 +69,7 @@ I ran the original Token Monitor v0.109.0 and a Rust build from December 24, 202
 
 These are small samples: the median of three launches of each kind, two new replies, and one minute for each memory and CPU value. The open window was Home in Rust and the Dashboard in the original. Rust works harder right after a first launch, because it reads your whole history then. Raw results: [original](benchmarks/windows_december_2026_javis.json) · [Rust](benchmarks/windows_december_2026_rust.json)
 
-On macOS and Linux, I compared Desktop Preview 5. It also opened sooner and used less memory, but it checks for new usage once a minute, so live updates take longer than the original’s. [Results for all three systems](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
+On macOS and Linux, I compared Desktop Preview 5. It also opened sooner and used less memory, but it checked for new usage once a minute, so live updates took longer than the original’s. The current code watches the files instead. I haven’t measured it yet. [Results for all three systems](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
 
 I also compared the Dashboard’s Live Flow view with v0.109.0. I used a development build from after Preview 5, and the app has changed since, so the next preview may differ.
 

@@ -32,10 +32,8 @@ mod desktop_plugins;
 mod desktop_status;
 #[cfg(desktop)]
 mod desktop_ui;
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-desktop")
-))]
+#[cfg(all(desktop, any(not(windows), test)))]
+#[cfg_attr(windows, allow(dead_code))]
 mod desktop_usage;
 #[cfg(desktop)]
 mod discord_presence;
