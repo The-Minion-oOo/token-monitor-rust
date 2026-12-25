@@ -12,6 +12,7 @@ mod profile_json;
 mod scanner_report;
 mod standalone;
 mod this_computer;
+mod this_system;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod vendors;
 

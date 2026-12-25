@@ -7,6 +7,8 @@ use crate::scanner_report::{
     ByTool, Graph, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts,
 };
 #[cfg(windows)]
+use crate::this_system::{os, platform};
+#[cfg(windows)]
 use crate::usage::{RecentModelReports, Snapshot, month_start};
 #[cfg(windows)]
 use chrono::SecondsFormat;
@@ -450,9 +452,11 @@ fn local_report(
         })
         .map(Tool::id)
         .collect();
+    let (system, version) = os();
     let device = json!({
         "deviceId": id, "hostname": "Token Monitor Rust",
-        "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
+        "platform": platform(), "osName": system, "osVersion": version, "deviceKind": "desktop",
+        "agentVersion": env!("CARGO_PKG_VERSION"),
         "trackedClients": tracked, "updatedAt": updated,
         "projectsEnabled": false, "periods": periods,
         "periodWindows": period_windows(date),

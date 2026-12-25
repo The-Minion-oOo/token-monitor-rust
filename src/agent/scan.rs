@@ -3,6 +3,7 @@ use crate::scanner_report::{
     Counters, Graph, ModelReport, Outline, ScannerClient, ScannerModelReport, ScannerModelRow,
     Tokens, Tool, WholeReports, WindowBatch, optional_counter, read_model_report,
 };
+use crate::this_system::{os, platform};
 use chrono::{Datelike, Local, NaiveDate, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -410,15 +411,14 @@ impl<'a> Scanner<'a> {
                 })?;
             periods.insert(key.to_owned(), period);
         }
+        let (system, version) = os();
         let mut report = json!({
             "deviceId":device,
             "hostname":name,
             "deviceKind":"agent",
-            "platform": match std::env::consts::OS {
-                "windows" => "win32",
-                "macos" => "darwin",
-                platform => platform,
-            },
+            "platform":platform(),
+            "osName":system,
+            "osVersion":version,
             "agentVersion":env!("CARGO_PKG_VERSION"),
             "agentRuntime":"headless-agent",
             "syncUploadIntervalMs":match interval.as_secs() {
@@ -709,6 +709,12 @@ mod tests {
         };
         let body = update(Some(&graph));
         assert_eq!(body["historyAvailable"], true);
+        let (system, version) = os();
+        assert_eq!(body["platform"], platform());
+        assert_eq!(
+            (&body["osName"], &body["osVersion"]),
+            (&json!(system), &json!(version))
+        );
         let daily = body["history"]["daily"].as_array().unwrap();
         // The days of the activity calendar, with or without usage.
         assert_eq!(daily.len(), 370);
