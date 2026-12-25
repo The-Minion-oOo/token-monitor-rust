@@ -9,7 +9,9 @@ use super::appearance::Palette;
 use super::theme;
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::{self, Look, bold_font, font, marks, rows};
-use crate::desktop_plugins::model_intelligence::{Metric, Model, Ranked, Status, pair, rank};
+use crate::desktop_plugins::model_intelligence::{
+    Metric, Model, Ranked, Reading, Status, pair, rank,
+};
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Galley, Layout, Pos2, Rect, Response, RichText, Role,
@@ -23,15 +25,14 @@ use words::Words;
 const NARROW: f32 = 860.0;
 
 pub(super) struct Frame {
-    /// Missing when the scores of the package can't be read.
-    pub(super) status: Option<Arc<Status>>,
+    pub(super) reading: Reading,
 }
 
 impl PartialEq for Frame {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.status, &other.status) {
-            (Some(status), Some(other)) => Arc::ptr_eq(status, other),
-            (None, None) => true,
+        match (&self.reading, &other.reading) {
+            (Reading::Ready(status), Reading::Ready(other)) => Arc::ptr_eq(status, other),
+            (Reading::Unreadable, Reading::Unreadable) => true,
             _ => false,
         }
     }
@@ -513,7 +514,7 @@ pub(super) fn draw(ui: &mut Ui, frame: Option<&Frame>, view: &mut View) {
     let Some(frame) = frame else {
         return;
     };
-    let Some(status) = &frame.status else {
+    let Reading::Ready(status) = &frame.reading else {
         let message = "Could not read the model scores. Uninstall the plugin and install it again.";
         ui.label(phrase(ui, message));
         return;
@@ -1111,6 +1112,9 @@ fn sync_line(ui: &mut Ui, page: &Page<'_>) {
     } else {
         page.look.success
     };
+    if !status.online {
+        parts.push(phrase(ui, "Online updates are off in Settings → Plugins").to_owned());
+    }
     ui.horizontal_wrapped(|ui| {
         let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
         ui.painter().circle_filled(dot.center(), 3.0, color);
@@ -1154,6 +1158,7 @@ mod tests {
                     checked: None,
                     checking: false,
                     failed: false,
+                    online: true,
                 },
                 width,
                 language,

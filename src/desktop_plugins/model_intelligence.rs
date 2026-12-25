@@ -1,12 +1,16 @@
 //! The scores and prices of the Model Intelligence plugin, and how they are ranked.
 
-use crate::profile_json;
+mod updates;
+
 use chrono::{DateTime, NaiveDate, Utc};
+use eframe::egui::Context;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+pub(crate) use updates::ADDRESS;
+use updates::{Files, Worker};
 
 /// Three input tokens for each output token.
 const INPUT_SHARE: f64 = 75.0;
@@ -185,6 +189,13 @@ impl Scores {
         published.map_or(self.price_date, |at| at.date_naive())
     }
 
+    /// Whether one of its dates is before that of `other`.
+    fn older_than(&self, other: &Self) -> bool {
+        self.aa_date < other.aa_date
+            || self.ui_date < other.ui_date
+            || self.price_date < other.price_date
+    }
+
     fn count(&self, metric: Metric) -> usize {
         let scores = self.models.iter().filter_map(|model| model.score(metric));
         scores.count()
@@ -341,19 +352,34 @@ pub(crate) struct Status {
     pub checking: bool,
     /// The last check did not work.
     pub failed: bool,
+    /// The user allowed the checks.
+    pub online: bool,
 }
 
-/// Keeps the scores of the installed package and hands them to the page while it is open.
+/// The scores of an open page.
+#[derive(Clone)]
+pub(crate) enum Reading {
+    Ready(Arc<Status>),
+    /// The scores of the package are missing or damaged.
+    Unreadable,
+}
+
+/// Hands the scores to the page while it is open.
 pub(super) struct Monitor {
-    package: PathBuf,
-    /// Set while the page is open.
-    open: Option<Option<Arc<Status>>>,
+    files: Files,
+    open: Option<Open>,
+}
+
+struct Open {
+    online: bool,
+    worker: Option<Worker>,
+    reading: Option<Reading>,
 }
 
 impl Monitor {
     pub(super) fn new(profile: &Path) -> Self {
         Self {
-            package: profile.join("model-intelligence-package.json"),
+            files: Files::new(profile),
             open: None,
         }
     }
@@ -362,39 +388,38 @@ impl Monitor {
     pub(super) fn install(&mut self, source: Option<&str>) -> io::Result<()> {
         let scores = source.and_then(Scores::packaged);
         let scores = scores.ok_or(io::ErrorKind::InvalidData)?;
-        profile_json::write(&self.package, &scores)?;
         self.close();
-        Ok(())
+        self.files.install(&scores)
     }
 
-    /// Deletes the scores of the package.
-    pub(super) fn uninstall(&mut self) -> io::Result<()> {
+    pub(super) fn uninstall(&mut self, keep_data: bool) -> io::Result<()> {
         self.close();
-        match std::fs::remove_file(&self.package) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        self.files.uninstall(keep_data)
+    }
+
+    /// What the open page shows, once its files were read. Newer scores are only looked for when
+    /// the user allowed it, which is `online`.
+    pub(super) fn open(&mut self, online: bool, ctx: &Context) -> Option<Reading> {
+        if self.open.as_ref().is_none_or(|open| open.online != online) {
+            let address = online.then(|| ADDRESS.to_owned());
+            let worker = Worker::start(self.files.clone(), address, ctx.clone()).ok();
+            self.open = Some(Open {
+                online,
+                reading: worker.is_none().then_some(Reading::Unreadable),
+                worker,
+            });
         }
+        let open = self.open.as_mut()?;
+        if let Some(worker) = &open.worker {
+            for status in worker.statuses.try_iter() {
+                let ready = status.map(|status| Reading::Ready(Arc::new(status)));
+                open.reading = Some(ready.unwrap_or(Reading::Unreadable));
+            }
+        }
+        open.reading.clone()
     }
 
-    /// What the open page shows, or nothing when the scores can't be read.
-    pub(super) fn open(&mut self) -> Option<Arc<Status>> {
-        let package = &self.package;
-        let status = self.open.get_or_insert_with(|| {
-            let scores: Scores = profile_json::read_limited(package, SCORES_LIMIT).ok()?;
-            scores.valid().then(|| {
-                Arc::new(Status {
-                    scores: Arc::new(scores),
-                    history: Vec::new(),
-                    checked: None,
-                    checking: false,
-                    failed: false,
-                })
-            })
-        });
-        status.clone()
-    }
-
-    /// Leaves nothing in memory once the page is closed.
+    /// Ends the thread and leaves nothing in memory once the page is closed.
     pub(super) fn close(&mut self) {
         self.open = None;
     }
@@ -514,25 +539,38 @@ pub(crate) mod tests {
         assert_eq!(pair(&[], None, None), (None, None));
     }
 
+    /// Waits for the thread of an open page.
+    pub(crate) fn wait_for<T>(mut read: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..1_000 {
+            if let Some(value) = read() {
+                return value;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the thread of the page did not answer")
+    }
+
     #[test]
     fn the_scores_of_a_package_are_kept_for_the_page_only_while_it_is_open() {
         let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
         let mut monitor = Monitor::new(directory.path());
-        assert!(monitor.open().is_none());
+        let read = |monitor: &mut Monitor| wait_for(|| monitor.open(false, &ctx));
+        assert!(matches!(read(&mut monitor), Reading::Unreadable));
         assert!(monitor.install(None).is_err());
         assert!(monitor.install(Some("export const models = []")).is_err());
         monitor.install(Some(&source("2026-12-10"))).unwrap();
-        let status = monitor.open().unwrap();
+        let Reading::Ready(status) = read(&mut monitor) else {
+            panic!("the scores can't be read")
+        };
         assert_eq!(*status.scores, scores("2026-12-10"));
-        assert!(Arc::ptr_eq(&status, &monitor.open().unwrap()));
+        let Reading::Ready(same) = read(&mut monitor) else {
+            panic!("the scores can't be read")
+        };
+        assert!(Arc::ptr_eq(&status, &same));
+        drop(same);
         monitor.close();
         assert_eq!(Arc::strong_count(&status), 1);
-
-        std::fs::write(&monitor.package, "{").unwrap();
-        assert!(monitor.open().is_none());
-        monitor.uninstall().unwrap();
-        monitor.uninstall().unwrap();
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     #[test]

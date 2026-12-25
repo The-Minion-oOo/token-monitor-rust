@@ -1,5 +1,6 @@
 //! Settings → Plugins on Windows.
 
+use super::model_intelligence::ADDRESS;
 use super::{PageAction, Plugin, Plugins, Preferences};
 use crate::desktop_locale::{Language, fill, phrase};
 use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
@@ -19,6 +20,7 @@ const TYPES: [&str; 6] = [
     "Automation",
     "Limits",
 ];
+const UPDATES: &str = "Look for newer model scores online";
 const PAGES: usize = 2;
 const AUTOMATION: usize = 4;
 
@@ -59,6 +61,23 @@ pub(super) struct View {
     kind: usize,
     /// The open Uninstall panel, and whether it keeps the preferences.
     uninstall: Option<bool>,
+    consent: Option<Consent>,
+}
+
+/// Where Model Intelligence asks whether it may look for newer scores.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Consent {
+    /// At its switch.
+    Enable,
+    /// In the review of its package.
+    Install,
+}
+
+/// The answer to that question.
+enum Answer {
+    Cancel,
+    /// Enables the plugin with or without the updates.
+    Enable(bool),
 }
 
 impl Plugins {
@@ -262,7 +281,12 @@ impl Plugins {
                         let mut enabled = self.enabled(plugin);
                         let label = named(ui, "Enable {name}", plugin);
                         if rows::switch(ui, &label, &mut enabled) {
-                            self.enable(plugin, enabled);
+                            self.view.consent = None;
+                            if self.asks(plugin, enabled) {
+                                self.view.consent = Some(Consent::Enable);
+                            } else {
+                                self.enable(plugin, enabled);
+                            }
                         }
                     });
                 });
@@ -277,6 +301,25 @@ impl Plugins {
             let kind = phrase(ui, TYPES[kind]);
             ui.label(RichText::new(kind).small().color(color));
         });
+        if plugin == Plugin::ModelIntelligence && self.view.consent == Some(Consent::Enable) {
+            ui.add_space(6.0);
+            let answer = consent_ui(ui);
+            if let Some(Answer::Enable(updates)) = answer {
+                self.enable_models(updates);
+            }
+            if answer.is_some() {
+                self.view.consent = None;
+            }
+        }
+    }
+
+    /// Whether enabling a plugin needs an answer about its requests first.
+    fn asks(&self, plugin: Plugin, enable: bool) -> bool {
+        enable && plugin == Plugin::ModelIntelligence && !self.saved.model_updates
+    }
+
+    pub(super) fn close_consent(&mut self) {
+        self.view.consent = None;
     }
 
     /// The review of a chosen package file.
@@ -295,6 +338,7 @@ impl Plugins {
             return;
         }
         let mut install = None;
+        let mut updates = false;
         let mut update = false;
         let mut close = false;
         card(ui, "Review package", |ui| {
@@ -316,6 +360,17 @@ impl Plugins {
                     "Install only keeps the plugin off. You can enable it later.",
                 );
             }
+            if self.view.consent == Some(Consent::Install) {
+                match consent_ui(ui) {
+                    Some(Answer::Cancel) => self.view.consent = None,
+                    Some(Answer::Enable(allowed)) => {
+                        install = Some(true);
+                        updates = allowed;
+                    }
+                    None => {}
+                }
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 close = ui.button(phrase(ui, "Cancel")).clicked();
                 if newer {
@@ -331,9 +386,17 @@ impl Plugins {
                     }
                 }
             });
+            let plugin = self.reviewed().map(|(plugin, _)| plugin);
+            if install == Some(true) && plugin.is_some_and(|plugin| self.asks(plugin, true)) {
+                self.view.consent = Some(Consent::Install);
+                install = None;
+            }
         });
         if let Some(enabled) = install {
             self.add(enabled);
+            if updates {
+                self.allow_model_updates(true);
+            }
             close = self.reviewed_installed();
         }
         if update {
@@ -352,9 +415,10 @@ impl Plugins {
         rule(ui);
         self.identity_ui(ui, plugin);
         ui.add_space(6.0);
-        if plugin == Plugin::QuotaAlerts {
-            card(ui, "Plugin settings", |ui| self.preferences_ui(ui));
-        }
+        card(ui, "Plugin settings", |ui| match plugin {
+            Plugin::ModelIntelligence => self.updates_ui(ui),
+            Plugin::QuotaAlerts => self.preferences_ui(ui),
+        });
         self.uninstall_ui(ui, plugin);
         if back {
             self.leave_settings();
@@ -425,6 +489,14 @@ impl Plugins {
         }
     }
 
+    fn updates_ui(&mut self, ui: &mut Ui) {
+        let mut allowed = self.saved.model_updates;
+        if switch_row(ui, UPDATES, &mut allowed) {
+            self.allow_model_updates(allowed);
+        }
+        updates_note(ui);
+    }
+
     fn uninstall_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
         let Some(mut keep) = self.view.uninstall else {
             if ui.button(phrase(ui, "Uninstall")).clicked() {
@@ -444,6 +516,40 @@ impl Plugins {
             }
         });
     }
+}
+
+/// What the switch for newer scores allows.
+fn updates_note(ui: &mut Ui) {
+    let terms = "While its page is open, the plugin reads newer scores from {address}, at most once an hour. It uses your proxy setting and sends nothing about you or your usage. Without this, the page shows the scores of the package and their date.";
+    note(ui, fill(ui, terms, &[("address", &ADDRESS)]));
+}
+
+/// Asks about the updates before Model Intelligence is enabled.
+fn consent_ui(ui: &mut Ui) -> Option<Answer> {
+    let mut answer = None;
+    let look = Look::of(ui);
+    egui::Frame::new()
+        .fill(look.overlay(0.035))
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(phrase(ui, "Look for newer model scores online?"));
+            updates_note(ui);
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (label, value) in [
+                    ("Cancel", Answer::Cancel),
+                    ("Enable without updates", Answer::Enable(false)),
+                    ("Allow and enable", Answer::Enable(true)),
+                ] {
+                    if ui.button(phrase(ui, label)).clicked() {
+                        answer = Some(value);
+                    }
+                }
+            });
+        });
+    answer
 }
 
 fn named(ui: &Ui, text: &str, plugin: Plugin) -> String {
@@ -490,9 +596,11 @@ fn paint_icon(ui: &Ui, plate: Rect, plugin: Plugin) {
 mod tests {
     use super::*;
     use crate::desktop_look::rows::drawn;
+    use crate::desktop_plugins::model_intelligence::{Reading, tests::wait_for};
     use crate::desktop_plugins::{DashboardPage, load};
     use crate::plugin_package::{MODEL_INTELLIGENCE, QUOTA_ALERTS, Report};
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use eframe::egui::Context;
     use std::path::Path;
 
     fn installed(profile: &Path) -> Plugins {
@@ -727,20 +835,112 @@ mod tests {
         plugins.preview.as_mut().unwrap().model_scores = scores;
         plugins.add(true);
         assert!(plugins.settings_error.is_none());
-        assert!(plugins.watch_models(false).is_none());
-        let status = plugins.watch_models(true).unwrap();
-        assert_eq!(status.scores.models.len(), 7);
+        let ctx = Context::default();
+        assert!(plugins.watch_models(false, &ctx).is_none());
+        let reading = wait_for(|| plugins.watch_models(true, &ctx));
+        let Reading::Ready(status) = reading else {
+            panic!("the scores can't be read")
+        };
+        assert!(status.scores.models.len() == 7 && !status.online);
         plugins.enable(Plugin::ModelIntelligence, false);
-        assert!(plugins.watch_models(true).is_none());
+        assert!(plugins.watch_models(true, &ctx).is_none());
         // Nothing of a disabled plugin stays in memory.
         assert_eq!(std::sync::Arc::strong_count(&status), 1);
         plugins.uninstall(Plugin::ModelIntelligence, true);
-        assert!(
-            !profile
-                .path()
-                .join("model-intelligence-package.json")
-                .exists()
-        );
+        let file = profile.path().join("model-intelligence-package.json");
+        assert!(!file.exists());
+    }
+
+    /// Draws the section and clicks a button of it.
+    fn click(plugins: &mut Plugins, name: &str) {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(560.0, 1600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                plugins.windows_settings(ui);
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let mut nodes = tree.nodes.iter();
+            nodes.find_map(|(_, node)| {
+                let at = node.bounds().filter(|_| node.label() == Some(name))?;
+                Some(egui::pos2(
+                    (at.x0 + at.x1) as f32 / 2.0,
+                    (at.y0 + at.y1) as f32 / 2.0,
+                ))
+            })
+        };
+        frame(Vec::new());
+        let pos = frame(Vec::new()).unwrap_or_else(|| panic!("{name}"));
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+    }
+
+    #[test]
+    fn model_intelligence_asks_before_it_goes_online() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        let labels = |plugins: &mut Plugins| {
+            drawn(|ui| {
+                plugins.windows_settings(ui);
+            })
+        };
+        let question = "Look for newer model scores online?";
+        let running = |plugins: &Plugins| {
+            let updates = plugins.saved.model_updates;
+            (plugins.running(Plugin::ModelIntelligence), updates)
+        };
+        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        click(&mut plugins, "Install and enable");
+        // Nothing happens before the answer, which names the whole address.
+        assert!(!plugins.has(Plugin::ModelIntelligence));
+        let asked = labels(&mut plugins);
+        assert!(asked.contains_key(question));
+        assert!(asked.keys().any(|label| label.contains(ADDRESS)));
+        click(&mut plugins, "Cancel");
+        assert!(plugins.preview.is_some() && !plugins.has(Plugin::ModelIntelligence));
+        click(&mut plugins, "Install and enable");
+        click(&mut plugins, "Enable without updates");
+        assert_eq!(running(&plugins), (true, false));
+        assert!(plugins.preview.is_none());
+
+        let switch = "Enable Model Intelligence";
+        click(&mut plugins, switch);
+        assert_eq!(running(&plugins), (false, false));
+        click(&mut plugins, switch);
+        assert!(labels(&mut plugins).contains_key(question));
+        assert_eq!(running(&plugins), (false, false));
+        click(&mut plugins, "Allow and enable");
+        assert_eq!(running(&plugins), (true, true));
+        assert!(!labels(&mut plugins).contains_key(question));
+        // The answer stays until it is changed in the settings of the plugin.
+        click(&mut plugins, switch);
+        click(&mut plugins, switch);
+        assert_eq!(running(&plugins), (true, true));
+        plugins.view.detail = Some(Plugin::ModelIntelligence);
+        click(&mut plugins, UPDATES);
+        assert_eq!(running(&plugins), (true, false));
+
+        plugins.allow_model_updates(true);
+        plugins.uninstall(Plugin::ModelIntelligence, true);
+        assert_eq!(running(&plugins), (false, false));
+        let saved = Plugins::open(profile.path(), false);
+        assert!(saved.valid_settings && !saved.saved.model_updates);
     }
 
     #[test]

@@ -3289,10 +3289,12 @@ impl TrayApp {
     fn publish_dashboard_window(&mut self, ctx: &Context) {
         let page = self.dashboard_window.plugin_page();
         let models = page == Some(DashboardPage::ModelIntelligence);
-        let status = self.plugins.watch_models(models);
+        let reading = self.plugins.watch_models(models, ctx);
         if models {
-            let frame = model_intelligence::Frame { status };
-            self.dashboard_window.publish_model_intelligence(ctx, frame);
+            if let Some(reading) = reading {
+                let frame = model_intelligence::Frame { reading };
+                self.dashboard_window.publish_model_intelligence(ctx, frame);
+            }
             return;
         }
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);

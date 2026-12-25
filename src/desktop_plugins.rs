@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
@@ -134,6 +132,9 @@ struct Saved {
     /// The revision that last changed Quota alerts, when a later one changed something else.
     #[serde(default)]
     quota_revision: Option<u64>,
+    /// Whether Model Intelligence may ask its address for newer scores.
+    #[serde(default)]
+    model_updates: bool,
 }
 
 impl Saved {
@@ -170,6 +171,7 @@ impl Default for Saved {
             plugins_enabled: true,
             model_intelligence: None,
             quota_revision: None,
+            model_updates: false,
         }
     }
 }
@@ -183,6 +185,7 @@ fn load(path: &Path) -> io::Result<Saved> {
     if saved.version != 1
         || !(1..=99).contains(&saved.preferences.threshold)
         || saved.windows_quota_delivery && saved.quota_alerts.is_none()
+        || saved.model_updates && saved.model_intelligence.is_none()
         || Plugin::ALL.iter().any(|plugin| {
             saved.installation(*plugin).is_some_and(|installed| {
                 plugin.revision(&installed.digest).is_none()
@@ -415,6 +418,8 @@ impl Plugins {
     fn clear_preview(&mut self) {
         self.preview = None;
         self.review_error = false;
+        #[cfg(windows)]
+        self.close_consent();
         if let Some(pending) = &mut self.pending {
             pending.discarded = true;
             pending.next = None;
@@ -565,8 +570,9 @@ impl Plugins {
         if self.has(plugin)
             && self.edit(|saved| {
                 *saved.installation_mut(plugin) = None;
-                if plugin == Plugin::QuotaAlerts {
-                    saved.windows_quota_delivery = false;
+                match plugin {
+                    Plugin::ModelIntelligence => saved.model_updates = false,
+                    Plugin::QuotaAlerts => saved.windows_quota_delivery = false,
                 }
             })
         {
@@ -598,15 +604,17 @@ impl Plugins {
         Vec::from_iter(shown.then_some(DashboardPage::ModelIntelligence))
     }
 
-    /// What the page of Model Intelligence shows while it is `visible`. Nothing stays in memory
-    /// after that.
+    /// What the page of Model Intelligence shows while it is `visible`. Its thread ends and
+    /// nothing stays in memory after that.
     #[cfg(windows)]
     pub(crate) fn watch_models(
         &mut self,
         visible: bool,
-    ) -> Option<Arc<model_intelligence::Status>> {
+        ctx: &Context,
+    ) -> Option<model_intelligence::Reading> {
         if visible && self.running(Plugin::ModelIntelligence) {
-            self.models.open()
+            let online = self.saved.model_updates && !self.benchmark;
+            self.models.open(online, ctx)
         } else {
             self.models.close();
             None
@@ -624,6 +632,24 @@ impl Plugins {
         }
     }
 
+    /// Starts Model Intelligence with the answer to its question about the updates.
+    #[cfg(windows)]
+    fn enable_models(&mut self, updates: bool) {
+        self.edit(|saved| {
+            if let Some(installed) = &mut saved.model_intelligence {
+                installed.enabled = true;
+                saved.model_updates = updates;
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    fn allow_model_updates(&mut self, allowed: bool) {
+        if self.has(Plugin::ModelIntelligence) {
+            self.edit(|saved| saved.model_updates = allowed);
+        }
+    }
+
     #[cfg(windows)]
     fn enable_all(&mut self, enabled: bool) {
         self.edit(|saved| saved.plugins_enabled = enabled);
@@ -635,7 +661,7 @@ impl Plugins {
         if plugin == Plugin::ModelIntelligence
             && !self.has(plugin)
             && self.settings_error.is_none()
-            && self.models.uninstall().is_err()
+            && self.models.uninstall(keep_data).is_err()
         {
             self.settings_error = Some("Could not delete the model scores of the plugin.");
         }
