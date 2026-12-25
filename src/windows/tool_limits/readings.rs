@@ -1,3 +1,4 @@
+use crate::hub::shared_settings::has_address;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
 
@@ -588,7 +589,7 @@ pub(super) fn plan_name(name: &str) -> Option<String> {
         first.chain(letters).collect::<String>()
     });
     let name = words.collect::<Vec<_>>().join(" ");
-    let shown = !name.is_empty() && name.len() <= 80 && !name.contains('@');
+    let shown = !name.is_empty() && name.len() <= 80 && !has_address(&name);
     let shown = shown && !name.chars().any(char::is_control);
     shown.then_some(name)
 }

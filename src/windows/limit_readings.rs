@@ -5,6 +5,7 @@ use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
 use super::{appearance::Palette, limit_providers, limit_settings, tool_limits};
 use crate::desktop_locale::Language;
+use crate::hub::shared_settings::has_address;
 use crate::tray_quota::{self, Observation, duration_label};
 use crate::usage::Tool;
 use chrono::{DateTime, Datelike, Local, TimeDelta, Utc};
@@ -238,7 +239,7 @@ pub(super) struct Window {
 
 /// A Codex plan in the words of the desktop app. Codex names its three Pro tiers by price.
 pub(super) fn codex_plan(name: &str) -> Option<String> {
-    if name.len() > 64 || name.contains(|letter: char| letter == '@' || letter.is_control()) {
+    if name.len() > 64 || has_address(name) || name.contains(char::is_control) {
         return None;
     }
     let name = name.to_lowercase();

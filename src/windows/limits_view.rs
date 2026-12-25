@@ -16,6 +16,7 @@ use super::limit_settings;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
+use crate::hub::shared_settings::has_address;
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, Ui, vec2};
 use std::cmp::Ordering;
@@ -130,7 +131,7 @@ impl Account {
     fn plan(&self) -> Option<&str> {
         let plan = self.details()?.plan.as_deref()?;
         // An address in place of a plan says nothing about the plan.
-        (!plan.contains('@')).then_some(plan)
+        (!has_address(plan)).then_some(plan)
     }
 
     /// What the page draws of it, for a benchmark. Its name is there also when no other
