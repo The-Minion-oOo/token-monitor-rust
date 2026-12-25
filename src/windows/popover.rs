@@ -477,6 +477,25 @@ mod tests {
         }
     }
 
+    /// At 125% and 150% Javis's window grew each time it opened, because it was given its rounded
+    /// size again.
+    #[test]
+    fn opening_at_the_tray_again_never_changes_the_size() {
+        let window = Fixture::open(0);
+        let size = || window_rect(window.0).map(|bounds| (bounds.width, bounds.height));
+        let mut popover = Popover::default();
+        let first = {
+            popover.open_at_tray(window.0, Some(primary_corner()));
+            size()
+        };
+        for _ in 0..5 {
+            popover.leave_tray(window.0);
+            popover.enter_tray(window.0);
+            popover.open_at_tray(window.0, Some(primary_corner()));
+            assert_eq!(size(), first);
+        }
+    }
+
     #[test]
     fn a_position_on_a_removed_display_moves_to_a_current_one() {
         let window = Fixture::open(0);
