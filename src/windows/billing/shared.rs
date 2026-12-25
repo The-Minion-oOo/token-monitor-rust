@@ -1,0 +1,528 @@
+//! One list of subscriptions for every device on a Hub, as Javis v0.113.0 shares it.
+//!
+//! The file on this computer then holds the last list the Hub confirmed. Records that were made
+//! here and are not in it are set aside, because adding the same plan on two devices would count
+//! it twice. What a Hub does not store, such as a balance written down here, stays in this file.
+
+use super::*;
+use crate::hub::subscriptions::{self as wire, Exchange, Refused};
+use crate::windows::subscriptions::SetAside;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+const UNREACHABLE: &str =
+    "Could not reach the hub, so nothing was saved. Your records are unchanged.";
+const REJECTED: &str =
+    "The hub refused the write, so nothing was saved. Check the hub secret in Multi-device Sync.";
+const OUTDATED: &str =
+    "This subscription update requires a newer Hub. Update the Hub and try saving again.";
+const HUB_CHANGED: &str =
+    "The hub changed. Check the subscription list on the previous hub before trying again.";
+/// How long the same version waits after a failed read.
+const RETRY: Duration = Duration::from_secs(60);
+
+/// The Hub that holds the list, as it is now.
+#[derive(Default)]
+pub(in crate::windows) struct Link {
+    /// Tells one Hub from another. Empty without one.
+    pub hub: String,
+    /// The version of its list, if it says so.
+    pub version: Option<Arc<str>>,
+    pub online: bool,
+    /// Moves on with every connection.
+    pub epoch: u64,
+}
+
+impl Link {
+    /// The Hub that this app runs.
+    pub(in crate::windows) fn hosted(version: Option<Arc<str>>) -> Self {
+        Self {
+            hub: "desktop".into(),
+            version,
+            online: true,
+            epoch: 0,
+        }
+    }
+}
+
+/// How a change was taken.
+#[derive(Debug, PartialEq)]
+pub(super) enum Saved {
+    Done,
+    /// The Hub has it, and hasn't answered yet.
+    Sent,
+}
+
+struct Change {
+    records: Vec<Record>,
+    /// The version the change was made from.
+    base: String,
+    /// The records that were set aside and join the list.
+    adopted: Vec<Record>,
+    /// Closes the editor once it is saved.
+    editing: bool,
+}
+
+enum Purpose {
+    Read,
+    /// The first list of a Hub that has none.
+    Seed,
+    Save(Change),
+}
+
+struct Job {
+    purpose: Purpose,
+    answer: Receiver<Result<wire::Document, Refused>>,
+}
+
+#[derive(Default)]
+pub(super) struct Shared {
+    link: Link,
+    /// The version of the Hub's list that is shown, once it has answered.
+    held: Option<String>,
+    /// The records kept here haven't been compared with the Hub's list yet.
+    first: bool,
+    /// The last version that was asked for.
+    asked: Option<(Option<Arc<str>>, Instant)>,
+    /// The Hub can't share a list, so it isn't asked again until it reconnects.
+    outdated: bool,
+    change: Option<Change>,
+    job: Option<Job>,
+}
+
+impl Shared {
+    fn selected(&self) -> bool {
+        !self.link.hub.is_empty()
+    }
+
+    fn version(&self) -> &str {
+        self.held.as_deref().unwrap_or_default()
+    }
+}
+
+/// A record as a Hub stores it. `None` if a Hub can't keep it.
+fn shared(record: &Record) -> Option<Value> {
+    let value = serde_json::to_value(record).ok()?;
+    wire::normalize(&[value]).ok()?.pop()
+}
+
+/// The records that are not in the list, or differ from it.
+fn missing(records: &[Record], list: &[Value]) -> Vec<Record> {
+    let differs = |record: &&Record| {
+        let Some(mut value) = shared(record) else {
+            return true;
+        };
+        let known = list.iter().find(|known| known["id"] == value["id"]);
+        known.is_none_or(|known| {
+            if record.updated_at.is_empty() {
+                // The older files didn't say when. The Hub's answer does.
+                value["updatedAt"] = known["updatedAt"].clone();
+            }
+            *known != value
+        })
+    };
+    records.iter().filter(differs).cloned().collect()
+}
+
+/// The Hub's records, with what only this computer knows about them.
+fn received<'a>(
+    list: &wire::Document,
+    here: impl Iterator<Item = &'a Record> + Clone,
+) -> Option<Vec<Record>> {
+    let document = serde_json::json!({
+        "version": list.version, "subscriptions": list.subscriptions,
+    });
+    let mut records = Document::parse(document).ok()?.subscriptions;
+    for record in &mut records {
+        let Some(known) = here.clone().find(|known| known.id == record.id) else {
+            continue;
+        };
+        record.balances.clone_from(&known.balances);
+        for plan in &mut record.periods {
+            let same = known.periods.iter().find(|same| {
+                same.id == plan.id
+                    && same.start_date == plan.start_date
+                    && same.terms.next_renewal_override == plan.terms.next_renewal_override
+            });
+            if let Some(same) = same {
+                plan.terms.renewal_move = same.terms.renewal_move;
+            }
+        }
+        record.settle();
+    }
+    Some(records)
+}
+
+impl Billing {
+    /// Whether the list on this computer belongs to another Hub than the selected one.
+    pub(super) fn foreign(&self) -> bool {
+        let hub = &self.document.hub;
+        self.shared.selected() && !hub.is_empty() && *hub != self.shared.link.hub
+    }
+
+    /// The records made here that the selected Hub's list doesn't have.
+    pub(super) fn set_aside(&self) -> &[Record] {
+        let hub = &self.shared.link.hub;
+        let mut aside = self.document.set_aside.iter();
+        let aside = aside.find(|aside| self.shared.selected() && aside.hub == *hub);
+        aside.map_or(&[], |aside| &aside.records)
+    }
+
+    /// Whether a change waits for the Hub.
+    pub(super) fn saving(&self) -> bool {
+        let job = self.shared.job.as_ref();
+        self.shared.change.is_some()
+            || job.is_some_and(|job| matches!(job.purpose, Purpose::Save(_)))
+    }
+
+    /// Hands a new list to the Hub, if one holds it.
+    pub(super) fn send(&mut self, records: &[Record]) -> Option<Result<Saved, &'static str>> {
+        if !self.shared.selected() {
+            return None;
+        }
+        Some(self.queue(records.to_vec(), Vec::new()))
+    }
+
+    fn queue(&mut self, records: Vec<Record>, adopted: Vec<Record>) -> Result<Saved, &'static str> {
+        if let Some(problem) = self.problem {
+            return Err(problem);
+        }
+        if !self.shared.link.online || self.saving() {
+            return Err(UNREACHABLE);
+        }
+        self.message = None;
+        self.shared.change = Some(Change {
+            records,
+            base: self.shared.version().to_owned(),
+            adopted,
+            editing: false,
+        });
+        Ok(Saved::Sent)
+    }
+
+    /// The change that was just sent is the one in the editor.
+    pub(super) fn sent_from_editor(&mut self) {
+        if let Some((change, editor)) = self.shared.change.as_mut().zip(self.editor.as_mut()) {
+            change.editing = true;
+            editor.busy = true;
+            editor.error = None;
+        }
+    }
+
+    /// Follows the selected Hub. `send` hands it a request, or returns false if it can't.
+    pub(in crate::windows) fn sync(
+        &mut self,
+        link: Option<Link>,
+        ctx: &Context,
+        send: impl Fn(Exchange) -> bool,
+    ) {
+        let link = link.unwrap_or_default();
+        if link.hub != self.shared.link.hub {
+            self.follow(&link.hub);
+            repaint(ctx);
+        }
+        let earlier = &self.shared.link;
+        if link.online && (!earlier.online || link.epoch != earlier.epoch) {
+            self.shared.asked = None;
+            self.shared.outdated = false;
+        }
+        self.shared.link = link;
+        // What can't be read is never replaced by what a Hub has.
+        if !self.shared.selected() || self.problem.is_some() {
+            return;
+        }
+        if let Some((purpose, answer)) = self.answered() {
+            self.receive(purpose, answer, &send);
+            repaint(ctx);
+        }
+        if self.shared.job.is_some() {
+            return;
+        }
+        if let Some(change) = self.shared.change.take() {
+            self.dispatch(change, &send);
+            if self.shared.job.is_none() {
+                repaint(ctx);
+            }
+            return;
+        }
+        let link = &self.shared.link;
+        let behind = self.shared.first
+            || (link.version.as_deref()).is_some_and(|version| version != self.shared.version());
+        if !link.online || !behind || self.shared.outdated {
+            return;
+        }
+        if let Some((version, at)) = &self.shared.asked
+            && *version == link.version
+            && let Some(wait) = RETRY.checked_sub(at.elapsed())
+        {
+            return ctx.request_repaint_after(wait);
+        }
+        self.shared.asked = Some((link.version.clone(), Instant::now()));
+        self.request(Purpose::Read, None, &send);
+    }
+
+    fn follow(&mut self, hub: &str) {
+        let change = match self.shared.job.take().map(|job| job.purpose) {
+            Some(Purpose::Save(change)) => Some(change),
+            _ => self.shared.change.take(),
+        };
+        self.shared = Shared {
+            first: !hub.is_empty(),
+            ..Shared::default()
+        };
+        self.shared.link.hub = hub.into();
+        self.reload();
+        if let Some(change) = change {
+            self.fail(&change, HUB_CHANGED);
+        }
+    }
+
+    fn answered(&mut self) -> Option<(Purpose, Result<wire::Document, Refused>)> {
+        let answer = match self.shared.job.as_ref()?.answer.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(Refused::Unreachable),
+            Ok(answer) => answer,
+        };
+        Some((self.shared.job.take()?.purpose, answer))
+    }
+
+    /// Returns false if the Hub can't take the request.
+    fn request(
+        &mut self,
+        purpose: Purpose,
+        edit: Option<(Vec<Value>, String)>,
+        send: &impl Fn(Exchange) -> bool,
+    ) -> bool {
+        let (reply, answer) = channel();
+        let sent = send(Exchange {
+            edit,
+            answer: reply,
+        });
+        if sent {
+            self.shared.job = Some(Job { purpose, answer });
+        }
+        sent
+    }
+
+    fn dispatch(&mut self, change: Change, send: &impl Fn(Exchange) -> bool) {
+        if !self.shared.link.online {
+            return self.fail(&change, UNREACHABLE);
+        }
+        // Another device's change arrived after this one was made.
+        if change.base != self.shared.version() {
+            return self.fail(&change, STALE);
+        }
+        let list: Option<Vec<_>> = change.records.iter().map(shared).collect();
+        let Some(list) = list else {
+            return self.fail(&change, UNFIT);
+        };
+        let base = change.base.clone();
+        let failed = Change {
+            records: Vec::new(),
+            base: String::new(),
+            adopted: Vec::new(),
+            editing: change.editing,
+        };
+        if !self.request(Purpose::Save(change), Some((list, base)), send) {
+            self.fail(&failed, UNREACHABLE);
+        }
+    }
+
+    fn receive(
+        &mut self,
+        purpose: Purpose,
+        answer: Result<wire::Document, Refused>,
+        send: &impl Fn(Exchange) -> bool,
+    ) {
+        let change = match purpose {
+            Purpose::Save(change) => change,
+            purpose => {
+                match answer {
+                    Ok(list) => self.compare(purpose, list, send),
+                    // Another device wrote the first list at the same time.
+                    Err(Refused::Stale(Some(list))) => self.install(list, None),
+                    Err(Refused::Outdated) => self.shared.outdated = true,
+                    // Until the Hub confirms a list, the records here stay as they are.
+                    Err(_) => (),
+                }
+                return;
+            }
+        };
+        let problem = match answer {
+            Ok(list) if missing(&change.adopted, &list.subscriptions).is_empty() => {
+                self.install(list, Some(&change));
+                return self.finished(&change);
+            }
+            Ok(list) | Err(Refused::Stale(Some(list))) => {
+                self.install(list, None);
+                STALE
+            }
+            Err(Refused::Stale(None)) => STALE,
+            Err(Refused::Outdated) => OUTDATED,
+            Err(Refused::Rejected) => REJECTED,
+            Err(Refused::Unreachable | Refused::Unconfirmed) => UNREACHABLE,
+        };
+        self.fail(&change, problem);
+    }
+
+    /// Shows a list that was read. One that was never written gets the records made here.
+    fn compare(
+        &mut self,
+        purpose: Purpose,
+        list: wire::Document,
+        send: &impl Fn(Exchange) -> bool,
+    ) {
+        let (kept, _) = read(&self.directory);
+        // An empty list with a version was cleared on purpose, so nothing is put back in it.
+        let seeds = matches!(purpose, Purpose::Read)
+            && list.updated_at.is_empty()
+            && kept.hub.is_empty()
+            && !kept.subscriptions.is_empty();
+        if seeds {
+            let list: Vec<_> = kept.subscriptions.iter().filter_map(shared).collect();
+            if !list.is_empty() {
+                self.request(Purpose::Seed, Some((list, String::new())), send);
+                return;
+            }
+        }
+        self.install(list, None);
+    }
+
+    /// Makes the Hub's list the one that is shown and kept.
+    fn install(&mut self, list: wire::Document, saved: Option<&Change>) {
+        let (mut kept, problem) = read(&self.directory);
+        if problem.is_some() {
+            self.problem = problem;
+            return;
+        }
+        let hub = self.shared.link.hub.clone();
+        let own = kept.hub.is_empty();
+        let aside = kept.set_aside.iter().filter(|aside| aside.hub == hub);
+        let here = saved
+            .into_iter()
+            .flat_map(|change| &change.records)
+            .chain(kept.subscriptions.iter().filter(|_| own || kept.hub == hub))
+            .chain(aside.flat_map(|aside| &aside.records));
+        let Some(records) = received(&list, here) else {
+            return;
+        };
+        let first = std::mem::take(&mut self.shared.first);
+        let known = !first && self.shared.version() == list.updated_at;
+        self.shared.held = Some(list.updated_at.clone());
+        if known && !own && kept == self.document {
+            return;
+        }
+        self.revision += 1;
+        if list.updated_at.is_empty() && kept.hub == hub {
+            // A Hub that lost its list hasn't confirmed a deletion, so the file keeps the last one.
+            self.document = kept;
+            self.document.subscriptions = records;
+            return;
+        }
+        if own && saved.is_none() {
+            let missing = missing(&kept.subscriptions, &list.subscriptions);
+            set_aside(&mut kept.set_aside, &hub, missing);
+        }
+        if saved.is_some_and(|change| !change.adopted.is_empty()) {
+            kept.set_aside.retain(|aside| aside.hub != hub);
+        }
+        kept.subscriptions = records;
+        kept.updated_at = list.updated_at;
+        kept.hub = hub;
+        if let Err(problem) = write(&self.directory, &kept) {
+            // The Hub has the list either way.
+            self.message = Some(problem);
+        }
+        self.document = kept;
+    }
+
+    fn finished(&mut self, change: &Change) {
+        self.armed.0 = None;
+        if change.editing && self.editor.as_ref().is_some_and(|editor| editor.busy) {
+            self.close();
+        }
+    }
+
+    fn fail(&mut self, change: &Change, problem: &'static str) {
+        let editor = self.editor.as_mut();
+        match editor.filter(|editor| change.editing && editor.busy) {
+            // What was typed stays until it is saved.
+            Some(editor) => {
+                editor.busy = false;
+                editor.error = Some(problem.into());
+            }
+            None => self.message = Some(problem),
+        }
+    }
+
+    /// Asks what to do with the records that were set aside.
+    pub(super) fn ask_about_set_aside(&mut self, ui: &mut Ui) {
+        let count = self.set_aside().len();
+        if count == 0 {
+            return;
+        }
+        let text = "{count} record(s) on this device are missing from the shared list or differ from it. Adding the same plan on two devices would count it twice, so this is yours to decide.";
+        note(ui, fill(ui, text, &[("count", &count)]));
+        let ready = self.shared.link.online && !self.saving();
+        ui.horizontal_wrapped(|ui| {
+            let mut pressed = |text| {
+                let button = egui::Button::new(phrase(ui, text));
+                ui.add_enabled(ready, button).clicked()
+            };
+            if pressed("Add them to the shared list") {
+                self.message = self.adopt().err();
+                repaint(ui.ctx());
+            } else if pressed("Discard") {
+                self.message = self.discard().err();
+                repaint(ui.ctx());
+            }
+        });
+    }
+
+    pub(super) fn adopt(&mut self) -> Result<Saved, &'static str> {
+        let adopted = self.set_aside().to_vec();
+        let mut records = self.records().to_vec();
+        for record in &adopted {
+            match records.iter_mut().find(|known| known.id == record.id) {
+                Some(known) => known.clone_from(record),
+                None => records.push(record.clone()),
+            }
+        }
+        self.queue(records, adopted)
+    }
+
+    pub(super) fn discard(&mut self) -> Result<(), &'static str> {
+        let (mut kept, problem) = read(&self.directory);
+        if let Some(problem) = problem {
+            self.problem = Some(problem);
+            return Err(problem);
+        }
+        let hub = &self.shared.link.hub;
+        kept.set_aside.retain(|aside| aside.hub != *hub);
+        write(&self.directory, &kept)?;
+        self.document.set_aside = kept.set_aside;
+        Ok(())
+    }
+}
+
+/// Keeps records for a Hub beside those that already wait for it. A newer copy replaces its record.
+fn set_aside(all: &mut Vec<SetAside>, hub: &str, records: Vec<Record>) {
+    if records.is_empty() {
+        return;
+    }
+    let place = all.iter().position(|aside| aside.hub == hub);
+    let place = place.unwrap_or_else(|| {
+        all.push(SetAside {
+            hub: hub.into(),
+            records: Vec::new(),
+        });
+        all.len() - 1
+    });
+    let kept = &mut all[place].records;
+    kept.retain(|record| records.iter().all(|newer| newer.id != record.id));
+    kept.extend(records);
+}
+
+#[cfg(test)]
+#[path = "shared_tests.rs"]
+mod tests;

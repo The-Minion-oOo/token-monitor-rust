@@ -1,4 +1,4 @@
-use crate::hub_wire::{local_zone, model_period, period_windows};
+use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows};
 use crate::scanner_report::{
     Graph, ModelReport, ScannerClient, ScannerModelReport, Tool, WindowBatch, is_complete_report,
     read_model_report,
@@ -6,7 +6,6 @@ use crate::scanner_report::{
 use chrono::{Datelike, Local, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -231,7 +230,7 @@ impl<'a> Scanner<'a> {
                 })?;
             periods.insert(key.to_owned(), period);
         }
-        Ok(json!({
+        let mut report = json!({
             "deviceId":device,
             "hostname":name,
             "deviceKind":"agent",
@@ -248,12 +247,15 @@ impl<'a> Scanner<'a> {
                 601..=1200 => 1_200_000,
                 _ => 1_800_000,
             },
-            "trackedClients":self.clients.iter().map(|client| client.tool.id()).collect::<BTreeSet<_>>(),
             "updatedAt":Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             "projectsEnabled":false,
             "periods":periods,
             "periodWindows":period_windows(day),
-        }))
+        });
+        name_tracked(&mut report, |tool| {
+            self.clients.iter().any(|client| client.tool == tool)
+        });
+        Ok(report)
     }
 
     fn command(&self, zone: &str) -> Command {

@@ -41,7 +41,8 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - One Windows device with Today, This Month when the local days are available, All Time, and daily usage from retained history.
 - Live stats while Android has a stream open. The Hub marks the last good counts as stale when a scan fails or the data expires.
 - The Android app’s **DAY**, **MONTH** → **This month**, and **TOTAL** views show tokens, estimated USD, and unpriced tokens when the Windows scan has verified the selected range. Open **Models** for the combined breakdown or choose a tool under **Tools** to see just its models. Use **Refresh prices** in **Settings → Collection → Models and pricing** on Windows to update the catalogs. [Cost coverage](WINDOWS_HISTORY.md#all-time-and-estimated-cost)
-- The Hub shares aggregate token counts without local project names, session details, or raw logs. Subscriptions are empty.
+- The Hub shares aggregate token counts without local project names, session details, or raw logs.
+- Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
 - Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
 
 Android can check the Hub identity before pairing. Usage reads and the live stream require the bearer secret. Producer uploads use their own authenticated endpoints. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Windows producer uploads](WINDOWS_HUB_UPLOADS.md)

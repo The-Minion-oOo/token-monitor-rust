@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(today.activity(false, false).details, "350 tokens today");
         assert_eq!(today.activity(false, false).state, None);
         let expanded = today.activity(true, true);
-        assert_eq!(expanded.details, "Claude Code · 350 tokens");
+        assert_eq!(expanded.details, "Claude · 350 tokens");
         assert_eq!(expanded.state.as_deref(), Some("Estimated $0.20 USD today"));
         let read = |day, tokens, compact| Today::new(day, tokens, [].into_iter(), None, compact);
         assert!(read(day.pred_opt().unwrap(), 350, Compact::default()).is_none());

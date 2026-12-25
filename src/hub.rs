@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::serve::Listener as _;
 use axum::{
     Json, Router,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde_json::{Value, json};
@@ -39,7 +39,9 @@ mod listener;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
 pub(crate) mod shared_settings;
+pub(crate) mod subscriptions;
 pub(crate) mod titles;
+mod tracked;
 mod uploads;
 #[cfg(windows)]
 pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, DeviceTool};
@@ -62,7 +64,6 @@ pub(crate) struct Published {
     pub stats: Value,
     pub devices: Value,
     pub history: Value,
-    pub subscriptions: Value,
 }
 
 pub struct HubSettings {
@@ -144,6 +145,27 @@ impl Observation {
     }
 }
 
+/// The versions of what the devices share. They compare these with what they hold.
+struct Shared {
+    settings: Value,
+    /// Absent while the saved list can't be read, which tells a device nothing.
+    subscriptions: Option<Value>,
+}
+
+impl Shared {
+    fn is_in(&self, stats: &Value) -> bool {
+        stats["syncSettingsRevisions"] == self.settings
+            && stats.get("subscriptionsUpdatedAt") == self.subscriptions.as_ref()
+    }
+
+    fn write(&self, stats: &mut Value) {
+        stats["syncSettingsRevisions"] = self.settings.clone();
+        if let Some(version) = &self.subscriptions {
+            stats["subscriptionsUpdatedAt"] = version.clone();
+        }
+    }
+}
+
 struct Frame {
     day: NaiveDate,
     published: Arc<Published>,
@@ -156,12 +178,15 @@ struct LatestSnapshot {
     generation: u64,
     checked_at: Option<DateTime<Utc>>,
     local: Option<(NaiveDate, Observation)>,
+    /// An agent sends the usage of this computer, so the app adds none.
+    local_elsewhere: bool,
     frame: Option<Arc<Frame>>,
     /// The window replaces this at once. `change` never brings an earlier one back.
     secret: Arc<[u8]>,
     /// Removals that the window asked for, which `change` keeps too, and those that are done.
     removals: (u64, u64),
     shared_settings: shared_settings::Store,
+    subscriptions: subscriptions::Store,
     titles: titles::Store,
 }
 
@@ -202,7 +227,10 @@ impl LatestSnapshot {
 
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
         self.checked_at = Some(now);
-        let settings_revisions = self.shared_settings.revision_map();
+        let shared = Shared {
+            settings: self.shared_settings.revision_map(),
+            subscriptions: self.subscriptions.version().map(Value::from),
+        };
         let rolled_over = self.frame.as_ref().is_some_and(|frame| frame.day != day);
         let mut rolled_with_peer = false;
         if rolled_over {
@@ -225,10 +253,9 @@ impl LatestSnapshot {
             local.mark_stale(true);
         }
         if let Some((_, local)) = &mut self.local
-            && local.published.stats["syncSettingsRevisions"] != settings_revisions
+            && !shared.is_in(&local.published.stats)
         {
-            Arc::make_mut(&mut local.published).stats["syncSettingsRevisions"] =
-                settings_revisions.clone();
+            shared.write(&mut Arc::make_mut(&mut local.published).stats);
         }
         let local = self
             .local
@@ -242,14 +269,14 @@ impl LatestSnapshot {
                 // Publish the removal before the local collector finishes. An
                 // empty stream would leave receivers showing the old devices.
                 if !rolled_with_peer {
-                    if self.frame.is_none() && !self.standalone {
+                    if self.frame.is_none() && !self.standalone && !self.local_elsewhere {
                         return rolled_over;
                     }
                     if self.frame.as_ref().is_some_and(|frame| {
                         frame.published.stats["devices"]
                             .as_array()
                             .is_some_and(Vec::is_empty)
-                            && frame.published.stats["syncSettingsRevisions"] == settings_revisions
+                            && shared.is_in(&frame.published.stats)
                     }) {
                         return false;
                     }
@@ -280,8 +307,8 @@ impl LatestSnapshot {
                 Arc::new(wire)
             }
         };
-        if published.stats["syncSettingsRevisions"] != settings_revisions {
-            Arc::make_mut(&mut published).stats["syncSettingsRevisions"] = settings_revisions;
+        if !shared.is_in(&published.stats) {
+            shared.write(&mut Arc::make_mut(&mut published).stats);
         }
         if self.frame.as_ref().is_some_and(|frame| {
             Arc::ptr_eq(&frame.published, &published) || frame.published == published
@@ -425,6 +452,12 @@ impl Server {
                     .as_deref()
                     .and_then(std::path::Path::parent),
                 settings.share_session_titles,
+            ),
+            subscriptions: subscriptions::Store::open(
+                settings
+                    .profile
+                    .as_ref()
+                    .map(|path| path.with_file_name(subscriptions::FILE)),
             ),
             shared_settings: shared_settings::Store::open(settings.profile),
             ..LatestSnapshot::default()
@@ -596,7 +629,22 @@ impl Hub {
             observation.mark_stale(stale || observation.expired(now));
             state.change(|latest, uploads| {
                 latest.local = Some((day, observation));
+                latest.local_elsewhere = false;
                 latest.refresh(day, now, uploads)
+            });
+        });
+    }
+
+    /// Takes out the usage of this computer while an agent on it sends the same.
+    pub(crate) fn leave_out_local(&self) {
+        if self.latest.borrow().local_elsewhere {
+            return;
+        }
+        self.queue(|state| {
+            state.change(|latest, uploads| {
+                latest.local = None;
+                latest.local_elsewhere = true;
+                latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
             });
         });
     }
@@ -688,6 +736,25 @@ impl Hub {
         })
     }
 
+    /// Reads or saves the shared list of subscriptions, as another device does over HTTP.
+    pub(crate) fn exchange_subscriptions(
+        &self,
+        exchange: subscriptions::Exchange,
+        answered: impl FnOnce() + Send + 'static,
+    ) {
+        self.queue(|state| {
+            state.change(|latest, uploads| {
+                latest.subscriptions.exchange(exchange)
+                    && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+            });
+            answered();
+        });
+    }
+
+    pub(crate) fn subscriptions_version(&self) -> Option<Arc<str>> {
+        self.latest.borrow().subscriptions.version().map(Arc::from)
+    }
+
     /// Whether the device list still shows what was just removed.
     pub(crate) fn removing(&self) -> bool {
         self.latest.borrow().removing()
@@ -740,7 +807,7 @@ fn routes(state: ServerState) -> Router {
         .route("/api/devices", get(snapshot))
         .route("/api/history", get(snapshot))
         .route("/api/sync/content", get(shared_settings::capabilities))
-        .route("/api/sync/titles/{device}", axum::routing::put(titles::put))
+        .route("/api/sync/titles/{device}", put(titles::put))
         .route(
             "/api/fixed-ranges",
             get(fixed_ranges::get).put(fixed_ranges::put),
@@ -753,7 +820,11 @@ fn routes(state: ServerState) -> Router {
             "/api/all-time-projects",
             get(project_pages::get_pages).put(project_pages::put_page),
         )
-        .route("/api/subscriptions", get(snapshot))
+        .route(
+            "/api/subscriptions",
+            get(subscriptions::get).put(subscriptions::outdated),
+        )
+        .route("/api/v2/subscriptions", put(subscriptions::put))
         .route("/api/stats/stream", get(stream))
         .with_state(state)
 }
@@ -834,7 +905,6 @@ async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri
         "/api/stats" => &published.stats,
         "/api/devices" => &published.devices,
         "/api/history" => &published.history,
-        "/api/subscriptions" => &published.subscriptions,
         _ => return reply(StatusCode::NOT_FOUND, json!({"error": "not_found"})),
     };
     no_store(Json(body).into_response())
@@ -1324,6 +1394,144 @@ mod tests {
         text
     }
 
+    fn json_reply(answer: &str) -> (u16, Value) {
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
+    }
+
+    #[test]
+    fn usage_that_an_agent_on_this_computer_sends_is_counted_once() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let day = Local::now().date_naive();
+        let usage = Snapshot {
+            day,
+            total: 17,
+            tools: BTreeMap::from([(
+                Tool::Codex,
+                Tokens {
+                    input: 17,
+                    ..Tokens::default()
+                },
+            )]),
+            sessions: Vec::new(),
+        };
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let today = || {
+            let stats = json_reply(&response(&hub, "GET", "/api/stats", &auth)).1;
+            let devices = stats["devices"].as_array().unwrap();
+            let ids: Vec<_> = devices.iter().map(|row| row["deviceId"].clone()).collect();
+            (stats["periods"]["today"]["totalTokens"].clone(), ids)
+        };
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
+        // The agent was there first. The Hub works without the usage of the app.
+        hub.leave_out_local();
+        hub.settle();
+        assert_eq!(today().1, Vec::<Value>::new());
+        let agent = json!({"deviceId":"this-computer","today":{"totalTokens":17}});
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &agent).contains(" 200 "));
+        assert_eq!(today(), (json!(17), vec![json!("this-computer")]));
+        // Then the agent stops, and the app takes over.
+        hub.remove_device("this-computer");
+        hub.publish_and_wait(&usage, Utc::now(), false);
+        assert_eq!(today(), (json!(17), vec![json!(LOCAL_DEVICE_ID)]));
+    }
+
+    #[test]
+    fn the_devices_share_one_list_of_subscriptions() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let v4 = format!("{auth}X-Token-Monitor-Stream: 4\r\n");
+        let profile = tempfile::tempdir().unwrap();
+        let start = || {
+            let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+            Hub::start(settings.in_profile(profile.path())).unwrap()
+        };
+        let (old, new) = ("/api/subscriptions", "/api/v2/subscriptions");
+        let read = |hub: &Hub| json_reply(&response(hub, "GET", old, &auth));
+        let write = |hub: &Hub, body: Value| json_reply(&send(hub, "PUT", new, &auth, &body));
+        let hub = start();
+        for (method, path) in [("GET", old), ("PUT", old), ("PUT", new)] {
+            assert_eq!(json_reply(&response(&hub, method, path, "")).0, 401);
+        }
+        let empty = json!({"ok":true,"version":2,"updatedAt":"","subscriptions":[]});
+        assert_eq!(read(&hub), (200, empty));
+        let peer = json!({"deviceId":"peer","today":{"totalTokens":17}});
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &peer).contains(" 200 "));
+        let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &v4));
+        let first = read_event(&mut stream, "snapshot");
+        assert_eq!(first["stats"]["subscriptionsUpdatedAt"], "");
+
+        let record = json!({"id":"sub_1","provider":"Codex","amountMinor":2000,"currency":"usd",
+            "startDate":"2026-01-31","unknown":true});
+        let (status, written) = write(&hub, json!({"subscriptions":[record],"baseUpdatedAt":""}));
+        assert_eq!((status, &written["ok"]), (200, &json!(true)));
+        assert_eq!(written["subscriptions"][0]["provider"], "codex");
+        assert_eq!(read(&hub).1, written);
+        // The other devices hear about it, but not what is in it.
+        let update = read_event(&mut stream, "stats");
+        assert_eq!(update["reason"], "subscriptions");
+        assert_eq!(
+            update["stats"]["subscriptionsUpdatedAt"],
+            written["updatedAt"]
+        );
+        assert!(!update.to_string().contains("sub_1"));
+
+        // A device with an older copy can't erase what was added since.
+        for base in ["", "2020-01-01T00:00:00.000Z"] {
+            let (status, conflict) = write(&hub, json!({"subscriptions":[],"baseUpdatedAt":base}));
+            assert_eq!((status, &conflict["error"]), (409, &json!("stale_write")));
+            assert_eq!(conflict["subscriptions"], written["subscriptions"]);
+            assert_eq!(conflict["updatedAt"], written["updatedAt"]);
+        }
+        let base = &written["updatedAt"];
+        let mut foreign = record.clone();
+        foreign["periods"] = json!([{"startDate":"2026-01-01","currency":"XYZ"}]);
+        for refused in [
+            json!({"baseUpdatedAt":base}),
+            json!({"subscriptions":{},"baseUpdatedAt":base}),
+            json!({"subscriptions":[foreign],"baseUpdatedAt":base}),
+            json!([]),
+        ] {
+            assert_eq!(write(&hub, refused).0, 400);
+        }
+        let earlier = json!({"subscriptions":[],"baseUpdatedAt":base});
+        let (status, answer) = json_reply(&send(&hub, "PUT", old, &auth, &earlier));
+        assert_eq!((status, &answer["error"]), (426, &json!("client_outdated")));
+        assert_eq!(read(&hub).1, written);
+
+        drop(hub);
+        let hub = start();
+        assert_eq!(read(&hub).1, written);
+        // Clearing the list on purpose works, and every version is later than the last.
+        let mut version = written["updatedAt"].as_str().unwrap().to_owned();
+        for list in [
+            json!([]),
+            json!([record, "nope", {"provider":""}]),
+            json!([]),
+        ] {
+            let (status, next) = write(&hub, json!({"subscriptions":list,"baseUpdatedAt":version}));
+            assert_eq!(status, 200);
+            let next = next["updatedAt"].as_str().unwrap().to_owned();
+            assert!(next > version);
+            version = next;
+        }
+
+        drop(hub);
+        let file = profile.path().join(subscriptions::FILE);
+        std::fs::write(&file, "{\"version\":2").unwrap();
+        let hub = start();
+        assert_eq!(read(&hub).0, 500);
+        assert_eq!(
+            write(&hub, json!({"subscriptions":[],"baseUpdatedAt":""})).0,
+            500
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "{\"version\":2");
+        assert!(send(&hub, "POST", "/api/ingest", &auth, &peer).contains(" 200 "));
+        let stats = json_reply(&response(&hub, "GET", "/api/stats", &auth)).1;
+        assert!(stats.get("subscriptionsUpdatedAt").is_none());
+    }
+
     #[test]
     fn a_replaced_secret_stops_at_once_while_the_hub_is_busy() {
         let old = format!("Authorization: Bearer {SECRET}\r\n");
@@ -1526,7 +1734,6 @@ mod tests {
                 stats: json!({"devices":[{"deviceId":"gone"}]}),
                 devices: json!({"devices":[{"deviceId":"gone"}]}),
                 history: Value::Null,
-                subscriptions: Value::Null,
             });
             let update = StreamUpdate::new(&published.stats, Utc::now(), None);
             latest.frame = Some(Arc::new(Frame {

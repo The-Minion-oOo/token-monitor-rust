@@ -1,6 +1,6 @@
 use super::super::dashboard_drawer::{self as drawer, Mark};
 use super::super::token_rate::{amount, reading};
-use super::super::{Palette, dashboard_work};
+use super::super::{Palette, dashboard_work, rate_chart};
 use super::status_label;
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{self, Look, bold, bold_font, icons, paint};
@@ -125,32 +125,22 @@ fn sparkline(ui: &Ui, rect: Rect, velocity: &Velocity, live: bool, unit: RateUni
             rect.top() + y / 64.0 * rect.height(),
         )
     };
-    let base = place(0.0, 59.0).y;
+    let base = place(0.0, rate_chart::BASE).y;
     painter.hline(
-        place(0.0, 0.0).x..=place(144.0, 0.0).x,
+        place(0.0, 0.0).x..=place(rate_chart::WIDTH, 0.0).x,
         base,
         (1.0, Look::of(ui).line(0.14)),
     );
     let now = Instant::now();
-    let values: Vec<f64> = velocity
+    let readings: Vec<_> = velocity
         .history
         .iter()
         .filter(|(at, _)| now.saturating_duration_since(*at) <= HISTORY)
-        .map(|(_, usage)| unit.of(*usage))
+        .map(|(at, usage)| (*at, unit.of(*usage)))
         .collect();
-    let peak = values.iter().copied().fold(1.0, f64::max);
-    // The points show sample order, not elapsed time.
-    let points: Vec<Pos2> = values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let x = if values.len() > 1 {
-                index as f32 / (values.len() - 1) as f32 * 144.0
-            } else {
-                144.0
-            };
-            place(x, 58.0 - (value / peak) as f32 * 48.0)
-        })
+    let points: Vec<Pos2> = rate_chart::curve(&readings)
+        .into_iter()
+        .map(|point| place(point.x, point.y))
         .collect();
     let Some(&last) = points.last() else { return };
     let color = palette
@@ -158,9 +148,11 @@ fn sparkline(ui: &Ui, rect: Rect, velocity: &Velocity, live: bool, unit: RateUni
         .lerp_to_gamma(palette.text, 0.72)
         .gamma_multiply(if live { 1.0 } else { 0.68 });
     if points.len() > 1 {
+        // The shade is strongest at the highest point of the curve.
+        let top = points.iter().map(|point| point.y).fold(base, f32::min);
         let mut area = epaint::Mesh::default();
         for point in &points {
-            let height = (base - point.y) / (base - rect.top()).max(1.0);
+            let height = (base - point.y) / (base - top).max(1.0);
             area.colored_vertex(*point, color.gamma_multiply(0.2 * height));
             area.colored_vertex(egui::pos2(point.x, base), egui::Color32::TRANSPARENT);
         }

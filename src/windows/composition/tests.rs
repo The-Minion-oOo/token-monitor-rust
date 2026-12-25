@@ -258,7 +258,7 @@ fn presets_say_what_they_draw() {
     let codex = "Codex · 5h 64% left · 7d 9% left";
     assert_eq!(
         rows(Drawn::Limits, false),
-        [codex, "Claude Code · 5h 78% left · 7d 57% left"]
+        [codex, "Claude · 5h 78% left · 7d 57% left"]
     );
     assert_eq!(rows(Drawn::WeeklyBars, false), [codex]);
     assert_eq!(

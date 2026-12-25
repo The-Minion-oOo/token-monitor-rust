@@ -9,7 +9,8 @@ use crate::desktop_look::{
 use crate::live_rate::{Latest, RateUnit, Tracker};
 use crate::scanner_report::Counters;
 use eframe::egui::{
-    Align, Color32, Event, Key, Layout, Popup, Rect, Response, Role, Sense, Shape, Stroke, vec2,
+    Align, Color32, Event, Key, Layout, Popup, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
+    pos2, vec2,
 };
 
 const HEIGHT: f32 = 30.0;
@@ -302,8 +303,9 @@ fn card(
     let (row, _) = ui.allocate_exact_size(vec2(width, 54.0 * scale), Sense::hover());
     let (left, right) = row.split_left_right_at_x(row.right() - chart);
     let figure = figure(ui, left.with_max_x(left.right() - 12.0), latest, unit);
-    let history = tracker.history(now).map(|usage| unit.of(usage));
-    history_chart(ui, right, history.collect(), unit, live);
+    let history = tracker.history(now);
+    let history: Vec<_> = history.map(|(at, usage)| (at, unit.of(usage))).collect();
+    history_chart(ui, right, &history, unit, live);
 
     let models = latest.map_or(Vec::new(), |latest| ranked(latest, unit));
     ui.add_space(if models.is_empty() { 2.0 } else { 12.0 });
@@ -385,19 +387,19 @@ fn figure(ui: &mut Ui, area: Rect, latest: Option<&Latest<'_>>, unit: RateUnit) 
     response
 }
 
-/// The recent rates in the order they were read, on a scale up to the largest one.
-fn history_chart(ui: &mut Ui, area: Rect, rates: Vec<f64>, unit: RateUnit, live: bool) {
+/// The recent rates by the time they were read, on a scale up to the largest one.
+fn history_chart(ui: &mut Ui, area: Rect, readings: &[(Instant, f64)], unit: RateUnit, live: bool) {
     let look = Look::of(ui);
     let name = fill(
         ui,
-        "Up to 60 recent {unit} samples from the last 5 minutes, evenly spaced by sample order",
+        "Up to 60 recent {unit} samples from the last 5 minutes, plotted by time",
         &[("unit", &unit.label())],
     );
     let response = ui.interact(area, ui.scope_id().with("history"), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(Role::Image, true, &name));
     let scale = (area.width() / 150.0).min(area.height() / 64.0);
     let origin = area.center() - vec2(150.0, 64.0) * scale / 2.0 + vec2(3.0, 0.0) * scale;
-    let at = |[x, y]: [f32; 2]| origin + vec2(x, y) * scale;
+    let at = |point: Pos2| origin + point.to_vec2() * scale;
     let mix = |text: u8, accent: u8| (f32::from(text) * 0.65 + f32::from(accent) * 0.35) as u8;
     let (text, accent) = (look.text.to_array(), look.accent.to_array());
     let color = Color32::from_rgb(
@@ -408,8 +410,9 @@ fn history_chart(ui: &mut Ui, area: Rect, rates: Vec<f64>, unit: RateUnit, live:
     let color = color.gamma_multiply(if live { 1.0 } else { 0.7 });
     let painter = ui.painter();
     let base = Stroke::new(1.0, look.line(0.2));
-    painter.line_segment([[0.0, 59.0], [144.0, 59.0]].map(at), base);
-    let points: Vec<_> = chart_points(&rates).into_iter().map(at).collect();
+    let ends = [0.0, rate_chart::WIDTH].map(|x| at(pos2(x, rate_chart::BASE)));
+    painter.line_segment(ends, base);
+    let points: Vec<_> = rate_chart::curve(readings).into_iter().map(at).collect();
     if let Some(&last) = points.last() {
         painter.circle_filled(last, 2.0 * scale.max(0.75), color);
     }
@@ -417,21 +420,6 @@ fn history_chart(ui: &mut Ui, area: Rect, rates: Vec<f64>, unit: RateUnit, live:
         points,
         Stroke::new(1.5 * scale.max(0.75), color),
     ));
-}
-
-/// Places the rates in a box of 144 by 58. A single one sits at the end.
-fn chart_points(rates: &[f64]) -> Vec<[f32; 2]> {
-    let peak = rates.iter().copied().fold(1.0, f64::max);
-    let gaps = rates.len().saturating_sub(1);
-    let place = |(index, rate): (usize, &f64)| {
-        let x = if gaps == 0 {
-            1.0
-        } else {
-            index as f32 / gaps as f32
-        };
-        [x * 144.0, (58.0 - rate / peak * 48.0) as f32]
-    };
-    rates.iter().enumerate().map(place).collect()
 }
 
 impl TrayApp {
@@ -765,16 +753,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_chart_keeps_the_order_and_a_single_reading_at_the_end() {
-        assert!(chart_points(&[]).is_empty());
-        assert_eq!(chart_points(&[8.0]), [[144.0, 10.0]]);
-        assert_eq!(
-            chart_points(&[0.0, 5.0, 10.0]),
-            [[0.0, 58.0], [72.0, 34.0], [144.0, 10.0]]
-        );
     }
 
     #[test]

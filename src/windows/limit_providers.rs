@@ -55,10 +55,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
 }
 
 pub(super) const CATALOG: [Entry; 37] = [
-    Entry {
-        settings_label: "Claude Code",
-        ..entry(CLAUDE, "Claude", &[])
-    },
+    entry(CLAUDE, "Claude", &[]),
     entry(CODEX, "Codex", &[]),
     entry("opencode", "OpenCode", &["opencode", "opencode-console"]),
     entry("hermes", "Hermes", &["hermes"]),
@@ -571,7 +568,7 @@ mod tests {
         assert_eq!(
             labels,
             [
-                ("Claude", "Claude Code", "claude"),
+                ("Claude", "Claude", "claude"),
                 ("GLM", "Z.ai / GLM", "zai"),
                 ("Factory Droid", "Factory Droid", "droid"),
                 ("Minimax", "Minimax", "minimax"),

@@ -146,11 +146,11 @@ impl Tracker {
     }
 
     /// The readings of the last five minutes, oldest first.
-    pub fn history(&self, now: Instant) -> impl Iterator<Item = Counters> {
+    pub fn history(&self, now: Instant) -> impl Iterator<Item = (Instant, Counters)> {
         self.history
             .iter()
             .filter(move |(at, _)| now < *at + HISTORY)
-            .map(|(_, usage)| *usage)
+            .copied()
     }
 
     /// The usage still counted at `now`, and when that changes.
@@ -314,7 +314,7 @@ mod tests {
         let speeds = |now| -> Vec<_> {
             let history = tracker.history(at(now));
             history
-                .map(|usage| RateUnit::TokensPerSecond.of(usage))
+                .map(|(_, usage)| RateUnit::TokensPerSecond.of(usage))
                 .collect()
         };
         assert_eq!(speeds(200), [10.0, 140.0 / 6.0]);
@@ -331,7 +331,7 @@ mod tests {
         }
         assert_eq!(tracker.history(now).count(), HISTORY_SAMPLES);
         assert_eq!(
-            tracker.history(now).last().unwrap().timed_output_tokens,
+            tracker.history(now).last().unwrap().1.timed_output_tokens,
             139
         );
     }

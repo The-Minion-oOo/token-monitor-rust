@@ -322,6 +322,8 @@ pub(super) struct Window {
     background_native: dashboard_backdrop::Native,
     background_retry_until: Option<Instant>,
     hosted_devices: Option<HostedPublication>,
+    /// The device ID of this computer on a Hub. An agent on it sends what the app shows as its own.
+    pub(super) computer: String,
     hosted_history: Option<(String, Arc<crate::hub::history::dashboard::DeviceHistories>)>,
     local_trends: dashboard_trends::scoped::LocalDays,
     scoped_trends: Option<TrendCache>,
@@ -396,6 +398,7 @@ impl Window {
             background_native: dashboard_backdrop::Native::default(),
             background_retry_until: None,
             hosted_devices: None,
+            computer: String::new(),
             hosted_history: None,
             local_trends: dashboard_trends::scoped::LocalDays::default(),
             scoped_trends: None,
@@ -1097,9 +1100,10 @@ impl Window {
             return hosted.feed.clone();
         }
         let published = fetch();
-        let devices = published.as_ref().map_or_else(Vec::new, |published| {
+        let mut devices = published.as_ref().map_or_else(Vec::new, |published| {
             crate::hub::DeviceSummary::read(&published.stats["devices"], observed_at)
         });
+        devices.retain(|device| device.id != self.computer);
         if published.is_none() {
             self.hosted_history = None;
         }
@@ -1833,7 +1837,6 @@ mod tests {
                     ]
                 }),
                 history: json!({}),
-                subscriptions: json!({}),
             })
         }
 
@@ -1900,7 +1903,7 @@ mod tests {
         let clock_behind = observed - ChronoDuration::seconds(2);
         let feed = window.hosted_feed(boundary, clock_behind, || {
             fetched.set(true);
-            Some(second)
+            Some(second.clone())
         });
         assert!(fetched.get());
         assert_eq!(peer_tokens(&feed, clock_behind), 30);
@@ -1917,6 +1920,12 @@ mod tests {
             "missing-publication refresh clears cached history before the getter"
         );
         assert!(window.dashboard_hosted_history().is_none());
+
+        // An agent on this computer sends the usage that the app already shows.
+        window.computer = "peer-1".into();
+        let at = missing_at + Duration::from_secs(1);
+        let feed = window.hosted_feed(at, clock_behind, || Some(second));
+        assert!(feed.devices.iter().all(|device| device.id != "peer-1"));
     }
 
     #[test]

@@ -217,6 +217,8 @@ impl Drawer {
                 egui::ScrollArea::vertical()
                     .id_salt("dashboard-drawer-title")
                     .max_height(tallest)
+                    // The row around it has no height of its own to offer.
+                    .min_scrolled_height(tallest)
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -305,6 +307,18 @@ pub(super) fn text(
     let rect = align.anchor_size(at, galley.size());
     ui.painter().galley(rect.min, galley, color);
     rect
+}
+
+/// Text over as many lines as it needs at `width`. A word that is too long is broken.
+pub(super) fn wrapped(
+    ui: &Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let font = crate::desktop_look::font(ui, size);
+    ui.painter().layout(text.to_owned(), font, color, width)
 }
 
 pub(super) fn bar(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {

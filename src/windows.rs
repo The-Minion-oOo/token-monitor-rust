@@ -68,6 +68,7 @@ mod project_rows;
 mod project_shares;
 use crate::{atomic_file, profile_json};
 pub(crate) mod proxy;
+mod rate_chart;
 mod release_check;
 mod search_field;
 mod secret_clipboard;
@@ -2294,6 +2295,7 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
+    usage_sender: crate::this_computer::Sender,
     collection_error: Option<&'static str>,
     hub_usage_version: u64,
     hub_session_days: Option<(NaiveDate, crate::hub_client::PriorDays)>,
@@ -2380,7 +2382,7 @@ impl TrayApp {
         let export = export::Settings::new(&state_root);
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
         let claude_home = options.config.claude_home.clone();
-        let dashboard_window = dashboard_window::Window::load(
+        let mut dashboard_window = dashboard_window::Window::load(
             &state_root,
             &claude_home,
             sender.clone(),
@@ -2390,6 +2392,7 @@ impl TrayApp {
         let hide_titles = Arc::clone(&options.config.hide_titles);
         let session_settings = session_settings::Settings::open(&state_root, &ctx, hide_titles);
         let mut hub_receiver = hub_receiver::Receiver::open(&state_root, &ctx);
+        dashboard_window.computer = hub_receiver.computer().into();
         hub_receiver.hide_titles(session_settings.titles_hidden());
         // A folder from the command line belongs to a test or a comparison.
         let first = options.new_profile && !options.benchmark && !options.isolated_profile;
@@ -2536,6 +2539,7 @@ impl TrayApp {
             detail_revision: 0,
             hub_observed_at: None,
             hub_stale: false,
+            usage_sender: crate::this_computer::Sender::new(state_root.clone()),
             collection_error: None,
             hub_usage_version: 0,
             hub_session_days: None,
@@ -3405,6 +3409,7 @@ impl TrayApp {
         if let Some(hub) = &mut self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
             && !self.snapshot_saved
+            && self.usage_sender.sends()
         {
             hub.set_collection_interval(self.collection_settings.interval());
             let usage = crate::hub::LocalUsage::new(
@@ -3417,11 +3422,35 @@ impl TrayApp {
         }
     }
 
-    fn share_hub_usage(&mut self) {
+    /// Sends this computer's usage from the app, unless an agent on it sends the same.
+    fn follow_usage_sender(&mut self, own_hub: Option<std::net::SocketAddr>, ctx: &Context) {
+        if self.quitting {
+            return;
+        }
+        let wants = self.hub.is_some() || self.hub_receiver.shares_usage(own_hub);
+        let started = self.usage_sender.follow(wants);
+        if self.usage_sender.elsewhere() {
+            ctx.request_repaint_after(crate::this_computer::Sender::RETRY);
+            if let Some(hub) = &self.hub {
+                hub.leave_out_local();
+            }
+        } else if started {
+            if let Some(hub) = &self.hub {
+                // The app adds what an agent sent before.
+                hub.remove_device(self.hub_receiver.computer());
+            }
+            self.publish_hub();
+            ctx.request_repaint();
+        }
+    }
+
+    fn share_hub_usage(&mut self, ctx: &Context) {
         use crate::hub_client::{Offer, SessionSource, Sessions};
 
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
-        let sharing_sessions = !self.quitting && self.hub_receiver.shares_sessions(own_hub);
+        self.follow_usage_sender(own_hub, ctx);
+        let sends = !self.quitting && self.usage_sender.sends();
+        let sharing_sessions = sends && self.hub_receiver.shares_sessions(own_hub);
         self.collector.watch_hub_session_days(sharing_sessions);
         if !sharing_sessions {
             self.hub_session_days = None;
@@ -3445,7 +3474,7 @@ impl TrayApp {
             .snapshot
             .as_ref()
             .zip(self.hub_observed_at)
-            .filter(|_| freshness.snapshot && !self.quitting);
+            .filter(|_| freshness.snapshot && sends);
         let upload_interval = self.hub_receiver.upload_interval();
         let sessions_ready = !sharing_sessions
             || observed.zip(self.hub_session_days.as_ref()).is_some_and(
@@ -3471,7 +3500,7 @@ impl TrayApp {
                     return None;
                 }
                 let interval = self.collection_settings.interval().max(upload_interval);
-                let summary = crate::hub_wire::sender_device(
+                let mut summary = crate::hub_wire::sender_device(
                     id,
                     snapshot,
                     // The report builder checks these against Today. All Time can lag
@@ -3482,6 +3511,8 @@ impl TrayApp {
                     stamp,
                     interval,
                 );
+                let untracked = self.collection_settings.config().untracked;
+                crate::hub_wire::name_tracked(&mut summary, |tool| !untracked.contains(&tool));
                 let days = self
                     .hub_session_days
                     .as_ref()
@@ -3508,6 +3539,28 @@ impl TrayApp {
                 Offer::new(id, summary, stamp, interval, sessions)
             },
         );
+    }
+
+    /// Keeps the subscriptions in step with the connected Hub, or else with the one this app runs.
+    fn sync_subscriptions(&self, ctx: &Context) {
+        let own_hub = self.hub.as_ref().map(|hub| hub.address);
+        let mut billing = self.billing.lock().expect("Billing");
+        if let Some(link) = self.hub_receiver.subscriptions(own_hub) {
+            billing.sync(Some(link), ctx, |exchange| {
+                self.hub_receiver.exchange_subscriptions(exchange)
+            });
+        } else if let Some(hub) = &self.hub {
+            let link = billing::Link::hosted(hub.subscriptions_version());
+            billing.sync(Some(link), ctx, |exchange| {
+                let ctx = ctx.clone();
+                hub.exchange_subscriptions(exchange, move || {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                });
+                true
+            });
+        } else {
+            billing.sync(None, ctx, |_| false);
+        }
     }
 
     fn report_live_rate(&mut self, reading: Option<live_rate::Reading>) {
@@ -4752,7 +4805,8 @@ impl eframe::App for TrayApp {
                 self.hub.as_ref(),
             );
         }
-        self.share_hub_usage();
+        self.share_hub_usage(ctx);
+        self.sync_subscriptions(ctx);
         if self.quitting && !self.export.in_progress() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {

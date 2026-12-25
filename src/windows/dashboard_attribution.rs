@@ -495,7 +495,7 @@ mod tests {
         };
         let (first_draw, _) = run(&first, Vec::new());
         let codex = find_button(&first_draw, "Codex · 1 session ·");
-        find_button(&first_draw, "Claude Code · 12 sessions · 210 · 42.9%");
+        find_button(&first_draw, "Claude · 12 sessions · 210 · 42.9%");
         let (reordered, _) = run(&reversed, Vec::new());
         assert_eq!(find_button(&reordered, "Codex ·"), codex);
 

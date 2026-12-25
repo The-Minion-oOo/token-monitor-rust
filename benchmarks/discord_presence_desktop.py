@@ -199,7 +199,7 @@ def replay(exe, scanner, root):
         expect_quiet()
         command('discord-on')
         receive('connected', 0)
-        first = published('Claude Code · 350 tokens')
+        first = published('Claude · 350 tokens')
         edit(2)
         edit(3)
         second = published('Codex · 630 tokens')

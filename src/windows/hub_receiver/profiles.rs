@@ -1,6 +1,7 @@
 use crate::dpapi;
 use crate::hub_client::Endpoint;
 use crate::hub_client::titles::{Intent, Job};
+use crate::this_computer;
 use crate::windows::profile_json;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -186,6 +187,8 @@ impl ProfileFile {
 
 pub(super) struct Profiles {
     path: PathBuf,
+    /// The device ID of this computer. An agent on it uses the same.
+    computer: String,
     file: Option<ProfileFile>,
 }
 
@@ -195,7 +198,18 @@ impl Profiles {
         let file = profile_json::read::<ProfileFile>(&path)
             .ok()
             .filter(ProfileFile::valid);
-        Self { path, file }
+        let own = file.as_ref().and_then(|file| file.producer_id.as_ref());
+        let own = own.and_then(|id| id.parse().ok());
+        let computer = own
+            .or_else(|| this_computer::device(root))
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        // Without that file, only an agent can't know the ID.
+        let _ = this_computer::set_device(root, computer);
+        Self {
+            path,
+            computer: computer.to_string(),
+            file,
+        }
     }
 
     pub fn available(&self) -> bool {
@@ -217,6 +231,15 @@ impl Profiles {
         Some(format!("sha256:{:x}", digest.finalize()))
     }
 
+    /// Names a Hub by its address, so a new name or secret keeps what is shared through it.
+    pub(super) fn subscription_scope(&self, id: u64) -> Option<String> {
+        let profile = self.hubs().iter().find(|profile| profile.id == id)?;
+        let mut digest = Sha256::new();
+        digest.update(b"token-monitor-rust/subscriptions\0");
+        digest.update(profile.address.trim_end_matches('/').as_bytes());
+        Some(format!("sha256:{:x}", digest.finalize()))
+    }
+
     pub fn selected(&self) -> Option<u64> {
         self.file.as_ref().and_then(|file| file.selected)
     }
@@ -228,6 +251,10 @@ impl Profiles {
             .iter()
             .find(|profile| profile.id == id && profile.share_usage)?;
         self.producer_id()
+    }
+
+    pub(super) fn computer(&self) -> &str {
+        &self.computer
     }
 
     pub(super) fn producer_id(&self) -> Option<&str> {
@@ -244,7 +271,7 @@ impl Profiles {
         profile.share_usage = enabled;
         if enabled {
             next.producer_id
-                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+                .get_or_insert_with(|| self.computer.clone());
         } else {
             profile.share_sessions = false;
             next.archive_titles(index);

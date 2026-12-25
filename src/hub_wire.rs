@@ -228,7 +228,6 @@ pub fn snapshot(
         stats,
         devices,
         history,
-        subscriptions: json!({ "ok": true, "version": 1, "updatedAt": "", "subscriptions": [] }),
     }
 }
 
@@ -250,6 +249,26 @@ pub(crate) fn sender_device(
         _ => 1_800_000,
     });
     device
+}
+
+/// Says which tools the device tracks. A Hub keeps the usage of any other tool until the device's
+/// day or month ends, but only while the report has no number for it, not even zero.
+pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
+    let (tracked, others): (Vec<_>, Vec<_>) = Tool::ALL.into_iter().partition(|tool| tracks(*tool));
+    let periods = device["periods"].as_object_mut();
+    for period in periods.into_iter().flatten().map(|(_, period)| period) {
+        let maps = period.as_object_mut().into_iter().flatten();
+        for (_, map) in maps.filter(|(key, _)| key.starts_with("client")) {
+            for tool in &others {
+                if let Some(map) = map.as_object_mut()
+                    && map.get(tool.id()).and_then(Value::as_f64) == Some(0.0)
+                {
+                    map.remove(tool.id());
+                }
+            }
+        }
+    }
+    device["trackedClients"] = tracked.into_iter().map(Tool::id).collect();
 }
 
 #[cfg(windows)]
@@ -527,7 +546,7 @@ mod tests {
     fn sender_includes_fresh_aggregate_periods_without_local_detail() {
         let today = sample();
         let reading = "2026-12-03T22:10:00Z".parse().unwrap();
-        let wire = sender_device(
+        let mut wire = sender_device(
             "generated-sender",
             &today,
             None,
@@ -536,7 +555,17 @@ mod tests {
             reading,
             std::time::Duration::from_secs(15 * 60),
         );
+        name_tracked(&mut wire, |tool| tool != Tool::Hermes);
         assert_eq!(wire["deviceId"], "generated-sender");
+        // A tool without usage is still tracked, so a Hub doesn't bring back what it had.
+        let tracked: Vec<_> = Tool::ALL
+            .into_iter()
+            .filter(|tool| *tool != Tool::Hermes)
+            .collect();
+        assert_eq!(
+            wire["trackedClients"],
+            tracked.into_iter().map(Tool::id).collect::<Value>()
+        );
         assert_eq!(wire["syncUploadIntervalMs"], 1_200_000);
         assert_eq!(wire["projectsEnabled"], false);
         assert_eq!(wire["periods"]["today"]["totalTokens"], today.total);
@@ -545,6 +574,22 @@ mod tests {
         assert!(wire["history"].is_null());
         assert!(wire["receivedAt"].is_null());
         assert!(!wire.to_string().contains("private-"));
+    }
+
+    #[test]
+    fn an_untracked_tool_has_no_zero_that_would_hide_what_the_hub_keeps() {
+        let mut device = json!({"periods": {"today": Breakdown {
+            totals: crate::usage::core_counts(12, 0),
+            components: None,
+        }.period()}});
+        name_tracked(&mut device, |tool| tool != Tool::Claude);
+        let today = &device["periods"]["today"];
+        assert_eq!(today["clients"], json!({"codex": 12}));
+        assert_eq!(today["clientOutputs"], json!({"codex": 0}));
+        assert_eq!(
+            device["trackedClients"].as_array().unwrap().len(),
+            Tool::ALL.len() - 1
+        );
     }
 
     #[test]
@@ -575,8 +620,7 @@ mod tests {
         assert_eq!(wire.stats["historyPreview"]["daily"], wire.history["daily"]);
         assert_eq!(wire.devices["devices"][0]["history"], wire.history);
         assert_eq!(wire.stats["devices"][0]["deviceId"], "rust-desktop");
-        assert_eq!(wire.subscriptions["subscriptions"], json!([]));
-        for payload in [wire.stats, wire.devices, wire.history, wire.subscriptions] {
+        for payload in [wire.stats, wire.devices, wire.history] {
             let body = payload.to_string();
             for private in [
                 "private-session",

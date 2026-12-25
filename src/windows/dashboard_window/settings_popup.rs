@@ -627,7 +627,7 @@ mod tests {
         let provider = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Move Claude Code"))
+            .find(|(_, node)| node.label() == Some("Move Claude"))
             .unwrap()
             .0;
         render(

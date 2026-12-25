@@ -2,6 +2,7 @@ use crate::hub::DeviceSummary;
 pub(crate) use crate::hub::fixed_ranges::read::{NamedRange, SessionReport};
 use crate::hub::history::{RangeHistory, dashboard::DeviceHistories};
 use crate::hub::projects::ProjectReport;
+use crate::hub::subscriptions::Exchange;
 pub(crate) use crate::hub_endpoint::Endpoint;
 use crate::hub_endpoint::read_json;
 use chrono::{DateTime, Utc};
@@ -36,6 +37,7 @@ pub(crate) use sender::UploadStatus;
 mod sessions;
 pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
+mod subscriptions;
 pub(crate) mod titles;
 pub(crate) use shared_settings::{SettingsOutcome, SettingsReply, SettingsRequest};
 
@@ -133,6 +135,8 @@ pub struct Snapshot {
     device_calendar: u64,
     pub project_revision: u64,
     pub settings_revisions: [Option<u64>; 3],
+    /// The version of the shared list of subscriptions. An older Hub doesn't say.
+    pub(crate) subscriptions_version: Option<Arc<str>>,
     pub(crate) connection_epoch: u64,
     session_revisions: Arc<BTreeMap<String, Arc<str>>>,
 }
@@ -186,6 +190,7 @@ struct ReadWorkers {
     projects: Worker<ProjectRequest, ProjectReply>,
     session_requests: watch::Receiver<Option<SessionRequest>>,
     session_replies: results::Sender<SessionReply>,
+    subscriptions: mpsc::Receiver<Exchange>,
 }
 
 struct SendWorker {
@@ -208,6 +213,7 @@ pub struct Connection {
     session_replies: results::Receiver<SessionReply>,
     settings_requests: mpsc::Sender<SettingsRequest>,
     settings_replies: results::Receiver<SettingsReply>,
+    subscriptions: mpsc::Sender<Exchange>,
     usage_offers: watch::Sender<Option<Arc<Offer>>>,
     upload_status: watch::Receiver<UploadStatus>,
     socket: Option<SocketAddr>,
@@ -236,6 +242,7 @@ impl Connection {
         let (session_respond, session_replies) = results::channel();
         let (settings_requests, setting_commands) = mpsc::channel(1);
         let (setting_respond, settings_replies) = results::channel();
+        let (subscriptions, exchanges) = mpsc::channel(1);
         let (usage_offers, offers) = watch::channel(None);
         let (upload_respond, upload_status) = watch::channel(UploadStatus::Idle);
         thread::Builder::new()
@@ -256,6 +263,7 @@ impl Connection {
                         projects: (project_commands, project_respond),
                         session_requests: session_commands,
                         session_replies: session_respond,
+                        subscriptions: exchanges,
                     };
                     tokio::select! {
                         _ = cancelled => (),
@@ -278,6 +286,7 @@ impl Connection {
             session_replies,
             settings_requests,
             settings_replies,
+            subscriptions,
             usage_offers,
             upload_status,
             socket,
@@ -340,6 +349,11 @@ impl Connection {
 
     pub(crate) fn setting_reply(&self) -> Option<SettingsReply> {
         self.settings_replies.try_recv().ok()
+    }
+
+    /// Reads or saves the shared list of subscriptions.
+    pub(crate) fn exchange_subscriptions(&self, exchange: Exchange) -> bool {
+        self.subscriptions.try_send(exchange).is_ok()
     }
 
     pub(crate) fn sends_to(&self, address: SocketAddr) -> bool {
@@ -428,6 +442,7 @@ async fn run(
             (request, result)
         }) => (),
         _ = sessions::receive(&client, &settings, reads.session_requests, reads.session_replies, &wake) => (),
+        _ = subscriptions::run(&client, &settings, reads.subscriptions, &wake) => (),
         _ = receive_reports(shared, &wake, async |request| shared_settings::fetch(&client, &settings, request).await) => (),
         _ = offer::build(outbound.offers, uploads) => (),
         _ = sender::run(&client, &settings, requests, outbound.status, &wake) => (),
@@ -671,6 +686,8 @@ struct Stats {
     #[serde(default)]
     sync_settings_revisions: Value,
     #[serde(default)]
+    subscriptions_updated_at: Value,
+    #[serde(default)]
     fixed_range_revisions: Value,
 }
 
@@ -823,6 +840,11 @@ impl Events {
                     device_calendar,
                     project_revision,
                     settings_revisions,
+                    subscriptions_version: report
+                        .stats
+                        .subscriptions_updated_at
+                        .as_str()
+                        .map(Arc::from),
                     connection_epoch: 0,
                     session_revisions,
                 });

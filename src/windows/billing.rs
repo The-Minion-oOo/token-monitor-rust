@@ -16,14 +16,20 @@ use super::{
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{self, note};
 use crate::desktop_look::{bold, icons};
+use crate::hub::subscriptions::stamp;
 use crate::profile_json;
 use crate::usage::{ModelReport, YearUsage};
-use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeDelta, Utc};
+use chrono::{Local, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui, ViewportId};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(super) use super::billing_summary::Frame;
+
+mod shared;
+pub(super) use shared::Link;
+use shared::{Saved, Shared};
 
 const DAMAGED: &str = "Some saved subscriptions could not be read. The files are unchanged, and nothing can be saved until they can be read.";
 const NEWER: &str = "These subscriptions were saved by a newer version. They are unchanged, and this version can't show or edit them.";
@@ -91,6 +97,7 @@ struct ServiceReport {
 pub(super) struct Billing {
     directory: PathBuf,
     document: Document,
+    shared: Shared,
     /// Why the saved list can't be changed.
     problem: Option<&'static str>,
     /// The last change that failed outside the editor.
@@ -153,23 +160,13 @@ fn write(directory: &Path, document: &Document) -> Result<(), &'static str> {
     Err(WRITE_FAILED)
 }
 
-/// The time of a change, always later than the one before it.
-fn stamp(previous: &str) -> String {
-    let previous = DateTime::parse_from_rfc3339(previous)
-        .ok()
-        .and_then(|time| time.to_utc().checked_add_signed(TimeDelta::milliseconds(1)));
-    let now = Utc::now();
-    previous
-        .map_or(now, |previous| previous.max(now))
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
 impl Billing {
     pub(super) fn open(directory: &Path) -> Self {
         let (document, problem) = read(directory);
         Self {
             directory: directory.into(),
             document,
+            shared: Shared::default(),
             problem,
             message: None,
             revision: 0,
@@ -190,6 +187,9 @@ impl Billing {
     }
 
     fn records(&self) -> &[Record] {
+        if self.foreign() {
+            return &[];
+        }
         &self.document.subscriptions
     }
 
@@ -201,9 +201,13 @@ impl Billing {
     }
 
     /// Writes a new list, unless the one on disk is no longer the one it was made from.
-    fn save(&mut self, records: Vec<Record>) -> Result<(), &'static str> {
+    /// A Hub that holds the list gets it instead.
+    fn save(&mut self, records: Vec<Record>) -> Result<Saved, &'static str> {
         if let Some(problem) = self.problem {
             return Err(problem);
+        }
+        if let Some(sent) = self.send(&records) {
+            return sent;
         }
         let (saved, problem) = read(&self.directory);
         if let Some(problem) = problem {
@@ -218,12 +222,13 @@ impl Billing {
         let mut next = saved;
         next.subscriptions = records;
         next.updated_at = stamp(&next.updated_at);
+        next.hub.clear();
         write(&self.directory, &next)?;
         self.document = next;
         self.armed.0 = None;
         self.message = None;
         self.revision += 1;
-        Ok(())
+        Ok(Saved::Done)
     }
 
     /// Where a record is now, if it is still what was shown.
@@ -245,10 +250,10 @@ impl Billing {
         shown: Option<&Record>,
         mut record: Record,
         restyled: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Saved, &'static str> {
         let place = shown.map(|shown| self.position(shown)).transpose()?;
         record.updated_at = stamp(&record.updated_at);
-        let mut records = self.document.subscriptions.clone();
+        let mut records = self.records().to_vec();
         if record.is_custom() {
             let service = record.service_key();
             let mut others = records.iter_mut().filter(|other| {
@@ -280,9 +285,9 @@ impl Billing {
         self.save(records)
     }
 
-    fn delete(&mut self, shown: &Record) -> Result<(), &'static str> {
+    fn delete(&mut self, shown: &Record) -> Result<Saved, &'static str> {
         let index = self.position(shown)?;
-        let mut records = self.document.subscriptions.clone();
+        let mut records = self.records().to_vec();
         records.remove(index);
         self.save(records)
     }
@@ -484,6 +489,7 @@ impl Billing {
                 }
             });
         }
+        self.ask_about_set_aside(ui);
         if self
             .owner
             .is_some_and(|owner| owner != ui.ctx().viewport_id())
@@ -614,7 +620,9 @@ impl Billing {
         let shown = self.editor.as_ref().and_then(|editor| editor.saved.clone());
         let result = match outcome {
             Outcome::Save { record, restyled } => self.put(shown.as_ref(), *record, restyled),
-            Outcome::Delete => shown.as_ref().map_or(Ok(()), |shown| self.delete(shown)),
+            Outcome::Delete => shown
+                .as_ref()
+                .map_or(Ok(Saved::Done), |shown| self.delete(shown)),
             Outcome::Open(id) => {
                 if !self.may_leave(ctx, &id) {
                     return;
@@ -629,9 +637,10 @@ impl Billing {
                 self.editor = Some(Editor::add(*record, today));
                 return repaint(ctx);
             }
-            Outcome::Close => Ok(()),
+            Outcome::Close => Ok(Saved::Done),
         };
         match (result, &mut self.editor) {
+            (Ok(Saved::Sent), Some(_)) => self.sent_from_editor(),
             // What was typed stays until it is saved.
             (Err(error), Some(editor)) => editor.error = Some(error.into()),
             _ => self.close(),
@@ -750,7 +759,7 @@ impl Billing {
         self.banner(ui);
         let ctx = ui.ctx().clone();
         let today = self.today();
-        let free = self.owner.is_none_or(|owner| owner == ctx.viewport_id());
+        let free = self.owner.is_none_or(|owner| owner == ctx.viewport_id()) && !self.saving();
         // The form reads the records and accounts, but none of the totals.
         let held = self.edits(&ctx).then(|| {
             let key = Key {

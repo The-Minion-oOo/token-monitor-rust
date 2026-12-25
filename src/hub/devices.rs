@@ -1,10 +1,12 @@
 use super::Published;
 use super::history::{self, HistoryDocument, HistoryUpdate, Source};
 use super::projects::{self, ProjectInfo, ProjectReport};
+use super::tracked;
 #[cfg(windows)]
 use crate::usage::{ByTool, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 const PERIODS: [&str; 3] = ["today", "month", "allTime"];
 const MAX_TOTAL: u64 = i64::MAX as u64;
@@ -57,6 +59,7 @@ pub(super) struct Device {
     history_day: Option<NaiveDate>,
     history_cutoff: Option<NaiveDate>,
     project_info: ProjectInfo,
+    tracked: Option<BTreeSet<String>>,
 }
 
 impl Device {
@@ -114,6 +117,7 @@ impl Device {
                 .and_then(history::parse_date),
             history_cutoff: None,
             project_info,
+            tracked: tracked::read(raw),
         }
     }
 
@@ -150,10 +154,15 @@ impl Device {
             if self.project_info.enabled() {
                 self.project_info = previous.project_info.clone();
             }
+            if self.tracked.is_none() {
+                self.tracked.clone_from(&previous.tracked);
+            }
         } else if self.limits_only {
             self.ends_at = [None; 2];
             self.time_zone = None;
             self.periods = [None, None, None];
+        } else if let Some(previous) = previous {
+            self.keep_untracked(previous);
         }
         if !self.project_info.enabled() {
             for period in self.periods.iter_mut().flatten() {
@@ -167,6 +176,56 @@ impl Device {
             );
         }
         retained_calendar
+    }
+
+    fn keep_untracked(&mut self, previous: &Self) {
+        let Some(tracked) = &self.tracked else {
+            return;
+        };
+        let mut kept = false;
+        for idx in 0..PERIODS.len() {
+            let Some(source) = &previous.periods[idx] else {
+                continue;
+            };
+            if !self.same_period(previous, idx) {
+                continue;
+            }
+            if tracked::keep(&mut self.periods[idx], source, tracked) {
+                // The Hub has no sessions to divide the kept usage by project.
+                self.project_info.withhold(idx);
+                kept = true;
+            }
+        }
+        if kept {
+            self.period_bytes = serde_json::to_vec(&self.periods)
+                .expect("JSON periods serialize")
+                .len();
+        }
+    }
+
+    /// Whether both reports are from the same day or month of the device, whenever they arrived.
+    fn same_period(&self, previous: &Self, idx: usize) -> bool {
+        if idx == 2 {
+            return true;
+        }
+        let (was, now) = (
+            previous.updated.unwrap_or(previous.received),
+            self.updated.unwrap_or(self.received),
+        );
+        let (before, after) = (previous.ends_at[idx], self.ends_at[idx]);
+        if before
+            .zip(after)
+            .is_some_and(|(before, after)| before != after)
+            || before.or(after).is_some_and(|end| was.max(now) >= end)
+        {
+            return false;
+        }
+        if before.is_some() && after.is_some() {
+            // Two days can end together on both sides of the date line.
+            let days = previous.history_day.zip(self.history_day);
+            return idx != 0 || days.is_none_or(|(before, after)| before == after);
+        }
+        !expired(idx, None, Some(was), now)
     }
 
     pub(super) fn id(&self) -> &str {
@@ -270,6 +329,9 @@ impl Device {
         }
         if let Some(day) = self.history_day {
             object["periodWindows"]["today"]["key"] = json!(day);
+        }
+        if let Some(tracked) = &self.tracked {
+            object["trackedClients"] = json!(tracked);
         }
         self.project_info.write(&mut object);
         object
@@ -751,6 +813,35 @@ pub(super) fn add_value(total: &mut Value, added: &Value, decimal: bool) -> Opti
     Some(())
 }
 
+fn merge_field(merged: &mut Map<String, Value>, key: &str, added: &Value) -> Option<()> {
+    if key == "capabilities" {
+        let components = merged
+            .get(key)
+            .is_none_or(|value| value["tokenComponents"] == true)
+            && added["tokenComponents"] == true;
+        merged.insert(
+            key.to_owned(),
+            json!({"tokenComponents":components, "throughput":false}),
+        );
+    } else if let Some(current) = merged.get_mut(key) {
+        let decimal = key == "costUsd" || COST_MAPS.iter().any(|(name, _)| *name == key);
+        add_value(current, added, decimal)?;
+    } else {
+        merged.insert(key.to_owned(), added.clone());
+    }
+    Some(())
+}
+
+/// Adds a period without projects to another one. `None` when a total grows too large.
+pub(super) fn merge_period(
+    merged: &mut Map<String, Value>,
+    added: &Map<String, Value>,
+) -> Option<()> {
+    added
+        .iter()
+        .try_for_each(|(key, value)| merge_field(merged, key, value))
+}
+
 fn aggregate_periods<'a>(
     local: Option<&Value>,
     remote: impl IntoIterator<Item = &'a Device> + Clone,
@@ -773,23 +864,9 @@ fn aggregate_periods<'a>(
                     if let Some(rows) = val.as_object() {
                         projects.add_rows(rows.iter().map(|(label, row)| (label.as_str(), row)));
                     }
-                } else if key == "capabilities" {
-                    let components = merged
-                        .get(key)
-                        .is_none_or(|value| value["tokenComponents"] == true)
-                        && val["tokenComponents"] == true;
-                    merged.insert(
-                        key.clone(),
-                        json!({"tokenComponents":components, "throughput":false}),
-                    );
-                } else if let Some(current) = merged.get_mut(key) {
-                    let decimal = key == "costUsd" || COST_MAPS.iter().any(|(name, _)| name == key);
-                    if add_value(current, val, decimal).is_none() {
-                        valid = false;
-                        break;
-                    }
-                } else {
-                    merged.insert(key.clone(), val.clone());
+                } else if merge_field(&mut merged, key, val).is_none() {
+                    valid = false;
+                    break;
                 }
             }
             if !valid {
@@ -816,7 +893,6 @@ pub(super) fn combined(
         stats: json!({"devices": [], "projectsIncomplete": true}),
         devices: json!({"devices": []}),
         history: json!({"daily": [], "monthly": []}),
-        subscriptions: json!({"subscriptions": []}),
     });
     let local_periods = local.map(|wire| &wire.stats["periods"]);
     merged.stats["periods"] = aggregate_periods(local_periods, peers.iter().copied(), now);
@@ -1059,6 +1135,200 @@ mod tests {
         let day = after_midnight.wire(next_day);
         assert_eq!(day["periodWindows"]["timeZone"], "UTC");
         assert_eq!(day["periodWindows"]["today"]["key"], "2027-01-01");
+    }
+
+    fn report(updated: &str, tracked: Option<&[&str]>, periods: Value, windows: Value) -> Device {
+        let mut raw = json!({"updatedAt": updated, "periods": periods, "periodWindows": windows});
+        if let Some(tracked) = tracked {
+            raw["trackedClients"] = json!(tracked);
+        }
+        Device::new("peer", &raw, instant("2026-12-24T12:00:00Z"))
+    }
+
+    fn two_tools() -> Value {
+        json!({
+            "totalTokens":150, "costUsd":1.5, "cacheReadTokens":80, "cacheWriteTokens":15,
+            "outputTokens":30, "unpricedTokens":10, "capabilities":{"tokenComponents":true},
+            "clients":{"hermes":100,"codex":50}, "clientCosts":{"hermes":1.25,"codex":0.25},
+            "clientCacheReads":{"hermes":60,"codex":20}, "clientOutputs":{"hermes":20,"codex":10},
+            "clientCacheWrites":{"hermes":10,"codex":5}, "clientUnpricedTokens":{"hermes":10},
+            "models":{"sonnet":100,"gpt":50}, "modelCosts":{"sonnet":1.25,"gpt":0.25},
+            "modelOutputs":{"sonnet":20,"gpt":10},
+            "clientModels":{"hermes":{"sonnet":100},"codex":{"gpt":50}},
+            "clientModelCosts":{"hermes":{"sonnet":1.25},"codex":{"gpt":0.25}},
+        })
+    }
+
+    fn codex_only(tokens: u64) -> Value {
+        json!({
+            "totalTokens":tokens, "costUsd":0.5, "outputTokens":15,
+            "clients":{"codex":tokens,"hermes":0}, "clientCosts":{"codex":0.5},
+            "models":{"gpt":tokens}, "clientModels":{"codex":{"gpt":tokens}},
+        })
+    }
+
+    #[test]
+    fn a_tool_a_device_stops_tracking_keeps_its_usage() {
+        let periods = |period: Value| json!({"today":period,"month":period,"allTime":period});
+        let first = report(
+            "2026-12-24T12:00:00Z",
+            Some(&["codex", "hermes"]),
+            periods(two_tools()),
+            Value::Null,
+        );
+        let mut device = report(
+            "2026-12-24T12:01:00Z",
+            Some(&["codex"]),
+            periods(codex_only(75)),
+            Value::Null,
+        );
+        device.carry_usage(Some(&first));
+        // It stays with every later upload too, and counts once.
+        for minute in 2..4 {
+            let mut next = report(
+                &format!("2026-12-24T12:0{minute}:00Z"),
+                Some(&["codex"]),
+                periods(codex_only(75)),
+                Value::Null,
+            );
+            next.carry_usage(Some(&device));
+            device = next;
+        }
+        let now = instant("2026-12-24T12:05:00Z");
+        let wire = device.wire(now);
+        assert_eq!(wire["trackedClients"], json!(["codex"]));
+        assert_eq!(wire["periodProjectsOmitted"]["today"], 1);
+        for key in PERIODS {
+            let period = &wire["periods"][key];
+            assert_eq!(period["totalTokens"], 175, "{key}");
+            assert_eq!(period["costUsd"], 1.75);
+            assert_eq!(period["clients"], json!({"codex":75,"hermes":100}));
+            assert_eq!(period["models"], json!({"gpt":75,"sonnet":100}));
+            assert_eq!(period["clientModels"]["hermes"]["sonnet"], 100);
+            assert_eq!(period["clientModelCosts"]["hermes"]["sonnet"], 1.25);
+            assert_eq!(period["outputTokens"], 35);
+            assert_eq!(period["modelOutputs"]["sonnet"], 20);
+            assert_eq!(period["cacheReadTokens"], 60);
+            assert_eq!(period["unpricedTokens"], 10);
+            assert_eq!(period["capabilities"]["tokenComponents"], true);
+        }
+        assert_eq!(
+            device.period_bytes,
+            serde_json::to_vec(&device.periods).unwrap().len()
+        );
+        let merged = combined(None, vec![&device], now, now.date_naive());
+        assert_eq!(merged.stats["periods"]["allTime"]["totalTokens"], 175);
+
+        // Tracked again, the tool's own numbers count.
+        let mut again = report(
+            "2026-12-24T12:06:00Z",
+            Some(&["codex", "hermes"]),
+            periods(codex_only(75)),
+            Value::Null,
+        );
+        again.carry_usage(Some(&device));
+        assert_eq!(again.wire(now)["periods"]["allTime"]["totalTokens"], 75);
+        // Without the list, the upload is all there is.
+        let mut silent = report(
+            "2026-12-24T12:06:00Z",
+            None,
+            periods(codex_only(75)),
+            Value::Null,
+        );
+        silent.carry_usage(Some(&device));
+        assert_eq!(silent.wire(now)["periods"]["allTime"]["totalTokens"], 75);
+    }
+
+    #[test]
+    fn a_shared_model_of_a_kept_tool_has_no_known_parts() {
+        let shared = json!({
+            "totalTokens":150, "outputTokens":30, "capabilities":{"tokenComponents":true},
+            "clients":{"hermes":100,"codex":50}, "clientOutputs":{"hermes":20,"codex":10},
+            "models":{"gpt":150}, "modelOutputs":{"gpt":30},
+            "clientModels":{"hermes":{"gpt":100},"codex":{"gpt":50}},
+        });
+        let at = "2026-12-24T12:00:00Z";
+        let first = report(
+            at,
+            Some(&["codex", "hermes"]),
+            json!({"allTime":shared}),
+            Value::Null,
+        );
+        let mut next = report(
+            at,
+            Some(&["codex"]),
+            json!({"allTime":codex_only(75)}),
+            Value::Null,
+        );
+        next.carry_usage(Some(&first));
+        let period = next.periods[2].as_ref().unwrap();
+        assert_eq!(period["models"]["gpt"], 175);
+        assert_eq!(period["modelUnclassifiedTokens"]["gpt"], 100);
+        assert_eq!(period["clientOutputs"]["hermes"], 20);
+        assert_eq!(period["capabilities"]["tokenComponents"], false);
+    }
+
+    /// The cases of Javis's own test, with his window ends.
+    #[test]
+    fn a_kept_tool_ends_with_the_devices_own_day_and_month() {
+        let kept = |key: &str, before: Value, after: Value, from: &str, to: &str| {
+            let hermes = json!({"totalTokens":50,"clients":{"hermes":50}});
+            let window = |value: Value| json!({key: value});
+            let first = report(from, None, json!({key: hermes}), window(before));
+            let mut next = report(to, Some(&["codex"]), json!({}), window(after));
+            next.carry_usage(Some(&first));
+            let idx = PERIODS.iter().position(|name| *name == key).unwrap();
+            let period = next.periods[idx].as_ref();
+            period.map_or(0, |period| count(&period["totalTokens"]).unwrap())
+        };
+        let today = |before: &Value, after: &Value, from: &str, to: &str| {
+            kept("today", before.clone(), after.clone(), from, to)
+        };
+        let (before, after) = ("2026-11-30T15:30:00Z", "2026-11-30T16:30:00Z");
+        let closed = json!({"endsAt":"2026-11-30T16:00:00Z"});
+        let open = json!({"endsAt":"2026-12-01T16:00:00Z"});
+        let none = Value::Null;
+        assert_eq!(today(&closed, &open, before, after), 0);
+        assert_eq!(today(&open, &closed, after, before), 0);
+        assert_eq!(today(&closed, &none, before, after), 0);
+        assert_eq!(today(&none, &open, before, after), 50);
+        let same_end = json!({"endsAt":"2026-12-02T00:00:00+08:00"});
+        assert_eq!(today(&open, &same_end, after, "2026-12-01T01:00:00Z"), 50);
+        assert_eq!(today(&open, &none, after, "2026-12-01T01:00:00Z"), 0);
+        assert_eq!(today(&open, &open, after, "2026-12-01T16:00:00Z"), 0);
+        let end = "2026-12-01T10:00:00Z";
+        let kiritimati = json!({"key":"2026-12-01","endsAt":end});
+        let honolulu = json!({"key":"2026-11-30","endsAt":end});
+        assert_eq!(today(&kiritimati, &honolulu, before, after), 0);
+        assert_eq!(kept("month", open.clone(), open.clone(), before, after), 50);
+        assert_eq!(kept("month", closed.clone(), open, before, after), 0);
+        assert_eq!(kept("allTime", closed.clone(), closed, before, end), 50);
+    }
+
+    #[test]
+    fn a_quota_only_upload_keeps_the_tracked_tools_unless_it_names_them() {
+        let first = report(
+            "2026-12-24T12:00:00Z",
+            Some(&["codex", "Claude Code"]),
+            json!({"today":two_tools()}),
+            Value::Null,
+        );
+        for (tracked, expected) in [
+            (None, json!(["claude", "codex"])),
+            (Some(json!([])), json!([])),
+        ] {
+            let mut raw = json!({"limitsOnly":true,"updatedAt":"2026-12-24T12:30:00Z"});
+            if let Some(tracked) = tracked {
+                raw["trackedClients"] = tracked;
+            }
+            let now = instant("2026-12-24T12:30:00Z");
+            let mut limits = Device::new("peer", &raw, now);
+            limits.carry_usage(Some(&first));
+            let wire = limits.wire(now);
+            assert_eq!(wire["trackedClients"], expected);
+            assert_eq!(wire["updatedAt"], "2026-12-24T12:00:00Z");
+            assert_eq!(wire["periods"]["today"]["totalTokens"], 150);
+        }
     }
 
     #[test]

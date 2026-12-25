@@ -9,6 +9,7 @@ pub mod plugin_package;
 mod profile_json;
 mod scanner_report;
 mod standalone;
+mod this_computer;
 
 #[cfg(any(
     windows,

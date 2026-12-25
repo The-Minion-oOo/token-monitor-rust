@@ -32,7 +32,7 @@ pub(in crate::windows) fn claude_process_title(
     if let Some(title) = title {
         return title.to_owned();
     }
-    let name = language.phrase("Claude Code session");
+    let name = language.phrase("Claude session");
     if is_conversation_uuid(id) {
         format!("{name} · {}", &id[..8])
     } else {

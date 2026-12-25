@@ -336,7 +336,7 @@ impl Settings {
             let mut listed = false;
             for &tool in &all {
                 let tracks = !untracked.contains(&tool);
-                let matches = [tool.name(), tool.id()]
+                let matches = [tool.search_name(), tool.id()]
                     .iter()
                     .any(|name| name.to_lowercase().contains(&query));
                 if (query.is_empty() && tracks) || !matches {
@@ -691,7 +691,7 @@ mod tests {
         };
         click(&mut list, "Pin Codex to top");
         assert_eq!(list.listed(usage), [Tool::Codex, Tool::Claude, Tool::Amp]);
-        click(&mut list, "Hide Claude Code from the Tools list");
+        click(&mut list, "Hide Claude from the Tools list");
         assert_eq!(list.listed(usage), [Tool::Codex, Tool::Amp]);
         assert_eq!(list.first_two(), [Tool::Codex]);
         let off = click(&mut list, "Track Amp");
@@ -700,7 +700,7 @@ mod tests {
         let mut list = Settings::open(folder.path());
         assert_eq!(list.listed(usage), [Tool::Codex, Tool::Amp]);
         click(&mut list, "Reset order");
-        click(&mut list, "Show Claude Code in the Tools list");
+        click(&mut list, "Show Claude in the Tools list");
         assert!(list.saved.value == Saved::default());
         assert!(!list.open);
         click(&mut list, "Not tracked · 2");
@@ -832,10 +832,10 @@ mod tests {
     fn a_search_lists_every_match_and_the_last_tool_stays_tracked() {
         let folder = tempfile::tempdir().unwrap();
         let mut list = Settings::open(folder.path());
-        list.query = "claude".into();
+        list.query = "claude code".into();
         let mut untracked: BTreeSet<_> = Tool::ALL.into_iter().collect();
         untracked.remove(&Tool::Codex);
-        frame(Some("Track Claude Code"), |ui| {
+        frame(Some("Track Claude"), |ui| {
             list.ui(ui, &mut untracked, |_| UNUSED);
         });
         assert!(!untracked.contains(&Tool::Claude));
@@ -882,15 +882,15 @@ mod tests {
         };
         draw(Vec::new());
         for _ in 0..80 {
-            if draw(vec![key(egui::Key::Tab)]).0.as_deref() == Some("Track Claude Code") {
+            if draw(vec![key(egui::Key::Tab)]).0.as_deref() == Some("Track Claude") {
                 break;
             }
         }
         let (focus, _) = draw(Vec::new());
-        assert_eq!(focus.as_deref(), Some("Track Claude Code"));
+        assert_eq!(focus.as_deref(), Some("Track Claude"));
         draw(vec![key(egui::Key::ArrowUp)]);
         let (focus, order) = draw(Vec::new());
         assert_eq!(order[..2], [Tool::Claude, Tool::Codex]);
-        assert_eq!(focus.as_deref(), Some("Track Claude Code"));
+        assert_eq!(focus.as_deref(), Some("Track Claude"));
     }
 }

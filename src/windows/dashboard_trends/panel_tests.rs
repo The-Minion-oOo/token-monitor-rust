@@ -382,7 +382,7 @@ fn legend_rows_isolate_one_series_by_pointer_and_keyboard() {
     let mut view = View::default();
     let output = draw(&ctx, &mut view, input, Vec::new());
     let tree = format!("{:?}", output.platform_output.accesskit_update);
-    assert!(tree.contains("Claude Code, "), "{tree}");
+    assert!(tree.contains("Claude, "), "{tree}");
     let at = find(&output, "Codex").unwrap();
     draw(&ctx, &mut view, input, click(at));
     assert_eq!(view.solo.as_deref(), Some("Codex"));

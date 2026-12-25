@@ -252,7 +252,7 @@ impl Project {
     }
 }
 
-fn normalized_client(raw: &str) -> Option<String> {
+pub(super) fn normalized_client(raw: &str) -> Option<String> {
     let raw = raw.trim().to_lowercase();
     for id in [
         "claude",

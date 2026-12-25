@@ -3,6 +3,7 @@
 use super::billing_services::{self as services, CUSTOM};
 use super::currency::BillingRates;
 use super::top_ups::{Balance, TopUp};
+use crate::hub::subscriptions::{MAX_AMOUNT, VERSION};
 use crate::profile_json;
 use crate::usage::Tool;
 use chrono::{Datelike, Months, NaiveDate};
@@ -17,10 +18,6 @@ use std::path::Path;
 mod schedule;
 pub(super) use schedule::RenewalMove;
 use schedule::Schedule;
-
-pub(super) const VERSION: u64 = 2;
-/// The largest amount JavaScript also reads exactly.
-const MAX_AMOUNT: u64 = 1 << 53;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -550,8 +547,20 @@ pub(super) struct Document {
     #[serde(default)]
     pub updated_at: String,
     pub subscriptions: Vec<Record>,
+    /// The Hub that confirmed this list. Empty for a list that belongs to this computer alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hub: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<SetAside>,
     #[serde(flatten)]
     extra: Map<String, Value>,
+}
+
+/// Records made here that a Hub's list doesn't have. They wait for a decision.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(super) struct SetAside {
+    pub hub: String,
+    pub records: Vec<Record>,
 }
 
 impl Default for Document {
@@ -572,6 +581,8 @@ impl Document {
             version: VERSION,
             updated_at: String::new(),
             subscriptions,
+            hub: String::new(),
+            set_aside: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -589,6 +600,13 @@ impl Document {
         let mut ids = BTreeSet::new();
         for record in &mut document.subscriptions {
             if !record.valid() || !ids.insert(record.id.clone()) {
+                return Err(Unreadable::Damaged);
+            }
+            record.settle();
+        }
+        let aside = document.set_aside.iter_mut();
+        for record in aside.flat_map(|aside| &mut aside.records) {
+            if !record.valid() {
                 return Err(Unreadable::Damaged);
             }
             record.settle();

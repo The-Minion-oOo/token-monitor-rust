@@ -19,45 +19,53 @@ impl StreamUpdate {
         let settings_changed = base.is_some_and(|(_, before)| {
             before["syncSettingsRevisions"] != stats["syncSettingsRevisions"]
         });
-        if settings_changed {
+        let list_changed = base.is_some_and(|(_, before)| {
+            before["subscriptionsUpdatedAt"] != stats["subscriptionsUpdatedAt"]
+        });
+        if list_changed {
+            envelope["reason"] = "subscriptions".into();
+        } else if settings_changed {
             envelope["reason"] = "sync-settings".into();
         }
         let legacy = envelope.to_string();
         envelope["revision"] = revision.into();
         let full = envelope.to_string();
-        let incremental = base.and_then(|(base_revision, before)| {
-            let mut patch = Vec::new();
-            diff(before, stats, &mut String::new(), &mut patch);
-            if patch.len() > MAX_PATCH_OPS || patch.is_empty() {
-                return None;
-            }
-            let (event, update) = if is_freshness(&patch) {
-                let device = &stats["devices"][0];
-                let clocks = json!({
-                    "updatedAt": stats["updatedAt"],
-                    "devices": [{
-                        "deviceId": device["deviceId"],
-                        "updatedAt": device["updatedAt"],
-                        "receivedAt": device["receivedAt"],
-                    }],
-                });
-                ("freshness", json!({"type": "freshness", "stats": clocks}))
-            } else {
-                ("delta", json!({"type": "delta", "patch": patch}))
-            };
-            let mut update = update;
-            update["reason"] = if settings_changed {
-                "sync-settings"
-            } else {
-                "ingest"
-            }
-            .into();
-            update["baseRevision"] = base_revision.into();
-            update["revision"] = revision.into();
-            update["at"] = json!(at);
-            let update = update.to_string();
-            (update.len() + event.len() < full.len() + "stats".len()).then_some((event, update))
-        });
+        // Javis sends everything again after a change to the shared list.
+        let incremental = base
+            .filter(|_| !list_changed)
+            .and_then(|(base_revision, before)| {
+                let mut patch = Vec::new();
+                diff(before, stats, &mut String::new(), &mut patch);
+                if patch.len() > MAX_PATCH_OPS || patch.is_empty() {
+                    return None;
+                }
+                let (event, update) = if is_freshness(&patch) {
+                    let device = &stats["devices"][0];
+                    let clocks = json!({
+                        "updatedAt": stats["updatedAt"],
+                        "devices": [{
+                            "deviceId": device["deviceId"],
+                            "updatedAt": device["updatedAt"],
+                            "receivedAt": device["receivedAt"],
+                        }],
+                    });
+                    ("freshness", json!({"type": "freshness", "stats": clocks}))
+                } else {
+                    ("delta", json!({"type": "delta", "patch": patch}))
+                };
+                let mut update = update;
+                update["reason"] = if settings_changed {
+                    "sync-settings"
+                } else {
+                    "ingest"
+                }
+                .into();
+                update["baseRevision"] = base_revision.into();
+                update["revision"] = revision.into();
+                update["at"] = json!(at);
+                let update = update.to_string();
+                (update.len() + event.len() < full.len() + "stats".len()).then_some((event, update))
+            });
         Self {
             revision,
             full,

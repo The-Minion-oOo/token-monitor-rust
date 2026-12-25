@@ -1414,6 +1414,15 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_is_still_found_by_the_name_it_had_before() {
+        assert_eq!(Tool::Claude.name(), "Claude");
+        assert_eq!(Tool::Claude.search_name(), "Claude Code");
+        for tool in Tool::ALL {
+            assert!(tool.search_name().contains(tool.name()));
+        }
+    }
+
+    #[test]
     fn a_saved_retained_title_still_matches_its_tool_name() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let key = (Tool::Codex, "fixture".to_owned());

@@ -63,8 +63,8 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
     layout = {'period': 'today', 'tokens': True, 'cost': True, 'byTool': True, 'quota': True}
     config.write_text(json.dumps(layout), encoding='utf-8')
     before = ['Today · Codex · 140 tokens · $0.00',
-              'Today · Claude Code · 260 tokens · $0.00']
-    after = [before[0], 'Today · Claude Code · 520 tokens · $0.00']
+              'Today · Claude · 260 tokens · $0.00']
+    after = [before[0], 'Today · Claude · 520 tokens · $0.00']
     start_quota = 'Codex quota · 5h 65% left · 7d 80% left'
     next_quota = 'Codex quota · 5h 55% left · 7d 80% left'
     older_day = datetime.now().astimezone() - timedelta(days=5)
@@ -90,7 +90,7 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
             send_command(process, 'refresh')
             rows(process, events, [
                 'Today · Codex · Usage unavailable · Cost unavailable',
-                'Today · Claude Code · Usage unavailable · Cost unavailable', next_quota,
+                'Today · Claude · Usage unavailable · Cost unavailable', next_quota,
             ], 'A failed refresh must withhold old usage and keep independently fresh quota')
         finally:
             offline_scanner.rename(scanner)
@@ -132,7 +132,7 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
 
     def collect_multi_tool(process):
         events = RenderEvents(process)
-        prefixes = ('Today · Codex · 140 tokens', 'Today · Claude Code · 520 tokens',
+        prefixes = ('Today · Codex · 140 tokens', 'Today · Claude · 520 tokens',
                     'Today · Gemini CLI · ', 'Today · Qwen · ', 'Codex quota')
 
         def enough_rows(event):

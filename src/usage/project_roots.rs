@@ -178,6 +178,24 @@ fn read_link(path: &Path) -> Option<String> {
 pub(super) struct Projects {
     workspaces: BTreeMap<String, Arc<Project>>,
     sessions: BTreeMap<(Tool, String), Arc<Project>>,
+    cowork: BTreeMap<String, Selected>,
+}
+
+/// The project that was chosen for a Cowork session, and the folder that Claude worked in.
+struct Selected {
+    project: Arc<Project>,
+    output: Option<Arc<Project>>,
+}
+
+impl Selected {
+    /// The chosen project stands in for that folder, and never for another one.
+    fn over<'a>(&'a self, found: Option<&'a Arc<Project>>) -> &'a Arc<Project> {
+        let worked = |found: &&Arc<Project>| {
+            let output = self.output.as_ref();
+            !output.is_some_and(|output| Arc::ptr_eq(output, found))
+        };
+        found.filter(worked).unwrap_or(&self.project)
+    }
 }
 
 impl Projects {
@@ -233,9 +251,39 @@ impl Projects {
                 unknown.insert(key, SessionSource::default());
             }
         }
+        let claude = report.entries.iter().any(|row| row.client == Tool::Claude);
         let found = Self::of_sessions(unknown, config, agents, titles, roots, &running, cancelled);
         projects.sessions.extend(found);
+        if claude {
+            projects.cowork = Self::selected(config, titles, roots, &running, cancelled);
+        }
         projects
+    }
+
+    fn selected(
+        config: &Config,
+        titles: &mut TitleCache,
+        roots: &mut ProjectRoots,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) -> BTreeMap<String, Selected> {
+        let usual = config.scanner_home.join(".claude/cowork/outputs");
+        titles
+            .cowork(config, cancelled)
+            .filter_map(|(id, cowork)| {
+                let output = cowork.output.as_deref().or(usual.to_str())?;
+                let output = roots.project(output, running);
+                let mut selected = cowork.selected.iter();
+                let project = selected.find_map(|folder| {
+                    let project = roots.project(folder, running)?;
+                    let own = output
+                        .as_ref()
+                        .is_some_and(|own| Arc::ptr_eq(own, &project));
+                    (!own).then_some(project)
+                })?;
+                Some((id.to_owned(), Selected { project, output }))
+            })
+            .collect()
     }
 
     /// The projects of sessions, from the folders their transcripts recorded.
@@ -249,6 +297,11 @@ impl Projects {
         cancelled: &impl Fn() -> bool,
     ) -> BTreeMap<(Tool, String), Arc<Project>> {
         roots.load();
+        let claude: Vec<_> = sessions
+            .keys()
+            .filter(|(tool, _)| *tool == Tool::Claude)
+            .map(|(_, id)| id.clone())
+            .collect();
         let folders = titles.working_folders(
             config,
             sessions,
@@ -256,10 +309,20 @@ impl Projects {
             running,
             cancelled,
         );
-        let found = folders
+        let mut found: BTreeMap<_, _> = folders
             .into_iter()
             .filter_map(|(key, folder)| Some((key, roots.project(&folder, running)?)))
             .collect();
+        if !claude.is_empty() {
+            let cowork = Self::selected(config, titles, roots, running, cancelled);
+            for id in claude {
+                if let Some(selected) = cowork.get(&id) {
+                    let key = (Tool::Claude, id);
+                    let project = Arc::clone(selected.over(found.get(&key)));
+                    found.insert(key, project);
+                }
+            }
+        }
         roots.save();
         found
     }
@@ -274,9 +337,15 @@ impl Projects {
         tool: Tool,
         session: Option<&str>,
     ) -> Option<&Project> {
-        self.workspace(workspace)
-            .or_else(|| self.sessions.get(&(tool, session?.to_owned())))
-            .map(Arc::as_ref)
+        let found = self
+            .workspace(workspace)
+            .or_else(|| self.sessions.get(&(tool, session?.to_owned())));
+        let cowork = session.filter(|_| tool == Tool::Claude);
+        match cowork.and_then(|id| self.cowork.get(id)) {
+            Some(selected) => Some(selected.over(found)),
+            None => found,
+        }
+        .map(Arc::as_ref)
     }
 }
 
@@ -601,6 +670,48 @@ mod tests {
         assert_eq!(labels("removed"), ["old-app"]);
         assert_eq!(labels("drive"), ["C:\\"]);
         assert!(labels("unknown").is_empty());
+    }
+
+    #[test]
+    fn a_cowork_session_belongs_to_the_folder_that_was_chosen_for_it() {
+        let mut fixture = Fixture::new();
+        let store = fixture.config.home.join("AppData/Roaming/Claude");
+        let store = store.join("local-agent-mode-sessions/account/org");
+        fs::create_dir_all(&store).unwrap();
+        for (id, cwd, folders) in [
+            (
+                "chosen",
+                "Q:/run/outputs",
+                json!(["Q:/run/outputs", "Q:/harbor"]),
+            ),
+            ("none", "Q:/run/outputs", json!([])),
+            ("usual", "", json!(["Q:/dock"])),
+            ("elsewhere", "Q:/run/outputs", json!(["Q:/harbor"])),
+        ] {
+            let record = json!({"cliSessionId":id,"cwd":cwd,"userSelectedFolders":folders});
+            fs::write(store.join(format!("local_{id}.json")), record.to_string()).unwrap();
+        }
+        let usual = fixture.config.home.join(".claude/cowork/outputs");
+        fixture.claude("slug", "usual", &[json!({"cwd": usual})]);
+        let report = report(
+            &[
+                row("claude", "chosen", Some("run"), 1),
+                row("claude", "none", Some("run"), 1),
+                row("claude", "usual", None, 1),
+                row("claude", "elsewhere", Some("shop"), 1),
+            ],
+            &[("run", Some("Q:/run/outputs")), ("shop", Some("Q:/shop"))],
+        );
+        let folders = fixture.read(&report);
+        for (workspace, id, label) in [
+            (Some("run"), "chosen", "harbor"),
+            (Some("run"), "none", "outputs"),
+            (None, "usual", "dock"),
+            (Some("shop"), "elsewhere", "shop"),
+        ] {
+            let project = folders.of(workspace, Tool::Claude, Some(id));
+            assert_eq!(project.unwrap().label, label, "{id}");
+        }
     }
 
     #[test]

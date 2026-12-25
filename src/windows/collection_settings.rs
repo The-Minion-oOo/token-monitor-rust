@@ -461,10 +461,7 @@ impl Settings {
         if !self.base.antigravity_cache_ready {
             note(ui, "The Antigravity cache folder could not be registered.");
         }
-        note(
-            ui,
-            "Default Codex and Claude Code folders are always included.",
-        );
+        note(ui, "Default Codex and Claude folders are always included.");
         menu_with(ui, "Tool", self.tool.name(), |ui| {
             for tool in [Tool::Codex, Tool::Claude] {
                 ui.selectable_value(&mut self.tool, tool, tool.name());

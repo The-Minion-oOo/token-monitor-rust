@@ -5,13 +5,15 @@ use crate::hub_endpoint::{Endpoint, read_json};
 use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
+use crate::this_computer;
 use chrono::{Local, NaiveDate};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "Usage: token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
@@ -118,17 +120,37 @@ struct Identity {
 }
 
 impl Identity {
-    fn open(root: &std::path::Path) -> io::Result<String> {
+    /// The ID that the app on this computer uses too, or else the one from this state directory.
+    fn open(root: &Path, shared: Option<&Path>) -> io::Result<String> {
         let path = root.join("identity.json");
-        let id = match profile_json::read::<Self>(&path)?.id {
-            Some(id) => id,
-            None => {
-                let id = uuid::Uuid::new_v4();
-                profile_json::write(&path, &Self { id: Some(id) })?;
-                id
-            }
-        };
+        let own = profile_json::read::<Self>(&path)?.id;
+        let id = shared
+            .and_then(this_computer::device)
+            .or(own)
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        if own != Some(id) {
+            profile_json::write(&path, &Self { id: Some(id) })?;
+        }
+        if let Some(folder) = shared {
+            // Without that folder the agent still has its own copy.
+            let _ = this_computer::set_device(folder, id);
+        }
         Ok(id.to_string())
+    }
+}
+
+/// Makes sure that no other program on this computer sends the same usage.
+fn claim_usage(folder: Option<&Path>) -> io::Result<Option<File>> {
+    match folder.map(this_computer::claim).transpose() {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Token Monitor already sends the usage of this computer. Quit the app or the other agent first.",
+        )),
+        Err(_) => {
+            eprintln!("Could not check whether another program sends the usage of this computer.");
+            Ok(None)
+        }
+        claimed => claimed,
     }
 }
 
@@ -144,7 +166,7 @@ pub(crate) fn run() -> io::Result<()> {
         Some(Endpoint::new(&options.hub, &secret).map_err(invalid)?)
     };
     let temporary;
-    let _lock;
+    let _locks;
     let (device, cache) = if options.dry_run {
         temporary = tempfile::tempdir()?;
         let cache = temporary.path().join("tokscale");
@@ -157,9 +179,13 @@ pub(crate) fn run() -> io::Result<()> {
         }
         ("dry-run".to_owned(), cache)
     } else {
-        _lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
+        let folder = this_computer::folder();
+        _locks = (
+            profile_json::lock_directory(&options.state, ".agent.lock")?,
+            claim_usage(folder.as_deref())?,
+        );
         (
-            Identity::open(&options.state)?,
+            Identity::open(&options.state, folder.as_deref())?,
             options.state.join("tokscale"),
         )
     };
@@ -352,6 +378,32 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .dry_run
+        );
+    }
+
+    #[test]
+    fn the_agent_uses_the_id_of_the_app_and_never_sends_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, app) = (root.path().join("agent"), root.path().join("app"));
+        std::fs::create_dir_all(&state).unwrap();
+        let own = Identity::open(&state, None).unwrap();
+        assert_eq!(Identity::open(&state, Some(&app)).unwrap(), own);
+        assert_eq!(this_computer::device(&app).unwrap().to_string(), own);
+        let id = uuid::Uuid::new_v4();
+        this_computer::set_device(&app, id).unwrap();
+        assert_eq!(Identity::open(&state, Some(&app)).unwrap(), id.to_string());
+        assert_eq!(Identity::open(&state, None).unwrap(), id.to_string());
+
+        let sending = claim_usage(Some(&app)).unwrap();
+        assert!(sending.is_some());
+        let refused = claim_usage(Some(&app)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        assert!(claim_usage(None).unwrap().is_none());
+        std::fs::write(root.path().join("file"), "").unwrap();
+        assert!(
+            claim_usage(Some(&root.path().join("file")))
+                .unwrap()
+                .is_none()
         );
     }
 
