@@ -48,7 +48,7 @@ fn in_sheet(ui: &Ui) -> bool {
 }
 
 /// Draws a hairline above every row of a card but the first.
-fn divider(ui: &mut Ui) {
+pub(crate) fn divider(ui: &mut Ui) {
     let follows = ui.data_mut(|data| *data.get_temp_mut_or(divider_id(), false)) && ui.is_visible();
     ui.data_mut(|data| data.insert_temp(divider_id(), true));
     if follows {
