@@ -416,6 +416,10 @@ fn a_choice_that_cannot_be_saved_keeps_the_setup_open() {
     app.handle_setup(Event::Finish, &ctx);
     assert!(app.setup.shown() && app.setup.open.as_ref().unwrap().lock().unwrap().failed);
     assert_eq!(app.setup_choices(None).theme, Choice::Dark);
+    // The next start would open it again.
+    assert!(app.setup.is_due());
+    let saved = std::fs::read_to_string(state.join("setup.json")).unwrap();
+    assert_eq!(saved, r#"{"completed":false}"#);
     app.handle_setup(Event::Skip, &ctx);
     assert!(!app.setup.shown() && app.visible);
     // The look had been saved.

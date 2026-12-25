@@ -526,7 +526,10 @@ impl TrayApp {
         if presence_changed && next != previous {
             saved &= self.tray.set_presence(next);
         }
-        saved &= !first || self.setup.save(true).is_ok();
+        // The setup of a new installation is only over once every choice is kept.
+        if first && saved {
+            saved = self.setup.save(true).is_ok();
+        }
         self.sync_quota_sources();
         if !saved {
             // What could be saved is the new start, so that Skip doesn't take it back.
