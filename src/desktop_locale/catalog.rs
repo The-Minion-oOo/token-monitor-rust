@@ -1935,6 +1935,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Waiting for data", "等待資料", "等待数据", "데이터 대기 중", "データ待機中", "Aguardando dados", "Esperando datos"],
     ["Waiting for recorded usage to refresh.", "正在等待記錄的用量更新。", "正在等待记录的用量更新。", "기록된 사용량이 새로 고쳐지기를 기다리는 중입니다.", "記録された使用量の更新を待っています。", "Aguardando a atualização do uso registrado.", "Esperando a que se actualice el uso registrado."],
     ["Waiting for the Hub…", "正在等待 Hub…", "正在等待 Hub…", "Hub를 기다리는 중…", "Hub を待っています…", "Aguardando o Hub…", "Esperando al Hub…"],
+    ["Waiting for the keyring of this computer.", "正在等待這部電腦的金鑰圈。", "正在等待此电脑的密钥环。", "이 컴퓨터의 키링을 기다리는 중입니다.", "このコンピューターのキーリングを待っています。", "Aguardando o chaveiro deste computador.", "Esperando el llavero de este equipo."],
     ["Waiting for you", "等待你回覆", "等待你回复", "응답 대기 중", "応答待ち", "Aguardando sua resposta", "Esperándote"],
     ["Watch your year in one short animation.\nAlso in the Dashboard, under Recap.", "用一段動畫看完你這一年。\n之後也可以在儀表板的「回顧」觀看。", "用一段动画看完你这一年。\n之后也可以在仪表板的“回顾”中观看。", "짧은 애니메이션으로 한 해를 돌아보세요.\n대시보드의 ‘회고’에서도 볼 수 있습니다.", "1年を短いアニメーションで振り返れます。\nダッシュボードの「振り返り」でも見られます。", "Reveja seu ano em uma animação curta.\nTambém no Painel, em Retrospectiva.", "Revive tu año en una animación breve.\nTambién en el Panel, en Recapitulación."],
     ["Weekly", "每週", "每周", "주간", "週次", "Semanal", "Semanal"],

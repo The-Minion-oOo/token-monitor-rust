@@ -108,6 +108,8 @@ impl Archive {
     fn read(&self) -> io::Result<Option<([u8; 32], File)>> {
         match profile_json::read_limited::<File>(&self.path, FILE_LIMIT) {
             Ok(file) => {
+                // A failure comes back from what it is needed for.
+                let _ = vault::unlock(false);
                 let secret = unseal(SCOPE, &file.secret).map_err(|error| {
                     let changed = std::fs::metadata(&self.path).and_then(|file| file.modified());
                     let old = changed.is_ok_and(|at| Utc::now() - DateTime::from(at) > VISIBLE);
@@ -141,6 +143,7 @@ impl Archive {
         if let Some(opened) = opened.flatten() {
             return Ok(opened);
         }
+        vault::unlock(true)?;
         let mut secret = [0; 32];
         vault::random(&mut secret)?;
         let file = File {
