@@ -9,12 +9,14 @@ use crate::scanner_report::{
 #[cfg(windows)]
 use crate::this_system::{os, platform};
 #[cfg(windows)]
-use crate::usage::{RecentModelReports, Snapshot, month_start};
+use crate::usage::{RecentModelReports, Snapshot, YearDays, month_start};
 #[cfg(windows)]
 use chrono::SecondsFormat;
 use chrono::{DateTime, Datelike, Days, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+#[cfg(windows)]
+use std::sync::Arc;
 
 /// Later days keep the kinds of tokens in an upload, as in Javis's app. Earlier ones have totals.
 const COMPONENT_DAYS: u64 = 30;
@@ -25,6 +27,8 @@ const MAX_HISTORY_BYTES: usize = 768 * 1024;
 struct Breakdown {
     totals: ByTool<u64>,
     components: Option<ByTool<Tokens>>,
+    costs: ByTool<f64>,
+    unpriced: ByTool<u64>,
 }
 
 fn clients<T: Default + PartialEq + serde::Serialize>(values: ByTool<T>) -> Value {
@@ -40,6 +44,41 @@ fn clients<T: Default + PartialEq + serde::Serialize>(values: ByTool<T>) -> Valu
 }
 
 impl Breakdown {
+    #[cfg(any(test, windows))]
+    fn unpriced(totals: ByTool<u64>, components: Option<ByTool<Tokens>>) -> Self {
+        Self {
+            totals,
+            components,
+            costs: empty_tool_counts(),
+            unpriced: totals,
+        }
+    }
+
+    fn priced(usage: &ByTool<ModelUsage>) -> Self {
+        let tokens = usage.map(|usage| usage.tokens);
+        Self {
+            totals: tokens.map(Tokens::total),
+            components: Some(tokens),
+            costs: usage.map(|usage| usage.cost_usd),
+            unpriced: usage.map(|usage| usage.unpriced_tokens),
+        }
+    }
+
+    /// Takes the costs of the tools whose tokens are the same in `day`, and the kinds of tokens if
+    /// all are.
+    #[cfg(windows)]
+    fn add_costs(&mut self, day: &BTreeMap<Tool, ModelUsage>) {
+        let known = Self::priced(&usage_by_tool(day));
+        for i in 0..self.totals.len() {
+            if known.totals[i] == self.totals[i] {
+                (self.costs[i], self.unpriced[i]) = (known.costs[i], known.unpriced[i]);
+            }
+        }
+        if known.totals == self.totals {
+            self.components = known.components;
+        }
+    }
+
     fn total(&self) -> Option<u64> {
         // Android reads JSON counters as signed Longs.
         self.totals
@@ -64,8 +103,8 @@ impl Breakdown {
         Some(json!({
             "totalTokens": total,
             "clients": clients(self.totals),
-            "unpricedTokens": total,
-            "clientUnpricedTokens": clients(self.totals),
+            "unpricedTokens": self.unpriced.iter().sum::<u64>(),
+            "clientUnpricedTokens": clients(self.unpriced),
             "capabilities": { "tokenComponents": unknown == empty_tool_counts::<u64>(), "throughput": false },
             "cacheReadTokens": reads.iter().sum::<u64>(),
             "cacheWriteTokens": writes.iter().sum::<u64>(),
@@ -80,14 +119,17 @@ impl Breakdown {
 
     fn history_point(&self, date: NaiveDate) -> Option<Value> {
         let total = self.total()?;
-        let mut point = json!({ "date": date, "tokens": total, "unpricedTokens": total });
+        let mut point = json!({ "date": date, "tokens": total });
+        let (cost, unpriced) = (self.costs.iter().sum(), self.unpriced.iter().sum());
+        add_price(&mut point, cost, unpriced);
         for tool in Tool::ALL {
             let i = tool.index();
             let tokens = self.totals[i];
             if tokens == 0 && !matches!(tool, Tool::Codex | Tool::Claude) {
                 continue;
             }
-            let mut attribution = json!({ "tokens": tokens, "unpricedTokens": tokens });
+            let mut attribution = json!({ "tokens": tokens });
+            add_price(&mut attribution, self.costs[i], self.unpriced[i]);
             if let Some(known) = self.components {
                 attribution["cacheReadTokens"] = known[i].cache_read.into();
                 attribution["cacheWriteTokens"] = known[i].cache_write.into();
@@ -110,36 +152,31 @@ impl Breakdown {
         point["tokenComponentsAvailable"] = self.components.is_some().into();
         Some(point)
     }
+}
 
-    /// A day whose costs are known too.
-    fn priced_point(
-        date: NaiveDate,
-        usage: &ByTool<ModelUsage>,
-        components: bool,
-    ) -> Option<Value> {
-        let tokens = usage.map(|usage| usage.tokens);
-        let day = Self {
-            totals: tokens.map(Tokens::total),
-            components: components.then_some(tokens),
-        };
-        let mut point = day.history_point(date)?;
-        let mut sum = ModelUsage::default();
-        for (tool, usage) in Tool::ALL.into_iter().zip(usage) {
-            sum.add(*usage).ok()?;
-            if let Some(row) = point["perClient"].get_mut(tool.id()) {
-                add_price(row, usage);
-            }
-        }
-        add_price(&mut point, &sum);
-        Some(point)
+fn usage_by_tool(tools: &BTreeMap<Tool, ModelUsage>) -> ByTool<ModelUsage> {
+    Tool::ALL.map(|tool| tools.get(&tool).copied().unwrap_or_default())
+}
+
+fn add_price(row: &mut Value, cost: f64, unpriced: u64) {
+    row["unpricedTokens"] = unpriced.into();
+    if row["tokens"]
+        .as_u64()
+        .is_some_and(|tokens| unpriced < tokens)
+        || cost > 0.0
+    {
+        row["cost"] = json!(cost);
     }
 }
 
-fn add_price(row: &mut Value, usage: &ModelUsage) {
-    row["unpricedTokens"] = usage.unpriced_tokens.into();
-    if usage.unpriced_tokens < usage.tokens.total() || usage.cost_usd > 0.0 {
-        row["cost"] = json!(usage.cost_usd);
-    }
+/// The rows of the days. Only the recent ones keep the kinds of tokens.
+fn daily_rows(days: BTreeMap<NaiveDate, Breakdown>, today: NaiveDate) -> Vec<Value> {
+    let recent = today - Days::new(COMPONENT_DAYS - 1);
+    let rows = days.into_iter().filter_map(|(date, mut day)| {
+        day.components = day.components.filter(|_| date >= recent);
+        day.history_point(date)
+    });
+    rows.collect()
 }
 
 /// The daily history as a Hub reads it. A very large one starts later.
@@ -182,12 +219,11 @@ pub(crate) fn scanned_history(graph: &Graph, today: &ModelReport) -> Option<Valu
     for (tool, usage) in &today.tools {
         days.get_mut(&day)?[tool.index()] = *usage;
     }
-    let recent = day.checked_sub_days(Days::new(COMPONENT_DAYS - 1))?;
-    let daily = days
+    let days = days
         .iter()
-        .filter_map(|(&date, usage)| Breakdown::priced_point(date, usage, date >= recent))
+        .map(|(&date, usage)| (date, Breakdown::priced(usage)))
         .collect();
-    upload_history(daily, day)
+    upload_history(daily_rows(days, day), day)
 }
 
 #[derive(Default)]
@@ -262,44 +298,44 @@ fn add_model_fields(period: &mut Value, report: &ModelReport) {
 }
 
 pub(crate) fn model_period(report: &ModelReport) -> Option<Value> {
-    let usage = Tool::ALL.map(|tool| report.tools.get(&tool).copied().unwrap_or_default());
-    let components = usage.map(|usage| usage.tokens);
-    let counts = Breakdown {
-        totals: components.map(Tokens::total),
-        components: Some(components),
-    };
+    let counts = Breakdown::priced(&usage_by_tool(&report.tools));
     let mut period = counts.period()?;
-    let costs = usage.map(|usage| usage.cost_usd);
-    let unpriced = usage.map(|usage| usage.unpriced_tokens);
-    period["costUsd"] = json!(costs.iter().sum::<f64>());
-    period["clientCosts"] = clients(costs);
-    period["unpricedTokens"] = unpriced.iter().sum::<u64>().into();
-    period["clientUnpricedTokens"] = clients(unpriced);
+    period["costUsd"] = json!(counts.costs.iter().sum::<f64>());
+    period["clientCosts"] = clients(counts.costs);
     add_model_fields(&mut period, report);
     Some(period)
 }
 
+/// What the app knows of the usage of this computer.
 #[cfg(windows)]
-pub fn snapshot(
-    snapshot: &Snapshot,
-    history: Option<&History>,
-    lifetime: Option<&ModelReport>,
-    recent: Option<&RecentModelReports>,
-    observed: DateTime<Utc>,
-) -> Published {
-    let LocalReport { mut device, days } = local_report(
-        LOCAL_DEVICE_ID,
-        snapshot,
-        history,
-        lifetime,
-        recent,
-        observed,
-    );
-    let daily: Vec<_> = days
-        .iter()
-        .filter_map(|(&day, d)| d.history_point(day))
-        .collect();
-    let history = crate::hub::history::local(&daily, snapshot.day);
+#[derive(Clone, Copy)]
+pub(crate) struct Usage<'a> {
+    pub snapshot: &'a Snapshot,
+    pub history: Option<&'a History>,
+    pub lifetime: Option<&'a ModelReport>,
+    pub recent: Option<&'a RecentModelReports>,
+    /// The verified ones of this year. The history has none.
+    pub costs: Option<&'a Arc<YearDays>>,
+}
+
+#[cfg(all(test, windows))]
+impl<'a> Usage<'a> {
+    pub(crate) fn of(snapshot: &'a Snapshot) -> Self {
+        Self {
+            snapshot,
+            history: None,
+            lifetime: None,
+            recent: None,
+            costs: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn snapshot(usage: Usage<'_>, observed: DateTime<Utc>) -> Published {
+    let day = usage.snapshot.day;
+    let LocalReport { mut device, days } = local_report(LOCAL_DEVICE_ID, usage, observed);
+    let history = crate::hub::history::local(&daily_rows(days, day), day);
     device["receivedAt"] = device["updatedAt"].clone();
     device["historyAvailable"] = (!history["daily"].as_array().is_none_or(Vec::is_empty)).into();
     let mut stats = json!({
@@ -321,22 +357,15 @@ pub fn snapshot(
 #[cfg(windows)]
 pub(crate) fn sender_device(
     id: &str,
-    snapshot: &Snapshot,
-    history: Option<&History>,
-    lifetime: Option<&ModelReport>,
-    recent: Option<&RecentModelReports>,
+    usage: Usage<'_>,
     observed: DateTime<Utc>,
     interval: std::time::Duration,
 ) -> Value {
-    let LocalReport { mut device, days } =
-        local_report(id, snapshot, history, lifetime, recent, observed);
+    let day = usage.snapshot.day;
+    let LocalReport { mut device, days } = local_report(id, usage, observed);
     // A Hub keeps the last history when an update has none, so nothing is sent until it is known.
-    let known = history.is_some_and(|history| history.through == snapshot.day);
-    let daily = days
-        .iter()
-        .filter_map(|(&day, d)| d.history_point(day))
-        .collect();
-    if let Some(history) = known.then(|| upload_history(daily, snapshot.day)).flatten() {
+    let known = usage.history.is_some_and(|history| history.through == day);
+    if known && let Some(history) = upload_history(daily_rows(days, day), day) {
         device["history"] = history;
         device["historyAvailable"] = true.into();
     }
@@ -376,37 +405,35 @@ struct LocalReport {
 }
 
 #[cfg(windows)]
-fn local_report(
-    id: &str,
-    snapshot: &Snapshot,
-    history: Option<&History>,
-    lifetime: Option<&ModelReport>,
-    recent: Option<&RecentModelReports>,
-    observed: DateTime<Utc>,
-) -> LocalReport {
+fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalReport {
+    let Usage {
+        snapshot,
+        history,
+        lifetime,
+        recent,
+        costs,
+    } = usage;
     let date = snapshot.day;
     let mut days = BTreeMap::new();
     if let Some(history) = history.filter(|h| h.through == date) {
         for &DailyTotal { day, tokens, .. } in history.days.iter().filter(|row| row.day < date) {
-            days.insert(
-                day,
-                Breakdown {
-                    totals: tokens,
-                    components: None,
-                },
-            );
+            let mut row = Breakdown::unpriced(tokens, None);
+            if let Some(known) = costs.and_then(|costs| costs.get(&day)) {
+                row.add_costs(known);
+            }
+            days.insert(day, row);
         }
     }
     let components = Tool::ALL.map(|tool| snapshot.tools.get(&tool).copied().unwrap_or_default());
-    let today = Breakdown {
-        totals: components.map(Tokens::total),
-        components: Some(components),
-    };
+    let mut today = Breakdown::unpriced(components.map(Tokens::total), Some(components));
     let mut periods = json!({});
     let recent = recent.filter(|reports| reports.today.matches_today(snapshot));
     let today_models = recent.map(|recent| &recent.today).and_then(model_period);
     if let Some(period) = today_models.or_else(|| today.period()) {
         periods["today"] = period;
+    }
+    if let Some(recent) = recent {
+        today.add_costs(&recent.today.tools);
     }
     let lifetime = lifetime.filter(|row| row.covers_today(snapshot));
     if let Some(period) = lifetime.and_then(model_period) {
@@ -430,13 +457,7 @@ fn local_report(
                 .map(|recent| &recent.month)
                 .filter(|report| report.matches_totals(date, totals.map(u128::from)))
                 .and_then(model_period);
-            models.or_else(|| {
-                Breakdown {
-                    totals,
-                    components: Some(components),
-                }
-                .period()
-            })
+            models.or_else(|| Breakdown::unpriced(totals, Some(components)).period())
         }) {
             periods["month"] = period;
         }
@@ -578,13 +599,12 @@ mod tests {
                 })
                 .collect(),
         };
-        snapshot(
-            &today,
-            Some(&history),
+        let usage = Usage {
+            history: Some(&history),
             lifetime,
-            None,
-            "2026-12-03T22:10:00Z".parse().unwrap(),
-        )
+            ..Usage::of(&today)
+        };
+        snapshot(usage, "2026-12-03T22:10:00Z".parse().unwrap())
     }
 
     #[test]
@@ -648,10 +668,7 @@ mod tests {
         let reading = "2026-12-03T22:10:00Z".parse().unwrap();
         let mut wire = sender_device(
             "generated-sender",
-            &today,
-            None,
-            None,
-            None,
+            Usage::of(&today),
             reading,
             std::time::Duration::from_secs(15 * 60),
         );
@@ -680,6 +697,17 @@ mod tests {
     fn the_history_that_the_app_sends_ends_with_the_today_of_the_same_upload() {
         let today = sample();
         let before = today.day.pred_opt().unwrap();
+        // The archive has other tokens for Claude, so its cost isn't the one of this day.
+        let known = |input, cost_usd| ModelUsage {
+            tokens: Tokens {
+                input,
+                ..Tokens::default()
+            },
+            cost_usd,
+            unpriced_tokens: 1,
+        };
+        let day = BTreeMap::from([(Tool::Codex, known(5, 0.25)), (Tool::Claude, known(7, 9.0))]);
+        let costs = Arc::new(BTreeMap::from([(before, day)]));
         let send = |through: NaiveDate| {
             let history = History {
                 through,
@@ -687,21 +715,26 @@ mod tests {
             };
             let observed = "2026-12-03T22:10:00Z".parse().unwrap();
             let interval = std::time::Duration::from_secs(300);
-            sender_device(
-                "generated-sender",
-                &today,
-                Some(&history),
-                None,
-                None,
-                observed,
-                interval,
-            )
+            let usage = Usage {
+                history: Some(&history),
+                costs: Some(&costs),
+                ..Usage::of(&today)
+            };
+            sender_device("generated-sender", usage, observed, interval)
         };
         let wire = send(today.day);
         assert_eq!(wire["historyAvailable"], true);
         let daily = wire["history"]["daily"].as_array().unwrap();
         assert_eq!(daily.len(), 2);
-        assert_eq!(daily[0]["perClient"]["claude"]["tokens"], 6);
+        let tools = json!({
+            "codex": {"tokens": 5, "cost": 0.25, "unpricedTokens": 1},
+            "claude": {"tokens": 6, "unpricedTokens": 6},
+        });
+        assert_eq!(daily[0]["perClient"], tools);
+        assert_eq!(
+            (&daily[0]["cost"], &daily[0]["unpricedTokens"]),
+            (&json!(0.25), &json!(7))
+        );
         assert_eq!(daily[1]["tokens"], wire["periods"]["today"]["totalTokens"]);
         assert!(!wire.to_string().contains("private-"));
         // The history of yesterday isn't sent as the one of today.
@@ -715,12 +748,10 @@ mod tests {
             .iter_days()
             .take_while(|date| *date <= day)
             .map(|date| {
-                Breakdown {
-                    totals: Tool::ALL.map(|_| 100_000_000_000_000),
-                    components: Some(Tool::ALL.map(|_| Tokens::default())),
-                }
-                .history_point(date)
-                .unwrap()
+                let totals = Tool::ALL.map(|_| 100_000_000_000_000);
+                Breakdown::unpriced(totals, Some(Tool::ALL.map(|_| Tokens::default())))
+                    .history_point(date)
+                    .unwrap()
             })
             .collect();
         assert!(serde_json::to_vec(&daily).unwrap().len() > MAX_HISTORY_BYTES);
@@ -733,10 +764,9 @@ mod tests {
 
     #[test]
     fn an_untracked_tool_has_no_zero_that_would_hide_what_the_hub_keeps() {
-        let mut device = json!({"periods": {"today": Breakdown {
-            totals: crate::usage::core_counts(12, 0),
-            components: None,
-        }.period()}});
+        let mut device = json!({"periods": {"today":
+            Breakdown::unpriced(crate::usage::core_counts(12, 0), None).period()
+        }});
         name_tracked(&mut device, |tool| tool != Tool::Claude);
         let today = &device["periods"]["today"];
         assert_eq!(today["clients"], json!({"codex": 12}));
@@ -976,7 +1006,15 @@ mod tests {
             today: make_report(previous_day, "old-model", 50, 9.0),
             month: make_report(previous_day, "old-model", 900, 9.0),
         };
-        let fallback = snapshot(&today, Some(&history), None, Some(&stale), observed);
+        let send = |snapshot_of: &Snapshot, recent: &RecentModelReports| {
+            let usage = Usage {
+                history: Some(&history),
+                recent: Some(recent),
+                ..Usage::of(snapshot_of)
+            };
+            snapshot(usage, observed)
+        };
+        let fallback = send(&today, &stale);
         for key in ["today", "month"] {
             let period = &fallback.stats["periods"][key];
             assert_eq!(period["totalTokens"], 50);
@@ -992,14 +1030,14 @@ mod tests {
             today: make_report(day, "new-model", 50, 0.5),
             month: make_report(day, "new-model", 50, 0.5),
         };
-        let aligned = snapshot(&today, Some(&history), None, Some(&recent), observed);
+        let aligned = send(&today, &recent);
         for key in ["today", "month"] {
             let period = &aligned.stats["periods"][key];
             assert_eq!(period["models"], json!({"new-model": 50}));
             assert_eq!(period["costUsd"], 0.5);
         }
         recent.month = make_report(day, "new-model", 49, 0.49);
-        let mismatch = snapshot(&today, Some(&history), None, Some(&recent), observed);
+        let mismatch = send(&today, &recent);
         assert_eq!(mismatch.stats["periods"]["today"]["costUsd"], 0.5);
         assert_eq!(mismatch.stats["periods"]["month"]["totalTokens"], 50);
         assert!(
@@ -1014,7 +1052,7 @@ mod tests {
             output: 50,
             ..Tokens::default()
         };
-        let wire = snapshot(&corrected, Some(&history), None, Some(&recent), observed);
+        let wire = send(&corrected, &recent);
         for key in ["today", "month"] {
             let period = &wire.stats["periods"][key];
             assert_eq!(period["outputTokens"], 50);
