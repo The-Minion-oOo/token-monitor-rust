@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from headless_agent import write_claude, write_codex
 from native_desktop import running
@@ -100,9 +101,12 @@ def replay(exe, root):
             detached.rename(a.folder)
         a_command('icloud-refresh')
         check_totals(a_wait, 700, 700 + prior_month, 840, 2)
-        updated_a = own_a.read_bytes()
-        updated = check_record(updated_a)
-        assert updated['revision'] > first['revision']
+        # The app writes its file at most once a minute.
+        deadline = time.monotonic() + 75
+        while (updated := check_record(updated_a := own_a.read_bytes()))['revision'] <= first['revision']:
+            assert time.monotonic() < deadline, 'the newest usage was not written'
+            time.sleep(2)
+            a_command('icloud-refresh')
         b_command('icloud-refresh')
         check_totals(b_wait, 560, 560 + prior_month, 700, 2)
         deliver(into_b, updated_a)
