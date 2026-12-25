@@ -237,7 +237,7 @@ impl Form {
                                         );
                                     }
                                 });
-                            if ui.small_button("Remove provider").clicked() {
+                            if ui.small_button(phrase(ui, "Remove provider")).clicked() {
                                 remove = Some(index);
                             }
                         });

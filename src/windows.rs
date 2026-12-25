@@ -1800,7 +1800,7 @@ impl ProjectView {
             u128::from(unpriced),
         );
         if unpriced > 0 && unpriced < tokens {
-            text.push_str(" (partial)");
+            let _ = write!(text, " {}", language.phrase("(partial)"));
         }
         text
     }
@@ -1850,7 +1850,10 @@ impl ProjectView {
             }
         }
         if report.rows.is_empty() {
-            ui.label("No project usage in this date range.");
+            ui.label(desktop_locale::phrase(
+                ui,
+                "No project usage in this date range.",
+            ));
         } else if self.matches.is_empty() {
             ui.label("No matching projects.");
         } else if !self.search.query.trim().is_empty() {
