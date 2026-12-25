@@ -3752,6 +3752,8 @@ impl TrayApp {
 
         let mut destination = None;
         let mut sessions_destination = None;
+        // The first section starts a little lower than the other views.
+        ui.add_space(2.0);
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
