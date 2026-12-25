@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -300,6 +300,44 @@ impl Canvas {
         }
     }
 
+    /// The same bytes to change before the picture goes to a window with transparency.
+    pub fn pixels_mut(&mut self) -> &mut [[u8; 4]] {
+        unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts_mut(self.pixels.cast(), (self.width * self.height) as usize)
+        }
+    }
+
+    /// Shows the picture as the whole window. Its colours are already multiplied by the
+    /// alpha in the fourth byte.
+    pub fn show(&self, window: HWND, at: Rect) -> bool {
+        let position = POINT { x: at.x, y: at.y };
+        let size = SIZE {
+            cx: self.width,
+            cy: self.height,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            GdiFlush();
+            UpdateLayeredWindow(
+                window,
+                null_mut(),
+                &position,
+                &size,
+                self.dc,
+                &POINT::default(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
+        }
+    }
+
     /// Blue, green, red and an unused byte for each pixel, from the top row.
     pub fn pixels(&self) -> &[u8] {
         unsafe {
@@ -454,6 +492,9 @@ impl Font {
             return None;
         }
         let wide: Vec<_> = label.encode_utf16().collect();
+        if wide.is_empty() {
+            return Some(0);
+        }
         let mut size = RECT::default();
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
@@ -498,6 +539,10 @@ pub(super) fn text(
     center: bool,
 ) {
     let wide: Vec<_> = label.encode_utf16().collect();
+    // Windows reads past the end of an empty text.
+    if wide.is_empty() {
+        return;
+    }
     let align = if center { DT_CENTER } else { DT_LEFT };
     unsafe {
         let previous = (!font.0.is_null()).then(|| SelectObject(dc, font.0));
@@ -556,6 +601,21 @@ pub(super) mod tests {
         };
         [GR_GDIOBJECTS, GR_USEROBJECTS]
             .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) })
+    }
+
+    #[test]
+    fn an_empty_text_draws_nothing() {
+        let font = Font::new(12, 400);
+        assert_eq!(font.measure_width(""), Some(0));
+        let bounds = RECT {
+            right: 40,
+            bottom: 20,
+            ..RECT::default()
+        };
+        let drawn = picture("empty", (40, 20), |dc| {
+            text(dc, &font, bounds, "", Color32::WHITE, false)
+        });
+        assert!(drawn.iter().all(|pixel| *pixel == [0; 3]));
     }
 
     #[test]

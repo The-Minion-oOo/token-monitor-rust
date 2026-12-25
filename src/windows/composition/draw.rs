@@ -53,7 +53,7 @@ pub(in crate::windows) struct Picture {
 }
 
 impl Picture {
-    fn new(width: i32, height: i32) -> Self {
+    pub fn new(width: i32, height: i32) -> Self {
         let (width, height) = (width.max(1), height.max(1));
         Self {
             width,
@@ -76,11 +76,72 @@ impl Picture {
         pixel[3] = (total * 255.0).round().min(255.0) as u8;
     }
 
-    fn put(&mut self, other: &Self, left: i32, top: i32) {
+    pub fn put(&mut self, other: &Self, left: i32, top: i32) {
         for (index, &[r, g, b, a]) in other.pixels.iter().enumerate() {
             let (x, y) = (index as i32 % other.width, index as i32 / other.width);
             self.blend(left + x, top + y, [r, g, b], f32::from(a) / 255.0);
         }
+    }
+
+    /// A line through these points with round ends and joints.
+    pub fn line(&mut self, points: &[[f32; 2]], width: f32, color: Color32, alpha: f32) {
+        let reach = width / 2.0 + 1.0;
+        let bounds = |axis: usize, limit: i32| {
+            let values = points.iter().map(move |point| point[axis]);
+            let low = values.clone().fold(f32::INFINITY, f32::min) - reach;
+            let high = values.fold(f32::NEG_INFINITY, f32::max) + reach;
+            low.floor().max(0.0) as i32..(high.ceil() as i32).min(limit)
+        };
+        for y in bounds(1, self.height) {
+            for x in bounds(0, self.width) {
+                let at = [x as f32 + 0.5, y as f32 + 0.5];
+                let distance = match points {
+                    [point] => (at[0] - point[0]).hypot(at[1] - point[1]),
+                    _ => points
+                        .windows(2)
+                        .map(|ends| to_segment(at, [ends[0], ends[1]]))
+                        .fold(f32::INFINITY, f32::min),
+                };
+                let cover = (width / 2.0 + 0.5 - distance).clamp(0.0, 1.0);
+                self.blend(x, y, rgb(color), alpha * cover);
+            }
+        }
+    }
+
+    /// An upright bar.
+    pub fn block(&mut self, [left, top, width, height]: [f32; 4], color: Color32, alpha: f32) {
+        let share = |at: i32, start: f32, length: f32| {
+            let at = at as f32;
+            ((at + 1.0).min(start + length) - at.max(start)).clamp(0.0, 1.0)
+        };
+        for y in top.floor() as i32..(top + height).ceil() as i32 {
+            for x in left.floor() as i32..(left + width).ceil() as i32 {
+                let cover = share(x, left, width) * share(y, top, height);
+                self.blend(x, y, rgb(color), alpha * cover);
+            }
+        }
+    }
+
+    /// Part of a circle from the top, clockwise. A share of 1 closes it.
+    pub fn arc(
+        &mut self,
+        center: [f32; 2],
+        radius: f32,
+        share: f32,
+        width: f32,
+        ink: (Color32, f32),
+    ) {
+        let steps = (share * 72.0).ceil().max(1.0) as i32;
+        let points: Vec<_> = (0..=steps)
+            .map(|step| {
+                let angle = share * step as f32 / steps as f32 * std::f32::consts::TAU;
+                [
+                    center[0] + radius * angle.sin(),
+                    center[1] - radius * angle.cos(),
+                ]
+            })
+            .collect();
+        self.line(&points, width, ink.0, ink.1);
     }
 
     /// A shape with round ends, filled up to `end`.
@@ -113,6 +174,13 @@ impl Picture {
             .collect();
         crate::windows::surface::pixels(dc, x, y, self.width, &mixed);
     }
+}
+
+fn to_segment([x, y]: [f32; 2], [[ax, ay], [bx, by]]: [[f32; 2]; 2]) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let length = (dx * dx + dy * dy).max(f32::EPSILON);
+    let along = (((x - ax) * dx + (y - ay) * dy) / length).clamp(0.0, 1.0);
+    (x - ax - along * dx).hypot(y - ay - along * dy)
 }
 
 fn rgb(color: Color32) -> [u8; 3] {
@@ -274,7 +342,8 @@ fn bars(mark: Option<Mark>, rows: &[Option<f64>], height: i32, look: Look) -> Pi
     picture
 }
 
-fn icon(mark: Mark, height: i32, look: Look) -> Picture {
+/// The mark of the app or a tool. The brand logos replace it here.
+pub(in crate::windows) fn icon(mark: Mark, height: i32, look: Look) -> Picture {
     match mark {
         Mark::App => app_icon(height),
         Mark::Tool(provider) => {

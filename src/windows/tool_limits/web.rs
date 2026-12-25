@@ -3,6 +3,7 @@ mod parsers;
 mod tests;
 
 use chrono::{Days, Local, Utc};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -18,6 +19,8 @@ use super::{
 };
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 
+const MIMO_HOST: &str = "mimo.mi.com";
+const MIMO_SESSION: &str = "mimo-mi-st_serviceToken";
 const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
 pub(super) const COMMAND_CODE_CREDITS: &str = "/internal/billing/credits";
 pub(super) const COMMAND_CODE_SUBSCRIPTION: &str = "/internal/billing/subscriptions";
@@ -31,14 +34,16 @@ const TRAE_SUMMARY_ROUTE: &str = "/trae/api/v2/pay/user_current_entitlement_list
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
     CommandCode,
-    CursorLegacy,
+    Cursor,
     Devin,
     Grok,
     Hark,
     Manus,
+    MimoConsole,
     MistralVibe,
     Notion,
     Ollama,
+    OpenCodeConsole,
     OpenDesign,
     Qoder,
     StepFun,
@@ -53,14 +58,16 @@ impl Provider {
     pub fn host(self, scope: &str) -> Option<&'static str> {
         Some(match self {
             Self::CommandCode => "api.commandcode.ai",
-            Self::CursorLegacy => "cursor.com",
+            Self::Cursor => "cursor.com",
             Self::Devin => "app.devin.ai",
             Self::Grok => "cli-chat-proxy.grok.com",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
+            Self::MimoConsole => MIMO_HOST,
             Self::MistralVibe => "console.mistral.ai",
             Self::Notion => "app.notion.com",
             Self::Ollama => "ollama.com",
+            Self::OpenCodeConsole => "opencode.ai",
             Self::OpenDesign => "amr-api.open-design.ai",
             Self::Qoder => qoder_target(scope)?.0,
             Self::StepFun => "platform.stepfun.com",
@@ -74,21 +81,23 @@ impl Provider {
     pub fn input_label(self) -> &'static str {
         match self {
             Self::CommandCode => "Command Code dashboard Cookie",
-            Self::CursorLegacy => "WorkosCursorSessionToken cookie",
+            Self::Cursor => "WorkosCursorSessionToken cookie",
             Self::Devin => "Devin web Authorization value",
             Self::Grok => "Grok Build OAuth access token",
             Self::Hark => "Hark session token",
             Self::Manus => "Manus session ID",
+            Self::MimoConsole => "MiMo console Cookie",
             Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
             Self::Notion => "Notion token_v2",
             Self::Ollama => "Ollama session Cookie",
+            Self::OpenCodeConsole => "OpenCode console Cookie",
             Self::OpenDesign => "OpenDesign API Cookie",
             Self::Qoder => "Qoder usage request Cookie",
             Self::StepFun => "StepFun Oasis-Token and Oasis-Webid Cookie",
             Self::Trae => "Trae CN access token",
             Self::TraeBrowser => "Trae CN dashboard request Cookie",
-            Self::WorkBuddyCn => "WorkBuddy CN personal access token",
-            Self::WorkBuddyInternational => "WorkBuddy International personal access token",
+            Self::WorkBuddyCn => "WorkBuddy CN access token",
+            Self::WorkBuddyInternational => "WorkBuddy International access token",
             Self::Zed => "Zed dashboard Cookie",
         }
     }
@@ -96,7 +105,11 @@ impl Provider {
     pub fn scope_field(self) -> Option<(&'static str, usize)> {
         match self {
             Self::Notion => Some(("Workspace ID", 36)),
-            Self::Devin => Some(("Organization ID", usize::MAX)),
+            Self::Devin => Some(("Organization ID, name or address", 256)),
+            Self::OpenCodeConsole => Some(("Workspace ID or address (optional)", 256)),
+            Self::WorkBuddyCn | Self::WorkBuddyInternational => {
+                Some(("Enterprise ID/user ID (empty for a personal account)", 257))
+            }
             Self::Grok => Some(("Grok user ID", usize::MAX)),
             Self::Qoder => Some(("Qoder usage request URL", usize::MAX)),
             _ => None,
@@ -107,6 +120,12 @@ impl Provider {
         let valid_scope = match self {
             Self::Notion => workspace_id(workspace).is_some(),
             Self::Devin => devin_organization(workspace).is_some(),
+            Self::OpenCodeConsole => {
+                workspace.trim().is_empty() || opencode_workspace(workspace).is_some()
+            }
+            Self::WorkBuddyCn | Self::WorkBuddyInternational => {
+                workspace.trim().is_empty() || workbuddy_enterprise(workspace).is_some()
+            }
             Self::Grok => grok_user_id(workspace).is_some(),
             Self::Qoder => qoder_target(workspace).is_some(),
             _ => true,
@@ -156,7 +175,7 @@ impl Provider {
     ) -> Result<Snapshot, Error> {
         let credential = session(self, credential).ok_or(Error::Unauthorized)?;
         let host = self.host(workspace).ok_or(Error::Invalid)?;
-        let mut get = |route: &str, method, headers: &[(&str, &str)]| {
+        let mut get = |route: &str, method: http::Method<'_>, headers: &[(&str, &str)]| {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Unavailable);
             }
@@ -166,6 +185,7 @@ impl Provider {
             }
             Ok(result)
         };
+        let mut plan = None;
         let observed = Utc::now();
         let deadline = Instant::now() + Duration::from_secs(16);
         let empty = http::Method::PostJson(b"{}");
@@ -201,33 +221,84 @@ impl Provider {
                 }
                 identify(rows, identity)
             }
-            Self::CursorLegacy => {
+            Self::Cursor => {
                 let headers = [
                     cookie[0],
                     cookie[1],
                     ("Referer", "https://cursor.com/dashboard"),
+                    ("Origin", "https://cursor.com"),
                 ];
-                let plan = get("/api/dashboard/get-plan-info", empty, &headers)?;
-                let reset = parsers::cursor_legacy_plan(&json(&plan)?)?;
-                if Instant::now() >= deadline {
-                    return Err(Error::Timeout);
+                let summary = get("/api/usage-summary", http::Method::Get, &headers[..3])?;
+                let summary = json(&summary)?;
+                // Only the summary is required, as in the desktop app.
+                let mut more = |route: &str, method, headers: &[(&str, &str)]| {
+                    if Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    match get(route, method, headers) {
+                        // Without a pause the next request would go to a busy server.
+                        Err(error @ (Error::Throttled | Error::ThrottledFor(_))) => Err(error),
+                        result => Ok(result.ok().and_then(|body| json(&body).ok())),
+                    }
+                };
+                let info = more("/api/dashboard/get-plan-info", empty, &headers)?;
+                let sand = more("/api/dashboard/get-sand-usage-status", empty, &headers)?;
+                let mut usage = parsers::Cursor {
+                    summary,
+                    info,
+                    sand,
+                    requests: None,
+                    prepaid: None,
+                };
+                match usage.unified() {
+                    Some(true) => {
+                        let route = "/api/dashboard/get-user-prepaid-billing";
+                        usage.prepaid = more(route, empty, &headers)?;
+                    }
+                    Some(false) => {
+                        let user = more("/api/auth/me", http::Method::Get, &headers[..3])?;
+                        if let Some(id) = user.as_ref().and_then(|user| user["sub"].as_str()) {
+                            let id = utf8_percent_encode(id, NON_ALPHANUMERIC);
+                            let route = format!("/api/usage?user={id}");
+                            usage.requests = more(&route, http::Method::Get, &headers[..3])?;
+                        }
+                    }
+                    None => (),
                 }
-                let usage = get("/api/usage-summary", http::Method::Get, &headers)?;
-                parsers::cursor_legacy_spend(&json(&usage)?, reset)?
+                plan = usage.plan();
+                usage.rows()?
             }
             Self::Devin => {
                 let organization = devin_organization(workspace).ok_or(Error::Invalid)?;
-                let headers = [
-                    ("Authorization", credential.header.as_str()),
-                    ("x-cog-org-id", organization),
-                    ("Accept", "application/json"),
-                ];
-                let body = get(
-                    &format!("/api/{organization}/billing/quota/usage"),
-                    http::Method::Get,
-                    &headers,
-                )?;
-                parsers::devin(&json(&body)?, organization)?
+                let internal = organization.internal();
+                let mut headers = vec![("Authorization", credential.header.as_str())];
+                headers.extend(internal.map(|id| ("x-cog-org-id", id)));
+                headers.push(("Accept", "application/json"));
+                let mut last = Err(Error::Unavailable);
+                for path in organization.quota_paths() {
+                    if Instant::now() >= deadline {
+                        return Err(Error::Timeout);
+                    }
+                    let route = format!("/api/{path}/billing/quota/usage");
+                    last = get(&route, http::Method::Get, &headers).and_then(|body| json(&body));
+                    // Only an address the site doesn't know is worth another one.
+                    if !matches!(last, Err(Error::NotFound | Error::Invalid)) {
+                        break;
+                    }
+                }
+                let rows = parsers::devin(&last?, internal)?;
+                for path in organization.plan_paths() {
+                    if plan.is_some() || Instant::now() >= deadline {
+                        break;
+                    }
+                    let route = format!("/api/{path}billing/subscription");
+                    plan = match get(&route, http::Method::Get, &headers) {
+                        Ok(body) => json(&body).ok().and_then(|body| parsers::devin_plan(&body)),
+                        Err(Error::NotFound) => None,
+                        Err(_) => break,
+                    };
+                }
+                rows
             }
             Self::Grok => {
                 let user_id = grok_user_id(workspace).ok_or(Error::Invalid)?;
@@ -397,6 +468,60 @@ impl Provider {
                     )),
                 )
             }
+            Self::MimoConsole => {
+                let headers = [
+                    cookie[0],
+                    cookie[1],
+                    ("Origin", "https://mimo.mi.com"),
+                    ("Referer", "https://mimo.mi.com/platform/console/balance"),
+                ];
+                let mut read = |route| {
+                    let body = get(route, http::Method::Get, &headers).map_err(|error| {
+                        // An ended session is sent to the sign-in page.
+                        let ended = matches!(error, Error::Forbidden | Error::Redirected);
+                        if ended { Error::Unauthorized } else { error }
+                    })?;
+                    parsers::mimo_body(json(&body)?)
+                };
+                let balance = read("/platform/api/v1/balance")?;
+                let mut more = |route| {
+                    let left = Instant::now() < deadline;
+                    left.then(|| read(route).ok()).flatten().unwrap_or_default()
+                };
+                let detail = more("/platform/api/v1/tokenPlan/detail");
+                let usage = more("/platform/api/v1/tokenPlan/usage");
+                let spend = more("/platform/api/v1/usage");
+                let (rows, name) =
+                    parsers::mimo_console(&balance, &detail, &usage, &spend, observed)?;
+                plan = Some(name);
+                rows
+            }
+            Self::OpenCodeConsole => {
+                let workspace = match opencode_workspace(workspace) {
+                    Some(id) => id.to_owned(),
+                    None => {
+                        let body = get("/console/api/orgs", http::Method::Get, &cookie)?;
+                        let rows = json(&body)?;
+                        let ids = rows.as_array().into_iter().flatten();
+                        ids.filter_map(|row| opencode_workspace(row["id"].as_str()?))
+                            .next()
+                            .ok_or(Error::Invalid)?
+                            .to_owned()
+                    }
+                };
+                let headers = [cookie[0], cookie[1], ("x-org-id", workspace.as_str())];
+                let mut read = |route| get(route, http::Method::Get, &headers);
+                let go = read("/console/api/go/status")?;
+                let mut rows = parsers::opencode_go(&json(&go)?)?;
+                let billing = read("/console/api/billing/status");
+                match billing.and_then(|body| parsers::opencode_balance(&json(&body)?)) {
+                    Ok(balance) => rows.extend(balance),
+                    // The windows stand without the balance.
+                    Err(_) if !rows.is_empty() => (),
+                    Err(error) => return Err(error),
+                }
+                rows
+            }
             Self::Ollama => {
                 let body = get(
                     "/settings",
@@ -409,41 +534,55 @@ impl Provider {
                 parsers::ollama(std::str::from_utf8(&body).map_err(|_| Error::Invalid)?)?
             }
             Self::WorkBuddyCn | Self::WorkBuddyInternational => {
-                let end = observed
-                    .checked_add_days(Days::new(101 * 365))
-                    .ok_or(Error::Invalid)?;
-                let format = |time: chrono::DateTime<Utc>| {
-                    time.with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M:%S")
-                        .to_string()
+                let international = self == Self::WorkBuddyInternational;
+                let mut headers = vec![
+                    ("Authorization", credential.header.as_str()),
+                    ("Accept", "application/json"),
+                ];
+                // The international site has the shorter address, and the older one too.
+                let mut post = |route: &str, body: &[u8], headers: &[(&str, &str)]| {
+                    let short = route.strip_prefix("/v2").filter(|_| international);
+                    let method = http::Method::PostJson(body);
+                    match get(short.unwrap_or(route), method, headers) {
+                        Err(Error::NotFound) if short.is_some() => get(route, method, headers),
+                        result => result,
+                    }
                 };
-                let payload = serde_json::to_vec(&json!({
-                    "PageNumber": 1,
-                    "PageSize": WORKBUDDY_PAGE_SIZE,
-                    "ProductCode": "p_tcaca",
-                    "Status": [0, 3],
-                    "PackageEndTimeRangeBegin": format(observed),
-                    "PackageEndTimeRangeEnd": format(end),
-                }))
-                .map_err(|_| Error::Invalid)?;
-                let route = if self == Self::WorkBuddyCn {
-                    "/v2/billing/meter/get-user-resource"
+                if let Some((enterprise, user)) = workbuddy_enterprise(workspace) {
+                    headers.extend([
+                        ("X-User-Id", user),
+                        ("X-Enterprise-Id", enterprise),
+                        ("X-Tenant-Id", enterprise),
+                    ]);
+                    let route = "/v2/billing/meter/get-enterprise-user-usage";
+                    let body = post(route, b"{}", &headers)?;
+                    let rows = parsers::workbuddy_enterprise(&json(&body)?)?;
+                    let realm = if international { "ai:" } else { "" };
+                    let id = format!("{realm}enterprise:{enterprise}:{user}");
+                    let account =
+                        AccountIdentity::from_verified_parts(AccountProvider::WorkBuddy, &[&id]);
+                    identify(rows, Some(account))
                 } else {
-                    "/billing/meter/get-user-resource"
-                };
-                let body = get(
-                    route,
-                    http::Method::PostJson(&payload),
-                    &[
-                        ("Authorization", credential.header.as_str()),
-                        ("Accept", "application/json"),
-                    ],
-                )?;
-                parsers::workbuddy(
-                    &json(&body)?,
-                    WORKBUDDY_PAGE_SIZE,
-                    self == Self::WorkBuddyInternational,
-                )?
+                    let end = observed
+                        .checked_add_days(Days::new(101 * 365))
+                        .ok_or(Error::Invalid)?;
+                    let format = |time: chrono::DateTime<Utc>| {
+                        time.with_timezone(&Local)
+                            .format("%Y-%m-%d %H:%M:%S")
+                            .to_string()
+                    };
+                    let payload = serde_json::to_vec(&json!({
+                        "PageNumber": 1,
+                        "PageSize": WORKBUDDY_PAGE_SIZE,
+                        "ProductCode": "p_tcaca",
+                        "Status": [0, 3],
+                        "PackageEndTimeRangeBegin": format(observed),
+                        "PackageEndTimeRangeEnd": format(end),
+                    }))
+                    .map_err(|_| Error::Invalid)?;
+                    let body = post("/v2/billing/meter/get-user-resource", &payload, &headers)?;
+                    parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE, international)?
+                }
             }
             Self::Zed => {
                 let body = get("/frontend/billing/usage", http::Method::Get, &cookie)?;
@@ -457,6 +596,7 @@ impl Provider {
             rows,
             observed,
             spending_enabled: None,
+            plan,
             notices: Vec::new(),
         })
     }
@@ -469,13 +609,97 @@ fn workspace_id(input: &str) -> Option<Uuid> {
         .flatten()
 }
 
-fn devin_organization(input: &str) -> Option<&str> {
-    let organization = input.trim();
-    let id = organization
+/// A Devin organization by its internal ID (`org-…`) or by the name in its address.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Organization<'a> {
+    Internal(&'a str),
+    Named(&'a str),
+}
+
+fn devin_organization(input: &str) -> Option<Organization<'_>> {
+    let input = input.trim();
+    // The address of any page of the organization names it too.
+    let path = match input.strip_prefix("https://") {
+        Some(address) => {
+            let (host, path) = address.split_once('/')?;
+            if host != "devin.ai" && !host.ends_with(".devin.ai") {
+                return None;
+            }
+            let path = path.split(['?', '#']).next()?;
+            if !path.starts_with("org/") && !path.starts_with("organizations/") {
+                return None;
+            }
+            path
+        }
+        None => input,
+    };
+    let mut parts = path.trim_matches('/').split('/');
+    let first = parts.next()?;
+    let id = match first {
+        "org" | "organizations" => parts.next()?,
+        _ => first,
+    };
+    if !valid_id(id) || (!input.starts_with("https://") && parts.next().is_some()) {
+        return None;
+    }
+    let internal = id
         .strip_prefix("org_")
-        .or_else(|| organization.strip_prefix("org-"))?;
-    (!id.is_empty() && organization.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then_some(organization)
+        .or_else(|| id.strip_prefix("org-"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if internal {
+        Some(Organization::Internal(id))
+    } else {
+        (!matches!(id, "org_" | "org-")).then_some(Organization::Named(id))
+    }
+}
+
+impl<'a> Organization<'a> {
+    fn internal(self) -> Option<&'a str> {
+        match self {
+            Self::Internal(id) => Some(id),
+            Self::Named(_) => None,
+        }
+    }
+
+    fn quota_paths(self) -> [String; 2] {
+        match self {
+            Self::Internal(id) => [id.into(), format!("organizations/{id}")],
+            Self::Named(name) => [format!("org/{name}"), name.into()],
+        }
+    }
+
+    /// The first path has no organization, because the header names it.
+    fn plan_paths(self) -> Vec<String> {
+        match self {
+            Self::Internal(id) => vec![
+                String::new(),
+                format!("organizations/{id}/"),
+                format!("{id}/"),
+            ],
+            Self::Named(name) => vec![format!("org/{name}/"), format!("{name}/")],
+        }
+    }
+}
+
+fn opencode_workspace(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let id = match input.strip_prefix("https://opencode.ai/") {
+        Some(path) => {
+            let mut parts = path.split(['/', '?', '#']);
+            matches!(parts.next()?, "workspace" | "console").then_some(())?;
+            parts.next()?
+        }
+        None => input,
+    };
+    let rest = id
+        .strip_prefix("wrk_")
+        .or_else(|| id.strip_prefix("org_"))?;
+    (!rest.is_empty() && valid_id(id)).then_some(id)
+}
+
+fn workbuddy_enterprise(input: &str) -> Option<(&str, &str)> {
+    let (enterprise, user) = input.trim().split_once('/')?;
+    (valid_id(enterprise) && valid_id(user)).then_some((enterprise, user))
 }
 
 fn grok_user_id(input: &str) -> Option<&str> {
@@ -591,6 +815,30 @@ fn cookie_value(value: &str) -> bool {
             .all(|b| matches!(b, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e))
 }
 
+impl Provider {
+    /// The others send the session cookies they know by name and leave out the rest.
+    pub(super) fn sends_every_cookie(self) -> bool {
+        matches!(self, Self::OpenDesign | Self::Qoder | Self::TraeBrowser)
+    }
+}
+
+/// What a pasted Cookie lacks. The MiMo console moved, and one from its old address has a
+/// session cookie of another name.
+pub(super) fn missing_cookies(source: Provider, raw: &str) -> Option<String> {
+    if source != Provider::MimoConsole || raw.trim().is_empty() {
+        return None;
+    }
+    let pairs = cookie_pairs(raw).unwrap_or_default();
+    let has = |name| {
+        pairs
+            .iter()
+            .any(|(key, value)| *key == name && !value.is_empty())
+    };
+    let mut missing = vec![MIMO_SESSION, "userId"];
+    missing.retain(|name| !has(*name));
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn cookie_pairs(raw: &str) -> Option<Vec<(&str, &str)>> {
     let input = raw.trim();
     let input = input
@@ -679,7 +927,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
         Provider::CommandCode | Provider::MistralVibe | Provider::Zed => {
             dashboard_cookie(source, raw)?
         }
-        Provider::CursorLegacy => {
+        Provider::Cursor => {
             let pairs = cookie_pairs(raw)?;
             let [("WorkosCursorSessionToken", value)] = pairs.as_slice() else {
                 return None;
@@ -708,6 +956,25 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
                     _ => unreachable!(),
                 })
             .then(|| format!("Bearer {token}"))?
+        }
+        Provider::MimoConsole => {
+            let pairs = cookie_pairs(raw)?;
+            let find = |name| {
+                let mut pairs = pairs.iter();
+                pairs.find(|(key, value)| *key == name && !value.is_empty())
+            };
+            find(MIMO_SESSION)?;
+            find("userId")?;
+            ["mimo-mi-st_ph", MIMO_SESSION, "mimo-mi-st_slh", "userId"]
+                .into_iter()
+                .filter_map(find)
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        }
+        Provider::OpenCodeConsole => {
+            let name = "__Host-console_session";
+            format!("{name}={}", named_cookie(raw, name)?)
         }
         Provider::Hark => format!("__Secure-hark.session_token={}", hark_token(raw)?),
         Provider::Manus => {

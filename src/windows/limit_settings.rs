@@ -1,9 +1,9 @@
 //! Which AI tool limits are read, how often, and how they are shown.
 
-use super::codex_limits::burn_rate::BASE;
+use super::limit_checks::burn_rate::BASE;
 use super::profile_json::{self, Stored};
-use crate::desktop_locale::{self, Language, fill, phrase};
-use crate::desktop_look::rows::{card, choices, frame, menu_with, note, switch_row};
+use crate::desktop_locale::{self, Language, phrase};
+use crate::desktop_look::rows::{card, choices, menu_with, note, switch_row};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -91,8 +91,13 @@ impl Settings {
         self.saved.value
     }
 
-    pub(super) fn summary(&self, language: Language) -> String {
-        let enabled = usize::from(self.saved.value.codex) + usize::from(self.saved.value.claude);
+    /// The two switches follow the provider list.
+    pub(super) fn set_enabled(&mut self, codex: bool, claude: bool) {
+        self.saved.value.codex = codex;
+        self.saved.value.claude = claude;
+    }
+
+    pub(super) fn summary(&self, language: Language, enabled: usize) -> String {
         let refresh = self.saved.value.refresh_label(language);
         let gaps: [(&str, &dyn Display); 2] = [("enabled", &enabled), ("refresh", &refresh)];
         language.fill("{enabled} enabled · {refresh}", &gaps)
@@ -102,29 +107,6 @@ impl Settings {
     pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
         let saved = self.saved.value;
         let mut next = saved;
-        frame(ui, |ui| {
-            for enabled in [true, false] {
-                let providers = [("Codex", saved.codex), ("Claude Code", saved.claude)];
-                let count = providers.iter().filter(|(_, on)| *on == enabled).count();
-                if count == 0 {
-                    continue;
-                }
-                let group = if enabled {
-                    "Enabled · {count}"
-                } else {
-                    "Disabled · {count}"
-                };
-                note(ui, fill(ui, group, &[("count", &count)]));
-                for ((name, on), value) in providers
-                    .into_iter()
-                    .zip([&mut next.codex, &mut next.claude])
-                {
-                    if on == enabled {
-                        switch_row(ui, name, value);
-                    }
-                }
-            }
-        });
         card(ui, "Updates", |ui| {
             let language = desktop_locale::language(ui);
             menu_with(ui, "Refresh", &next.refresh_label(language), |ui| {
@@ -178,6 +160,11 @@ fn shared(ctx: &Context) -> Saved {
 /// Whether limit bars count what is used instead of what remains.
 pub(super) fn show_used(ctx: &Context) -> bool {
     shared(ctx).show_used
+}
+
+/// Whether a reading names where it comes from.
+pub(super) fn show_source(ctx: &Context) -> bool {
+    shared(ctx).show_source
 }
 
 /// An account label, with its email masked when that setting is on.
@@ -240,7 +227,7 @@ pub(super) mod tests {
     fn defaults_match_the_desktop_app_and_drawing_saves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let mut settings = Settings::open(root.path());
-        assert_eq!(settings.summary(Language::English), "2 enabled · 5 min");
+        assert_eq!(settings.summary(Language::English, 2), "2 enabled · 5 min");
         assert!(!click_frame(None, |ui| settings.ui(ui)));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         let defaults = settings.saved();
@@ -253,12 +240,10 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut expected = Saved::default();
         type Edit = fn(&mut Saved);
-        let edits: [(&str, Edit); 5] = [
-            ("Claude Code", |saved| saved.claude = false),
+        let edits: [(&str, Edit); 3] = [
             ("Show Source", |saved| saved.show_source = true),
             ("Mask account emails", |saved| saved.mask_emails = true),
             ("Used", |saved| saved.show_used = true),
-            ("Claude Code", |saved| saved.claude = true),
         ];
         for (control, edit) in edits {
             let mut settings = Settings::open(root.path());
@@ -277,12 +262,15 @@ pub(super) mod tests {
         let path = root.path().join("limits.json");
         std::fs::write(&path, r#"{"claude":false,"refresh_minutes":7}"#).unwrap();
         let settings = Settings::open(root.path());
-        assert_eq!(settings.summary(Language::English), "1 enabled · 5 min");
+        assert_eq!(settings.summary(Language::English, 1), "1 enabled · 5 min");
         assert!(!settings.saved().claude);
 
         std::fs::write(&path, r#"{"adaptive":true,"refresh_minutes":30}"#).unwrap();
         let settings = Settings::open(root.path());
-        assert_eq!(settings.summary(Language::English), "2 enabled · Adaptive");
+        assert_eq!(
+            settings.summary(Language::English, 2),
+            "2 enabled · Adaptive"
+        );
         assert_eq!(settings.saved().refresh_minutes, 30);
     }
 

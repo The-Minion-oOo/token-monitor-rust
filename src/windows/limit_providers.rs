@@ -1,0 +1,750 @@
+//! Every AI tool with limits in Javis's order, and the saved choice of which
+//! ones are read and which comes first.
+
+use super::codex_limits::Limits;
+use super::limit_checks::{Checks, Origin, Wanted};
+use super::limit_credentials::{Credentials, Record};
+use super::limit_readings::State;
+use super::limit_settings;
+use super::limits_view::{Account, list::Change};
+use super::profile_json::{self, Stored};
+use super::tool_limits;
+use crate::desktop_locale::Language;
+use crate::usage::{Config, Tool};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::Path;
+
+const FILE_LIMIT: u64 = 8 * 1024;
+pub(super) const CLAUDE: &str = "claude";
+pub(super) const CODEX: &str = "codex";
+const CREDITS: &str = "Credits";
+const RESETS: &str = "Resets";
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Entry {
+    pub(super) id: &'static str,
+    /// The name beside a reading.
+    pub(super) label: &'static str,
+    /// The name in Settings.
+    pub(super) settings_label: &'static str,
+    /// The Vendor Colors row.
+    pub(super) color: &'static str,
+    /// What the background can check. Codex and Claude Code have readers of their own.
+    pub(super) adapters: &'static [&'static str],
+    /// The first adapter reads a signed-in CLI, so it can run without a pasted credential.
+    background: bool,
+}
+
+const fn entry(id: &'static str, label: &'static str, adapters: &'static [&'static str]) -> Entry {
+    Entry {
+        id,
+        label,
+        settings_label: label,
+        color: id,
+        adapters,
+        background: false,
+    }
+}
+
+const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static str]) -> Entry {
+    Entry {
+        background: true,
+        ..entry(id, label, adapters)
+    }
+}
+
+pub(super) const CATALOG: [Entry; 35] = [
+    Entry {
+        settings_label: "Claude Code",
+        ..entry(CLAUDE, "Claude", &[])
+    },
+    entry(CODEX, "Codex", &[]),
+    entry("opencode", "OpenCode", &["opencode", "opencode-console"]),
+    entry("cursor", "Cursor", &["cursor"]),
+    cli("antigravity", "Antigravity", &["antigravity"]),
+    entry("cline", "Cline", &["cline"]),
+    Entry {
+        color: "droid",
+        ..entry("factory", "Factory Droid", &["factory"])
+    },
+    entry("kimi", "Kimi", &["kimi"]),
+    entry("grok", "Grok", &["grok"]),
+    entry("copilot", "GitHub Copilot", &["copilot"]),
+    entry("zed", "Zed", &["zed"]),
+    entry("commandcode", "Command Code", &["commandcode"]),
+    entry(
+        "mimo",
+        "Xiaomi MiMo",
+        &["mimo", "mimo-plan-cn", "mimo-console"],
+    ),
+    cli("muse", "Muse", &["muse"]),
+    Entry {
+        settings_label: "Z.ai / GLM",
+        ..entry("zai", "GLM", &["zai", "zai-cn"])
+    },
+    entry("zaiteam", "GLM Team", &["zaiteam"]),
+    entry("kiro", "Kiro", &["kiro"]),
+    entry(
+        "workbuddy",
+        "WorkBuddy",
+        &["workbuddy", "workbuddy-international"],
+    ),
+    entry("qoder", "Qoder", &["qoder"]),
+    entry("deepseek", "DeepSeek", &["deepseek"]),
+    entry("devin", "Devin", &["devin"]),
+    entry(
+        "minimax",
+        "Minimax",
+        &[
+            "minimax",
+            "minimax-cn",
+            "minimax-balance",
+            "minimax-balance-cn",
+        ],
+    ),
+    entry("mistral", "Mistral", &["mistral"]),
+    entry("typesafe", "TypeSafe", &["typesafe"]),
+    entry(
+        "openrouter",
+        "OpenRouter",
+        &["openrouter", "openrouter-credits"],
+    ),
+    cli("volcengine", "Volcengine", &["volcengine"]),
+    entry("ollama", "Ollama", &["ollama", "ollama-web"]),
+    entry("trae", "Trae CN", &["trae", "trae-web"]),
+    cli(
+        "alibaba",
+        "Alibaba Cloud",
+        &[
+            "alibaba-token",
+            "alibaba-token-cn",
+            "alibaba-token-international",
+            "alibaba-coding",
+            "alibaba-team",
+        ],
+    ),
+    entry("stepfun", "StepFun", &["stepfun"]),
+    entry("notion", "Notion AI", &["notion"]),
+    entry("manus", "Manus", &["manus"]),
+    entry("hark", "Hark", &["hark"]),
+    entry("opendesign", "OpenDesign", &["opendesign"]),
+    entry(
+        "thirdparty",
+        "Third-party APIs",
+        &["newapi-account", "newapi-key", "sub2api", "custom-balance"],
+    ),
+];
+
+/// The tool with this id, or the one this check belongs to.
+pub(super) fn find(id: &str) -> Option<&'static Entry> {
+    CATALOG
+        .iter()
+        .find(|entry| entry.id == id || entry.adapters.contains(&id))
+}
+
+/// Names from a newer version are kept in the file and otherwise ignored.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+struct Saved {
+    enabled: Vec<String>,
+    /// The tools the user or an earlier version placed. The rest follow in catalogue order.
+    order: Vec<String>,
+    /// Ask Codex for its limits while the Limits page is closed. An older profile only has
+    /// the readings from its local sessions then, until Codex is turned on again.
+    codex_in_background: bool,
+    /// Home's own order and what it leaves out. Without an order the lowest comes first.
+    home_order: Vec<String>,
+    home_hidden: Vec<String>,
+    /// The Dashboard's own order. Without one the lowest comes first.
+    dashboard_order: Vec<String>,
+    /// The usage items that are left out everywhere, as `provider/item`.
+    hidden_items: Vec<String>,
+}
+
+/// Which list an order belongs to.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Place {
+    Limits,
+    Home,
+    Dashboard,
+}
+
+impl Saved {
+    fn new(enabled: &[&str], order: &[&str]) -> Self {
+        let owned = |ids: &[&str]| ids.iter().map(|id| (*id).into()).collect();
+        Self {
+            enabled: owned(enabled),
+            order: owned(order),
+            ..Self::default()
+        }
+    }
+
+    fn placed(&self, place: Place) -> &Vec<String> {
+        match place {
+            Place::Limits => &self.order,
+            Place::Home => &self.home_order,
+            Place::Dashboard => &self.dashboard_order,
+        }
+    }
+
+    fn placed_mut(&mut self, place: Place) -> &mut Vec<String> {
+        match place {
+            Place::Limits => &mut self.order,
+            Place::Home => &mut self.home_order,
+            Place::Dashboard => &mut self.dashboard_order,
+        }
+    }
+}
+
+fn load(path: &Path) -> io::Result<Saved> {
+    profile_json::read_limited(path, FILE_LIMIT)
+}
+
+pub(super) struct Providers {
+    saved: Stored<Saved>,
+}
+
+impl Providers {
+    /// Opens the list for a start of the app. `found` has the tools a new profile begins
+    /// with, and `preferred` is the one an older Dashboard put first.
+    pub(super) fn start(
+        state_root: &Path,
+        limits: limit_settings::Saved,
+        preferred: Option<&str>,
+        found: Option<Vec<&str>>,
+    ) -> Self {
+        let mut providers = Self::open(state_root, limits, preferred);
+        if let Some(found) = found {
+            let _ = providers.seed(&found);
+        }
+        providers
+    }
+
+    /// Without a saved file the choices come from the older settings: the two
+    /// switches in `limits` and the tool the Dashboard puts first.
+    pub(super) fn open(
+        state_root: &Path,
+        limits: limit_settings::Saved,
+        preferred: Option<&str>,
+    ) -> Self {
+        let switches = [(CODEX, limits.codex), (CLAUDE, limits.claude)];
+        let enabled: Vec<_> = switches
+            .into_iter()
+            .filter_map(|(id, on)| on.then_some(id))
+            .collect();
+        let mut older = Saved::new(&enabled, &[]);
+        older.dashboard_order.extend(preferred.map(Into::into));
+        let mut saved = Stored::open(state_root.join("limit-providers.json"), |path| {
+            match load(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(older.clone()),
+                result => result,
+            }
+        });
+        if saved.message.is_some() {
+            saved.value = older;
+        }
+        Self { saved }
+    }
+
+    /// Starts a new profile with the tools found on this computer, or Codex without any.
+    fn seed(&mut self, found: &[&str]) -> Result<(), &'static str> {
+        let found = if found.is_empty() {
+            &[CODEX][..]
+        } else {
+            found
+        };
+        let seeded = Saved {
+            codex_in_background: true,
+            ..Saved::new(found, &[])
+        };
+        self.change(seeded)
+    }
+
+    pub(super) fn enabled(&self, id: &str) -> bool {
+        self.saved.value.enabled.iter().any(|enabled| enabled == id)
+    }
+
+    /// The enabled tools in the order of the Limits page.
+    pub(super) fn shown(&self) -> Vec<&'static Entry> {
+        self.shown_in(Place::Limits)
+    }
+
+    /// The enabled tools in the order of one list. Those without a place of their own
+    /// follow in the order of the Limits page.
+    pub(super) fn shown_in(&self, place: Place) -> Vec<&'static Entry> {
+        let enabled = CATALOG.iter().filter(|entry| self.enabled(entry.id));
+        let mut shown: Vec<_> = enabled.collect();
+        for place in [Place::Limits, place] {
+            let order = self.saved.value.placed(place);
+            shown.sort_by_key(|entry| {
+                let placed = order.iter().position(|placed| placed == entry.id);
+                placed.unwrap_or(order.len())
+            });
+        }
+        shown
+    }
+
+    /// Whether a list has an order of its own.
+    pub(super) fn is_ordered(&self, place: Place) -> bool {
+        !self.saved.value.placed(place).is_empty()
+    }
+
+    pub(super) fn on_home(&self, id: &str) -> bool {
+        !self
+            .saved
+            .value
+            .home_hidden
+            .iter()
+            .any(|hidden| hidden == id)
+    }
+
+    fn hides(&self, id: &str, item: &str) -> bool {
+        let hidden = &self.saved.value.hidden_items;
+        hidden.iter().any(|hidden| {
+            let hidden = hidden.split_once('/');
+            hidden == Some((id, item))
+        })
+    }
+
+    /// Leaves out the usage items that were unchecked.
+    pub(super) fn trim(&self, state: &mut State) {
+        let id = state.provider.entry().id;
+        let Some(quota) = &mut state.quota else {
+            return;
+        };
+        quota
+            .windows
+            .retain(|window| !self.hides(id, &window.title(Language::English, false)));
+        for account in &mut quota.accounts {
+            if self.hides(id, CREDITS) {
+                account.credits = None;
+            }
+            if self.hides(id, RESETS) {
+                account.reset_credits = None;
+            }
+        }
+    }
+
+    /// The usage items of a provider that is read now, and whether each one is shown.
+    pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<(String, bool)> {
+        let mut items: Vec<(String, bool)> = Vec::new();
+        let mut add = |item: String, shown| {
+            if items.iter().all(|(known, _)| *known != item) {
+                items.push((item, shown));
+            }
+        };
+        let own = accounts.iter().filter(|own| own.provider.entry().id == id);
+        for account in own {
+            for window in account.quota.iter().flat_map(|quota| &quota.windows) {
+                add(window.title(Language::English, false), true);
+            }
+            let details = account.details();
+            if details.is_some_and(|account| account.credits.is_some()) {
+                add(CREDITS.into(), true);
+            }
+            if details.is_some_and(|account| account.reset_credits.is_some()) {
+                add(RESETS.into(), true);
+            }
+        }
+        let hidden = self.saved.value.hidden_items.iter();
+        let hidden = hidden.filter_map(|hidden| hidden.split_once('/'));
+        for (_, item) in hidden.filter(|(own, _)| *own == id) {
+            add(item.into(), false);
+        }
+        items
+    }
+
+    pub(super) fn show_item(
+        &mut self,
+        id: &str,
+        item: &str,
+        shown: bool,
+    ) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        let name = format!("{id}/{item}");
+        next.hidden_items.retain(|hidden| *hidden != name);
+        if !shown {
+            next.hidden_items.push(name);
+        }
+        self.change(next)
+    }
+
+    pub(super) fn message(&self) -> Option<&'static str> {
+        self.saved.message
+    }
+
+    /// The checks the background makes for the enabled tools: one for each saved account,
+    /// or the sign-in on this computer without any. Nothing is opened or read here.
+    pub(super) fn background(&self, credentials: &Credentials) -> Vec<Wanted> {
+        let mut checks = Vec::new();
+        for entry in CATALOG.iter().filter(|entry| self.enabled(entry.id)) {
+            let wanted = |check, origin| Wanted {
+                tool: entry.id,
+                check,
+                origin,
+            };
+            let before = checks.len();
+            for &check in entry.adapters {
+                let saved = credentials.accounts(check).map(Record::unnamed);
+                checks.extend(saved.map(|record| wanted(check, Origin::Saved(record))));
+            }
+            if checks.len() > before {
+                continue;
+            }
+            if entry.background {
+                checks.push(wanted(entry.adapters[0], Origin::Cli));
+                continue;
+            }
+            let local = entry.adapters.iter().copied();
+            let local = local.filter(|check| tool_limits::reads_a_sign_in(check));
+            checks.extend(local.map(|check| wanted(check, Origin::SignIn)));
+        }
+        checks
+    }
+
+    pub(super) fn codex_in_background(&self) -> bool {
+        self.saved.value.codex_in_background && self.enabled(CODEX)
+    }
+
+    /// The background checks and the readers of Codex and Claude Code follow the list. Without `background`
+    /// nothing is checked.
+    pub(super) fn configure(
+        &self,
+        background: bool,
+        saved: limit_settings::Saved,
+        credentials: &Credentials,
+        checks: &mut Checks,
+        [codex, claude]: [&mut Limits; 2],
+    ) {
+        let wanted = if background {
+            self.background(credentials)
+        } else {
+            Vec::new()
+        };
+        checks.configure(wanted, saved);
+        codex.configure(saved, background && self.codex_in_background());
+        claude.configure(saved, false);
+    }
+
+    fn change(&mut self, next: Saved) -> Result<(), &'static str> {
+        if next == self.saved.value {
+            return Ok(());
+        }
+        self.saved.save(next.clone(), load);
+        // A file that can be read again takes the place of the edit.
+        if self.saved.value == next {
+            return Ok(());
+        }
+        let message = self.saved.message;
+        Err(message.unwrap_or("Could not save the settings."))
+    }
+
+    /// Turning Codex on asks it for its limits in the background from then on.
+    pub(super) fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
+        if on == self.enabled(id) {
+            return Ok(());
+        }
+        let mut next = self.saved.value.clone();
+        next.enabled.retain(|enabled| enabled != id);
+        if on {
+            next.enabled.push(id.into());
+            next.codex_in_background |= id == CODEX;
+        }
+        self.change(next)
+    }
+
+    pub(super) fn set_on_home(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.home_hidden.retain(|hidden| hidden != id);
+        if !on {
+            next.home_hidden.push(id.into());
+        }
+        self.change(next)
+    }
+
+    /// Moves an enabled tool to another row of a list.
+    pub(super) fn move_to(
+        &mut self,
+        place: Place,
+        id: &str,
+        row: usize,
+    ) -> Result<(), &'static str> {
+        let shown = self.shown_in(place);
+        let mut order: Vec<String> = shown.iter().map(|entry| entry.id.into()).collect();
+        let Some(from) = order.iter().position(|shown| shown == id) else {
+            return Ok(());
+        };
+        let moved = order.remove(from);
+        order.insert(row.min(order.len()), moved);
+        let mut next = self.saved.value.clone();
+        // A tool that is off, or that only a newer version knows, stays placed.
+        let rest = std::mem::take(next.placed_mut(place)).into_iter();
+        let rest: Vec<_> = rest.filter(|placed| !order.contains(placed)).collect();
+        *next.placed_mut(place) = order.into_iter().chain(rest).collect();
+        self.change(next)
+    }
+
+    /// The older switches of Codex and Claude Code follow the list.
+    pub(super) fn share_switches(&self, limits: &mut limit_settings::Settings) {
+        let [codex, claude] = [CODEX, CLAUDE].map(|id| self.enabled(id));
+        limits.set_enabled(codex, claude);
+    }
+
+    pub(super) fn apply(&mut self, place: Place, change: Change) -> Result<(), &'static str> {
+        match change {
+            Change::Move(id, row) => self.move_to(place, id, row),
+            Change::Show(id, on) => self.set_on_home(id, on),
+            Change::Reset => self.reset_order(place),
+        }
+    }
+
+    fn reset_order(&mut self, place: Place) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.placed_mut(place).clear();
+        self.change(next)
+    }
+}
+
+/// The tools with usage here whose limits need no pasted credential. This looks at
+/// folders and files and starts nothing.
+pub(super) fn found(config: &Config) -> Vec<&'static str> {
+    let roots = config.default_roots();
+    let used = |tool| {
+        roots
+            .iter()
+            .any(|(root, path)| *root == tool && path.is_dir())
+    };
+    CATALOG
+        .iter()
+        .map(|entry| entry.id)
+        .filter(|&id| match id {
+            CLAUDE => used(Tool::Claude),
+            CODEX => used(Tool::Codex),
+            _ => tool_limits::installed(id),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits(codex: bool, claude: bool) -> limit_settings::Saved {
+        let saved = serde_json::json!({"codex": codex, "claude": claude});
+        serde_json::from_value(saved).unwrap()
+    }
+
+    /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer
+    /// and `check#slot` for a saved account.
+    fn checks(providers: &Providers, credentials: &Credentials) -> Vec<String> {
+        let checks = providers.background(credentials).into_iter();
+        let name = |wanted: Wanted| match wanted.origin {
+            Origin::Cli => wanted.check.into(),
+            Origin::SignIn => format!("{}?", wanted.check),
+            Origin::Saved(record) => format!("{}#{}", wanted.check, record.id),
+        };
+        checks.map(name).collect()
+    }
+
+    fn shown(providers: &Providers) -> Vec<&'static str> {
+        providers.shown().iter().map(|entry| entry.id).collect()
+    }
+
+    #[test]
+    fn the_catalogue_keeps_the_desktop_order_and_covers_every_check() {
+        let ids: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
+        assert_eq!(
+            ids.join(" "),
+            "claude codex opencode cursor antigravity cline factory kimi grok copilot zed \
+             commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
+             mistral typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
+             hark opendesign thirdparty"
+        );
+        let labels: Vec<_> = ["claude", "zai", "factory", "minimax"]
+            .into_iter()
+            .map(|id| find(id).unwrap())
+            .map(|entry| (entry.label, entry.settings_label, entry.color))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("Claude", "Claude Code", "claude"),
+                ("GLM", "Z.ai / GLM", "zai"),
+                ("Factory Droid", "Factory Droid", "droid"),
+                ("Minimax", "Minimax", "minimax"),
+            ]
+        );
+        let mut adapters: Vec<_> = CATALOG.iter().flat_map(|entry| entry.adapters).collect();
+        let mut checks = tool_limits::ids();
+        adapters.sort();
+        checks.sort();
+        assert_eq!(adapters, checks.iter().collect::<Vec<_>>());
+        for entry in &CATALOG {
+            let local = entry
+                .adapters
+                .first()
+                .is_some_and(|id| tool_limits::reads_a_cli(id));
+            assert_eq!(entry.background, local, "{}", entry.id);
+        }
+    }
+
+    #[test]
+    fn an_older_profile_keeps_its_choices_and_checks_nothing_new() {
+        for (settings, preferred, expected, dashboard) in [
+            (limits(true, true), None, &["claude", "codex"][..], "claude"),
+            (
+                limits(true, true),
+                Some(CODEX),
+                &["claude", "codex"],
+                "codex",
+            ),
+            (limits(false, true), None, &["claude"], "claude"),
+            (limits(false, false), Some(CLAUDE), &[], ""),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let providers = Providers::open(root.path(), settings, preferred);
+            assert_eq!(shown(&providers), expected);
+            assert_eq!(providers.is_ordered(Place::Dashboard), preferred.is_some());
+            let first = providers.shown_in(Place::Dashboard);
+            assert_eq!(first.first().map_or("", |entry| entry.id), dashboard);
+            let credentials = Credentials::open(root.path());
+            assert!(providers.background(&credentials).is_empty());
+            assert!(!providers.codex_in_background());
+            // Reading the older settings writes nothing.
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_new_profile_starts_with_what_was_found_or_codex() {
+        for (found, expected) in [
+            (
+                &["claude", "codex", "muse"][..],
+                &["claude", "codex", "muse"][..],
+            ),
+            (&["claude"], &["claude"]),
+            (&[], &["codex"]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let open = || Providers::open(root.path(), Default::default(), None);
+            open().seed(found).unwrap();
+            // The next start finds the same choice and is no longer new.
+            let providers = open();
+            assert_eq!(shown(&providers), expected);
+            assert_eq!(providers.codex_in_background(), expected.contains(&"codex"));
+            let checked = if found.contains(&"muse") {
+                &["muse"][..]
+            } else {
+                &[]
+            };
+            let credentials = Credentials::open(root.path());
+            assert_eq!(checks(&providers, &credentials), checked);
+        }
+    }
+
+    #[test]
+    fn saved_choices_win_over_the_older_settings_and_keep_newer_names() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("limit-providers.json");
+        let open = || Providers::open(root.path(), limits(true, true), None);
+        std::fs::write(
+            &path,
+            r#"{"enabled":["muse","later","claude","codex","claude"],"order":["later","muse"]}"#,
+        )
+        .unwrap();
+        let mut providers = open();
+        assert_eq!(shown(&providers), ["muse", "claude", "codex"]);
+        let credentials = Credentials::open(root.path());
+        assert_eq!(checks(&providers, &credentials), ["muse"]);
+        providers.set_enabled(CLAUDE, false).unwrap();
+        providers.move_to(Place::Limits, CODEX, 0).unwrap();
+        assert_eq!(shown(&open()), ["codex", "muse"]);
+        let saved = load(&path).unwrap();
+        assert_eq!(saved.enabled, ["muse", "later", "codex"]);
+        assert_eq!(saved.order, ["codex", "muse", "later"]);
+        // Each list has its own order, which another one doesn't change.
+        providers.set_enabled("kimi", true).unwrap();
+        providers.move_to(Place::Home, "kimi", 0).unwrap();
+        providers.move_to(Place::Home, "kimi", 9).unwrap();
+        providers.move_to(Place::Dashboard, "kimi", 0).unwrap();
+        let order = |place| -> Vec<_> {
+            let shown = open().shown_in(place).into_iter();
+            shown.map(|entry| entry.id).collect()
+        };
+        assert_eq!(order(Place::Home), ["codex", "muse", "kimi"]);
+        assert_eq!(order(Place::Dashboard), ["kimi", "codex", "muse"]);
+        assert_eq!(order(Place::Limits), ["codex", "muse", "kimi"]);
+        providers.reset_order(Place::Dashboard).unwrap();
+        assert!(!open().is_ordered(Place::Dashboard));
+        providers.set_on_home("muse", false).unwrap();
+        assert!(!open().on_home("muse") && open().on_home(CODEX));
+        // Only turning Codex on asks it in the background.
+        assert!(!providers.codex_in_background());
+        providers.set_enabled(CODEX, false).unwrap();
+        providers.set_enabled(CODEX, true).unwrap();
+        assert!(providers.codex_in_background());
+    }
+
+    #[test]
+    fn saved_accounts_and_local_sign_ins_are_used_only_for_an_enabled_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let key = |key: &str| tool_limits::Credential::new(key.into(), String::new());
+        let [first, second, zai] = [
+            ("deepseek", "fixture-a"),
+            ("deepseek", "fixture-b"),
+            ("zai-cn", "fixture-c"),
+        ]
+        .map(|(check, text)| credentials.save(None, check, &key(text)).unwrap());
+        let mut providers = Providers::open(root.path(), limits(true, true), None);
+        assert!(checks(&providers, &credentials).is_empty());
+        for id in ["deepseek", "zai", "minimax", "qoder", "muse"] {
+            providers.set_enabled(id, true).unwrap();
+        }
+        // Qoder keeps its sign-in in a browser, so there is nothing to read.
+        let expected = [
+            "muse",
+            &format!("zai-cn#{zai}"),
+            &format!("deepseek#{first}"),
+            &format!("deepseek#{second}"),
+            "minimax?",
+            "minimax-cn?",
+        ];
+        assert_eq!(checks(&providers, &credentials), expected);
+        providers.set_enabled("deepseek", false).unwrap();
+        credentials.remove(zai).unwrap();
+        let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
+        assert_eq!(checks(&providers, &credentials), expected);
+    }
+
+    #[test]
+    fn an_unreadable_file_falls_back_to_the_older_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("limit-providers.json");
+        std::fs::write(&path, "{").unwrap();
+        let mut providers = Providers::open(root.path(), limits(false, true), None);
+        assert_eq!(shown(&providers), ["claude"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+        providers.set_enabled(CODEX, true).unwrap();
+        assert_eq!(shown(&providers), ["claude", "codex"]);
+        let kept = root.path().join("limit-providers.unreadable-1.json");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{");
+    }
+
+    #[test]
+    fn local_folders_decide_whether_codex_and_claude_were_found() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::windows::support_report::tests::config(root.path());
+        let local = |config: &Config| {
+            let mut found = found(config);
+            found.retain(|id| [CLAUDE, CODEX].contains(id));
+            found
+        };
+        assert!(local(&config).is_empty());
+        std::fs::create_dir_all(config.claude_home.join("projects")).unwrap();
+        assert_eq!(local(&config), ["claude"]);
+        std::fs::create_dir_all(config.codex_home.join("sessions")).unwrap();
+        assert_eq!(local(&config), ["claude", "codex"]);
+    }
+}

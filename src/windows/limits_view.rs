@@ -1,0 +1,616 @@
+//! The limits of every enabled provider: the Limits page, and the rows Home and the
+//! Dashboard share. Nothing here starts a request.
+
+pub(super) mod compact;
+mod history;
+pub(super) mod list;
+
+use super::TrayApp;
+use super::appearance::Palette;
+use super::home::{fading_line, text_column, tool_mark};
+use super::hub_receiver::AccountIdentity;
+use super::limit_history::Chart;
+use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
+use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
+use super::limit_settings;
+use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_look::{Look, icons, paint};
+use chrono::{DateTime, TimeDelta, Utc};
+use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, Ui, vec2};
+use std::cmp::Ordering;
+use std::time::Duration;
+
+impl TrayApp {
+    pub(super) fn limits_page(&mut self, ui: &mut Ui) {
+        self.plugins.show_quota_alert(ui);
+        match page(ui, &self.limit_accounts) {
+            Some(CODEX) => _ = self.codex_limits.refresh(ui.ctx()),
+            Some(CLAUDE) => _ = self.claude_limits.refresh(ui.ctx()),
+            Some(tool) => self.limit_checks.refresh(Some(tool)),
+            None => (),
+        }
+    }
+
+    /// Checks every enabled provider again. Returns false when there is none.
+    pub(super) fn check_all_limits(&mut self, ctx: &egui::Context) -> bool {
+        self.limit_checks.refresh(None);
+        let read = self.limit_readers().map(|limits| limits.refresh(ctx));
+        read.contains(&true) || !self.limit_checks.states().is_empty()
+    }
+
+    /// Whether any provider could be read, once every check has ended.
+    pub(super) fn limits_outcome(&mut self) -> Option<bool> {
+        let checks = self.limit_checks.outcome()?;
+        let [codex, claude] = self.limit_readers();
+        Some(checks | codex.outcome()? | claude.outcome()?)
+    }
+
+    /// The accounts Home shows and how it shows them.
+    pub(super) fn home_limits(&self) -> (Vec<Account>, compact::Options) {
+        let place = Place::Home;
+        let accounts = in_order(&self.limit_accounts, &self.limit_providers, place);
+        let accounts = accounts.filter(|own| self.limit_providers.on_home(own.entry().id));
+        let ordered = self.limit_providers.is_ordered(place);
+        (
+            accounts.collect(),
+            self.home_settings.limit_options(ordered),
+        )
+    }
+
+    /// The accounts of the Dashboard, and whether it has an order of its own.
+    pub(super) fn dashboard_limits(&self) -> (Vec<Account>, bool) {
+        let place = Place::Dashboard;
+        let accounts = in_order(&self.limit_accounts, &self.limit_providers, place);
+        (accounts.collect(), self.limit_providers.is_ordered(place))
+    }
+}
+
+/// The accounts in the order one list gives their providers.
+fn in_order<'a>(
+    accounts: &'a [Account],
+    providers: &Providers,
+    place: Place,
+) -> impl Iterator<Item = Account> + use<'a> {
+    let shown = providers.shown_in(place).into_iter();
+    shown.flat_map(move |entry| {
+        let own = accounts.iter().filter(|own| own.entry().id == entry.id);
+        own.cloned()
+    })
+}
+
+/// One account of a provider with its last reading. A provider without a reading has one
+/// row that says why.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Account {
+    pub(super) provider: Provider,
+    pub(super) status: Status,
+    /// The saved account it belongs to.
+    pub(super) slot: Option<u64>,
+    /// The name from the paired Hub or from Settings.
+    pub(super) name: Option<String>,
+    /// Its place among the accounts of its provider, and how many there are.
+    place: (usize, usize),
+    pub(super) quota: Option<Quota>,
+}
+
+impl Account {
+    pub(super) fn entry(&self) -> &'static Entry {
+        self.provider.entry()
+    }
+
+    pub(super) fn details(&self) -> Option<&limit_readings::Account> {
+        self.quota.as_ref()?.accounts.first()
+    }
+
+    /// What tells it from the other accounts of its provider.
+    pub(super) fn title(&self, ui: &Ui) -> String {
+        if let Some(name) = &self.name {
+            return limit_settings::account_label(ui.ctx(), name).into_owned();
+        }
+        fill(ui, "Account {number}", &[("number", &(self.place.0 + 1))])
+    }
+
+    /// The name on Home and on the Dashboard.
+    fn heading(&self, ui: &Ui, names: bool) -> String {
+        let provider = phrase(ui, self.entry().label);
+        match (self.place.1 > 1, names) {
+            (false, _) => provider.into(),
+            (true, false) => self.title(ui),
+            (true, true) => format!("{provider} · {}", self.title(ui)),
+        }
+    }
+
+    fn plan(&self) -> Option<&str> {
+        let plan = self.details()?.plan.as_deref()?;
+        // An address in place of a plan says nothing about the plan.
+        (!plan.contains('@')).then_some(plan)
+    }
+
+    /// The windows and the balance beside them.
+    fn windows(&self) -> Vec<Window> {
+        let mut windows = self
+            .quota
+            .as_ref()
+            .map_or(Vec::new(), |q| q.windows.clone());
+        if let Some(credits) = self.details().and_then(|account| account.credits.clone()) {
+            windows.push(Window::named(
+                "Credits".into(),
+                None,
+                None,
+                Some(credits),
+                None,
+            ));
+        }
+        windows
+    }
+}
+
+/// The accounts behind the states, in their order. `identify` gives the place an account
+/// has on the paired Hub and its name.
+pub(super) fn accounts(
+    states: Vec<State>,
+    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Option<usize>, Option<String>),
+) -> Vec<Account> {
+    let mut accounts = Vec::new();
+    for state in states {
+        let quotas: Vec<_> = match &state.quota {
+            Some(quota) => quota.by_account().map(Some).collect(),
+            None => vec![None],
+        };
+        for quota in quotas {
+            let key = quota.as_ref().and_then(|quota| quota.accounts.first());
+            let (rank, name) =
+                identify(state.account, key.and_then(|account| account.key.as_ref()));
+            let account = Account {
+                provider: state.provider,
+                status: state.status,
+                slot: state.account,
+                name,
+                place: (0, 1),
+                quota,
+            };
+            accounts.push((rank.unwrap_or(usize::MAX), account));
+        }
+    }
+    let same = |a: &(usize, Account), b: &(usize, Account)| a.1.entry().id == b.1.entry().id;
+    for own in accounts.chunk_by_mut(same) {
+        own.sort_by_key(|(rank, _)| *rank);
+        let count = own.len();
+        // Two checks of one provider, such as a key and an account, have names of their own.
+        let mixed = own
+            .iter()
+            .any(|(_, account)| account.provider != own[0].1.provider);
+        for (index, (_, account)) in own.iter_mut().enumerate() {
+            account.place = (index, count);
+            if mixed && account.name.is_none() {
+                account.name = Some(account.provider.label().into());
+            }
+        }
+    }
+    accounts.into_iter().map(|(_, account)| account).collect()
+}
+
+/// The provider's mark. The brand logos replace it here.
+pub(super) fn mark(ui: &Ui, entry: &Entry, rect: Rect, color: Color32) {
+    let provider = Provider::find(entry.id);
+    let provider = provider.or_else(|| Provider::find(entry.adapters.first()?));
+    let scale = rect.width() / 10.0;
+    match provider.and_then(Provider::tool) {
+        Some(tool) => tool_mark(ui, rect.center(), tool, color),
+        None => {
+            ui.painter()
+                .circle_filled(rect.center(), 2.4 * scale, color);
+        }
+    }
+}
+
+/// The text beside a provider without a current reading.
+pub(super) fn status_text(status: Status) -> &'static str {
+    match status {
+        Status::Ready | Status::Idle | Status::Pending => "",
+        Status::NotSetUp => "Not signed in",
+        Status::SignedOut | Status::Rejected => "Sign in again",
+        Status::RateLimited => "Limited",
+        Status::Unavailable => "Unavailable",
+    }
+}
+
+pub(super) fn countdown(remaining: TimeDelta) -> String {
+    let minutes = remaining.num_milliseconds().saturating_add(30_000) / 60_000;
+    if minutes >= 1440 {
+        format!("{}d {}h", minutes / 1440, minutes % 1440 / 60)
+    } else if minutes >= 60 {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    } else if minutes > 0 {
+        format!("{minutes}m")
+    } else {
+        "<1m".into()
+    }
+}
+
+/// When `countdown` shows something else. egui wakes a little early, so this waits longer.
+fn next_countdown(remaining: TimeDelta) -> Duration {
+    let millis = remaining.num_milliseconds().saturating_add(30_000).max(0) as u64;
+    let step = if millis >= 86_400_000 {
+        3_600_000
+    } else {
+        60_000
+    };
+    Duration::from_millis(millis % step + 100)
+}
+
+/// How long ago something happened, such as `5m ago`.
+pub(super) fn ago(ui: &Ui, since: TimeDelta) -> String {
+    let minutes = since.num_seconds().max(0) + 15;
+    match minutes / 60 {
+        0 => phrase(ui, "just now").into(),
+        minutes @ 1..60 => fill(ui, "{minutes}m ago", &[("minutes", &minutes)]),
+        minutes @ 60..1440 => fill(ui, "{hours}h ago", &[("hours", &(minutes / 60))]),
+        minutes => fill(ui, "{days}d ago", &[("days", &(minutes / 1440))]),
+    }
+}
+
+/// Draws the countdowns again within a minute, while something shows them.
+fn follow_the_clock(ui: &Ui, accounts: &[Account]) {
+    if accounts.iter().any(|account| account.quota.is_some()) {
+        ui.ctx().request_repaint_after(Duration::from_secs(60));
+    }
+}
+
+/// Text in the size the desktop app gives in pixels, with the chosen text size.
+fn font(ui: &Ui, size: f32) -> FontId {
+    let mut font = egui::TextStyle::Small.resolve(ui.style());
+    font.size *= size / 9.75;
+    font
+}
+
+fn line(ui: &mut Ui, height: f32) -> Rect {
+    let scale = egui::TextStyle::Small.resolve(ui.style()).size / 9.75;
+    let size = vec2(ui.available_width(), height * scale.max(1.0));
+    ui.allocate_exact_size(size, Sense::hover()).0
+}
+
+/// Text at both ends of a line. The right one keeps at most 42 % of it.
+fn ends(ui: &mut Ui, rect: Rect, indent: f32, [left, right]: [(&str, &FontId, Color32); 2]) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(right.0.to_owned(), right.1.clone(), right.2);
+    let width = galley.size().x.min(rect.width() * 0.6);
+    let split = rect.right() - width;
+    let end = if width > 0.0 { split - 8.0 } else { split };
+    let from = rect.left() + indent;
+    text_column(
+        ui,
+        rect,
+        from..end.max(from),
+        left.0,
+        left.1,
+        left.2,
+        Align::Min,
+    );
+    if width > 0.0 {
+        text_column(
+            ui,
+            rect,
+            split..rect.right(),
+            right.0,
+            right.1,
+            right.2,
+            Align::Max,
+        );
+    }
+}
+
+/// The Limits page. Returns the provider to check again.
+pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
+    if accounts.is_empty() {
+        crate::desktop_look::rows::note(ui, "Turn on a provider under AI Tool Limits in Settings.");
+        return None;
+    }
+    let mut refresh = None;
+    egui::ScrollArea::vertical()
+        .id_salt("limits")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let same = |a: &Account, b: &Account| a.entry().id == b.entry().id;
+            for (index, own) in accounts.chunk_by(same).enumerate() {
+                let id = own[0].entry().id;
+                let block = ui.push_id(id, |ui| {
+                    ui.add_space(if index == 0 { 0.0 } else { 10.0 });
+                    let button = provider(ui, own);
+                    ui.add_space(14.0);
+                    button
+                });
+                let look = Look::of(ui);
+                let rect = block.response.rect;
+                let rule = egui::Stroke::new(1.0, look.line(0.08));
+                ui.painter().hline(rect.x_range(), rect.bottom(), rule);
+                let Some(button) = block.inner else { continue };
+                let hovered = ui.rect_contains_pointer(rect);
+                let again = refresh_button(ui, id, button, hovered, own[0].entry().label);
+                refresh = refresh.or(again.then_some(id));
+            }
+        });
+    follow_the_clock(ui, accounts);
+    refresh
+}
+
+/// Shows while the pointer is over its provider or it has the focus.
+fn refresh_button(ui: &Ui, id: &str, rect: Rect, hovered: bool, name: &str) -> bool {
+    let button = ui.interact(rect.expand(4.0), ui.scope_id().with(id), Sense::click());
+    let label = fill(ui, "Refresh {name}", &[("name", &phrase(ui, name))]);
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    if hovered || button.has_focus() {
+        let look = Look::of(ui);
+        let lit = button.hovered() || button.has_focus();
+        let color = if lit { look.text } else { look.muted };
+        paint(ui.painter(), icons::REFRESH, rect, color);
+    }
+    button.on_hover_text(&label).clicked()
+}
+
+/// One provider. Returns the place of its refresh button.
+fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
+    let look = Look::of(ui);
+    let first = &own[0];
+    let entry = first.entry();
+    let (name, meta) = (font(ui, 12.0), font(ui, 10.0));
+    let several = own.len() > 1;
+    let right = if several {
+        fill(ui, "{count} accounts", &[("count", &own.len())])
+    } else {
+        note_of(ui, first)
+    };
+    let head = line(ui, 16.0);
+    let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(12.0, 12.0), head);
+    mark(ui, entry, icon, look.text);
+    let title = (phrase(ui, entry.label), &name, look.text);
+    ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
+    if first.status == Status::Pending && first.quota.is_none() {
+        ghost(ui);
+    }
+    let mut button = None;
+    for (index, account) in own.iter().enumerate() {
+        if several {
+            if index > 0 {
+                let gap = line(ui, 21.0);
+                fading_line(ui, gap.x_range(), gap.center().y);
+            } else {
+                ui.add_space(4.0);
+            }
+            let rect = line(ui, 14.0);
+            let title = account.title(ui);
+            let right = note_of(ui, account);
+            let left = (title.as_str(), &font(ui, 11.0), look.text);
+            ends(ui, rect, 0.0, [left, (&right, &meta, look.muted)]);
+        }
+        let Some(quota) = &account.quota else {
+            continue;
+        };
+        let place = updated(ui, account, quota, &meta);
+        button = button.or(Some(place));
+        ui.add_space(8.5);
+        windows(ui, account, if several { 8.0 } else { 10.0 });
+        let resets = account.details().and_then(|account| account.reset_credits);
+        if let Some(resets) = resets.filter(|&resets| resets > 0) {
+            ui.add_space(8.0);
+            let rect = line(ui, 12.0);
+            let text = resets_text(ui, resets);
+            let (left, right) = (
+                (text.as_str(), &font(ui, 9.0), look.muted),
+                ("", &meta, look.muted),
+            );
+            ends(ui, rect, 0.0, [left, right]);
+        }
+    }
+    // A provider without a reading can be checked again too.
+    button.or_else(|| {
+        let rect = line(ui, 12.0);
+        Some(Rect::from_min_size(rect.min, vec2(10.0, 10.0)))
+    })
+}
+
+pub(super) fn resets_text(ui: &Ui, resets: u64) -> String {
+    let text = if resets == 1 {
+        "{count} reset"
+    } else {
+        "{count} resets"
+    };
+    fill(ui, text, &[("count", &resets)])
+}
+
+/// The plan of an account, or why it has no reading.
+fn note_of(ui: &Ui, account: &Account) -> String {
+    match account.plan() {
+        Some(plan) => plan.into(),
+        None if account.quota.is_none() => phrase(ui, status_text(account.status)).into(),
+        None => String::new(),
+    }
+}
+
+/// When the reading was taken. Returns the place for the refresh button after it.
+fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect {
+    let now = Utc::now();
+    let time = ago(ui, now - quota.checked);
+    let stale = account.status != Status::Ready || now >= quota.expires();
+    let mut text = if stale {
+        format!("{} · {time}", phrase(ui, "Stale"))
+    } else {
+        fill(ui, "Updated {time}", &[("time", &time)])
+    };
+    if limit_settings::show_source(ui.ctx()) {
+        let source = account.provider.source();
+        text.push_str(" · ");
+        text.push_str(phrase(ui, source));
+    }
+    let color = Look::of(ui).muted;
+    let rect = line(ui, 13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), color);
+    let end = rect.left() + galley.size().x;
+    let problem = status_text(account.status);
+    text_column(
+        ui,
+        rect,
+        rect.left()..rect.right(),
+        &text,
+        font,
+        color,
+        Align::Min,
+    );
+    if stale && !problem.is_empty() {
+        let hint = ui.interact(
+            rect,
+            ui.scope_id().with(("stale", account.place)),
+            Sense::hover(),
+        );
+        hint.on_hover_text(phrase(ui, problem));
+    }
+    Rect::from_center_size(egui::pos2(end + 12.0, rect.center().y), vec2(10.0, 10.0))
+}
+
+/// The meters, two on a line. A balance and the odd one at the end take the whole width.
+fn windows(ui: &mut Ui, account: &Account, gap: f32) {
+    let color = account.provider.color(Palette::workspace(ui));
+    let windows = account.windows();
+    let mut rest = windows.as_slice();
+    let mut first = true;
+    while let [window, after @ ..] = rest {
+        let wide = |window: &Window| window.used.is_none();
+        let pair = after.first().filter(|next| !wide(window) && !wide(next));
+        let row: &[Window] = if pair.is_some() {
+            &rest[..2]
+        } else {
+            &rest[..1]
+        };
+        rest = &rest[row.len()..];
+        if !std::mem::take(&mut first) {
+            ui.add_space(10.0);
+        }
+        let resets = row.iter().any(|window| window.reset.is_some());
+        let rect = line(ui, if resets { 41.0 } else { 25.0 });
+        let width = (rect.width() - gap * (row.len() - 1) as f32) / row.len() as f32;
+        for (index, window) in row.iter().enumerate() {
+            let left = rect.left() + (width + gap) * index as f32;
+            let min = egui::pos2(left, rect.top());
+            let rect = Rect::from_min_size(min, vec2(width, rect.height()));
+            meter(ui, rect, window, color);
+            let id = ui.scope_id().with(("window", &window.label, window.owner));
+            let response = ui.interact(rect, id, Sense::hover());
+            let past = |quota| Chart::new(quota, window, Utc::now());
+            if window.used.is_some() || window.detail.is_some() {
+                response.on_hover_ui(|ui| {
+                    if let Some(detail) = &window.detail {
+                        ui.label(detail);
+                    }
+                    if let Some(chart) = account.quota.as_ref().and_then(past) {
+                        history::show(ui, &chart, color);
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
+    let look = Look::of(ui);
+    let now = Utc::now();
+    let show_used = limit_settings::show_used(ui.ctx());
+    let ended = window.reset.is_some_and(|reset| reset <= now);
+    let scale = (egui::TextStyle::Small.resolve(ui.style()).size / 9.75).max(1.0);
+    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 14.0 * scale));
+    let title = window.title(language(ui), false);
+    // What a window had left before its reset says nothing about it now.
+    let value = if ended {
+        "—".into()
+    } else {
+        reading(ui, window, show_used)
+    };
+    let small = font(ui, 10.0);
+    ends(
+        ui,
+        top,
+        0.0,
+        [(&title, &small, look.muted), (&value, &small, look.text)],
+    );
+    let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
+    let painter = ui.painter();
+    painter.rect_filled(bar, 3, look.tint(color, 0.16));
+    let share = match window.used {
+        _ if ended => 0.0,
+        Some(used) => limit_settings::shown(used, show_used).0 / 100.0,
+        None => 1.0,
+    };
+    let strong = window.kind == Kind::Session || window.used.is_none();
+    if share > 0.0 {
+        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share as f32, 6.0));
+        painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));
+    }
+    let foot = bar.bottom() + 2.0;
+    if foot + 9.0 <= rect.bottom() {
+        let foot = Rect::from_min_max(egui::pos2(rect.left(), foot), rect.right_bottom());
+        let text = window
+            .reset
+            .map_or_else(String::new, |reset| reset_text(ui, reset, now));
+        let font = font(ui, 9.0);
+        ends(
+            ui,
+            foot,
+            0.0,
+            [(&text, &font, look.muted), ("", &font, look.muted)],
+        );
+    }
+}
+
+/// A percentage with the word that says which way it counts, or an amount.
+pub(super) fn reading(ui: &Ui, window: &Window, show_used: bool) -> String {
+    let value = window.value(show_used);
+    match window.used {
+        Some(used) => format!(
+            "{value} {}",
+            phrase(ui, limit_settings::shown(used, show_used).1)
+        ),
+        None => value,
+    }
+}
+
+fn reset_text(ui: &Ui, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let left = reset - now;
+    if left < TimeDelta::minutes(-1) {
+        String::new()
+    } else if left <= TimeDelta::zero() {
+        phrase(ui, "Reset now").into()
+    } else {
+        fill(ui, "Reset {value}", &[("value", &countdown(left))])
+    }
+}
+
+/// The shape of a reading that is on its way.
+fn ghost(ui: &mut Ui) {
+    let rect = line(ui, 48.0);
+    let color = Look::of(ui).overlay(0.09);
+    let half = rect.width() / 2.0 - 5.0;
+    for (x, y, width, height) in [
+        (0.0, 4.0, 74.0, 7.0),
+        (0.0, 22.0, 46.0, 7.0),
+        (half - 40.0, 22.0, 40.0, 7.0),
+        (0.0, 35.0, half, 6.0),
+    ] {
+        let bar = Rect::from_min_size(rect.min + vec2(x, y), vec2(width, height));
+        ui.painter().rect_filled(bar, 3, color);
+    }
+}
+
+/// Accounts with the least left first. One without a percentage counts as full.
+fn by_remaining(a: &Account, b: &Account) -> Ordering {
+    let left = |account: &Account| {
+        let windows = account.quota.iter().flat_map(|quota| &quota.windows);
+        windows.filter_map(Window::left).fold(100.0, f64::min)
+    };
+    left(a).total_cmp(&left(b))
+}
+
+#[cfg(test)]
+mod tests;

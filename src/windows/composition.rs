@@ -1,7 +1,7 @@
 //! A composed readout for the floating bubble and the tray icon: the saved
 //! items, their settings, and the parts to draw from the app's readings.
 
-mod draw;
+pub(super) mod draw;
 
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{self, choices, menu, note};
@@ -623,7 +623,18 @@ pub(super) fn preview(ui: &mut Ui, salt: &str, parts: &[Part], draw: Draw) {
     ui.label(phrase(ui, "Live preview"));
     if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw) {
         ordered_rows::strip(ui, |ui| {
-            ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+            let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+            let share = |text: &Text| text.text.ends_with('%');
+            let limits = parts.iter().any(|part| match part {
+                Part::Bars { .. } => true,
+                Part::Text(text, _) => share(text),
+                Part::Stack { rows, .. } => rows.iter().any(share),
+                _ => false,
+            });
+            if limits {
+                let used = limit_settings::show_used(ui.ctx());
+                image.on_hover_text(phrase(ui, if used { "Used" } else { "Remaining" }));
+            }
         });
     }
 }
@@ -747,10 +758,11 @@ impl Reader<'_> {
         let quotas = self.facts.quotas.iter();
         match drawn {
             Drawn::Custom | Drawn::LiveRate => Vec::new(),
-            Drawn::Limits | Drawn::FirstBars => quotas
-                .filter(|quota| quota.headline(Choice::Primary).is_some())
-                .take(2)
-                .collect(),
+            Drawn::Limits | Drawn::FirstBars => {
+                let mut leading = limit_readings::leading(self.facts.quotas);
+                leading.truncate(2);
+                leading
+            }
             Drawn::SessionBars => lowest(Choice::Session)
                 .or_else(|| lowest(Choice::Weekly))
                 .into_iter()
@@ -858,15 +870,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The provider with the least left in the window it is asked for.
     fn lowest(&self, provider: Option<Provider>, choice: Choice) -> Option<(&Quota, &Window)> {
-        let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
-        self.facts
-            .quotas
-            .iter()
-            .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
-            .filter_map(|quota| Some((quota, quota.headline(choice)?)))
-            .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+        limit_readings::lowest_account(self.facts.quotas, provider, choice)
     }
 
     fn part(&self, item: &Item, waits: &mut Vec<Duration>) -> Part {

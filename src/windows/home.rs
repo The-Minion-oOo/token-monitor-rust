@@ -2,136 +2,23 @@ mod date_tabs;
 pub(super) mod model_rows;
 pub(super) mod session_rows;
 
+use super::limits_view::compact;
 use super::{
-    Period, activity_stage::Metric, appearance::Palette, atomic_file, limit_readings::Quota,
-    limit_settings, ordered_rows, overflow_text, profile_json,
+    Period, activity_stage::Metric, atomic_file, ordered_rows, overflow_text, profile_json,
 };
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{self, phrase};
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
 use crate::live_rate::RateUnit;
-use crate::{
-    desktop_locale::{self, Text},
-    tray_quota::duration_label,
-    usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS},
-};
-use chrono::{DateTime, TimeDelta, Utc};
+use crate::usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const FILE_LIMIT: u64 = 8 * 1024;
-
-pub(super) fn limits(ui: &mut Ui, quota: Option<&Quota>, display: LimitDisplay) -> bool {
-    let palette = Palette::workspace(ui);
-    let rows = limit_rows(ui, quota);
-    let populated = rows[0].is_some();
-    let small = egui::TextStyle::Small.resolve(ui.style()).size;
-    let font = egui::FontId::monospace(small);
-    let panel = ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(bold(ui, "LIMITS").color(palette.secondary));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                jump_mark(ui, icons::LIMITS, palette.secondary);
-                let status = if populated {
-                    desktop_locale::Language::English.text(limits_heading(ui))
-                } else {
-                    "No live limit windows yet"
-                };
-                ui.label(
-                    RichText::new(status)
-                        .font(font.clone())
-                        .color(palette.secondary),
-                );
-            });
-        });
-        if populated {
-            ui.label(
-                RichText::new("◈  Codex")
-                    .font(font.clone())
-                    .color(palette.text),
-            );
-            draw_limit_rows(ui, &rows, &font, palette, |_| LimitPaint {
-                color: palette.text,
-                untouched: false,
-                display,
-                pace: None,
-            });
-        } else {
-            quota_placeholders(ui, small, palette);
-        }
-        ui.add_space(5.0);
-    });
-    section_open(
-        ui,
-        panel.response.rect,
-        "home-limits-panel",
-        "Open Codex Limits",
-    )
-}
-
-/// Readings are bare percentages, so the heading says which way they count.
-pub(super) fn limits_heading(ui: &Ui) -> Text {
-    if limit_settings::show_used(ui.ctx()) {
-        Text::DashboardLimitsUsed
-    } else {
-        Text::DashboardLimitsRemaining
-    }
-}
-
-pub(super) fn limit_rows(ui: &Ui, quota: Option<&Quota>) -> [Option<LimitRow>; 2] {
-    let now = Utc::now();
-    let Some(quota) = quota.and_then(|quota| quota.current(now)) else {
-        return [None, None];
-    };
-    if let Ok(wait) = (quota.until - now).to_std() {
-        ui.ctx()
-            .request_repaint_after(wait.min(Duration::from_secs(30)));
-    }
-    let show_used = limit_settings::show_used(ui.ctx());
-    let mut rows = quota.account().filter_map(|window| {
-        let used = window.used?;
-        Some(LimitRow::from_window(
-            window.minutes,
-            used,
-            window.reset,
-            show_used,
-            now,
-        ))
-    });
-    [rows.next(), rows.next()]
-}
-
-pub(super) fn draw_limit_rows(
-    ui: &mut Ui,
-    rows: &[Option<LimitRow>; 2],
-    font: &egui::FontId,
-    palette: Palette,
-    paint: impl Fn(&LimitRow) -> LimitPaint,
-) -> [Option<LimitMarker>; 2] {
-    let widths = ui.fonts_mut(|fonts| {
-        let mut measure = |value: &str| {
-            fonts
-                .layout_no_wrap(value.to_owned(), font.clone(), palette.text)
-                .size()
-                .x
-        };
-        rows.iter().flatten().fold([0.0_f32; 3], |widths, row| {
-            [
-                widths[0].max(measure(&row.name)),
-                widths[1].max(measure(&row.reset)),
-                widths[2].max(measure(&row.reading)),
-            ]
-        })
-    });
-    rows.each_ref().map(|row| {
-        row.as_ref()
-            .and_then(|row| row.ui(ui, widths, font, palette, paint(row)))
-    })
-}
+const MOST_LIMITS: u8 = 12;
 
 pub(super) fn section_open(
     ui: &Ui,
@@ -159,7 +46,7 @@ pub(super) fn jump_mark(ui: &mut Ui, icon: icons::Icon, color: egui::Color32) {
     paint(ui.painter(), icon, rect, color);
 }
 
-fn text_column(
+pub(super) fn text_column(
     ui: &mut Ui,
     row: egui::Rect,
     x: std::ops::Range<f32>,
@@ -211,219 +98,6 @@ pub(super) fn tool_mark(
         }
         _ => {
             paint.circle_filled(center, 2.4, color);
-        }
-    }
-}
-
-pub(super) struct LimitRow {
-    name: String,
-    reset: String,
-    reading: String,
-    pub(super) window_minutes: u32,
-    pub(super) remaining_percent: f64,
-    shown_percent: f64,
-    pub(super) pace: Option<f32>,
-}
-
-pub(super) struct LimitPaint {
-    pub(super) color: egui::Color32,
-    pub(super) untouched: bool,
-    pub(super) display: LimitDisplay,
-    pub(super) pace: Option<f32>,
-}
-
-pub(super) struct LimitMarker {
-    pub(super) line: [egui::Pos2; 2],
-    pub(super) focused: bool,
-}
-
-impl LimitRow {
-    pub(super) fn from_window(
-        minutes: u32,
-        used: f64,
-        reset: Option<DateTime<Utc>>,
-        show_used: bool,
-        now: DateTime<Utc>,
-    ) -> Self {
-        let (shown_percent, _) = limit_settings::shown(used, show_used);
-        let until = reset.map(|reset| reset - now);
-        let duration = i64::from(minutes) * 60_000;
-        let pace = until
-            .map(|until| until.num_milliseconds())
-            .and_then(|left| {
-                (duration > 0 && (0..=duration).contains(&left))
-                    .then(|| left as f32 / duration as f32)
-            })
-            .map(|left| if show_used { 1.0 - left } else { left });
-        Self {
-            name: match minutes {
-                300 => "Session".into(),
-                10080 => "Weekly".into(),
-                minutes => duration_label(minutes),
-            },
-            reset: until.map_or_else(String::new, limit_countdown),
-            reading: format!("{}%", shown_percent.round() as u8),
-            window_minutes: minutes,
-            remaining_percent: 100.0 - used,
-            shown_percent,
-            pace,
-        }
-    }
-
-    fn ui(
-        &self,
-        ui: &mut Ui,
-        [name, reset, reading]: [f32; 3],
-        font: &egui::FontId,
-        palette: Palette,
-        paint: LimitPaint,
-    ) -> Option<LimitMarker> {
-        const INDENT: f32 = 17.0;
-        const GAP: f32 = 8.0;
-        let height = (font.size + 4.0).max(16.0);
-        let stacked = paint.display == LimitDisplay::Bars;
-        let pace = paint
-            .pace
-            .filter(|_| paint.display == LimitDisplay::Default);
-        let sense = if pace.is_some() {
-            egui::Sense::focusable_noninteractive()
-        } else {
-            egui::Sense::hover()
-        };
-        let row_height = height + if stacked { 7.0 } else { 0.0 };
-        let (row, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), sense);
-        if let Some(pace) = pace {
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Group,
-                    true,
-                    format!(
-                        "{} {} · {}% pace",
-                        self.name,
-                        self.reading,
-                        (pace * 100.0).round()
-                    ),
-                )
-            });
-        }
-        let label = |ui: &mut Ui, x, width, text: &str, color, align| {
-            if width <= 0.0 || text.is_empty() {
-                return;
-            }
-            let rect =
-                egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, height));
-            let label = egui::Label::new(RichText::new(text).font(font.clone()).color(color))
-                .halign(align)
-                .truncate();
-            ui.put(rect, label);
-        };
-        let left = row.left() + INDENT;
-        let reading = reading.min(row.width());
-        let reading_left = row.right() - reading;
-        let available = reading_left - GAP - left;
-        let name = name.min(available.max(0.0));
-        let reset = reset.min((available - name - GAP).max(0.0));
-        let meter_left = left + name + reset + 2.0 * GAP;
-        label(
-            ui,
-            left,
-            name,
-            &self.name,
-            palette.secondary,
-            egui::Align::Min,
-        );
-        label(
-            ui,
-            left + name + GAP,
-            reset,
-            &self.reset,
-            palette.secondary,
-            egui::Align::Max,
-        );
-        let (track_left, track_right, track_top) = if stacked {
-            (left, row.right(), row.top() + height + 1.0)
-        } else {
-            (meter_left, reading_left - GAP, row.center().y - 2.0)
-        };
-        let track = egui::Rect::from_min_max(
-            egui::pos2(track_left, track_top),
-            egui::pos2(track_right, track_top + 4.0),
-        );
-        if paint.display != LimitDisplay::Text && track.is_positive() {
-            let opacity = if paint.untouched { 0.72 } else { 1.0 };
-            ui.painter()
-                .rect_filled(track, 2.0, palette.text.gamma_multiply(0.13 * opacity));
-            if self.shown_percent > 0.0 {
-                let fill = egui::Rect::from_min_size(
-                    track.min,
-                    egui::vec2(
-                        track.width() * (self.shown_percent as f32 / 100.0),
-                        track.height(),
-                    ),
-                );
-                ui.painter()
-                    .rect_filled(fill, 2.0, paint.color.gamma_multiply(0.72 * opacity));
-            }
-        }
-        label(
-            ui,
-            reading_left,
-            reading,
-            &self.reading,
-            paint.color,
-            egui::Align::Max,
-        );
-        pace.filter(|_| track.is_positive()).map(|pace| {
-            let x = track.left() + track.width() * pace;
-            LimitMarker {
-                line: [
-                    egui::pos2(x, track.top() - 3.0),
-                    egui::pos2(x, track.bottom()),
-                ],
-                focused: response.has_focus(),
-            }
-        })
-    }
-}
-
-fn limit_countdown(remaining: TimeDelta) -> String {
-    let minutes = remaining.num_milliseconds().saturating_add(30_000) / 60_000;
-    if minutes >= 1440 {
-        format!("{}d {}h", minutes / 1440, minutes % 1440 / 60)
-    } else if minutes >= 60 {
-        format!("{}h {}m", minutes / 60, minutes % 60)
-    } else if minutes > 0 {
-        format!("{minutes}m")
-    } else {
-        "<1m".into()
-    }
-}
-
-pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
-    for (last, name_width, strength) in [(false, 92.0, 1.0), (true, 68.0, 0.43)] {
-        let height = if last { 32.0 } else { (small + 40.0).max(53.0) };
-        let (row, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height),
-            egui::Sense::hover(),
-        );
-        let paint = ui.painter();
-        let right = row.width();
-        for (x, width, height, y, opacity) in [
-            (2.0, 6.0, 6.0, 5.0, 0.28),
-            (18.0, name_width, 7.0, 6.0, 0.19),
-            (18.0, 48.0, 6.0, 28.0, 0.19),
-            (82.0, (right - 124.0).max(0.0), 4.0, 28.0, 0.16),
-            (right - 34.0, 34.0, 7.0, 28.0, 0.19),
-        ] {
-            paint.rect_filled(
-                egui::Rect::from_min_size(row.min + egui::vec2(x, y), egui::vec2(width, height)),
-                3.0,
-                palette.text.gamma_multiply(opacity * strength),
-            );
-        }
-        if !last {
-            fading_line(ui, row.x_range(), row.top() + 48.0);
         }
     }
 }
@@ -552,6 +226,12 @@ struct Layout {
     rate_unit: RateUnit,
     #[serde(default)]
     limit_display: LimitDisplay,
+    #[serde(default = "default_limit_accounts")]
+    limit_accounts: u8,
+    #[serde(default)]
+    highlight_low_limits: bool,
+    #[serde(default = "yes")]
+    limit_provider_names: bool,
     #[serde(default)]
     show_exact_trend_tokens: bool,
     #[serde(default, deserialize_with = "profile_json::read_known")]
@@ -566,6 +246,14 @@ struct Layout {
 
 fn default_middle_range() -> Period {
     Period::Month
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_limit_accounts() -> u8 {
+    3
 }
 
 fn default_row_count() -> u8 {
@@ -637,6 +325,9 @@ impl Default for Layout {
             show_live_rate: false,
             rate_unit: RateUnit::default(),
             limit_display: LimitDisplay::default(),
+            limit_accounts: default_limit_accounts(),
+            highlight_low_limits: false,
+            limit_provider_names: true,
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
             heatmap_metric: Metric::default(),
@@ -865,8 +556,16 @@ impl Settings {
         self.sections().any(|section| section == Section::Limits)
     }
 
-    pub(super) fn limit_display(&self) -> LimitDisplay {
-        self.saved.limit_display
+    /// `ordered` keeps the order the user gave the providers.
+    pub(super) fn limit_options(&self, ordered: bool) -> compact::Options {
+        compact::Options {
+            display: self.saved.limit_display,
+            highlight: self.saved.highlight_low_limits,
+            most: self.saved.limit_accounts.clamp(1, MOST_LIMITS).into(),
+            names: self.saved.limit_provider_names,
+            ordered,
+            dashboard: false,
+        }
     }
 
     pub(super) fn show_live_rate(&self) -> bool {
@@ -954,6 +653,15 @@ impl Settings {
             (LimitDisplay::Bars, "Progress bars"),
         ];
         choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
+        row(ui, "Accounts shown", None, 40.0, |ui, title| {
+            let count = &mut self.draft.limit_accounts;
+            ui.add(egui::DragValue::new(count).range(1..=MOST_LIMITS))
+                .labelled_by(title);
+        });
+        let highlight = &mut self.draft.highlight_low_limits;
+        switch_row(ui, "Highlight low limits", highlight);
+        let names = &mut self.draft.limit_provider_names;
+        switch_row(ui, "Show provider names for multiple accounts", names);
         choices(
             ui,
             "Trend tooltip tokens",
@@ -1235,104 +943,6 @@ mod tests {
     }
 
     #[test]
-    fn home_quota_rounds_remaining_and_keeps_short_reset_labels() {
-        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-        let reset = Some(now + TimeDelta::seconds(8_099));
-        let row = |show_used| LimitRow::from_window(300, 35.5, reset, show_used, now);
-        let used = row(true);
-        assert_eq!(
-            (used.reading.as_str(), used.remaining_percent),
-            ("36%", 64.5)
-        );
-        let row = row(false);
-        assert_eq!(used.pace.unwrap(), 1.0 - row.pace.unwrap());
-        assert_eq!(row.name, "Session");
-        assert_eq!(row.reading, "65%");
-        assert_eq!(row.reset, "2h 15m");
-        assert_eq!(limit_countdown(TimeDelta::seconds(12)), "<1m");
-        assert_eq!(limit_countdown(TimeDelta::seconds(31)), "1m");
-        assert_eq!(limit_countdown(TimeDelta::days(2)), "2d 0h");
-    }
-
-    #[test]
-    fn home_limit_display_keeps_readings_in_all_three_modes() {
-        fn draw(display: LimitDisplay) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
-            let now = Utc::now();
-            let rows = [
-                Some(LimitRow::from_window(
-                    10080,
-                    0.0,
-                    Some(now + TimeDelta::days(5)),
-                    false,
-                    now,
-                )),
-                Some(LimitRow::from_window(300, 20.0, None, false, now)),
-            ];
-            let font = egui::FontId::monospace(17.0);
-            let mut output = egui::Context::default().run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(240.0, 120.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    let palette = Palette::workspace(ui);
-                    draw_limit_rows(ui, &rows, &font, palette, |_| LimitPaint {
-                        color: palette.text,
-                        untouched: false,
-                        display,
-                        pace: None,
-                    });
-                },
-            );
-            output.textures_delta.clear();
-            let mut labels = Vec::new();
-            let mut meter_shapes = Vec::new();
-            for drawn in output.shapes {
-                match drawn.shape {
-                    egui::Shape::Text(text) => {
-                        labels.push((
-                            text.galley.text().to_owned(),
-                            text.galley.rect.translate(text.pos.to_vec2()),
-                        ));
-                    }
-                    egui::Shape::Rect(rect) if rect.rect.height() == 4.0 => {
-                        meter_shapes.push(rect.rect)
-                    }
-                    _ => {}
-                }
-            }
-            (labels, meter_shapes)
-        }
-
-        let (text_labels, text_meters) = draw(LimitDisplay::Text);
-        let (default_labels, inline_meters) = draw(LimitDisplay::Default);
-        let (bar_labels, stacked_meters) = draw(LimitDisplay::Bars);
-        assert_eq!(text_labels, default_labels);
-        for labels in [&text_labels, &bar_labels] {
-            assert_eq!(
-                labels
-                    .iter()
-                    .map(|(label, _)| label.as_str())
-                    .collect::<Vec<_>>(),
-                ["Weekly", "5d 0h", "100%", "Session", "80%"]
-            );
-            assert!(labels.windows(2).all(|labels| {
-                let (_, left) = labels[0];
-                let (_, right) = labels[1];
-                left.bottom() <= right.top() || left.right() < right.left()
-            }));
-        }
-        assert!(text_meters.is_empty());
-        assert_eq!(inline_meters.len(), 4);
-        assert_eq!(stacked_meters.len(), 4);
-        assert!(stacked_meters[0].top() > bar_labels[0].1.bottom());
-        assert!(stacked_meters[0].width() > inline_meters[0].width());
-    }
-
-    #[test]
     fn an_empty_home_offers_its_settings_in_every_language() {
         let root = tempfile::tempdir().unwrap();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 300.0));
@@ -1428,7 +1038,10 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let path = root.join("home-layout.json");
         assert_eq!(Settings::open(&root).default_range(), Period::Today);
-        assert_eq!(Settings::open(&root).limit_display(), LimitDisplay::Default);
+        assert_eq!(
+            Settings::open(&root).limit_options(false).display,
+            LimitDisplay::Default
+        );
         assert_eq!(
             Settings::open(&root).sections().collect::<Vec<_>>(),
             [
@@ -1448,7 +1061,10 @@ mod tests {
         assert!(!previous_layout.unreadable);
         assert!(!previous_layout.show_live_rate());
         assert!(previous_layout.show_limits());
-        assert_eq!(previous_layout.limit_display(), LimitDisplay::Default);
+        assert_eq!(
+            previous_layout.limit_options(false).display,
+            LimitDisplay::Default
+        );
         assert!(!previous_layout.show_exact_trend_tokens());
         assert_eq!(
             previous_layout.active_days_range(),
@@ -1500,7 +1116,7 @@ mod tests {
         assert_eq!(reopened.middle_range(), Period::Last7);
         assert!(reopened.show_live_rate());
         assert!(reopened.show_exact_trend_tokens());
-        assert_eq!(reopened.limit_display(), LimitDisplay::Text);
+        assert_eq!(reopened.limit_options(false).display, LimitDisplay::Text);
         assert_eq!(reopened.active_days_range(), ActiveDaysRange::Last12Months);
         assert_eq!(reopened.heatmap_metric(), Metric::Tokens);
         assert_eq!(reopened.model_row_count(), 12);
@@ -1516,7 +1132,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&layout).unwrap()).unwrap();
         let future = Settings::open(&root);
         assert!(!future.unreadable);
-        assert_eq!(future.limit_display(), LimitDisplay::Default);
+        assert_eq!(future.limit_options(false).display, LimitDisplay::Default);
         fs::write(&path, b"{} malformed").unwrap();
         let mut malformed = Settings::open(&root);
         assert!(malformed.unreadable);

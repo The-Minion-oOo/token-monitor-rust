@@ -147,6 +147,11 @@ impl Palette {
             .unwrap_or_else(|| Self::for_dark(theme == Theme::Dark))
     }
 
+    /// The thin line around a floating surface.
+    pub(super) fn outline(self) -> Color32 {
+        with_alpha(self.line, 41)
+    }
+
     pub(super) fn workspace(ui: &Ui) -> Self {
         Self::active(ui.ctx())
     }

@@ -1,15 +1,36 @@
+use super::items::MAX_ITEMS;
 pub(super) use crate::edge_geometry::Edge;
 use crate::windows::surface::{Rect, px};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
-/// Three rows. A longer rail shrinks them, then scrolls.
-pub(super) const RAIL_HEIGHT: i32 = 3 * ROW_HEIGHT;
-const ROW_HEIGHT: i32 = 58;
-const SMALLEST_ROW: i32 = 46;
+/// Where the rail curves into the screen edge, above and below its cells.
+const SHOULDER: i32 = 28;
+const PADDING: i32 = 4;
+const GAP: i32 = 2;
+/// A cell with a ring and one with text, then both on a rail that is too long.
+const HEIGHTS: [[i32; 2]; 2] = [[70, 56], [54, 48]];
+const CARD_GAP: i32 = 4;
+const CARD_TAIL: i32 = 12;
 const CARD_TOP: i32 = 12;
 const CARD_LINE: i32 = 26;
 const CARD_HINT: i32 = 29;
+/// The lines an open history takes in a card.
+pub(super) const HISTORY_LINES: usize = 5;
+
+/// The cells of a rail: whether each one has a ring.
+pub(super) fn rail_length(rings: &[bool]) -> i32 {
+    length(rings, false)
+}
+
+fn length(rings: &[bool], compact: bool) -> i32 {
+    let cells = rings.iter().map(|&ring| cell_height(ring, compact) + GAP);
+    2 * (SHOULDER + PADDING) + cells.sum::<i32>().max(HEIGHTS[0][1] + GAP) - GAP
+}
+
+fn cell_height(ring: bool, compact: bool) -> i32 {
+    HEIGHTS[usize::from(compact)][usize::from(!ring)]
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,30 +74,57 @@ pub(super) struct Geometry {
     pub scales: Scales,
     /// Rows on the screen. The rest of the items need scrolling.
     pub rows: usize,
+    /// Where each row starts on the rail, and where the last one ends.
+    tops: [i32; MAX_ITEMS + 1],
+    /// The cells are smaller because the rail would not fit.
+    pub compact: bool,
+    pub collapsed: bool,
+    pub shoulder: i32,
+    /// How far the card points towards the rail.
+    pub tail: i32,
+    /// The height of a card with everything it can show.
+    most: i32,
     line: i32,
 }
 
 impl Geometry {
-    /// `card_rows` counts the readouts below the title of an open card and
-    /// `items` the rows the rail wants to show.
+    /// `card_rows` counts the lines below the title of an open card and `rings` has the
+    /// cells the rail wants to show.
     pub fn new(
         work: Rect,
         edge: Edge,
         scales: impl Into<Scales>,
         collapsed: bool,
-        items: usize,
+        rings: &[bool],
         card_rows: Option<usize>,
     ) -> Self {
         let scales = scales.into();
         let Scales { dpi, rail, card } = scales;
-        let wanted = items.max(1);
-        let fitting = (work.height / px(SMALLEST_ROW, rail).max(1)).max(3) as usize;
-        let rows = if px(ROW_HEIGHT * wanted as i32, rail) <= work.height {
-            wanted
+        let fits = |points| px(points, rail) <= work.height;
+        let compact = !fits(length(rings, false) + 16);
+        let count = rings.len().clamp(1, MAX_ITEMS);
+        // A rail that scrolls has equal rows, so it doesn't change its length.
+        let equal = compact && !fits(length(rings, true) + 16);
+        let row = HEIGHTS[1][0] + GAP;
+        let rows = if equal {
+            let room = work.height - px(2 * (SHOULDER + PADDING) + 16, rail);
+            ((room / px(row, rail).max(1)).max(1) as usize).min(count)
         } else {
-            wanted.min(fitting)
+            count
         };
-        let rail_height = px(ROW_HEIGHT * rows as i32, rail).min(work.height);
+        let mut tops = [0; MAX_ITEMS + 1];
+        let mut top = SHOULDER + PADDING;
+        for (index, start) in tops.iter_mut().enumerate().take(rows + 1) {
+            let end = if index == rows { GAP } else { 0 };
+            *start = px(top - end, rail);
+            let ring = rings.get(index).copied().unwrap_or_default();
+            top += if equal {
+                row
+            } else {
+                cell_height(ring, compact) + GAP
+            };
+        }
+        let rail_height = (tops[rows] + px(SHOULDER + PADDING, rail)).min(work.height);
         let height = if collapsed {
             px(72, rail).min(rail_height)
         } else {
@@ -88,15 +136,17 @@ impl Geometry {
             px(64, rail)
         }
         .min(work.width);
+        let [tail, space] = [CARD_TAIL, CARD_TAIL + CARD_GAP].map(|points| px(points, card));
         let card_width = if card_rows.is_some() {
-            px(280, card).min(work.width - rail_width)
+            px(280, card).min(work.width - rail_width - space).max(0)
         } else {
             0
         };
-        let width = rail_width + card_width;
+        let space = if card_width > 0 { space } else { 0 };
+        let width = rail_width + space + card_width;
         let (x, rail_x, card_x) = match edge {
-            Edge::Left => (work.x, 0, rail_width),
-            Edge::Right => (work.x + work.width - width, card_width, 0),
+            Edge::Left => (work.x, 0, rail_width + space),
+            Edge::Right => (work.x + work.width - width, card_width + space, 0),
         };
         let margin = px(8, dpi).min((work.height - rail_height) / 2);
         let travel = i64::from(work.height - rail_height - 2 * margin);
@@ -104,10 +154,9 @@ impl Geometry {
         // A tall card extends the window. The rail keeps its place on the screen.
         let lines = card_rows.unwrap_or(0) as i32 + 1;
         let padding = px(CARD_TOP, card) + px(CARD_HINT, card);
+        let most = padding + px(CARD_LINE, card) * lines;
         let window_height = if card_width > 0 {
-            height
-                .max(padding + px(CARD_LINE, card) * lines)
-                .min(work.height)
+            height.max(most).min(work.height)
         } else {
             height
         };
@@ -151,30 +200,30 @@ impl Geometry {
             hit_margin: px(4, rail).min(rail_width / 4),
             scales,
             rows,
+            tops,
+            compact,
+            collapsed,
+            shoulder: px(SHOULDER, rail),
+            tail,
+            most,
             line: px(CARD_LINE, card).min((window_height - padding) / lines),
         }
     }
 
-    pub fn full_card(self) -> bool {
-        self.card
-            .is_none_or(|card| card.height == self.window.height)
-    }
-
-    /// Beside a rail longer than three rows, the card is only as tall as its
-    /// readouts and sits next to its own row.
+    /// Leaves the card only as tall as the lines it shows now, beside its row. The place
+    /// comes from the most it can show, so an opened history doesn't move the lines above.
     pub fn beside(mut self, row: usize, card_rows: usize) -> Self {
+        let row = self.rail_row(row);
+        let scale = |points| px(points, self.scales.card);
+        let lines = self.line * (card_rows as i32 + 1);
+        let height = scale(CARD_TOP) + lines + scale(CARD_HINT);
         let Some(card) = &mut self.card else {
             return self;
         };
-        let scale = |points| px(points, self.scales.card);
-        let lines = scale(CARD_TOP) + self.line * (card_rows as i32 + 1) + scale(CARD_HINT);
-        let least = px(RAIL_HEIGHT, self.scales.rail);
-        if self.rows > 3 && lines.max(least) < card.height {
-            card.height = lines.max(least);
-            let middle =
-                self.rail.y + self.rail.height * (2 * row as i32 + 1) / (2 * self.rows as i32);
-            card.y = (middle - card.height / 2).clamp(0, self.window.height - card.height);
-        }
+        let most = self.most.min(card.height);
+        let lowest = self.window.height - most;
+        card.y = ((row.start + row.end - most) / 2).clamp(0, lowest.max(0));
+        card.height = height.min(card.height);
         self
     }
 
@@ -205,8 +254,19 @@ impl Geometry {
     }
 
     pub fn rail_row(self, index: usize) -> Range<i32> {
-        let boundary = |index| self.rail.y + self.rail.height * index as i32 / self.rows as i32;
-        boundary(index)..boundary(index + 1)
+        self.rail.y + self.tops[index]..self.rail.y + self.tops[index + 1]
+    }
+
+    /// Whether this height is level with the open card, so the way to it stays open.
+    pub fn beside_card(self, y: i32) -> bool {
+        self.card
+            .is_some_and(|card| (card.y..card.y + card.height).contains(&y))
+    }
+
+    /// The line of the open card under the pointer. The title is line 0.
+    pub fn card_line(self, y: i32) -> Option<usize> {
+        let line = (y - self.card_row(0).start).div_euclid(self.line.max(1));
+        usize::try_from(line).ok()
     }
 }
 
@@ -214,6 +274,8 @@ impl Geometry {
 mod tests {
     use super::super::items::MAX_CARD_ROWS;
     use super::*;
+
+    const THREE: [bool; 3] = [false, false, true];
 
     #[test]
     fn every_rail_length_hit_tests_its_painted_rows_from_100_to_300_percent() {
@@ -226,13 +288,15 @@ mod tests {
         for edge in [Edge::Left, Edge::Right] {
             for dpi in [96, 120, 144, 192, 240, 288] {
                 for items in 0..=super::super::items::MAX_ITEMS {
-                    let dock = Geometry::new(work, edge, dpi, false, items, Some(4));
+                    let rings: Vec<_> = (0..items).map(|index| index % 2 == 0).collect();
+                    let dock = Geometry::new(work, edge, dpi, false, &rings, Some(4));
                     let case = (edge, dpi, items);
                     assert!(dock.rows <= items.max(1), "{case:?}");
                     assert!(dock.rail.height <= work.height, "{case:?}");
                     assert!(dock.window.y >= work.y, "{case:?}");
                     let x = dock.window.x + dock.rail.x + dock.rail.width / 2;
-                    let mut end = dock.rail.y;
+                    let margin = px(SHOULDER + PADDING, dpi);
+                    let mut end = dock.rail.y + margin;
                     for index in 0..dock.rows {
                         let row = dock.rail_row(index);
                         assert_eq!(row.start, end, "{case:?}");
@@ -240,12 +304,13 @@ mod tests {
                         for y in [row.start, row.end - 1] {
                             assert_eq!(dock.rail_item(x, dock.window.y + y), Some(index));
                         }
-                        assert!(row.len() as i32 >= px(SMALLEST_ROW, dpi) - 1, "{case:?}");
+                        assert!(row.len() as i32 >= px(HEIGHTS[1][1], dpi) - 1, "{case:?}");
                     }
-                    assert_eq!(end, dock.rail.y + dock.rail.height, "{case:?}");
+                    assert_eq!(end + margin, dock.rail.y + dock.rail.height, "{case:?}");
                 }
                 for (row, lines) in [(0, 2), (4, 1), (4, MAX_CARD_ROWS)] {
-                    let dock = Geometry::new(work, edge, dpi, false, 5, Some(lines));
+                    let dock = Geometry::new(work, edge, dpi, false, &[true; 5], Some(lines));
+                    let row = row.min(dock.rows - 1);
                     let dock = dock.beside(row, lines);
                     let card = dock.card.unwrap();
                     assert!(card.y >= 0 && card.y + card.height <= dock.window.height);
@@ -253,8 +318,9 @@ mod tests {
                     assert!(card.y < row.end && card.y + card.height > row.start);
                     assert!(dock.card_row(lines).end <= dock.card_hint().start);
                 }
-                let tall = Geometry::new(work, edge, dpi, false, 24, None);
-                assert_eq!(tall.rows, (940 / px(46, dpi)).min(24) as usize);
+                let tall = Geometry::new(work, edge, dpi, false, &[true; 24], None);
+                assert!(tall.compact && tall.rows < 24, "{edge:?} {dpi}");
+                assert!(tall.rail.height + px(74, dpi) > work.height);
             }
         }
     }
@@ -268,14 +334,14 @@ mod tests {
             height: 1040,
         };
         for edge in [Edge::Left, Edge::Right] {
-            let small = Geometry::new(work, edge, 144, true, 3, None);
-            let big = Geometry::new(work, edge, 144, false, 3, Some(4));
+            let small = Geometry::new(work, edge, 144, true, &THREE, None);
+            let big = Geometry::new(work, edge, 144, false, &THREE, Some(4));
             assert_eq!(small.window.width, 9);
             assert_eq!(big.rail.width, 96);
             assert_eq!(big.card.unwrap().width, 420);
             assert_eq!(small.window.height, 108);
-            assert_eq!(big.window.y, 39);
-            assert_eq!(small.window.y, 116);
+            let middle = |dock: Geometry| 2 * (dock.window.y + dock.rail.y) + dock.rail.height;
+            assert!((middle(small) - middle(big)).abs() <= 1);
             let x = if edge == Edge::Left {
                 work.x
             } else {
@@ -285,11 +351,12 @@ mod tests {
             assert!(big.edge_wake.contains(x, big.window.y));
             assert!(big.rail_item(x, big.window.y).is_none());
             let center = big.window.x + big.rail.x + big.rail.width / 2;
-            assert_eq!(big.rail_item(center, big.window.y), Some(0));
-            assert_eq!(
-                big.rail_item(center, big.window.y + big.window.height - 1),
-                Some(2)
-            );
+            // The curved ends belong to no cell.
+            assert_eq!(big.rail_item(center, big.window.y + big.rail.y), None);
+            for index in 0..3 {
+                let y = big.window.y + big.rail_row(index).start;
+                assert_eq!(big.rail_item(center, y), Some(index));
+            }
             assert!(big.window.x >= work.x);
             assert!(big.window.x + big.window.width <= work.x + work.width);
         }
@@ -306,9 +373,9 @@ mod tests {
             };
             for edge in [Edge::Left, Edge::Right] {
                 for dpi in [96, 120, 144, 168, 192, 216, 240, 288] {
-                    let rail = Geometry::new(work, edge, dpi, false, 3, None);
+                    let rail = Geometry::new(work, edge, dpi, false, &THREE, None);
                     for rows in 0..=MAX_CARD_ROWS {
-                        let dock = Geometry::new(work, edge, dpi, false, 3, Some(rows));
+                        let dock = Geometry::new(work, edge, dpi, false, &THREE, Some(rows));
                         let case = (width, height, edge, dpi, rows);
                         let mut end = 0;
                         for index in 0..=rows {
@@ -329,9 +396,6 @@ mod tests {
                         );
                         assert_eq!(dock.window.y + dock.rail.y, rail.window.y, "{case:?}");
                         assert_eq!(dock.rail.height, rail.rail.height, "{case:?}");
-                        if rows <= 4 && rail.rail.height == px(174, dpi) {
-                            assert_eq!(dock.window.height, rail.window.height, "{case:?}");
-                        }
                         if dock.window.height < work.height {
                             assert_eq!(dock.card_row(0).len(), px(26, dpi) as usize, "{case:?}");
                         }
@@ -349,9 +413,31 @@ mod tests {
             width: 60,
             height: 120,
         };
-        let dock = Geometry::new(work, Edge::Right, 96, false, 3, Some(4));
-        assert_eq!(dock.window, work);
+        let dock = Geometry::new(work, Edge::Right, 96, false, &THREE, Some(4));
+        assert_eq!((dock.window.x, dock.window.width), (work.x, work.width));
+        assert!(dock.window.y >= work.y && dock.window.height <= work.height);
         assert!(dock.card.is_none());
+    }
+
+    #[test]
+    fn an_opened_history_leaves_the_lines_above_it_in_place() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let (shut, open) = (3, 3 + HISTORY_LINES);
+        for row in 0..3 {
+            let dock = Geometry::new(work, Edge::Left, 120, false, &THREE, Some(open));
+            let [shut, open] = [shut, open].map(|rows| dock.beside(row, rows));
+            assert_eq!(shut.card_row(3), open.card_row(3));
+            assert!(shut.card.unwrap().height < open.card.unwrap().height);
+            let y = open.card_row(5).start;
+            assert_eq!(open.card_line(y), Some(5));
+            assert_eq!(open.card_line(open.card_row(0).start - 1), None);
+            assert!(open.beside_card(y) && !shut.beside_card(shut.card_hint().end + 40));
+        }
     }
 
     #[test]
@@ -362,9 +448,9 @@ mod tests {
             width: 1920,
             height: 1040,
         };
-        let dock = Geometry::new(work, Edge::Left, 120, false, 3, Some(4));
-        assert_eq!(dock.rail.height, 218);
-        assert_eq!(dock.rail_row(1).start, 72);
+        let dock = Geometry::new(work, Edge::Left, 120, false, &THREE, Some(4));
+        assert_eq!(dock.rail.height, px(rail_length(&THREE), 120));
+        assert_eq!(dock.rail_row(1).start, dock.rail.y + px(90, 120));
         let center = dock.window.x + dock.rail.width / 2;
         for index in 0..3 {
             let row = dock.rail_row(index);

@@ -1,6 +1,6 @@
 # Cloud quotas on Windows
 
-Open **Tool quotas** from the Windows page menu. OpenRouter and Ollama use a key for one check. Volcengine uses the active Ark CLI profile.
+Turn on a provider under **Settings → AI Tool Limits**. OpenRouter and Ollama use a saved key. Volcengine uses the active Ark CLI profile. [Add a provider](WINDOWS_TOOL_QUOTAS.md)
 
 | Connection | Reports |
 | --- | --- |

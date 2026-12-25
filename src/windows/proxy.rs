@@ -77,7 +77,11 @@ pub(crate) fn policy() -> Policy {
 
 /// Gives a provider CLI the saved proxy. Without one it keeps its environment.
 pub(super) fn apply(command: &mut Command) -> Result<(), &'static str> {
-    if let Some(route) = active()? {
+    apply_saved(active(), command)
+}
+
+fn apply_saved(saved: SavedRoute, command: &mut Command) -> Result<(), &'static str> {
+    if let Some(route) = saved? {
         route.apply(command);
     }
     Ok(())
@@ -414,6 +418,29 @@ mod tests {
         ] {
             assert!(proxy_address(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_provider_cli_gets_the_saved_proxy_and_an_invalid_one_stops_it() {
+        let saved = Saved {
+            address: "127.0.0.1:7890".into(),
+            bypass: "example.test".into(),
+        };
+        let mut command = Command::new("muse");
+        apply_saved(Ok(None), &mut command).unwrap();
+        assert_eq!(command.get_envs().count(), 0);
+        apply_saved(saved.route(), &mut command).unwrap();
+        let set = |name: &str| {
+            let mut envs = command.get_envs();
+            let (_, value) = envs.find(|(key, _)| *key == name).unwrap();
+            value.map(|value| value.to_str().unwrap().to_owned())
+        };
+        for name in ["HTTP_PROXY", "HTTPS_PROXY"] {
+            assert_eq!(set(name).as_deref(), Some("http://127.0.0.1:7890"));
+        }
+        assert_eq!(set("ALL_PROXY"), None);
+        assert!(set("NO_PROXY").unwrap().contains("example.test"));
+        assert!(apply_saved(Err("invalid"), &mut Command::new("muse")).is_err());
     }
 
     #[test]

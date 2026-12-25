@@ -1,6 +1,6 @@
 # Kimi Code and GLM quotas on Windows
 
-Open **Tool quotas** from the Windows page menu and choose the provider for your key. GLM Personal has separate Global and China options. For GLM Team, enter the organization and project IDs before checking. The app sends the key to the selected HTTPS host for that check and keeps it off disk. A reading expires after five minutes or when its quota window ends.
+Turn on the provider for your key under **Settings → AI Tool Limits** and add an account. GLM Personal has separate Global and China options. For GLM Team, enter the organization and project IDs too. The app sends the key to the selected HTTPS host only. The saved key is encrypted for the current Windows user. [Add a provider](WINDOWS_TOOL_QUOTAS.md)
 
 | Connection | Host | Reports |
 | --- | --- | --- |

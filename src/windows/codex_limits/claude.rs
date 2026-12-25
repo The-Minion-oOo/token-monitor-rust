@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const INPUT_LIMIT: u64 = 256 * 1024;
 const SNAPSHOT_LIMIT: u64 = 4096;
@@ -42,7 +41,9 @@ impl Reading {
             bucket: None,
             minutes,
             used: self.used_percentage,
-            reset: Some(DateTime::from_timestamp(self.resets_at, 0)?),
+            reset: Some(
+                DateTime::from_timestamp(self.resets_at, 0).filter(limit_readings::plausible)?,
+            ),
         })
     }
 }
@@ -51,13 +52,6 @@ pub(in crate::windows) const QUOTA_FILE: &str = "token-monitor-rust-limits.json"
 
 fn path(home: &Path) -> PathBuf {
     home.join(QUOTA_FILE)
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::windows) struct DashboardWindow {
-    pub minutes: u32,
-    pub used: f64,
-    pub reset: DateTime<Utc>,
 }
 
 impl DashboardQuota {
@@ -72,35 +66,6 @@ impl DashboardQuota {
             .windows()
             .map(|window| limit_readings::Window::timed(window.minutes, window.used, window.reset));
         Quota::new(Provider::CLAUDE, self.checked, super::MAX_AGE, windows, now)
-    }
-
-    pub(in crate::windows) fn current(
-        &self,
-        now: DateTime<Utc>,
-    ) -> ([Option<DashboardWindow>; 2], Option<Duration>) {
-        if self.checked > now {
-            return ([None; 2], (self.checked - now).to_std().ok());
-        }
-        if !super::fresh(self.checked, now, super::MAX_AGE) {
-            return ([None; 2], None);
-        }
-        let mut expiry = self.checked + super::MAX_AGE;
-        let mut windows = self.windows().filter_map(|window| {
-            let reset = window.reset.filter(|&reset| reset > now)?;
-            expiry = expiry.min(reset);
-            Some(DashboardWindow {
-                minutes: window.minutes,
-                used: window.used,
-                reset,
-            })
-        });
-        let shown = [windows.next(), windows.next()];
-        let wait = if shown[0].is_some() {
-            (expiry - now).to_std().ok()
-        } else {
-            None
-        };
-        (shown, wait)
     }
 }
 
@@ -184,6 +149,7 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
             .profile
             .as_deref()
             .and_then(|profile| Account::claude(home, profile)),
+        plan: None,
         credits: None,
         reset_credits: None,
     })
@@ -191,7 +157,7 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Utc, dashboard_quota, path, profile_json, record};
+    use super::{Utc, dashboard_quota, path, profile_json, record};
     use chrono::{DateTime, TimeDelta};
     use serde_json::json;
 
@@ -266,28 +232,16 @@ mod tests {
             "seven_day": { "used_percentage": 20.0, "resets_at": (at + TimeDelta::days(2)).timestamp() },
         })).unwrap();
         let quota = dashboard_quota(dir.path()).unwrap();
-        let (windows, wait) = quota.current(at - TimeDelta::seconds(1));
-        assert!(windows[0].is_none());
-        assert_eq!(wait, Some(Duration::from_secs(1)));
-        let (windows, wait) = quota.current(at);
-        assert_eq!(
-            windows.map(|window| window.map(|w| w.minutes)),
-            [Some(300), Some(10080)]
-        );
-        assert_eq!(wait, Some(Duration::from_secs(120)));
-        let (windows, wait) = quota.current(reset);
-        assert_eq!(
-            windows.map(|window| window.map(|w| w.minutes)),
-            [Some(10080), None]
-        );
-        assert_eq!(wait, Some(Duration::from_secs(180)));
-        assert!(
-            quota
-                .current(at + TimeDelta::minutes(5))
-                .0
-                .iter()
-                .all(Option::is_none)
-        );
+        assert!(quota.quota(at - TimeDelta::seconds(1)).is_none());
+        for (now, minutes, until) in [
+            (at, &[300, 10080][..], reset),
+            (reset, &[10080], at + TimeDelta::minutes(5)),
+        ] {
+            let quota = quota.quota(now).unwrap();
+            let shown: Vec<_> = quota.windows.iter().map(|window| window.minutes).collect();
+            assert_eq!((&shown[..], quota.until), (minutes, until));
+        }
+        assert!(quota.quota(at + TimeDelta::minutes(5)).is_none());
 
         std::fs::write(path(dir.path()), "{").unwrap();
         assert!(dashboard_quota(dir.path()).is_none());

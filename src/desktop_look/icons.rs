@@ -89,6 +89,7 @@ pub(crate) const CHEVRON_UP: Icon = line("m6 15 6-6 6 6");
 pub(crate) const CIRCLE: Icon = line("M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0");
 pub(crate) const ARROW_UP: Icon = line("M12 3 4 11h4.5v9h7v-9H20z");
 pub(crate) const ARROW_DOWN: Icon = line("M12 21l8-8h-4.5V4h-7v9H4z");
+pub(crate) const SEARCH: Icon = line("M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3");
 pub(crate) const UNDO: Icon =
     line("M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11");
 pub(crate) const REFRESH: Icon = Icon(
@@ -132,7 +133,6 @@ pub(crate) const EXTERNAL_LINK: Icon =
 pub(crate) const OPEN: Icon = line("M7 17 17 7M8 7h9v9");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
-pub(crate) const SEARCH: Icon = line("M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3");
 /// The bolt of the live rate.
 pub(crate) const ZAP: Icon =
     line("M13.32 3V10.75H18A35 35 0 0 1 9.81 21V13.31H5A35 35 0 0 1 13.32 3z");

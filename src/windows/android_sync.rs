@@ -18,9 +18,6 @@ use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetIpAddrTable, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
 };
-use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-};
 use zeroize::Zeroizing;
 
 const SETTINGS_VERSION: u8 = 1;
@@ -98,18 +95,7 @@ fn invalid_settings() -> io::Error {
 
 fn new_secret() -> io::Result<Zeroizing<String>> {
     let mut random = Zeroizing::new([0u8; 26]);
-    // The system RNG accepts a null algorithm handle in this mode.
-    let status = unsafe {
-        BCryptGenRandom(
-            ptr::null_mut(),
-            random.as_mut_ptr(),
-            random.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::other("Could not generate a pairing secret"));
-    }
+    dpapi::random(&mut *random)?;
     let mut secret = Zeroizing::new(String::with_capacity(random.len()));
     secret.extend(
         random

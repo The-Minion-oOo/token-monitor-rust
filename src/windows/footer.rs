@@ -403,7 +403,7 @@ fn menu(
 pub(super) enum Source {
     Usage,
     Detail,
-    Limits(Page),
+    Limits,
     Status,
     HubSessions,
 }
@@ -644,9 +644,8 @@ impl TrayApp {
 
     /// Refreshes what the view shows.
     pub(super) fn refresh_page(&mut self, page: Page, ctx: &Context) {
-        let limits = self.limits(page);
-        let source = if limits.is_some_and(|limits| limits.refresh(ctx)) {
-            Source::Limits(page)
+        let source = if page == Page::Limits && self.check_all_limits(ctx) {
+            Source::Limits
         } else if page == Page::ProviderStatus
             && (self.provider_status.check(ctx) || self.provider_status.outcome().is_none())
         {
@@ -682,7 +681,7 @@ impl TrayApp {
         };
         let result = match source {
             Source::Usage | Source::Detail => None,
-            Source::Limits(page) => self.limits(page).and_then(|limits| limits.outcome()),
+            Source::Limits => self.limits_outcome(),
             Source::Status => self.provider_status.outcome(),
             Source::HubSessions => self.hub_receiver.sessions_outcome(),
         };
@@ -1021,7 +1020,7 @@ mod tests {
         for source in [
             Source::Usage,
             Source::Detail,
-            Source::Limits(Page::CodexLimits),
+            Source::Limits,
             Source::Status,
             Source::HubSessions,
         ] {

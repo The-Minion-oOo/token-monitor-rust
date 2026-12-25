@@ -10,6 +10,7 @@ use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
+use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
 use super::{billing_calendar, billing_history};
 use super::{
@@ -169,6 +170,7 @@ pub(super) struct Preferences {
     pub(super) show_velocity: bool,
     pub(super) show_limits: bool,
     pub(super) highlight_low_limits: bool,
+    #[serde(deserialize_with = "profile_json::read_known")]
     pub(super) preferred_limit_provider: Option<Provider>,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     pub(super) activity_stage: Stage,
@@ -199,13 +201,14 @@ impl Default for Preferences {
 
 struct WindowContent {
     preferences: Preferences,
+    /// The enabled limit providers, and whether the user ordered them.
+    limit_order: (Vec<&'static Entry>, bool),
     settings_error: bool,
     settings_popup: settings_popup::View,
     caption: Option<dashboard_display_mode::Caption>,
     devices: devices::State,
     reported_scope: Option<DeviceEvidence>,
     background: Option<dashboard_backdrop::Presentation>,
-    claude_quota: Option<DashboardQuota>,
     pane: Pane,
     period: Period,
     range_buttons: Vec<Period>,
@@ -236,13 +239,13 @@ impl WindowContent {
     fn new(preferences: Preferences, period: Period, range_buttons: Vec<Period>) -> Self {
         Self {
             preferences,
+            limit_order: Default::default(),
             settings_error: false,
             settings_popup: settings_popup::View::default(),
             caption: None,
             devices: devices::State::default(),
             reported_scope: None,
             background: None,
-            claude_quota: None,
             pane: Pane::Overview,
             period,
             range_buttons,
@@ -567,7 +570,6 @@ impl Window {
                         activity_metric: Some(activity_metric),
                         ..content.preferences
                     };
-                    let claude_quota = content.claude_quota;
                     let scoped = content.devices.scoped();
                     let WindowContent {
                         frame,
@@ -595,14 +597,8 @@ impl Window {
                             } else if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
-                                open = frame.draw(
-                                    ui,
-                                    overview,
-                                    benchmark,
-                                    Some(preferences),
-                                    claude_quota,
-                                    pointer,
-                                );
+                                open =
+                                    frame.draw(ui, overview, benchmark, Some(preferences), pointer);
                             } else {
                                 ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                             }
@@ -826,30 +822,25 @@ impl Window {
         wanted: bool,
     ) -> Option<DashboardQuota> {
         let active = enabled && (wanted || self.show_limits());
-        let current = self.claude_source.sync(ctx, active);
-        let mut content = self.content.lock().expect("Dashboard content");
-        if content.claude_quota != current {
-            content.claude_quota = current;
-            if self.reading() {
-                ctx.request_repaint_of(id());
-            }
+        self.claude_source.sync(ctx, active)
+    }
+
+    /// What an older profile put first.
+    pub(super) fn preferred_limits(&self) -> Option<&'static str> {
+        self.preferences.preferred_limit_provider.map(Provider::id)
+    }
+
+    /// The order the settings popup shows.
+    pub(super) fn set_limit_order(&self, ctx: &Context, providers: &Providers) {
+        if !self.shown() {
+            return;
         }
-        current
-    }
-
-    pub(super) fn preferred_limits(&self) -> Option<Provider> {
-        self.preferences.preferred_limit_provider
-    }
-
-    pub(super) fn set_limit_provider_order(&mut self, ctx: &Context, preferred: Option<Provider>) {
-        if self.preferences.preferred_limit_provider != preferred {
-            self.save_preferences(
-                ctx,
-                Preferences {
-                    preferred_limit_provider: preferred,
-                    ..self.preferences
-                },
-            );
+        let ordered = providers.is_ordered(Place::Dashboard);
+        let order = (providers.shown_in(Place::Dashboard), ordered);
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.limit_order != order {
+            content.limit_order = order;
+            ctx.request_repaint_of(id());
         }
     }
 
@@ -1955,6 +1946,13 @@ mod tests {
         assert!(!window.activity_frame_needed(today));
         window.accept(2, Err("Read failed"));
         assert!(window.activity_frame_needed(today));
+    }
+
+    #[test]
+    fn a_first_provider_from_a_newer_version_keeps_the_other_preferences() {
+        let saved = r#"{"show_velocity":false,"preferred_limit_provider":"later"}"#;
+        let saved: Preferences = serde_json::from_str(saved).unwrap();
+        assert!(!saved.show_velocity && saved.preferred_limit_provider.is_none());
     }
 
     #[test]

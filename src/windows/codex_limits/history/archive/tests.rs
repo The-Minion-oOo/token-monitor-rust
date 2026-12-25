@@ -1,0 +1,251 @@
+use super::*;
+use crate::windows::codex_limits::history::readings;
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
+use crate::windows::limit_checks::Wanted;
+use crate::windows::limit_credentials::{Credentials, Record};
+use crate::windows::limit_readings::{Account, Provider, Window};
+use crate::windows::tool_limits::Credential;
+use chrono::TimeDelta;
+use serde_json::Value;
+use std::fs;
+
+fn archive(path: PathBuf) -> Archive {
+    Archive {
+        path,
+        file: Mutex::default(),
+        saved: Mutex::default(),
+    }
+}
+
+fn save(credentials: &mut Credentials, replace: Option<u64>, text: &str) -> Record {
+    let key = Credential::new(text.into(), String::new());
+    let id = credentials.save(replace, "kimi", &key).unwrap();
+    let mut accounts = credentials.accounts("kimi");
+    accounts.find(|record| record.id == id).unwrap().clone()
+}
+
+fn job(origin: Origin) -> Job {
+    Job {
+        wanted: Wanted {
+            tool: "kimi",
+            check: "kimi",
+            origin,
+        },
+        max_age: TimeDelta::minutes(5),
+        cancelled: Default::default(),
+        refused: None,
+    }
+}
+
+/// Keeps a reading and returns what its chart shows, the newest first.
+fn keep(
+    archive: &Archive,
+    job: &Job,
+    person: Option<&str>,
+    checked: DateTime<Utc>,
+    used: f64,
+) -> Vec<f64> {
+    let windows = ["Orchard team", "Other"]
+        .map(|label| Window::named(label.into(), None, Some(used), None, None));
+    let kimi = Provider::find("kimi").unwrap();
+    let mut quota = Quota::read(kimi, checked, job.max_age, windows.to_vec());
+    let key = |id| AccountIdentity::from_verified_parts(AccountProvider::Factory, &[id]);
+    quota.accounts = vec![Account {
+        key: person.map(key),
+        ..Default::default()
+    }];
+    archive.keep(job, &mut quota);
+    let used = readings(&quota.history, &quota.windows[0]);
+    used.into_iter().map(|reading| reading.1).collect()
+}
+
+#[test]
+fn a_reading_is_saved_without_names_until_its_account_is_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let now = Utc::now();
+    // The first version kept only the accounts, under keys that could be guessed.
+    fs::write(
+        &path,
+        r#"{"4f2a":[{"checked":"2026-01-01T00:00:00Z","windows":[]}]}"#,
+    )
+    .unwrap();
+    let archive = archive(path.clone());
+    archive.prune(now).unwrap();
+    assert!(!path.exists());
+    let mut credentials = Credentials::open(root.path());
+    let mut save = |replace, text| save(&mut credentials, replace, text);
+    let first = save(None, "fixture-one");
+    let other = save(None, "fixture-two");
+    let replaced = save(Some(first.id), "fixture-three");
+    let kept_for = |job: &Job, person, ago, used| {
+        keep(&archive, job, person, now - TimeDelta::seconds(ago), used)
+    };
+    let kept = |job: &Job, ago, used| kept_for(job, None, ago, used);
+    assert_eq!(kept(&job(Origin::Saved(first)), 20, 10.0), [10.0]);
+    let other_id = other.id;
+    let other = job(Origin::Saved(other));
+    assert_eq!(kept(&other, 15, 70.0), [70.0]);
+    // Another credential for the same account goes on with its history.
+    let replaced = job(Origin::Saved(replaced));
+    assert_eq!(kept(&replaced, 10, 25.0), [25.0, 10.0]);
+    // Nobody knows whose sign-in this is, unless the provider names the account.
+    let local = job(Origin::SignIn);
+    assert!(kept(&local, 9, 80.0).is_empty() && kept(&local, 8, 81.0).is_empty());
+    assert_eq!(kept_for(&local, Some("ada"), 7, 30.0), [30.0]);
+    assert_eq!(kept_for(&local, Some("grace"), 6, 40.0), [40.0]);
+    assert_eq!(kept_for(&local, Some("ada"), 5, 31.0), [31.0, 30.0]);
+    let cancelled = replaced;
+    cancelled.cancelled.store(true, Ordering::Relaxed);
+    assert!(kept(&cancelled, 1, 90.0).is_empty());
+    let read = || fs::read_to_string(&path).unwrap();
+    let saved: Value = serde_json::from_str(&read()).unwrap();
+    assert_eq!(saved["accounts"].as_object().unwrap().len(), 4);
+    assert!(!saved["accounts"].to_string().contains("90.0"));
+    let person = AccountIdentity::from_verified_parts(AccountProvider::Factory, &["ada"]);
+    // Neither names nor what someone who knows them could work out.
+    let guesses = [
+        hash(None, b"account", &[b"kimi", person.key.as_bytes()]).unwrap(),
+        hash(None, b"saved", &[&other_id.to_le_bytes()]).unwrap(),
+        hash(None, b"window", &[b"Orchard team"]).unwrap()[..16].into(),
+    ];
+    for private in ["Orchard".into(), "kimi".into(), person.key]
+        .iter()
+        .chain(&guesses)
+    {
+        assert!(!read().contains(private), "{private}");
+    }
+
+    // Another profile has other keys for the same account.
+    let copy = self::archive(root.path().join("other.json"));
+    let (first_secret, _) = archive.read().unwrap().unwrap();
+    assert_ne!(first_secret, copy.read_or_start().unwrap().0);
+
+    // Removing an account takes its readings away, also from a check that still runs.
+    let kept_ids = credentials.ids().unwrap().into_iter();
+    let kept_ids: Vec<_> = kept_ids.filter(|id| *id != other_id).collect();
+    *archive.saved.lock().unwrap() = Some(kept_ids);
+    archive.prune(now).unwrap();
+    let (secret, file) = archive.read().unwrap().unwrap();
+    let gone = owner(&secret, other_id).unwrap();
+    assert_eq!(file.accounts.len(), 3);
+    assert!(file.accounts.keys().all(|key| !key.starts_with(&gone)));
+    assert!(kept(&other, 1, 71.0).is_empty());
+
+    // Readings that are too old go without a new one.
+    archive.prune(now + TimeDelta::days(181)).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn removing_an_account_starts_the_clean_up() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let secret = [7; 32];
+    let key = |id| format!("{}/one", owner(&secret, id).unwrap());
+    let sample =
+        |used| crate::windows::codex_limits::history::tests::sample(Utc::now(), 0, used, None);
+    let accounts = [1, 2].map(|id| (key(id), vec![sample(5.0)])).into();
+    let secret = seal(SCOPE, &secret).unwrap();
+    profile_json::write(&path, &File { secret, accounts }).unwrap();
+    let left = |count| {
+        let start = std::time::Instant::now();
+        loop {
+            let file = profile_json::read_limited::<File>(&path, FILE_LIMIT).unwrap();
+            if file.accounts.len() == count {
+                break file.accounts.into_keys().next().unwrap();
+            }
+            assert!(start.elapsed().as_secs() < 10);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let archive = Archive::open(path.clone(), Some(vec![1, 2]));
+    archive.follow(Some(vec![1, 2, 3]));
+    left(2);
+    archive.follow(Some(vec![2, 3]));
+    assert_eq!(left(1), key(2));
+}
+
+#[test]
+fn a_file_that_cant_be_used_is_left_alone_and_kept_beside_a_new_one() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let archive = archive(path.clone());
+    *archive.saved.lock().unwrap() = Some(Vec::new());
+    let now = Utc::now();
+    let job = job(Origin::SignIn);
+    // Sealed for something else, as it looks to another Windows user.
+    let other = format!(
+        r#"{{"secret":"{}","accounts":{{}}}}"#,
+        seal("other", &[7; 32]).unwrap()
+    );
+    let newer = r#"{"version":2,"secret":"","accounts":{"a":{}}}"#;
+    for (number, text) in [other.as_str(), newer, "{\"secret"].into_iter().enumerate() {
+        fs::write(&path, text).unwrap();
+        assert!(archive.prune(now).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        assert_eq!(keep(&archive, &job, Some("ada"), now, 30.0), [30.0]);
+        let kept = path.with_extension(format!("unreadable-{}.json", number + 1));
+        assert_eq!(fs::read_to_string(kept).unwrap(), text);
+        assert_eq!(archive.read().unwrap().unwrap().1.accounts.len(), 1);
+    }
+}
+
+#[test]
+fn settings_dont_wait_while_a_reading_is_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let now = Utc::now();
+    let sample = |minute| {
+        let checked = now - TimeDelta::minutes(minute);
+        crate::windows::codex_limits::history::tests::sample(checked, 0, 5.0, None)
+    };
+    // Reading and writing this much takes a while.
+    let samples: Vec<_> = (0..512).rev().map(sample).collect();
+    let accounts = (0..60).map(|id| (format!("{LOCAL}/{id}"), samples.clone()));
+    let file = File {
+        secret: seal(SCOPE, &[7; 32]).unwrap(),
+        accounts: accounts.collect(),
+    };
+    profile_json::write(&path, &file).unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let job = job(Origin::Saved(save(&mut credentials, None, "fixture")));
+    let archive = archive(path);
+    thread::scope(|scope| {
+        let saving = scope.spawn(|| keep(&archive, &job, None, now, 30.0));
+        while archive.file.try_lock().is_ok() && !saving.is_finished() {
+            thread::yield_now();
+        }
+        let moment = std::time::Duration::from_millis(5);
+        thread::sleep(moment);
+        drop(archive.saved.lock().unwrap());
+        thread::sleep(moment);
+        assert!(
+            archive.file.try_lock().is_err(),
+            "The reading is still saved"
+        );
+        assert_eq!(saving.join().unwrap(), [30.0]);
+    });
+}
+
+#[test]
+fn a_reading_without_its_known_account_is_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = archive(root.path().join("history.json"));
+    let mut credentials = Credentials::open(root.path());
+    let named = job(Origin::Saved(save(&mut credentials, None, "fixture-one")));
+    let unnamed = job(Origin::Saved(save(&mut credentials, None, "fixture-two")));
+    let now = Utc::now();
+    let kept = |job, person, ago, used| {
+        let checked = now - TimeDelta::seconds(ago);
+        keep(&archive, job, person, checked, used)
+    };
+    assert_eq!(kept(&named, Some("ada"), 9, 10.0), [10.0]);
+    assert!(kept(&named, None, 8, 20.0).is_empty());
+    assert_eq!(kept(&named, Some("ada"), 7, 30.0), [30.0, 10.0]);
+    // A provider that never names the account keeps its one history.
+    assert_eq!(kept(&unnamed, None, 6, 40.0), [40.0]);
+    assert_eq!(kept(&unnamed, None, 5, 50.0), [50.0, 40.0]);
+    assert_eq!(archive.read().unwrap().unwrap().1.accounts.len(), 2);
+}

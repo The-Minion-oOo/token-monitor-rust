@@ -1,6 +1,6 @@
 # ClinePass quotas on Windows
 
-Open **Tool quotas**, choose **ClinePass**, paste a ClinePass API key and select **Check quota**. Windows sends the key to `api.cline.bot` for that check with redirects disabled. The key stays off disk. The reading expires after five minutes or when its quota window ends.
+Turn on **Cline** under **Settings → AI Tool Limits** and add an account with a ClinePass API key. Windows sends the key to `api.cline.bot` with redirects disabled. The saved key is encrypted for the current Windows user. [Add a provider](WINDOWS_TOOL_QUOTAS.md)
 
 ## Fixture replay
 

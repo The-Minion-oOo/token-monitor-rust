@@ -1,12 +1,18 @@
 # Account and quota history on Windows
 
-Open **Quota history** under the current Codex or Claude Code limits. The page lists saved readings from the last 14 days, newest first. A reading keeps its original check time and the percentage left in each available window. Reopening the page or refreshing an identical reading keeps one sample.
+Hover over a meter on the **Limits** page, or over a quota in an Edge Dock card, to see its history. The line shows what was left over time. When the window has a reset time, a second line shows even use until then. The bars show how much of the quota each of the last 14 days used. A change between two days belongs to neither, so a day without two readings has no bar. Reopening the page or refreshing an identical reading keeps one sample.
+
+**Settings → Window → Edge Dock → Items & indicators → Quota history** opens the history in the dock on hover, on click or never.
 
 Codex history follows the signed-in ChatGPT user and workspace. Token Monitor checks both values before and after reading the quotas. With an older Codex App Server that omits either identifier, live meters still work and the app leaves the reading out of history. Signing in or switching accounts still happens through Codex. [Codex App Server account identity](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#account-identity)
 
 The Claude Code status line reports quota windows without an account identifier. To save profile history, use a separate Claude Code config folder for each account and add `--claude-history-profile personal` to that profile’s status line command. Replace `personal` with a label made of up to 32 letters, digits, hyphens, or underscores. The app groups the reading by config folder and the label supplied at capture. Using the same folder and label for different sign-ins puts their readings in the same history. [Claude Code status line setup](WINDOWS_CLAUDE_LIMITS.md#set-up-the-claude-code-status-line)
 
-Quota history stays in the Windows app profile. The archive uses opaque keys and saves window readings and their timestamps. On the next verified check, the app drops readings older than 180 days. The archive holds up to 96 entries per account and 32 accounts per tool.
+Providers other than Codex and Claude Code get a history while the app checks them in the background. It is kept in `limit-history.json`, separately for each saved account. A replaced credential goes on with the history of its account, so I add another account for another person’s key. When a provider has named the account before and doesn’t this time, the reading isn’t saved. A sign-in on this computer can change without notice. It gets a history only when the provider names its account.
+
+Quota history stays in the Windows app profile, as window readings and their timestamps. It has no names, credentials or balances. In `limit-history.json` the accounts and windows are under keys made with a random secret of the profile, which is encrypted for the current Windows user. Without it nobody can check a guess of an account against the file, and a copy on another computer or for another Windows user can’t be used. The app leaves a file it can’t use alone when it starts. With the next reading it keeps that file as `limit-history.unreadable-1.json` and starts a new one. Removing an account in Settings deletes its readings. The app drops readings older than 180 days when it starts and with each new one.
+
+The Codex and Claude Code files are older and have no secret. Their keys are plain SHA-256 hashes of the user and workspace IDs, or of the config folder and the label. Whoever already knows those can recognize them there. The app also drops their readings older than 180 days when it starts and with each new one. It leaves a file it can’t read alone. Every file keeps each reading of the last six hours. Of older ones it keeps those that show what each day used and one for every two hours, and after 14 days one a day. Each file has up to 512 entries per account and 64 accounts. A new account then takes the place of the one that was read the longest ago.
 
 ## Windows replay
 

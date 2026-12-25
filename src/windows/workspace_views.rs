@@ -10,11 +10,9 @@ use std::path::{Path, PathBuf};
 
 /// The views in the order a new profile shows them. A new view needs one line here.
 #[rustfmt::skip]
-const VIEWS: [View; 15] = [
+const VIEWS: [View; 13] = [
     View::shown(Page::Usage, Text::Home, icons::HOME),
-    View::shown(Page::CodexLimits, Text::CodexLimits, icons::LIMITS),
-    View::shown(Page::ClaudeLimits, Text::ClaudeLimits, icons::LIMITS),
-    View::shown(Page::ToolLimits, Text::ToolQuotas, icons::LIMITS),
+    View::shown(Page::Limits, Text::Limits, icons::LIMITS),
     View::shown(Page::Tools, Text::Tools, icons::TOOLS),
     View::shown(Page::Models, Text::Models, icons::MODELS),
     View::shown(Page::Projects, Text::Projects, icons::PROJECTS),
@@ -113,14 +111,19 @@ impl Layout {
 
     fn normalize(mut self) -> Self {
         let mut order = Vec::with_capacity(VIEWS.len());
-        for view in self.order.into_iter().chain(default_order()) {
+        let saved = self.order;
+        let listed = |view| saved.iter().filter(|&&page| page == view).count();
+        for view in saved.iter().copied().chain(default_order()) {
             if view != Page::Settings && !order.contains(&view) {
                 order.push(view);
             }
         }
         let mut hidden = Vec::new();
-        for view in self.hidden {
-            if order.contains(&view) && !hidden.contains(&view) {
+        for (index, &view) in self.hidden.iter().enumerate() {
+            // An older file has three limits views. They hide together only when all were off.
+            let earlier = &self.hidden[..=index];
+            let count = earlier.iter().filter(|&&page| page == view).count();
+            if order.contains(&view) && count == listed(view).max(1) {
                 hidden.push(view);
             }
         }
@@ -430,17 +433,17 @@ mod tests {
         let mut settings = Settings::open(dir.path(), true);
         settings.save(Edit::Show(Page::Tools, false));
         settings.save(Edit::Move(Page::Models, 0));
-        assert_eq!(settings.saved.order[4], Page::Tools);
+        assert_eq!(settings.saved.order[2], Page::Tools);
         let mut reopened = Settings::open(dir.path(), true);
         assert_eq!(
             reopened.saved.order[..6],
             [
                 Page::Models,
                 Page::Usage,
-                Page::CodexLimits,
-                Page::ClaudeLimits,
                 Page::Tools,
-                Page::ToolLimits,
+                Page::Limits,
+                Page::Projects,
+                Page::Sessions,
             ]
         );
         assert_eq!(
@@ -449,7 +452,7 @@ mod tests {
         );
         assert_eq!(reopened.return_view(Page::Tools), Page::Models);
         reopened.save(Edit::Show(Page::Tools, true));
-        assert_eq!(reopened.saved.shown().nth(4), Some(Page::Tools));
+        assert_eq!(reopened.saved.shown().nth(2), Some(Page::Tools));
     }
 
     #[test]
@@ -474,9 +477,7 @@ mod tests {
             Page::Dashboard,
             Page::Projects,
             Page::Sessions,
-            Page::CodexLimits,
-            Page::ClaudeLimits,
-            Page::ToolLimits,
+            Page::Limits,
             Page::Devices,
             Page::Trends,
             Page::ProviderStatus,
@@ -516,6 +517,21 @@ mod tests {
         layout.apply(Edit::Reset);
         assert!(layout.order.iter().copied().eq(default_order()));
         assert_eq!(layout.shown().collect::<Vec<_>>(), [Page::Sessions]);
+    }
+
+    #[test]
+    fn the_three_earlier_limits_views_become_one() {
+        let read = |text: &str| serde_json::from_str::<Layout>(text).unwrap().normalize();
+        let one = read(r#"{"order":["toolLimits","home","codexLimits"],"hidden":["codexLimits"]}"#);
+        assert_eq!(one.order[..2], [Page::Limits, Page::Usage]);
+        assert!(one.hidden.is_empty());
+        let all = r#"["codexLimits","claudeLimits","toolLimits"]"#;
+        let none = read(&format!(r#"{{"order":{all},"hidden":{all}}}"#));
+        assert_eq!(none.hidden, [Page::Limits]);
+        // The new name is saved, and one is enough to hide it.
+        let text = serde_json::to_string(&none).unwrap();
+        assert!(text.contains(r#""limits""#) && !text.contains("codexLimits"));
+        assert_eq!(read(&text).hidden, [Page::Limits]);
     }
 
     #[test]
@@ -623,7 +639,7 @@ mod tests {
         frame(&mut settings, Vec::new());
         let original_focus = ctx.memory(|memory| memory.focused()).unwrap();
 
-        for expected in [5, 6] {
+        for expected in [3, 4] {
             frame(
                 &mut settings,
                 vec![egui::Event::Key {

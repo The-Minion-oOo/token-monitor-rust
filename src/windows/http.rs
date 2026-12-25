@@ -1,18 +1,69 @@
 use crate::outbound::{Policy, Route};
-use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use chrono::{DateTime, Utc};
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
 use reqwest::{StatusCode, Url};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::w;
+use zeroize::Zeroizing;
 
 pub(super) const RESPONSE_LIMIT: usize = 128 * 1024;
 const TIMEOUT_MS: u32 = 4_000;
+/// The longest wait a server can ask for, as in the desktop app.
+const MAX_WAIT: Duration = Duration::from_secs(60 * 60);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Error {
     Transport,
     Status(u32),
+    /// A 429 or 503 that named the time until the next request.
+    Wait(Duration),
+}
+
+impl Error {
+    fn status(status: u32, retry_after: Option<&str>) -> Self {
+        let wait = retry_after.and_then(|value| wait(value, Utc::now()));
+        match wait.filter(|_| matches!(status, 429 | 503)) {
+            Some(wait) => Self::Wait(wait),
+            None => Self::Status(status),
+        }
+    }
+}
+
+/// `Retry-After` is a number of seconds or a date.
+fn wait(value: &str, now: DateTime<Utc>) -> Option<Duration> {
+    let value = value.trim();
+    let wait = if value.starts_with(|first: char| first.is_ascii_digit()) {
+        Duration::try_from_secs_f64(value.parse().ok()?).unwrap_or(MAX_WAIT)
+    } else {
+        let at = DateTime::parse_from_rfc2822(value).ok()?;
+        (at.to_utc() - now).to_std().ok()?
+    };
+    (!wait.is_zero()).then_some(wait.min(MAX_WAIT))
+}
+
+/// Servers that asked for a pause. Until it ends nothing is sent to them, whoever asks.
+static PAUSED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+fn unless_paused<T>(server: String, send: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let lock = || PAUSED.lock().expect("Paused servers");
+    let now = Instant::now();
+    {
+        let mut paused = lock();
+        paused.retain(|(_, until)| *until > now);
+        let waits = paused.iter().filter(|(name, _)| *name == server);
+        if let Some(until) = waits.map(|(_, until)| *until).max() {
+            return Err(Error::Wait(until - now));
+        }
+    }
+    let result = send();
+    if let Err(Error::Wait(wait)) = result {
+        lock().push((server, Instant::now() + wait));
+    }
+    result
 }
 
 struct HttpHandle(*mut c_void);
@@ -61,7 +112,7 @@ pub(super) fn get_at(
 ) -> Result<Vec<u8>, Error> {
     match auth {
         Some(Auth::Bearer(key, user)) => {
-            let bearer = format!("Bearer {key}");
+            let bearer = Zeroizing::new(format!("Bearer {key}"));
             let mut headers = vec![("Authorization", bearer.as_str())];
             headers.extend(user.map(|user| ("New-Api-User", user)));
             request(host, port, route, Method::Get, &headers, RESPONSE_LIMIT)
@@ -121,7 +172,8 @@ pub(super) fn request_bounded(
         response_limit,
         phase_timeout_ms,
     };
-    call.send(&super::proxy::policy())
+    let server = format!("{}:{port}", host.to_ascii_lowercase());
+    unless_paused(server, || call.send(&super::proxy::policy()))
 }
 
 struct Call<'a> {
@@ -135,6 +187,17 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
+    #[cfg(not(test))]
+    const fn secure(&self) -> bool {
+        true
+    }
+
+    /// Tests answer from this computer, which has no certificate.
+    #[cfg(test)]
+    fn secure(&self) -> bool {
+        !self.route.starts_with("/plain")
+    }
+
     fn send(&self, policy: &Policy) -> Result<Vec<u8>, Error> {
         if self.headers.iter().any(|(name, value)| {
             name.is_empty()
@@ -143,8 +206,9 @@ impl Call<'_> {
         }) {
             return Err(Error::Transport);
         }
+        let scheme = if self.secure() { "https" } else { "http" };
         let url = Url::parse(&format!(
-            "https://{}:{}{}",
+            "{scheme}://{}:{}{}",
             self.host, self.port, self.route
         ))
         .map_err(|_| Error::Transport)?;
@@ -162,7 +226,7 @@ impl Call<'_> {
         let phase = Duration::from_millis(self.phase_timeout_ms.into());
         let client = policy
             .client()
-            .https_only(true)
+            .https_only(self.secure())
             .connect_timeout(phase)
             .read_timeout(phase)
             .timeout(4 * phase)
@@ -189,7 +253,11 @@ impl Call<'_> {
             .block_on(async {
                 let mut response = request.send().await.map_err(|_| Error::Transport)?;
                 if response.status() != StatusCode::OK {
-                    return Err(Error::Status(response.status().as_u16().into()));
+                    let after = response.headers().get(RETRY_AFTER);
+                    return Err(Error::status(
+                        response.status().as_u16().into(),
+                        after.and_then(|value| value.to_str().ok()),
+                    ));
                 }
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
@@ -217,7 +285,10 @@ fn send_windows(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u8>,
     let wide = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<_>>();
     let host = wide(host);
     let route = wide(route);
-    let mut encoded = Vec::new();
+    // Headers can hold a credential, so this is cleared and never grows.
+    let size = |(name, value): &(&str, &str)| name.len() + value.len() + 4;
+    let size = headers.iter().map(size).sum::<usize>() + 64;
+    let mut encoded = Zeroizing::new(Vec::with_capacity(size));
     let (verb, data) = match method {
         Method::Get => (w!("GET"), &[][..]),
         Method::PostJson(data) => {
@@ -268,7 +339,11 @@ fn send_windows(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u8>,
             null(),
             null(),
             null(),
-            WINHTTP_FLAG_SECURE,
+            if call.secure() {
+                WINHTTP_FLAG_SECURE
+            } else {
+                0
+            },
         ))?;
         let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         let disable_features = WINHTTP_DISABLE_COOKIES;
@@ -303,7 +378,18 @@ fn send_windows(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u8>,
             return Err(Error::Transport);
         }
         if status != 200 {
-            return Err(Error::Status(status));
+            let mut text = [0_u16; 64];
+            let mut length = size_of_val(&text) as u32;
+            let found = WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_RETRY_AFTER,
+                null(),
+                text.as_mut_ptr().cast(),
+                &mut length,
+                null_mut(),
+            ) != 0;
+            let after = String::from_utf16_lossy(&text[..length as usize / 2 * usize::from(found)]);
+            return Err(Error::status(status, Some(&after)));
         }
         let mut response = Vec::new();
         let mut buffer = [0_u8; 8192];
@@ -334,7 +420,7 @@ fn send_windows(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
 
     fn call(host: &str, port: u16) -> Call<'_> {
@@ -361,6 +447,113 @@ mod tests {
             received.truncate(length);
             received
         })
+    }
+
+    /// Answers one request with `answer` and returns what arrived.
+    fn answer(listener: &TcpListener, answer: &'static str) -> std::thread::JoinHandle<String> {
+        let listener = listener.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut received = Vec::new();
+            while !received.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                received.push(byte[0]);
+            }
+            socket.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8(received).unwrap()
+        })
+    }
+
+    /// The same call straight to this computer and through a proxy on it.
+    fn both_ways(reply: &'static str, check: impl Fn(Result<Vec<u8>, Error>)) {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        for (host, policy) in [
+            ("127.0.0.1", Policy::default()),
+            ("provider.test", Policy::fixed(&address.to_string(), &[])),
+        ] {
+            let received = answer(&server, reply);
+            let call = Call {
+                route: "/plain",
+                ..call(host, address.port())
+            };
+            check(call.send(&policy));
+            let received = received.join().unwrap().to_ascii_lowercase();
+            assert!(received.contains("bearer fixture-secret"));
+            // Nothing follows the answer to a second address.
+            server.set_nonblocking(true).unwrap();
+            assert!(server.accept().is_err());
+            server.set_nonblocking(false).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_refused_with_and_without_a_proxy() {
+        both_ways(
+            "HTTP/1.1 302 Found\r\nLocation: /plain/elsewhere\r\nRetry-After: 9\r\n\
+             Set-Cookie: a=b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            |result| assert_eq!(result, Err(Error::Status(302))),
+        );
+    }
+
+    #[test]
+    fn a_requested_wait_arrives_with_and_without_a_proxy() {
+        both_ways(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+            |result| assert_eq!(result, Err(Error::Wait(Duration::from_secs(120)))),
+        );
+        both_ways(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            |result| assert_eq!(result, Err(Error::Status(429))),
+        );
+    }
+
+    #[test]
+    fn waits_are_seconds_or_dates_and_end_within_an_hour() {
+        let now = DateTime::parse_from_rfc3339("2026-03-04T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        for (value, seconds) in [
+            ("120", Some(120)),
+            (" 7200 ", Some(3600)),
+            ("9999999999999999999999", Some(3600)),
+            ("Wed, 04 Mar 2026 12:05:00 GMT", Some(300)),
+            ("Wed, 04 Mar 2026 11:05:00 GMT", None),
+            ("0", None),
+            ("-5", None),
+            ("soon", None),
+            ("", None),
+        ] {
+            let expected = seconds.map(Duration::from_secs);
+            assert_eq!(wait(value, now), expected, "{value}");
+        }
+        assert_eq!(Error::status(401, Some("60")), Error::Status(401));
+        let later = Error::Wait(Duration::from_secs(60));
+        assert_eq!(Error::status(503, Some("60")), later);
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_server_that_asked_for_a_pause() {
+        let ask = |server: &str, answer| unless_paused(server.into(), || answer);
+        let short = Error::Wait(Duration::from_millis(200));
+        assert_eq!(ask("paused.test:443", Err(short)), Err(short));
+        let sent = |server: &str| {
+            let mut sent = false;
+            let _ = unless_paused(server.into(), || {
+                sent = true;
+                Ok(())
+            });
+            sent
+        };
+        assert!(!sent("paused.test:443") && sent("other.test:443"));
+        assert!(matches!(
+            ask("paused.test:443", Ok(())),
+            Err(Error::Wait(left)) if left <= Duration::from_millis(200)
+        ));
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(sent("paused.test:443"));
     }
 
     #[test]

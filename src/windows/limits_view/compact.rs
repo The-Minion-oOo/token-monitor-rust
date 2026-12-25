@@ -1,0 +1,519 @@
+//! The limits on Home and on the Dashboard.
+
+use super::{Account, by_remaining, countdown, font, mark, next_countdown, reading, resets_text};
+use crate::desktop_locale::{Text, language, phrase, text};
+use crate::desktop_look::{Look, bold, icons, outlined, paint};
+use crate::windows::appearance::Palette;
+use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
+use crate::windows::limit_readings::{Status, Window};
+use crate::windows::limit_settings;
+use chrono::{DateTime, Utc};
+use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Ui, vec2};
+use std::time::Duration;
+
+/// Where the text of a row starts, after the mark.
+const INDENT: f32 = 17.0;
+const GAP: f32 = 8.0;
+const LOW: Color32 = Color32::from_rgb(0xf1, 0xd9, 0x73);
+
+#[derive(Clone, Copy)]
+pub(in crate::windows) struct Options {
+    pub(in crate::windows) display: LimitDisplay,
+    /// Color what is almost or completely used.
+    pub(in crate::windows) highlight: bool,
+    pub(in crate::windows) most: usize,
+    /// Name the provider of an account that isn't the only one.
+    pub(in crate::windows) names: bool,
+    /// Keep the order of the accounts. Otherwise the lowest comes first.
+    pub(in crate::windows) ordered: bool,
+    /// Bars keep the provider's color and `2h 0m` is just `2h`.
+    pub(in crate::windows) dashboard: bool,
+}
+
+impl Options {
+    pub(in crate::windows) const DASHBOARD: Self = Self {
+        display: LimitDisplay::Default,
+        highlight: true,
+        most: 24,
+        names: true,
+        ordered: false,
+        dashboard: true,
+    };
+}
+
+/// The limits on Home. A click opens the Limits page.
+pub(in crate::windows) fn home(ui: &mut Ui, accounts: &[Account], options: Options) -> bool {
+    let look = Look::of(ui);
+    let panel = Panel::new(ui, accounts, options);
+    let small = font(ui, 10.0);
+    let section = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y -= 2.0;
+        ui.horizontal(|ui| {
+            ui.label(bold(ui, text(ui, Text::Limits).to_uppercase()).color(look.muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                jump_mark(ui, icons::LIMITS, look.muted);
+                let waiting = |own: &Account| own.status == Status::Pending;
+                let status = if !panel.is_empty() {
+                    heading(ui)
+                } else if accounts.iter().any(waiting) {
+                    phrase(ui, "Fetching live limit data…")
+                } else {
+                    phrase(ui, "No live limit windows yet")
+                };
+                ui.label(RichText::new(status).font(small).color(look.muted));
+            });
+        });
+        if panel.is_empty() {
+            ghosts(ui, 2);
+        } else {
+            panel.draw(ui);
+        }
+        ui.add_space(2.5);
+    });
+    let rect = section.response.rect;
+    section_open(ui, rect, "home-limits-panel", phrase(ui, "Open Limits"))
+}
+
+/// The limits on the Dashboard, which scroll inside `height` when they are beside the stage.
+pub(in crate::windows) fn dashboard(
+    ui: &mut Ui,
+    accounts: &[Account],
+    options: Options,
+    height: f32,
+) {
+    let look = Look::of(ui);
+    let panel = Panel::new(ui, accounts, options);
+    let small = font(ui, 10.0);
+    ui.horizontal(|ui| {
+        ui.label(bold(ui, text(ui, Text::Limits)).size(12.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let status = if panel.is_empty() {
+                text(ui, Text::DashboardLimitsEmpty)
+            } else {
+                heading(ui)
+            };
+            let status = RichText::new(status).font(small).color(look.muted);
+            ui.add(egui::Label::new(status).truncate());
+        });
+    });
+    let draw = |ui: &mut Ui| {
+        if panel.is_empty() {
+            ghosts(ui, 3);
+        } else {
+            panel.draw(ui);
+        }
+    };
+    if height <= 0.0 {
+        return draw(ui);
+    }
+    let left = (height - ui.min_rect().height()).max(80.0);
+    egui::ScrollArea::vertical()
+        .id_salt("dashboard-limits")
+        .auto_shrink([false, false])
+        .max_height(left)
+        .min_scrolled_height(left)
+        .show(ui, draw);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Warning {
+    None,
+    Low,
+    Exhausted,
+}
+
+fn warning(left: Option<f64>, enabled: bool) -> Warning {
+    match left {
+        Some(left) if enabled && left <= 0.0 => Warning::Exhausted,
+        Some(left) if enabled && left < 20.0 => Warning::Low,
+        _ => Warning::None,
+    }
+}
+
+struct Row {
+    name: String,
+    reset: String,
+    reading: String,
+    /// What is said about the row, with the word the heading gives.
+    spoken: String,
+    left: Option<f64>,
+    share: f32,
+    pace: Option<f32>,
+    /// How long the text of the row stays.
+    lasts: Option<Duration>,
+}
+
+impl Row {
+    fn new(ui: &Ui, window: &Window, short: bool, now: DateTime<Utc>) -> Self {
+        let show_used = limit_settings::show_used(ui.ctx());
+        let left = window.reset.map(|reset| reset - now);
+        let length = i64::from(window.minutes) * 60_000;
+        let pace = left
+            .map(|left| left.num_milliseconds())
+            .filter(|left| length > 0 && (0..=length).contains(left))
+            .map(|left| left as f32 / length as f32)
+            .map(|left| if show_used { 1.0 - left } else { left });
+        let shown = |used| limit_settings::shown(used, show_used).0;
+        let name = window.title(language(ui), true);
+        let mut reset = left.map_or_else(String::new, countdown);
+        if short && (reset.ends_with(" 0h") || reset.ends_with(" 0m")) {
+            reset.truncate(reset.len() - 3);
+        }
+        Self {
+            spoken: format!("{name} {}", reading(ui, window, show_used)),
+            name,
+            reset,
+            reading: window.value(show_used),
+            left: window.left(),
+            share: window.used.map_or(1.0, |used| shown(used) as f32 / 100.0),
+            pace,
+            lasts: left.map(next_countdown),
+        }
+    }
+}
+
+/// The current windows of an account, the shortest first and extra pools last.
+fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec<Row> {
+    let current = account.quota.as_ref().and_then(|quota| quota.current(now));
+    let Some(current) = current else {
+        return Vec::new();
+    };
+    let mut account = account.clone();
+    account.quota = Some(current);
+    let mut windows = account.windows();
+    windows.sort_by_key(|window| (window.extra, window.kind));
+    if options.display != LimitDisplay::Default {
+        windows.retain(|window| !window.extra);
+        windows.truncate(2);
+    }
+    let rows = windows.iter();
+    rows.map(|window| Row::new(ui, window, options.dashboard, now))
+        .collect()
+}
+
+/// Readings are bare percentages, so the heading says which way they count.
+fn heading(ui: &Ui) -> &'static str {
+    let used = limit_settings::show_used(ui.ctx());
+    text(
+        ui,
+        if used {
+            Text::DashboardLimitsUsed
+        } else {
+            Text::DashboardLimitsRemaining
+        },
+    )
+}
+
+/// The accounts with something to show, in the order they are drawn.
+struct Panel<'a> {
+    accounts: Vec<(&'a Account, Vec<Row>)>,
+    options: Options,
+}
+
+impl<'a> Panel<'a> {
+    fn new(ui: &Ui, accounts: &'a [Account], options: Options) -> Self {
+        let now = Utc::now();
+        let mut shown: Vec<&Account> = accounts.iter().collect();
+        if !options.ordered {
+            shown.sort_by(|a, b| by_remaining(a, b));
+        }
+        let shown = shown.into_iter();
+        let rows = shown.map(|account| (account, rows(ui, account, options, now)));
+        let accounts = rows.filter(|(_, rows)| !rows.is_empty());
+        Self {
+            accounts: accounts.take(options.most).collect(),
+            options,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.accounts.is_empty()
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let small = font(ui, 10.0);
+        let tiny = font(ui, 9.0);
+        let widths = self.widths(ui, &small, &tiny);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (index, (account, rows)) in self.accounts.iter().enumerate() {
+            if index > 0 {
+                let gap = super::line(ui, if self.options.dashboard { 19.0 } else { 14.0 });
+                fading_line(ui, gap.x_range(), gap.center().y);
+            }
+            let id = (account.entry().id, account.place.0);
+            ui.push_id(id, |ui| {
+                self.account(ui, account, rows, [&small, &tiny], widths)
+            });
+        }
+        let now = Utc::now();
+        let quotas = self
+            .accounts
+            .iter()
+            .filter_map(|(account, _)| account.quota.as_ref());
+        let current = quotas.filter_map(|quota| quota.current(now));
+        let ends = current.map(|quota| (quota.until - now).to_std().unwrap_or_default());
+        let rows = self.accounts.iter().flat_map(|(_, rows)| rows);
+        let changes = rows.filter_map(|row| row.lasts);
+        if let Some(wait) = ends.chain(changes).min() {
+            ui.ctx().request_repaint_after(wait);
+        }
+    }
+
+    /// The columns line up across the accounts.
+    fn widths(&self, ui: &Ui, small: &FontId, tiny: &FontId) -> [f32; 3] {
+        let rows = self.accounts.iter().flat_map(|(_, rows)| rows);
+        let measure = |text: &str, font: &FontId| {
+            let painter = ui.painter();
+            let galley =
+                painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
+            galley.size().x
+        };
+        rows.fold([0.0_f32; 3], |widths, row| {
+            [
+                widths[0].max(measure(&row.name, small)),
+                widths[1].max(measure(&row.reset, tiny)),
+                widths[2].max(measure(&row.reading, small)),
+            ]
+        })
+    }
+
+    fn account(
+        &self,
+        ui: &mut Ui,
+        account: &Account,
+        rows: &[Row],
+        [small, tiny]: [&FontId; 2],
+        widths: [f32; 3],
+    ) {
+        let look = Look::of(ui);
+        let head = super::line(ui, if self.options.dashboard { 18.0 } else { 20.0 });
+        let stacked = self.options.display == LimitDisplay::Bars;
+        let height = if stacked { 25.0 } else { 19.0 };
+        let lines: Vec<_> = rows.iter().map(|_| super::line(ui, height)).collect();
+        let whole = lines.iter().fold(head, |all, line| all.union(*line));
+        let hovered = ui.rect_contains_pointer(whole);
+        let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(10.0, 10.0), head);
+        mark(ui, account.entry(), icon, look.text);
+        let name = account.heading(ui, self.options.names);
+        let body = font(ui, 11.0);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(name.clone(), body.clone(), look.text);
+        let plan = account.plan().unwrap_or_default();
+        let ends = [(name.as_str(), &body, look.text), (plan, small, look.muted)];
+        super::ends(ui, head, INDENT, ends);
+        let resets = account.details().and_then(|account| account.reset_credits);
+        if let Some(resets) = resets.filter(|&resets| resets > 0) {
+            let left = head.left() + INDENT + galley.size().x + 7.0;
+            let glyph =
+                Rect::from_min_size(egui::pos2(left, head.center().y - 4.0), vec2(8.0, 8.0));
+            paint(ui.painter(), icons::RESET, glyph, look.muted);
+            let count = resets.to_string();
+            let after = glyph.right() + 2.0;
+            text_column(
+                ui,
+                head,
+                after..after + 24.0,
+                &count,
+                tiny,
+                look.muted,
+                Align::Min,
+            );
+            let hint = ui.interact(
+                glyph.expand(4.0),
+                ui.scope_id().with("resets"),
+                Sense::hover(),
+            );
+            hint.on_hover_text(resets_text(ui, resets));
+        }
+        for (index, (row, rect)) in rows.iter().zip(lines).enumerate() {
+            let focus = ui.interact(
+                rect,
+                ui.scope_id().with(index),
+                Sense::focusable_noninteractive(),
+            );
+            focus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &row.spoken));
+            let lit = hovered || outlined(&focus);
+            self.row(ui, account, row, rect, [small, tiny], widths, lit);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)] // One row and the columns it shares.
+    fn row(
+        &self,
+        ui: &mut Ui,
+        account: &Account,
+        row: &Row,
+        rect: Rect,
+        [small, tiny]: [&FontId; 2],
+        [name, reset, reading]: [f32; 3],
+        lit: bool,
+    ) {
+        let look = Look::of(ui);
+        let palette = Palette::workspace(ui);
+        let warning = warning(row.left, self.options.highlight);
+        let untouched = row.left.is_some_and(|left| left >= 99.5);
+        let color = match warning {
+            Warning::None if untouched => look.muted,
+            Warning::None => look.text,
+            Warning::Low => look.text.lerp_to_gamma(LOW, 0.62),
+            Warning::Exhausted => ui.visuals().error_fg_color,
+        };
+        let stacked = self.options.display == LimitDisplay::Bars;
+        let height = if stacked {
+            rect.height() - 7.0
+        } else {
+            rect.height()
+        };
+        let text = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+        let left = rect.left() + INDENT;
+        let value = rect.right() - reading.min(rect.width());
+        let space = (value - GAP - left).max(0.0);
+        let name = name.min(space);
+        let reset = reset.min((space - name - GAP).max(0.0));
+        text_column(
+            ui,
+            text,
+            left..left + name,
+            &row.name,
+            small,
+            look.muted,
+            Align::Min,
+        );
+        let from = left + name + GAP;
+        text_column(
+            ui,
+            text,
+            from..from + reset,
+            &row.reset,
+            tiny,
+            look.muted,
+            Align::Max,
+        );
+        text_column(
+            ui,
+            text,
+            value..rect.right(),
+            &row.reading,
+            small,
+            color,
+            Align::Max,
+        );
+        let track = if stacked {
+            let top = text.bottom() + 1.0;
+            Rect::from_min_max(egui::pos2(left, top), egui::pos2(rect.right(), top + 4.0))
+        } else {
+            let middle = rect.center().y;
+            let from = left + name + reset + 2.0 * GAP;
+            Rect::from_min_max(
+                egui::pos2(from, middle - 2.0),
+                egui::pos2(value - GAP, middle + 2.0),
+            )
+        };
+        if self.options.display == LimitDisplay::Text || !track.is_positive() {
+            return;
+        }
+        let opacity = if untouched { 0.72 } else { 1.0 };
+        let fill = match warning {
+            _ if self.options.dashboard => account.provider.color(palette),
+            Warning::None if lit => account.provider.color(palette),
+            Warning::None => look.text,
+            Warning::Low => LOW,
+            Warning::Exhausted => color,
+        };
+        let painter = ui.painter();
+        painter.rect_filled(track, 2, look.overlay(0.09 * opacity));
+        if row.share > 0.0 {
+            let end = track.left() + track.width() * row.share;
+            let bar = track.with_max_x(end);
+            if warning == Warning::Low {
+                let strength = if ui.visuals().dark_mode { 0.2 } else { 0.1 };
+                glow(ui, bar.right_center(), look.tint(fill, strength));
+            }
+            painter.rect_filled(bar, 2, look.tint(fill, 0.72 * opacity));
+            lit_end(ui, bar, look.tint(fill, opacity));
+        }
+        if let Some(pace) = row.pace.filter(|_| lit && !stacked) {
+            let x = track.left() + track.width() * pace;
+            let line = egui::Stroke::new(1.0, look.muted);
+            ui.painter()
+                .vline(x, track.top() - 3.0..=track.bottom(), line);
+            let used = limit_settings::show_used(ui.ctx());
+            let hint = if used {
+                "Tick: expected used at an even pace. A longer bar is running fast."
+            } else {
+                "Tick: expected remaining at an even pace. A shorter bar is running fast."
+            };
+            let id = ui.scope_id().with(("pace", rect.top() as i32));
+            ui.interact(track.expand(4.0), id, Sense::hover())
+                .on_hover_text(phrase(ui, hint));
+        }
+    }
+}
+
+/// A soft light around the end of a bar that is almost used up.
+fn glow(ui: &Ui, center: egui::Pos2, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for step in 0..24 {
+        let edge = egui::Vec2::angled(step as f32 * std::f32::consts::TAU / 24.0) * 14.0;
+        mesh.colored_vertex(center + edge, Color32::TRANSPARENT);
+        mesh.add_triangle(0, step + 1, (step + 1) % 24 + 1);
+    }
+    ui.painter().add(mesh);
+}
+
+/// The last points of a bar get brighter.
+fn lit_end(ui: &Ui, bar: Rect, color: Color32) {
+    let from = bar.right() - bar.width().min(22.0);
+    let mut mesh = egui::Mesh::default();
+    let inner = bar.right() - 1.0;
+    for (x, color) in [(from, Color32::TRANSPARENT), (inner, color)] {
+        mesh.colored_vertex(egui::pos2(x, bar.top()), color);
+        mesh.colored_vertex(egui::pos2(x, bar.bottom()), color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    ui.painter().add(mesh);
+}
+
+/// Three rows in the shape of a reading, fading out.
+fn ghosts(ui: &mut Ui, count: usize) {
+    let look = Look::of(ui);
+    for index in 0..count {
+        let strength = [1.0, 0.72, 0.4][index.min(2)];
+        let last = index + 1 == count;
+        let rect = super::line(ui, if last { 38.0 } else { 56.0 });
+        let width = rect.width();
+        let name = if index % 2 == 0 { 92.0 } else { 68.0 };
+        for (x, y, width, height, opacity) in [
+            (2.0, 7.0, 6.0, 6.0, 0.14),
+            (INDENT, 8.0, name, 7.0, 0.1),
+            (INDENT, 30.0, 48.0, 6.0, 0.1),
+            (82.0, 31.0, (width - 126.0).max(0.0), 4.0, 0.08),
+            (width - 34.0, 30.0, 34.0, 7.0, 0.1),
+        ] {
+            let bar = Rect::from_min_size(rect.min + vec2(x, y), vec2(width, height));
+            ui.painter()
+                .rect_filled(bar, 3, look.overlay(opacity * strength));
+        }
+        if !last {
+            fading_line(ui, rect.x_range(), rect.top() + 49.5);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_use_the_unrounded_remaining_percentage() {
+        assert_eq!(warning(Some(20.0), true), Warning::None);
+        assert_eq!(warning(Some(19.999), true), Warning::Low);
+        assert_eq!(warning(Some(0.001), true), Warning::Low);
+        assert_eq!(warning(Some(0.0), true), Warning::Exhausted);
+        assert_eq!(warning(Some(0.0), false), Warning::None);
+        assert_eq!(warning(None, true), Warning::None);
+    }
+}

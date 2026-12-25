@@ -18,42 +18,98 @@ use crate::windows::proxy;
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// What any of these CLIs can need: its home, where it finds other programs and
+/// certificates, and the proxy.
+const ENVIRONMENT: [&str; 20] = [
+    "USERPROFILE",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATH",
+    "TEMP",
+    "TMP",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
+
+/// The Bailian CLI's own variables.
+const BAILIAN: [&str; 2] = ["BAILIAN_", "DASHSCOPE_"];
+/// The team check reads the account that is signed in. An API key in a `DASHSCOPE_` variable
+/// could be another one's.
+pub(super) const BAILIAN_TEAM: [&str; 1] = ["BAILIAN_"];
+
+fn allowed(name: &str, own: &[&str]) -> bool {
+    let name = name.to_ascii_uppercase();
+    ENVIRONMENT.contains(&name.as_str()) || own.iter().any(|own| name.starts_with(own))
+}
+
+/// The CLI with those variables and its own, whose names start with `own`. The others can
+/// hold the keys of other providers.
+fn command(exe: &Path, own: &[&str]) -> Result<Command, Error> {
+    let mut command = Command::new(exe);
+    command
+        .env_clear()
+        .envs(env::vars_os().filter(|(name, _)| allowed(&name.to_string_lossy(), own)));
+    proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
+    Ok(command)
+}
+
+pub(super) fn bailian(exe: &Path, own: &[&str]) -> Result<Command, Error> {
+    let mut command = command(exe, own)?;
+    command
+        .env("DASHSCOPE_QUIET", "1")
+        .env("NO_UPDATE_NOTIFIER", "1")
+        .env("DO_NOT_TRACK", "1");
+    if let Some(config_dir) = bailian_config_dir(env::var_os("BAILIAN_CONFIG_DIR"))? {
+        command.env("BAILIAN_CONFIG_DIR", config_dir);
+    }
+    Ok(command)
+}
+
 pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
     if let Some(args) = bailian_usage_args(source) {
         let exe = bailian_executable().ok_or(Error::MissingCli)?;
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("DASHSCOPE_QUIET", "1")
-            .env("NO_UPDATE_NOTIFIER", "1")
-            .env("DO_NOT_TRACK", "1");
-        if let Some(config_dir) = bailian_config_dir(env::var_os("BAILIAN_CONFIG_DIR"))? {
-            command.env("BAILIAN_CONFIG_DIR", config_dir);
-        }
-        proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
+        let mut command = bailian(&exe, &BAILIAN)?;
+        command.args(args);
         return run_command(command, Duration::from_secs(15), cancel);
     }
     if source == Source::Ark {
         let exe = ark_executable().ok_or(Error::MissingCli)?;
         return run(
             &exe,
+            &["ARK", "VOLC"],
             &["usage", "plan", "--format", "json"],
             ("ARKCLI_NO_UPDATE_NOTIFIER", "1"),
             Duration::from_secs(10),
             cancel,
         );
     }
-    let (name, minimum, update_flag, update_value) = match source {
-        Source::Antigravity => ("agy", (1, 5, 22), "AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-        Source::Muse => ("muse", (1, 4, 13), "MUSE_NO_AUTO_UPDATE", "1"),
+    let (name, own, minimum, update) = match source {
+        Source::Antigravity => {
+            let update = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+            ("agy", "AGY_", (1, 5, 22), update)
+        }
+        Source::Muse => ("muse", "MUSE_", (1, 4, 13), ("MUSE_NO_AUTO_UPDATE", "1")),
         _ => return Err(Error::Unavailable),
     };
     let exe = executable(name).ok_or(Error::MissingCli)?;
     let run = |args, seconds| {
         run(
             &exe,
+            &[own],
             args,
-            (update_flag, update_value),
+            update,
             Duration::from_secs(seconds),
             cancel,
         )
@@ -184,14 +240,14 @@ pub(super) fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
 
 fn run(
     exe: &Path,
+    own: &[&str],
     args: &[&str],
     (flag, value): (&str, &str),
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
-    let mut command = Command::new(exe);
+    let mut command = command(exe, own)?;
     command.args(args).env(flag, value);
-    proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
     run_command(command, timeout, cancel)
 }
 
@@ -276,6 +332,34 @@ pub(super) fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cli_gets_no_variable_it_has_no_use_for() {
+        let exe = Path::new("fixture.exe");
+        let names = |command: &Command| -> Vec<_> {
+            let set = command.get_envs().filter(|(_, value)| value.is_some());
+            set.map(|(name, _)| name.to_string_lossy().to_ascii_uppercase())
+                .collect()
+        };
+        // Cargo sets these for a test, so they stand for what a shell has.
+        assert!(env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let plain = names(&command(exe, &["AGY_"]).unwrap());
+        assert!(
+            plain
+                .iter()
+                .all(|name| ENVIRONMENT.contains(&name.as_str()))
+        );
+        assert!(plain.iter().any(|name| name == "SYSTEMROOT"));
+        let own = names(&command(exe, &["CARGO_"]).unwrap());
+        assert!(own.iter().any(|name| name == "CARGO_MANIFEST_DIR"));
+        let bailian = names(&bailian(exe, &BAILIAN_TEAM).unwrap());
+        assert!(!bailian.iter().any(|name| name.starts_with("CARGO_")));
+        assert!(bailian.iter().any(|name| name == "DO_NOT_TRACK"));
+        for (name, team) in [("BAILIAN_CONFIG_DIR", true), ("DASHSCOPE_API_KEY", false)] {
+            assert!(allowed(name, &BAILIAN));
+            assert_eq!(allowed(name, &BAILIAN_TEAM), team);
+        }
+    }
 
     const CHILD_ROLE: &str = "TOKEN_MONITOR_CLI_FIXTURE_ROLE";
     const CHILD_FILE: &str = "TOKEN_MONITOR_CLI_FIXTURE_FILE";

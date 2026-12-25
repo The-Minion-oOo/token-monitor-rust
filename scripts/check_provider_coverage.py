@@ -26,7 +26,12 @@ QUOTA_ALIASES = {
     "sub2api": "thirdparty",
     "custom-balance": "thirdparty",
     "zai-cn": "zai",
+    "mimo-console": "mimo",
     "mimo-plan-cn": "mimo",
+    "minimax-balance": "minimax",
+    "minimax-balance-cn": "minimax",
+    "minimax-cn": "minimax",
+    "opencode-console": "opencode",
     "workbuddy-international": "workbuddy",
 }
 

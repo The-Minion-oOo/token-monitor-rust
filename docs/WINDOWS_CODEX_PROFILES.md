@@ -1,6 +1,6 @@
 # Codex profiles in Windows Limits
 
-Use **Home → Codex limits → Codex accounts** to select the profile that Token Monitor uses for Codex quota checks. Open **Add an existing Codex profile**, enter a label and its full local folder path, and save it.
+Open **Settings → AI Tool Limits → Codex** to select the profile that Token Monitor uses for Codex quota checks. Open **Add an existing Codex profile**, enter a label and its full local folder path, and save it.
 
 Prepare a separate folder for each sign-in. In a separate PowerShell session, set `CODEX_HOME` to the new folder and sign in using Codex. The CLI handles the sign-in and credential storage for that folder. [Codex authentication](https://learn.chatgpt.com/docs/auth#credential-storage)
 

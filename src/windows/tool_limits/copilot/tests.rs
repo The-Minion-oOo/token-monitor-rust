@@ -98,7 +98,11 @@ async fn copilot_job_owns_immediately_spawned_descendants() {
 }
 
 async fn reply_frame(writer: &mut (impl AsyncWriteExt + Unpin), id: &Value, data: Value) {
-    let body = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":data})).unwrap();
+    send_frame(writer, json!({"jsonrpc":"2.0","id":id,"result":data})).await;
+}
+
+async fn send_frame(writer: &mut (impl AsyncWriteExt + Unpin), frame: Value) {
+    let body = serde_json::to_vec(&frame).unwrap();
     writer
         .write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
         .await
@@ -142,6 +146,78 @@ async fn copilot_checks_only_account_quota_over_stdio() {
     );
     assert_eq!(response.rows[1].amount, Amount::Unlimited);
     assert_eq!(response.rows[1].resets_at, None);
+}
+
+#[tokio::test]
+async fn a_token_github_refused_is_told_from_a_failed_request() {
+    for (message, auth, expected) in [
+        (
+            "Request failed",
+            json!({"authErrors":["GitHub API 401: Bad credentials"]}),
+            Error::Unauthorized,
+        ),
+        (
+            "GET /copilot_internal/user returned 401",
+            json!({}),
+            Error::Unauthorized,
+        ),
+        (
+            "Request failed",
+            json!({"authErrors":["fetch failed"]}),
+            Error::Unavailable,
+        ),
+        ("Request 14012 failed", json!({}), Error::Unavailable),
+    ] {
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        let (reader, writer) = split(client);
+        let (requests, mut replies) = split(server);
+        let server = tokio::spawn(async move {
+            let mut requests = BufReader::new(requests);
+            let connect = read_frame(&mut requests).await;
+            let ready = json!({"ok":true,"protocolVersion":4,"version":"fixture"});
+            reply_frame(&mut replies, &connect["id"], ready).await;
+            let quota = read_frame(&mut requests).await;
+            let error = json!({"code":-32603,"message":message});
+            send_frame(
+                &mut replies,
+                json!({"jsonrpc":"2.0","id":quota["id"],"error":error}),
+            )
+            .await;
+            let current = read_frame(&mut requests).await;
+            assert_eq!(current["method"], "account.getCurrentAuth");
+            reply_frame(&mut replies, &current["id"], auth).await;
+        });
+        let result = exchange(reader, writer, Path::new("."), &AtomicBool::new(false)).await;
+        server.await.unwrap();
+        assert_eq!(result.err(), Some(expected), "{message}");
+    }
+}
+
+#[test]
+fn only_old_folders_of_this_app_are_cleaned_up() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::Builder::new()
+        .prefix(HOME)
+        .tempdir_in(root.path())
+        .unwrap();
+    let home = home.keep();
+    fs::write(home.join("config.json"), "{}").unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("kept"), "").unwrap();
+    let path = |name: &str| root.path().join(name);
+    let link = path("token-monitor-copilot-link00");
+    let linked = std::os::windows::fs::symlink_dir(&elsewhere, &link).is_ok();
+    fs::write(path("token-monitor-copilot-file00"), "").unwrap();
+    fs::create_dir(path("token-monitor-copilot-notes-2026")).unwrap();
+    let now = SystemTime::now();
+    clean_up(root.path(), now);
+    assert!(home.exists(), "a check can still use it");
+    clean_up(root.path(), now + LEFT_BEHIND * 2);
+    assert!(!home.exists() && elsewhere.join("kept").exists());
+    assert!(path("token-monitor-copilot-file00").exists());
+    assert!(path("token-monitor-copilot-notes-2026").exists());
+    assert!(!linked || link.symlink_metadata().is_ok());
 }
 
 #[test]

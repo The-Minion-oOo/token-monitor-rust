@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::currency::written;
 use crate::windows::tool_limits::readings::{Amount, Reading, parse};
 
 fn fixtures() -> Value {
@@ -370,7 +371,7 @@ fn qoder_rejects_unbound_urls_and_unsafe_cookie_input_before_sending() {
                 Err(http::Error::Status(302))
             }
         ),
-        Err(Error::Unavailable)
+        Err(Error::Redirected)
     );
     assert_eq!(requests, 1);
 }
@@ -516,6 +517,10 @@ fn devin_checks_only_the_selected_organization_and_preserves_allowances() {
                 |host, route, method, headers| {
                     calls += 1;
                     assert_eq!(host, "app.devin.ai");
+                    if calls == 2 {
+                        assert_eq!(route, "/api/billing/subscription");
+                        return Ok(br#"{"plan":{"slug":"pro_trial"}}"#.to_vec());
+                    }
                     assert_eq!(route, "/api/org_fixtureA/billing/quota/usage");
                     assert!(matches!(method, http::Method::Get));
                     assert_eq!(
@@ -530,7 +535,8 @@ fn devin_checks_only_the_selected_organization_and_preserves_allowances() {
                 },
             )
             .unwrap();
-        assert_eq!(calls, 1);
+        assert_eq!(calls, 2);
+        assert_eq!(result.plan.as_deref(), Some("Pro Trial"));
         assert_eq!(
             result.rows.len(),
             usage.len() + usize::from(balance.is_some())
@@ -571,7 +577,8 @@ fn devin_rejects_wrong_credentials_scopes_and_quota_shapes() {
         ("Bearer cog_fixture", "org_fixtureA"),
         ("fixture", "org_fixtureA/other"),
         ("fixture", "org_fixtureA%2fother"),
-        ("fixture", "organizations/org_fixtureA"),
+        ("fixture", "https://example.test/org/fixture"),
+        ("fixture", "https://app.devin.ai/settings"),
         ("fixture", "org_"),
     ] {
         assert!(!Provider::Devin.configured(token, scope));
@@ -592,16 +599,19 @@ fn devin_rejects_wrong_credentials_scopes_and_quota_shapes() {
         json!({"hide_weekly_quota":"false","weekly_percentage":20}),
         json!({"daily_percentage":-1}),
     ] {
-        assert_eq!(parsers::devin(&body, "org_fixtureA"), Err(Error::Invalid));
+        assert_eq!(
+            parsers::devin(&body, Some("org_fixtureA")),
+            Err(Error::Invalid)
+        );
     }
     assert!(
-        parsers::devin(&json!({"daily_limit":40}), "org_fixtureA")
+        parsers::devin(&json!({"daily_limit":40}), Some("org_fixtureA"))
             .unwrap()
             .is_empty()
     );
     let spent = json!({"daily_percentage":100.4,"weekly_percentage":25});
     expected_meters(
-        &parsers::devin(&spent, "org_fixtureA").unwrap(),
+        &parsers::devin(&spent, Some("org_fixtureA")).unwrap(),
         &[100.0, 25.0],
     );
 }
@@ -778,10 +788,7 @@ fn command_code_labels_only_verified_user_ids() {
             |_, route, _, _| {
                 attempts += 1;
                 assert_eq!(route, COMMAND_CODE_CREDITS);
-                Err(match error {
-                    http::Error::Status(status) => http::Error::Status(status),
-                    http::Error::Transport => http::Error::Transport,
-                })
+                Err(error)
             },
         );
         assert!(result.is_err());
@@ -860,7 +867,7 @@ fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
             Provider::Zed => {
                 assert_eq!(
                     snapshot.rows[0].detail.as_deref(),
-                    Some("USD 3.75 of 15.00 used")
+                    Some("$3.75 of $15.00 used")
                 );
                 assert!(snapshot.rows.iter().all(|row| row.resets_at.is_none()));
             }
@@ -1119,113 +1126,430 @@ fn workbuddy_rejects_incomplete_or_unreliable_totals() {
     );
 }
 
+/// Answers `GET /route` and `POST /route` from `answers`, and anything else with a 404.
+/// Returns the result with the requests in order.
+fn served(
+    provider: Provider,
+    credential: &str,
+    workspace: &str,
+    answers: &[(&str, Result<Value, u32>)],
+    check: impl Fn(&str, &[(&str, &str)]),
+) -> (Result<Snapshot, Error>, Vec<String>) {
+    let mut asked = Vec::new();
+    let result = provider.check_with(
+        credential,
+        workspace,
+        &AtomicBool::new(false),
+        |host, route, method, headers| {
+            check(host, headers);
+            let name = match method {
+                http::Method::Get => format!("GET {route}"),
+                http::Method::PostJson(_) => format!("POST {route}"),
+            };
+            let answer = answers.iter().find(|(route, _)| *route == name);
+            asked.push(name);
+            match answer {
+                Some((_, Ok(body))) => Ok(body.to_string().into_bytes()),
+                Some((_, Err(status))) => Err(http::Error::Status(*status)),
+                None => Err(http::Error::Status(404)),
+            }
+        },
+    );
+    (result, asked)
+}
+
+/// Each row as its label, amount and detail.
+fn shown(result: &Result<Snapshot, Error>) -> Vec<String> {
+    let rows = result.as_ref().unwrap().rows.iter();
+    rows.map(|row| {
+        let amount = match &row.amount {
+            Amount::Used(used) => format!("{used}%"),
+            Amount::Balance { currency, total } => written(currency, total),
+            _ => "unlimited".into(),
+        };
+        let detail = row.detail.as_deref();
+        let detail = detail.map(|detail| format!(" ({detail})"));
+        format!("{} {amount}{}", row.label, detail.unwrap_or_default())
+    })
+    .collect()
+}
+
+const CURSOR_SUMMARY: &str = "GET /api/usage-summary";
+const CURSOR_PLAN: &str = "POST /api/dashboard/get-plan-info";
+const CURSOR_SAND: &str = "POST /api/dashboard/get-sand-usage-status";
+const CURSOR_PREPAID: &str = "POST /api/dashboard/get-user-prepaid-billing";
+const CURSOR_USER: &str = "GET /api/auth/me";
+
+fn cursor(answers: &[(&str, Result<Value, u32>)]) -> (Result<Snapshot, Error>, Vec<String>) {
+    served(
+        Provider::Cursor,
+        "Cookie: WorkosCursorSessionToken=fixture-session",
+        "",
+        answers,
+        |host, headers| {
+            assert_eq!(host, "cursor.com");
+            let cookie = ("Cookie", "WorkosCursorSessionToken=fixture-session");
+            assert_eq!(headers[0], cookie);
+            assert!(headers.contains(&("Referer", "https://cursor.com/dashboard")));
+        },
+    )
+}
+
 #[test]
-fn cursor_legacy_spend_uses_only_the_confirmed_individual_cap() {
+fn cursor_legacy_plans_show_requests_or_pools_and_one_spend() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/cursor_legacy_quota_fixture.json"
     ))
     .unwrap();
-    let mut calls = 0;
-    let result = Provider::CursorLegacy
-        .check_with(
-            "Cookie: WorkosCursorSessionToken=fixture-session",
-            "",
-            &AtomicBool::new(false),
-            |host, route, method, headers| {
-                calls += 1;
-                assert_eq!(host, "cursor.com");
-                assert_eq!(
-                    headers,
-                    [
-                        ("Cookie", "WorkosCursorSessionToken=fixture-session"),
-                        ("Accept", "application/json"),
-                        ("Referer", "https://cursor.com/dashboard")
-                    ]
-                );
-                if calls == 1 {
-                    assert_eq!(route, "/api/dashboard/get-plan-info");
-                    assert!(matches!(method, http::Method::PostJson(b"{}")));
-                    Ok(serde_json::to_vec(&fixture["plan"]).unwrap())
-                } else {
-                    assert_eq!(route, "/api/usage-summary");
-                    assert!(matches!(method, http::Method::Get));
-                    Ok(serde_json::to_vec(&fixture["usage"]).unwrap())
-                }
-            },
-        )
-        .unwrap();
-    assert_eq!(calls, 2);
-    assert_eq!(result.rows.len(), 1);
-    let row = &result.rows[0];
+    let mut answers = vec![
+        (CURSOR_SUMMARY, Ok(fixture["usage"].clone())),
+        (CURSOR_PLAN, Ok(fixture["plan"].clone())),
+    ];
+    let (result, asked) = cursor(&answers);
     assert_eq!(
-        row.amount,
-        Amount::Balance {
-            currency: "USD".into(),
-            total: "12.50".into()
-        }
+        asked,
+        [CURSOR_SUMMARY, CURSOR_PLAN, CURSOR_SAND, CURSOR_USER]
     );
+    assert_eq!(result.as_ref().unwrap().plan.as_deref(), Some("Pro"));
     assert_eq!(
-        row.detail.as_deref(),
-        Some("25.0% of USD 50.00 · USD 37.50 remaining")
+        shown(&result),
+        [
+            "Cursor Models 50%",
+            "Other Models 80%",
+            "Team pool $88.00 (88.0% of $100.00 · $12.00 remaining)",
+            "On-demand spend $12.50 (25.0% of $50.00 · $37.50 remaining)",
+        ]
     );
-    assert_eq!(row.resets_at, Some("2027-01-01T00:00:00Z".parse().unwrap()));
+    let reset = Some("2027-01-01T00:00:00Z".parse().unwrap());
+    let rows = &result.unwrap().rows;
+    assert!(rows.iter().all(|row| row.resets_at == reset));
+
+    // An older plan counts requests, and the plan has the date the summary leaves out.
+    let user = "GET /api/usage?user=auth0%7Cfixture";
+    answers[0].1.as_mut().unwrap()["billingCycleEnd"] = Value::Null;
+    answers.extend([
+        (CURSOR_USER, Ok(json!({"sub": "auth0|fixture"}))),
+        (
+            user,
+            Ok(json!({"gpt-4": {"numRequests": 125, "maxRequestUsage": 500}})),
+        ),
+        (
+            CURSOR_SAND,
+            Ok(json!({
+                "usagePercent": 12.5,
+                "hasNonZeroIncludedLimit": true,
+                "currentPeriodStart": "1798416000000",
+                "nextResetTimestampUtc": "1799020800000"
+            })),
+        ),
+    ]);
+    let (result, _) = cursor(&answers);
+    assert_eq!(
+        shown(&result)[..2],
+        ["Requests 25% (125 of 500 requests used)", "Grok Bot 12.5%"]
+    );
+    let rows = result.unwrap().rows;
+    assert_eq!(
+        (rows[0].resets_at, rows[1].minutes),
+        (reset, Some(10_080.0))
+    );
 }
 
 #[test]
-fn cursor_legacy_spend_rejects_other_sessions_and_unverified_plans() {
+fn cursor_unified_plans_show_one_pool_and_the_prepaid_balance() {
+    let summary = json!({
+        "membershipType": "",
+        "billingCycleEnd": "2027-01-01T00:00:00Z",
+        "individualUsage": {"plan": {"totalPercentUsed": 61, "autoPercentUsed": 5}}
+    });
+    let plan = |period: &str| {
+        json!({"isMerged": true, "planInfo": {
+            "planName": "pro_plus", "includedUsagePeriod": period,
+            "includedUsageResetsAt": "1798416000000"
+        }})
+    };
+    let (weekly, monthly) = (
+        plan("INCLUDED_USAGE_PERIOD_WEEKLY"),
+        plan("INCLUDED_USAGE_PERIOD_MONTHLY"),
+    );
+    let sand = json!({"isUnified": true, "usagePercent": 30, "hasNonZeroIncludedLimit": true});
+    let prepaid = (CURSOR_PREPAID, Ok(json!({"availableCents": "1250"})));
+    let read = |plan: &Value, sand: Result<Value, u32>| {
+        cursor(&[
+            (CURSOR_SUMMARY, Ok(summary.clone())),
+            (CURSOR_PLAN, Ok(plan.clone())),
+            (CURSOR_SAND, sand),
+            prepaid.clone(),
+        ])
+    };
+    let (result, asked) = read(&weekly, Ok(sand));
+    assert_eq!(asked.last().unwrap(), CURSOR_PREPAID);
+    let rows = ["Included usage 30%", "Prepaid balance $12.50"];
+    assert_eq!(shown(&result), rows);
+    let result = result.unwrap();
+    assert_eq!(result.plan.as_deref(), Some("Pro Plus"));
+    let weekly_reset = Some("2026-12-28T00:00:00Z".parse().unwrap());
+    assert_eq!(result.rows[0].resets_at, weekly_reset);
+    assert_eq!(result.rows[0].minutes, Some(10_080.0));
+    // The monthly figure doesn't stand for a weekly pool.
+    let (result, _) = read(&weekly, Err(500));
+    assert_eq!(shown(&result), ["Prepaid balance $12.50"]);
+    let (result, _) = read(&monthly, Err(500));
+    assert_eq!(shown(&result)[0], "Included usage 61%");
+}
+
+#[test]
+fn cursor_refuses_other_cookies_and_stops_at_a_busy_or_signed_out_server() {
     for input in [
         "fixture-session",
         "OtherCookie=fixture",
         "WorkosCursorSessionToken=fixture; OtherCookie=fixture",
     ] {
-        assert_eq!(
-            Provider::CursorLegacy.check_with(
-                input,
-                "",
-                &AtomicBool::new(false),
-                |_, _, _, _| panic!("must not forward other credentials")
-            ),
-            Err(Error::Unauthorized)
-        );
+        let sent = |_: &str, _: &[(&str, &str)]| panic!("must not forward other credentials");
+        let (result, _) = served(Provider::Cursor, input, "", &[], sent);
+        assert_eq!(result, Err(Error::Unauthorized));
     }
-    for plan in [
-        json!({}),
-        json!({"isMerged":true,"planInfo":{"includedUsagePeriod":"INCLUDED_USAGE_PERIOD_WEEKLY"}}),
-    ] {
-        let mut calls = 0;
-        let result = Provider::CursorLegacy.check_with(
-            "WorkosCursorSessionToken=fixture",
+    let (result, asked) = cursor(&[(CURSOR_SUMMARY, Err(401))]);
+    assert_eq!((result, asked.len()), (Err(Error::Unauthorized), 1));
+    let usage = json!({"individualUsage": {"onDemand": {"used": 1250}}});
+    let (result, asked) = cursor(&[(CURSOR_SUMMARY, Ok(usage.clone())), (CURSOR_PLAN, Err(429))]);
+    assert_eq!((result, asked.len()), (Err(Error::Throttled), 2));
+    // Without either plan answer only the spend is certain.
+    let (result, _) = cursor(&[(CURSOR_SUMMARY, Ok(usage))]);
+    assert_eq!(shown(&result), ["On-demand spend $12.50"]);
+    let (result, _) = cursor(&[(CURSOR_SUMMARY, Ok(json!({})))]);
+    assert_eq!(result, Err(Error::Unavailable));
+}
+
+#[test]
+fn mimo_console_shows_the_plan_and_balance_of_one_session() {
+    let balance = "GET /platform/api/v1/balance";
+    let detail = "GET /platform/api/v1/tokenPlan/detail";
+    let usage = "GET /platform/api/v1/tokenPlan/usage";
+    let spend = "GET /platform/api/v1/usage";
+    let read = |answers: &[(&str, Result<Value, u32>)]| {
+        served(
+            Provider::MimoConsole,
+            "other=1; userId=fixture-user; mimo-mi-st_serviceToken=fixture-token",
             "",
-            &AtomicBool::new(false),
-            |_, route, _, _| {
-                calls += 1;
-                assert_eq!(route, "/api/dashboard/get-plan-info");
-                Ok(serde_json::to_vec(&plan).unwrap())
+            answers,
+            |host, headers| {
+                assert_eq!(host, "mimo.mi.com");
+                let cookie = "mimo-mi-st_serviceToken=fixture-token; userId=fixture-user";
+                assert_eq!(headers[0], ("Cookie", cookie));
             },
-        );
-        assert_eq!(result, Err(Error::Unavailable));
-        assert_eq!(calls, 1);
+        )
+    };
+    let wallet = || Ok(json!({"code": 0, "data": {"balance": "1,012.50", "currency": "cny"}}));
+    let plan = |status: &str, end: &str| {
+        Ok(json!({"code": 0, "data": {
+            "planCode": "max_monthly", "planStatus": status, "currentPeriodEnd": end
+        }}))
+    };
+    let month = || {
+        Ok(json!({"code": 0, "data": {"monthUsage": {"items": [
+            {"name": "month_total_token", "used": 250, "limit": 1000, "percent": 9.9}
+        ]}}}))
+    };
+    let (result, asked) = read(&[
+        (balance, wallet()),
+        (detail, plan("active", "2099-01-01 08:00:00")),
+        (usage, month()),
+        (
+            spend,
+            Ok(json!({"data": {"costUsage": {"currentMonthCost": "3.5"}}})),
+        ),
+    ]);
+    assert_eq!(asked, [balance, detail, usage, spend]);
+    assert_eq!(
+        shown(&result),
+        [
+            "Token Plan 25% (250 of 1000 credits used · 750 remaining)",
+            "Balance ¥1012.50 (¥3.50 spent this month)",
+        ]
+    );
+    let result = result.unwrap();
+    assert_eq!(result.plan.as_deref(), Some("Max Monthly"));
+    let end = Some("2099-01-01T08:00:00Z".parse().unwrap());
+    assert_eq!(result.rows[0].resets_at, end);
+
+    // An ended plan has no pool, and only the balance is required.
+    let ended = plan("active", "2020-01-01 08:00:00");
+    let (result, _) = read(&[(balance, wallet()), (detail, ended), (usage, month())]);
+    assert_eq!(shown(&result), ["Balance ¥1012.50"]);
+    let (result, _) = read(&[(balance, wallet())]);
+    assert_eq!(result.unwrap().plan.as_deref(), Some("Pay-as-you-go"));
+    for refused in [Err(302), Err(401), Err(403), Ok(json!({"code": 401}))] {
+        let (result, asked) = read(&[(balance, refused)]);
+        assert_eq!((result, asked.len()), (Err(Error::Unauthorized), 1));
     }
-    let missing_personal = json!({"individualUsage":{"onDemand":{"limit":100}},"teamUsage":{"onDemand":{"used":10,"limit":100}}});
-    assert_eq!(
-        parsers::cursor_legacy_spend(&missing_personal, None),
-        Err(Error::Unavailable)
+    assert!(!Provider::MimoConsole.configured("userId=fixture-user", ""));
+}
+
+#[test]
+fn the_opencode_console_reads_one_workspace() {
+    let (orgs, go, billing) = (
+        "GET /console/api/orgs",
+        "GET /console/api/go/status",
+        "GET /console/api/billing/status",
     );
-    let plan_end = parsers::cursor_legacy_plan(
-        &json!({"isMerged":false,"planInfo":{"billingCycleEnd":"1798761600000"}}),
-    )
-    .unwrap();
-    let without_date = json!({"individualUsage":{"onDemand":{"used":1250,"limit":5000}}});
-    assert_eq!(
-        parsers::cursor_legacy_spend(&without_date, plan_end).unwrap()[0].resets_at,
-        Some("2027-01-01T00:00:00Z".parse().unwrap())
+    let read = |workspace: &str, answers: &[(&str, Result<Value, u32>)]| {
+        served(
+            Provider::OpenCodeConsole,
+            "auth=other; __Host-console_session=fixture-session",
+            workspace,
+            answers,
+            |host, headers| {
+                assert_eq!(host, "opencode.ai");
+                let cookie = "__Host-console_session=fixture-session";
+                assert_eq!(headers[0], ("Cookie", cookie));
+                if let Some(id) = headers.get(2) {
+                    assert_eq!(*id, ("x-org-id", "wrk_fixture"));
+                }
+            },
+        )
+    };
+    let window =
+        |used: &str| json!({"usedMicroCents": used, "limitMicroCents": "400", "resetsAt": null});
+    let status = || {
+        Ok(json!({"access": {
+            "endsAt": "2027-01-01T00:00:00Z",
+            "meters": {"fiveHour": window("100"), "week": window("200"), "month": window("500")}
+        }}))
+    };
+    let paid = |mode: &str| {
+        Ok(json!({
+            "billingMode": mode, "mode": "pay-as-you-go", "balanceMicroCents": "1250000000"
+        }))
+    };
+    let (result, asked) = read(
+        "",
+        &[
+            (
+                orgs,
+                Ok(json!([{"id": "bad"}, {"id": "wrk_fixture"}, {"id": "wrk_second"}])),
+            ),
+            (go, status()),
+            (billing, paid("prepaid")),
+        ],
     );
-    let mut dated = without_date;
-    dated["billingCycleEnd"] = json!("2027-02-01T00:00:00Z");
+    assert_eq!(asked, [orgs, go, billing]);
+    let rows = ["5-hour 25%", "Weekly 50%", "Monthly 100%", "Balance $12.50"];
+    assert_eq!(shown(&result), rows);
+    let rows = result.unwrap().rows;
+    let ends = Some("2027-01-01T00:00:00Z".parse().unwrap());
+    assert_eq!((rows[1].resets_at, rows[2].resets_at), (None, ends));
+
+    // A chosen workspace needs no list. Without a plan only the balance is left.
+    let address = "https://opencode.ai/workspace/wrk_fixture/billing?tab=1";
+    let none = (go, Ok(json!({"access": null})));
+    let (result, asked) = read(address, &[none.clone(), (billing, paid("prepaid"))]);
     assert_eq!(
-        parsers::cursor_legacy_spend(&dated, plan_end).unwrap()[0].resets_at,
-        Some("2027-02-01T00:00:00Z".parse().unwrap())
+        (shown(&result), asked.len()),
+        (vec!["Balance $12.50".into()], 2)
     );
+    let (result, _) = read("wrk_fixture", &[none, (billing, paid("seat"))]);
+    assert_eq!(result, Err(Error::Unavailable));
+    let (result, _) = read("wrk_fixture", &[(go, status()), (billing, Err(500))]);
+    assert_eq!(shown(&result).len(), 3);
+    let (result, _) = read("wrk_fixture", &[(go, Err(403))]);
+    assert_eq!(result, Err(Error::Forbidden));
+    for workspace in ["fixture", "https://example.test/workspace/wrk_fixture"] {
+        let session = "__Host-console_session=fixture-session";
+        assert!(!Provider::OpenCodeConsole.configured(session, workspace));
+    }
+}
+
+#[test]
+fn a_devin_organization_can_be_named_by_its_address() {
+    let usage = || Ok(json!({"daily_percentage": 10, "weekly_percentage": 20}));
+    let read = |organization: &str, answers: &[(&str, Result<Value, u32>)]| {
+        served(
+            Provider::Devin,
+            "fixture-bearer",
+            organization,
+            answers,
+            |host, headers| {
+                assert_eq!(host, "app.devin.ai");
+                let named = headers.iter().any(|(name, _)| *name == "x-cog-org-id");
+                assert!(!named);
+            },
+        )
+    };
+    let second = "GET /api/example-org/billing/quota/usage";
+    let plan = "GET /api/org/example-org/billing/subscription";
+    for organization in [
+        "example-org",
+        "org/example-org",
+        "https://app.devin.ai/org/example-org/settings/usage?tab=1",
+    ] {
+        let answers = [(second, usage()), (plan, Ok(json!({"slug": "teams-v2"})))];
+        let (result, asked) = read(organization, &answers);
+        let first = "GET /api/org/example-org/billing/quota/usage";
+        assert_eq!(asked, [first, second, plan]);
+        assert_eq!(shown(&result), ["Daily 10%", "Weekly 20%"]);
+        assert_eq!(result.unwrap().plan.as_deref(), Some("Teams"));
+    }
+    // A refused token isn't tried on another address.
+    let refused = ("GET /api/org/example-org/billing/quota/usage", Err(401));
+    let (result, asked) = read("example-org", &[refused]);
+    assert_eq!((result, asked.len()), (Err(Error::Unauthorized), 1));
+}
+
+#[test]
+fn a_workbuddy_enterprise_member_has_its_own_request() {
+    let (old, short) = (
+        "POST /v2/billing/meter/get-enterprise-user-usage",
+        "POST /billing/meter/get-enterprise-user-usage",
+    );
+    let read = |provider, body: &Value| {
+        served(
+            provider,
+            "fixture-token",
+            "team-1/user-1",
+            &[(old, Ok(body.clone()))],
+            |_, headers| {
+                assert_eq!(
+                    headers[2..],
+                    [
+                        ("X-User-Id", "user-1"),
+                        ("X-Enterprise-Id", "team-1"),
+                        ("X-Tenant-Id", "team-1"),
+                    ]
+                );
+            },
+        )
+    };
+    let usage = json!({"code": 0, "data": {
+        "limitNum": 200, "credit": 50.125, "cycleResetTime": 1_798_761_600_000_i64
+    }});
+    let (cn, asked) = read(Provider::WorkBuddyCn, &usage);
+    assert_eq!(asked, [old]);
+    let row = "Enterprise credits 25.0625% (50.13 of 200 credits used · 149.88 remaining)";
+    assert_eq!(shown(&cn), [row]);
+    // The international site tries its shorter address first.
+    let (ai, asked) = read(Provider::WorkBuddyInternational, &usage);
+    assert_eq!(asked, [short, old]);
+    let (cn, ai) = (&cn.unwrap().rows[0], &ai.unwrap().rows[0]);
+    assert_eq!(cn.resets_at, Some("2027-01-01T00:00:00Z".parse().unwrap()));
+    assert!(cn.account.is_some() && cn.account != ai.account);
+
+    let unlimited = json!({"data": {"data": {"limitNum": -1, "used": 7}}});
+    let (result, _) = read(Provider::WorkBuddyCn, &unlimited);
+    assert_eq!(
+        shown(&result),
+        ["Enterprise credits unlimited (7 credits used)"]
+    );
+    for (body, error) in [
+        (json!({"data": {"limitNum": -2, "used": 7}}), Error::Invalid),
+        (json!({"data": {"limitNum": 10}}), Error::Invalid),
+        (json!({"code": 401}), Error::Unauthorized),
+    ] {
+        assert_eq!(read(Provider::WorkBuddyCn, &body).0, Err(error));
+    }
+    for workspace in ["team-1", "team-1/", "team 1/user-1"] {
+        assert!(!Provider::WorkBuddyCn.configured("fixture-token", workspace));
+    }
 }
 
 #[test]
@@ -1519,5 +1843,20 @@ fn bailian_console_outputs_keep_reset_and_usage_windows() {
             snapshot.rows[0].resets_at,
             Some("2027-01-01T04:00:00Z".parse().unwrap())
         );
+    }
+}
+
+#[test]
+fn a_devin_plan_is_never_a_persons_name() {
+    let plan = |body| parsers::devin_plan(&body);
+    assert_eq!(plan(json!({"name": "Alex Example"})), None);
+    let named = json!({"name": "Alex Example", "plan": {"name": "pro_trial"}});
+    assert_eq!(plan(named).as_deref(), Some("Pro Trial"));
+    for (name, expected) in [
+        ("Pro", "Pro"),
+        ("teams-v2", "Teams"),
+        ("pro-trial", "Pro Trial"),
+    ] {
+        assert_eq!(plan(json!({"name": name})).as_deref(), Some(expected));
     }
 }

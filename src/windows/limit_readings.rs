@@ -1,12 +1,16 @@
-//! The limit readings the app already has, in one shape for the Edge Dock, the
-//! floating bubble and the tray. Nothing here starts a request.
+//! The limit readings the app already has, in one shape for Home, the Dashboard, the
+//! Edge Dock, the floating bubble and the tray. Nothing here starts a request.
 
-use super::{appearance::Palette, limit_settings, tool_limits};
+use super::codex_limits::history::Sample;
+use super::hub_receiver::AccountIdentity;
+use super::{appearance::Palette, limit_providers, limit_settings, tool_limits};
+use crate::desktop_locale::Language;
 use crate::tray_quota::{self, Observation, duration_label};
 use crate::usage::Tool;
 use chrono::{DateTime, Datelike, Local, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// A provider whose limits this version can read. Other names don't parse.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,15 +24,32 @@ impl Provider {
         [Self::CODEX, Self::CLAUDE]
             .into_iter()
             .find(|provider| provider.0 == id)
-            .or_else(|| tool_limits::provider(id).map(|(id, _, _)| Self(id)))
+            .or_else(|| tool_limits::provider(id).map(|(id, _)| Self(id)))
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::CODEX => "Codex",
-            Self::CLAUDE => "Claude Code",
-            Self(id) => tool_limits::provider(id).map_or(id, |(_, label, _)| label),
+            Self::CODEX | Self::CLAUDE => self.entry().settings_label,
+            Self(id) => tool_limits::provider(id).map_or(id, |(_, label)| label),
         }
+    }
+
+    pub(super) fn id(self) -> &'static str {
+        self.0
+    }
+
+    /// Where its readings come from, in the desktop app's words.
+    pub(super) fn source(self) -> &'static str {
+        match self {
+            Self::CODEX => "RPC",
+            Self::CLAUDE => "Local",
+            Self(id) => tool_limits::source_name(id),
+        }
+    }
+
+    /// The tool in the catalogue this provider belongs to.
+    pub(super) fn entry(self) -> &'static limit_providers::Entry {
+        limit_providers::find(self.0).expect("every provider is in the catalogue")
     }
 
     pub(super) fn short_label(self) -> &'static str {
@@ -36,7 +57,7 @@ impl Provider {
     }
 
     fn vendor(self) -> &'static str {
-        tool_limits::provider(self.0).map_or(self.0, |(_, _, vendor)| vendor)
+        self.entry().color
     }
 
     pub(super) fn color(self, palette: Palette) -> eframe::egui::Color32 {
@@ -122,26 +143,116 @@ impl Choice {
     ];
 }
 
+/// How the last check of a provider ended.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Status {
+    /// Nothing has been read and no check is on its way.
+    #[default]
+    Idle,
+    /// The first check has not finished yet.
+    Pending,
+    Ready,
+    SignedOut,
+    /// The provider refused the saved credential, or this Windows user can't open it.
+    Rejected,
+    /// Its CLI, its local source or its credential is missing, or the CLI is too old.
+    NotSetUp,
+    RateLimited,
+    Unavailable,
+}
+
+impl Status {
+    /// Whether the last good reading stays, as an old one, until a later check.
+    pub(super) fn passes(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Unavailable)
+    }
+}
+
+/// An enabled provider with its last good reading, which can be out of date.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct State {
+    pub(super) provider: Provider,
+    pub(super) status: Status,
+    pub(super) quota: Option<Quota>,
+    /// The saved account it belongs to. `None` for a sign-in on this computer.
+    pub(super) account: Option<u64>,
+}
+
+/// One account behind a reading. The key identifies it on the paired Hub, so it
+/// stays out of logs and reports.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Account {
+    pub(super) key: Option<AccountIdentity>,
+    pub(super) plan: Option<String>,
+    /// A prepaid balance, or `∞`.
+    pub(super) credits: Option<String>,
+    pub(super) reset_credits: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
+    /// Its account's place in `Quota::accounts`.
+    pub(super) owner: usize,
+    /// What the provider adds, such as `$5.00 used of $20.00`.
+    pub(super) detail: Option<String>,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
-    kind: Kind,
+    pub(super) kind: Kind,
     /// It covers everything the account can use. A pool for one model or
     /// feature doesn't, so an empty one says nothing about the rest.
     account: bool,
     /// A pool a provider reports beside the account's own windows.
-    extra: bool,
+    pub(super) extra: bool,
     pub(super) used: Option<f64>,
     /// A balance or another reading without a percentage.
     amount: Option<String>,
     pub(super) reset: Option<DateTime<Utc>>,
 }
 
+/// A Codex plan in the words of the desktop app. Codex names its three Pro tiers by price.
+pub(super) fn codex_plan(name: &str) -> Option<String> {
+    if name.len() > 64 || name.contains(|letter: char| letter == '@' || letter.is_control()) {
+        return None;
+    }
+    let name = name.to_lowercase();
+    let words = name.split(|letter: char| letter.is_whitespace() || "_-".contains(letter));
+    let words = words.filter(|word| !word.is_empty());
+    let words = words.skip_while(|word| ["codex", "chatgpt", "openai"].contains(word));
+    let words: Vec<_> = words.collect();
+    Some(match words.join(" ").as_str() {
+        "" => return None,
+        "pro" => "Pro 200".into(),
+        "prolite" | "pro lite" => "Pro 100".into(),
+        "promax" | "pro max" => "Pro 500".into(),
+        "teams" => "Team".into(),
+        "enterprise cbp usage based" => "Enterprise".into(),
+        "self serve business usage based" => "Business".into(),
+        _ => {
+            let shown = words.iter().map(|word| match *word {
+                "ai" | "api" | "cbp" | "gpt" | "k12" => word.to_uppercase(),
+                word => {
+                    let mut letters = word.chars();
+                    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+                    first.chain(letters).collect()
+                }
+            });
+            shown.collect::<Vec<_>>().join(" ")
+        }
+    })
+}
+
+/// Whether a provider can mean this reset. A wrong unit gives one that local time or a
+/// chart has no room for.
+pub(super) fn plausible(reset: &DateTime<Utc>) -> bool {
+    (2000..2100).contains(&reset.year())
+}
+
 impl Window {
     pub(super) fn timed(minutes: u32, used: f64, reset: Option<DateTime<Utc>>) -> Self {
         Self {
+            owner: 0,
+            detail: None,
             label: duration_label(minutes),
             minutes,
             kind: Kind::from_minutes(minutes.into()),
@@ -149,7 +260,7 @@ impl Window {
             extra: false,
             used: Some(used.clamp(0.0, 100.0)),
             amount: None,
-            reset,
+            reset: reset.filter(plausible),
         }
     }
 
@@ -172,6 +283,8 @@ impl Window {
         let (pool, name) = label.rsplit_once(" · ").unwrap_or(("", &label));
         let named = Kind::from_name(name);
         Self {
+            owner: 0,
+            detail: None,
             kind: minutes.map_or(named, Kind::from_minutes),
             // Factory calls the account's own pool Standard.
             account: named != Kind::Other && matches!(pool, "" | "Standard"),
@@ -180,12 +293,48 @@ impl Window {
             minutes: 0,
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
-            reset,
+            reset: reset.filter(plausible),
         }
+    }
+
+    /// How long it runs before it resets, when that is known.
+    pub(super) fn length(&self) -> Option<TimeDelta> {
+        let minutes = match self.kind {
+            _ if self.minutes > 0 => self.minutes,
+            Kind::Daily => 1440,
+            Kind::Weekly => 10080,
+            _ => return None,
+        };
+        Some(TimeDelta::minutes(minutes.into()))
     }
 
     pub(super) fn left(&self) -> Option<f64> {
         self.used.map(|used| 100.0 - used)
+    }
+
+    /// The name in the limits views. `short` names every window by its period, as Home does.
+    pub(super) fn title(&self, language: Language, short: bool) -> String {
+        let period = match self.kind {
+            Kind::Session => "Session",
+            Kind::Daily => "Daily",
+            Kind::Weekly => "Weekly",
+            Kind::Billing => "Monthly",
+            Kind::Other => "",
+        };
+        if self.minutes > 0 {
+            let duration = duration_label(self.minutes);
+            let pool = self.label.strip_suffix(&duration).unwrap_or_default();
+            let known = matches!(self.minutes, 300 | 1440 | 10080 | 43200);
+            let period = if known {
+                language.phrase(period)
+            } else {
+                &duration
+            };
+            return format!("{pool}{period}");
+        }
+        let generic = short && Kind::from_name(&self.label) != Kind::Other;
+        let name = if generic { period } else { &self.label };
+        language.phrase(name).into()
     }
 
     /// The reading without its label, such as `64%` or `$12.50`.
@@ -226,12 +375,17 @@ impl Window {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Quota {
     pub(super) provider: Provider,
+    /// Empty when the source names no account.
+    pub(super) accounts: Vec<Account>,
+    /// The windows of every account.
     pub(super) windows: Vec<Window>,
     pub(super) checked: DateTime<Utc>,
     /// When the reading is too old.
     expires: DateTime<Utc>,
     /// When it expires or one of its windows resets.
     pub(super) until: DateTime<Utc>,
+    /// Earlier readings of the same account, the newest first.
+    pub(super) history: Arc<[Sample]>,
 }
 
 impl Quota {
@@ -243,15 +397,26 @@ impl Quota {
         windows: impl IntoIterator<Item = Window>,
         now: DateTime<Utc>,
     ) -> Option<Self> {
+        Self::read(provider, checked, max_age, windows).current(now)
+    }
+
+    /// The reading as it came, even without a window that still counts.
+    pub(super) fn read(
+        provider: Provider,
+        checked: DateTime<Utc>,
+        max_age: TimeDelta,
+        windows: impl IntoIterator<Item = Window>,
+    ) -> Self {
         let expires = checked + max_age;
         Self {
             provider,
+            accounts: Vec::new(),
             windows: windows.into_iter().collect(),
             checked,
             expires,
             until: expires,
+            history: Arc::default(),
         }
-        .current(now)
     }
 
     /// The same reading later, without the windows that have reset.
@@ -267,6 +432,30 @@ impl Quota {
         (!quota.windows.is_empty()).then_some(quota)
     }
 
+    pub(super) fn expires(&self) -> DateTime<Utc> {
+        self.expires
+    }
+
+    /// Keeps a reading at least this long after its check, for an interval that got longer.
+    pub(super) fn keep_for(&mut self, max_age: TimeDelta) {
+        self.expires = self.expires.max(self.checked + max_age);
+        self.until = self.expires;
+    }
+
+    /// The reading of each account on its own, so that no surface takes one account's
+    /// window for another's.
+    pub(super) fn by_account(&self) -> impl Iterator<Item = Self> {
+        (0..self.accounts.len().max(1)).map(|owner| {
+            let mut quota = self.clone();
+            quota.accounts = self.accounts.get(owner).cloned().into_iter().collect();
+            quota.windows.retain(|window| window.owner == owner);
+            for window in &mut quota.windows {
+                window.owner = 0;
+            }
+            quota
+        })
+    }
+
     pub(super) fn local_codex(reading: &Observation, now: DateTime<Utc>) -> Option<Self> {
         let windows = reading.current(now).0.map(|window| {
             Window::timed(
@@ -275,13 +464,14 @@ impl Quota {
                 window.reset_at(),
             )
         });
-        Self::new(
-            Provider::CODEX,
-            reading.at(),
-            tray_quota::MAX_AGE,
-            windows,
-            now,
-        )
+        let age = tray_quota::MAX_AGE;
+        let mut quota = Self::new(Provider::CODEX, reading.at(), age, windows, now)?;
+        let plan = reading.plan.as_deref().and_then(codex_plan);
+        quota.accounts.extend(plan.map(|plan| Account {
+            plan: Some(plan),
+            ..Default::default()
+        }));
+        Some(quota)
     }
 
     /// The provider and its first two windows on one line.
@@ -349,6 +539,74 @@ fn lowest<'a>(windows: impl Iterator<Item = &'a Window>) -> Option<&'a Window> {
         .min_by(|a, b| b.used.partial_cmp(&a.used).unwrap())
 }
 
+/// The states of the enabled tools in order. A tool without any says it isn't set up, and
+/// one of its checks that found no sign-in is left out beside another that did.
+pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -> Vec<State> {
+    let own = |entry: &limit_providers::Entry| {
+        let own = states.iter();
+        let own = own.filter(|state| state.provider.entry().id == entry.id);
+        let mut own: Vec<_> = own.cloned().collect();
+        if own.is_empty() {
+            let provider = entry.adapters.first().and_then(|id| Provider::find(id));
+            own.extend(provider.map(|provider| State {
+                provider,
+                status: Status::NotSetUp,
+                quota: None,
+                account: None,
+            }));
+        }
+        let missing = |state: &State| state.status == Status::NotSetUp && state.account.is_none();
+        let found = own.iter().any(|state| !missing(state));
+        let mut first = true;
+        own.retain(|state| !missing(state) || (!found && std::mem::take(&mut first)));
+        own
+    };
+    shown.into_iter().flat_map(own).collect()
+}
+
+/// The current reading of each account.
+pub(super) fn current(states: Vec<State>, now: DateTime<Utc>) -> Vec<Quota> {
+    let quotas = states.iter().filter_map(|state| state.quota.as_ref());
+    let accounts = quotas.flat_map(Quota::by_account);
+    accounts.filter_map(|quota| quota.current(now)).collect()
+}
+
+/// The account with the least left in the chosen window, as in the desktop app. One that
+/// only has an amount comes after those with a percentage.
+pub(super) fn lowest_account(
+    quotas: &[Quota],
+    provider: Option<Provider>,
+    choice: Choice,
+) -> Option<(&Quota, &Window)> {
+    let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
+    quotas
+        .iter()
+        .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
+        .filter_map(|quota| Some((quota, quota.headline(choice)?)))
+        .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+}
+
+/// One account of each provider in their order: the one with the shortest window, then the
+/// one with the least left in it.
+pub(super) fn leading(quotas: &[Quota]) -> Vec<&Quota> {
+    let mut leading: Vec<(&Quota, &Window)> = Vec::new();
+    let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
+    let rank = |a: &Window, b: &Window| a.kind.cmp(&b.kind).then(left(a).total_cmp(&left(b)));
+    for quota in quotas {
+        let Some(window) = quota.window(Choice::Primary) else {
+            continue;
+        };
+        let mut known = leading.iter_mut();
+        match known.find(|(known, _)| known.provider == quota.provider) {
+            Some(known) if rank(window, known.1).is_lt() => *known = (quota, window),
+            Some(_) => (),
+            None => leading.push((quota, window)),
+        }
+    }
+    leading.into_iter().map(|(quota, _)| quota).collect()
+}
+
+/// The first account of a provider. Codex and Claude Code have one.
 pub(super) fn find(quotas: &[Quota], provider: Provider) -> Option<&Quota> {
     quotas.iter().find(|quota| quota.provider == provider)
 }
@@ -371,6 +629,22 @@ pub(super) mod tests {
     pub(in crate::windows) fn quota(provider: Provider, windows: Vec<Window>) -> Quota {
         let now = Utc::now();
         Quota::new(provider, now, TimeDelta::minutes(5), windows, now).unwrap()
+    }
+
+    #[test]
+    fn codex_plans_have_the_names_of_the_desktop_app() {
+        for (name, shown) in [
+            ("plus", Some("Plus")),
+            ("pro", Some("Pro 200")),
+            ("prolite", Some("Pro 100")),
+            ("ChatGPT_Pro-Max", Some("Pro 500")),
+            ("self_serve_business_usage_based", Some("Business")),
+            ("edu_k12", Some("Edu K12")),
+            ("chatgpt", None),
+            ("ada@example.com", None),
+        ] {
+            assert_eq!(codex_plan(name).as_deref(), shown, "{name}");
+        }
     }
 
     #[test]
@@ -440,6 +714,38 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn one_account_leads_and_its_windows_stay_together() {
+        let provider = Provider::find("deepseek").unwrap();
+        let read = |session, weekly| {
+            let windows = [(300, session), (10_080, weekly)];
+            let windows = windows.map(|(minutes, used)| Window::timed(minutes, used, None));
+            quota(provider, windows.into())
+        };
+        // The first has less left this week, the second in this session.
+        let quotas = [read(10.0, 90.0), read(50.0, 20.0)];
+        let lowest = |choice| {
+            let (quota, window) = lowest_account(&quotas, Some(provider), choice).unwrap();
+            (quota == &quotas[1], window.used)
+        };
+        assert_eq!(lowest(Choice::Primary), (true, Some(50.0)));
+        assert_eq!(lowest(Choice::Weekly), (false, Some(90.0)));
+        assert!(lowest_account(&quotas, Some(Provider::CODEX), Choice::Primary).is_none());
+        assert_eq!(leading(&quotas), [&quotas[1]]);
+        assert_eq!(
+            quotas[1].summary(false),
+            "DeepSeek · 5h 50% left · 7d 80% left"
+        );
+        // A spent week stops that account, so it leads.
+        let spent = [read(10.0, 100.0), read(50.0, 20.0)];
+        let (first, window) = lowest_account(&spent, None, Choice::Primary).unwrap();
+        assert_eq!((first == &spent[0], window.left()), (true, Some(0.0)));
+        // An account without the short window comes after one that has it.
+        let weekly = quota(provider, vec![Window::timed(10_080, 99.0, None)]);
+        let mixed = [weekly, read(5.0, 5.0)];
+        assert_eq!(leading(&mixed), [&mixed[1]]);
+    }
+
+    #[test]
     fn a_reading_expires_and_drops_windows_that_have_reset() {
         let now = Utc::now();
         let soon = now + TimeDelta::minutes(2);
@@ -461,10 +767,85 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn accounts_stay_apart_and_a_missing_sign_in_is_shown_only_alone() {
+        let provider = Provider::find("deepseek").unwrap();
+        let read = |used, plan: Option<&str>| {
+            let mut quota = quota(provider, vec![Window::timed(300, used, None)]);
+            quota.accounts.extend(plan.map(|plan| Account {
+                plan: Some(plan.into()),
+                ..Default::default()
+            }));
+            quota
+        };
+        let state = |quota| State {
+            provider,
+            status: Status::Ready,
+            quota: Some(quota),
+            account: None,
+        };
+        // One check can report several accounts.
+        let mut both = read(20.0, Some("Pro"));
+        both.accounts.push(Account::default());
+        both.windows.push(Window {
+            owner: 1,
+            ..Window::timed(300, 30.0, None)
+        });
+        let states = [read(10.0, None), both].map(state);
+        let split = current(states.into(), Utc::now());
+        let used = |quota: &Quota| quota.windows[0].used.unwrap();
+        assert_eq!(
+            split.iter().map(used).collect::<Vec<_>>(),
+            [10.0, 20.0, 30.0]
+        );
+        assert_eq!(split[1].accounts[0].plan.as_deref(), Some("Pro"));
+        assert!(split.iter().all(|quota| quota.accounts.len() <= 1));
+
+        let state = |id: &str, status, account| State {
+            provider: Provider::find(id).unwrap(),
+            status,
+            quota: None,
+            account,
+        };
+        let shown = |states| -> Vec<_> {
+            let entry = |id| limit_providers::find(id).unwrap();
+            arrange(vec![entry("minimax"), entry("qoder")], states)
+                .into_iter()
+                .map(|state| (state.provider.0, state.status, state.account))
+                .collect()
+        };
+        let missing = ("qoder", Status::NotSetUp, None);
+        assert_eq!(shown(vec![])[0], ("minimax", Status::NotSetUp, None));
+        let states = vec![
+            state("minimax", Status::NotSetUp, None),
+            state("minimax-cn", Status::Ready, None),
+        ];
+        assert_eq!(
+            shown(states),
+            [("minimax-cn", Status::Ready, None), missing]
+        );
+        let states = vec![
+            state("minimax", Status::NotSetUp, None),
+            state("minimax-cn", Status::NotSetUp, None),
+        ];
+        let alone = ("minimax", Status::NotSetUp, None);
+        assert_eq!(shown(states), [alone, missing]);
+        let states = vec![
+            state("minimax", Status::Rejected, Some(1)),
+            state("minimax", Status::Ready, Some(2)),
+        ];
+        let accounts = [
+            ("minimax", Status::Rejected, Some(1)),
+            ("minimax", Status::Ready, Some(2)),
+            missing,
+        ];
+        assert_eq!(shown(states), accounts);
+    }
+
+    #[test]
     fn balances_keep_their_own_text_and_unknown_providers_do_not_parse() {
-        let balance = Window::named("Balance".into(), None, None, Some("USD 12.50".into()), None);
-        assert_eq!(balance.value(true), "USD 12.50");
-        assert_eq!(balance.row(false), "Balance USD 12.50");
+        let balance = Window::named("Balance".into(), None, None, Some("$12.50".into()), None);
+        assert_eq!(balance.value(true), "$12.50");
+        assert_eq!(balance.row(false), "Balance $12.50");
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {
             let saved = serde_json::to_string(&Provider::find(id).unwrap()).unwrap();

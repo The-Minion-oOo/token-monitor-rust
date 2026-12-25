@@ -1,8 +1,11 @@
+use crate::desktop_look::rows;
 use ::http::Uri;
 use chrono::{DateTime, Utc};
-use eframe::egui::{TextEdit, Ui};
+use eframe::egui::Ui;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use zeroize::Zeroize;
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +44,8 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub(super) struct Draft {
     server: String,
     user_id: String,
@@ -70,38 +75,45 @@ impl Default for Draft {
 }
 
 impl Draft {
-    pub fn ui(&mut self, ui: &mut Ui, mode: Mode) -> bool {
-        let mut changed = input(ui, "HTTPS server address", &mut self.server, 256);
+    pub fn clear(&mut self) {
+        for text in [
+            &mut self.server,
+            &mut self.user_id,
+            &mut self.endpoint,
+            &mut self.remaining,
+            &mut self.used,
+            &mut self.total,
+        ] {
+            text.zeroize();
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, mode: Mode) {
+        input(ui, "HTTPS server address", &mut self.server, 256);
         if mode == Mode::NewApiAccount {
-            changed |= input(ui, "Legacy user ID (optional)", &mut self.user_id, 20);
+            input(ui, "Legacy user ID (optional)", &mut self.user_id, 20);
         }
         if mode == Mode::Custom {
-            changed |= input(ui, "Balance path", &mut self.endpoint, 256);
-            changed |= input(
-                ui,
-                "JSON field for remaining balance",
-                &mut self.remaining,
-                160,
-            );
-            changed |= input(
-                ui,
-                "JSON field for used balance (optional)",
-                &mut self.used,
-                160,
-            );
-            changed |= input(
-                ui,
-                "JSON field for total balance (optional)",
-                &mut self.total,
-                160,
-            );
-            changed |= input(ui, "Balance currency", &mut self.currency, 8);
-            changed |= input(ui, "Unit divisor", &mut self.divisor, 24);
-            changed |= ui
-                .checkbox(&mut self.api_key_header, "Use X-API-Key header")
-                .changed();
+            for (label, value, limit) in [
+                ("Balance path", &mut self.endpoint, 256),
+                ("JSON field for remaining balance", &mut self.remaining, 160),
+                (
+                    "JSON field for used balance (optional)",
+                    &mut self.used,
+                    160,
+                ),
+                (
+                    "JSON field for total balance (optional)",
+                    &mut self.total,
+                    160,
+                ),
+                ("Balance currency", &mut self.currency, 8),
+                ("Unit divisor", &mut self.divisor, 24),
+            ] {
+                input(ui, label, value, limit);
+            }
+            rows::switch_row(ui, "Use X-API-Key header", &mut self.api_key_header);
         }
-        changed
     }
 
     pub fn request(&self, mode: Mode) -> Option<Request> {
@@ -153,11 +165,8 @@ impl Draft {
     }
 }
 
-fn input(ui: &mut Ui, name: &str, value: &mut String, limit: usize) -> bool {
-    let label = ui.label(name);
-    ui.add(TextEdit::singleline(value).char_limit(limit))
-        .labelled_by(label.id)
-        .changed()
+fn input(ui: &mut Ui, name: &str, value: &mut String, limit: usize) {
+    rows::field(ui, name, rows::text_edit(value).char_limit(limit));
 }
 
 #[derive(Debug)]
@@ -382,6 +391,7 @@ impl Request {
             rows,
             observed: Utc::now(),
             spending_enabled: None,
+            plan: None,
             notices,
         })
     }

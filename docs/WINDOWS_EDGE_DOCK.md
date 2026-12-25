@@ -22,11 +22,11 @@ The dock uses the same usage and pricing reports as Home. Limits items show read
 
 I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
 
-Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a choice between accounts, provider artwork, floating placement, or the glass style.
+Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a specific account for other providers than Codex, floating placement, or the glass style.
 
 ### Rail placement
 
-The Windows rail is 64 DIPs wide and sits 30% of the usable vertical travel down the selected display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep the rows aligned at fractional scaling.
+The Windows rail is 64 DIPs wide, curves into the screen edge at both ends, and sits 30% of the usable vertical travel down the selected display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep the rows aligned at fractional scaling.
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ flowchart LR
     Rail --> Card["Card for the item"]
 ```
 
-I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three Rust rows used 174 DIPs. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
+I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three Rust rows used 174 DIPs then and use 250 DIPs with the curved ends and the quota ring. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
 The Today card lists up to seven tools and grows to keep the cost above the hint. With more than seven, it shows the six largest and adds the rest together in one row. The rail stays in place while the card grows. Javis also shows six tools before its list scrolls. [Javis card list](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/edgeDock/dock.js#L2286)
 
@@ -70,11 +70,13 @@ A new dock starts with Today, Sessions, and Quota. **Items & indicators** shows 
 | Live rate | Tokens per second or minute | Both rates | Rate |
 | Sessions | A count, with the working tools or live rate below | Recent sessions | Running only, group by tool, what the rail shows |
 | Cache hit rate | Today's rate | Tokens from the cache and the rest | None |
-| Limits for a provider | One quota window with a bar | Each window, its reset, recent sessions, and usage | Quota window, usage, sessions |
+| Limits for a provider | Its mark in a ring of what is left, and the percentage | Each window with its reset and history, recent sessions, and usage | Quota window, rail value for Codex, usage, sessions |
 
-Percentages follow the Used or Remaining choice in AI Tool Limits. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
+Percentages follow the Used or Remaining choice in AI Tool Limits, and the card says which one it is. The ring always shows what is left. **Rail value** chooses between the current Codex account and the one with the least left. Only the selected Codex profile is read, so both show the same number for now. Other providers show the one with the least left. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
 
-Rows shrink from 58 to 46 DIPs to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
+A quota row takes 70 DIPs and any other row 56. They shrink to 54 and 48 to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
+
+**Quota history** opens the history of a quota in its card on hover, on click, or never. [Saved history](WINDOWS_QUOTA_HISTORY.md)
 
 Docks saved before this change keep their three rows and order. I skip items from a newer version that this one doesn't know. The next edit saves the list without them and copies the original file beside it with `.newer-1` in its name. Tests cover up to 24 items from 100% to 300% scaling and draw the rail and every card off screen. I haven't scrolled or edited the rail with a pointer on a real desktop yet.
 

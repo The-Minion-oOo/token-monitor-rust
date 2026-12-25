@@ -48,8 +48,13 @@ mod http;
 mod hub_receiver;
 mod installed_tools;
 mod launch;
+mod limit_checks;
+mod limit_credentials;
+mod limit_history;
+mod limit_providers;
 mod limit_readings;
 mod limit_settings;
+mod limits_view;
 mod model_chart;
 mod model_settings;
 mod motion;
@@ -106,6 +111,7 @@ use appearance::{Palette, TextSize, muted};
 #[cfg(test)]
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use codex_limits::history::archive::Archive;
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
@@ -152,7 +158,7 @@ enum Action {
     Sessions,
     Tools,
     Models,
-    CodexLimits,
+    Limits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
     CodexProxy(proxy::Saved),
     ConnectHub(String, String),
@@ -167,7 +173,6 @@ enum Action {
     ToolAccounts(String),
     HubToolLabel(usize, String),
     TopUps(Option<NaiveDate>),
-    ClaudeLimits,
     ProviderStatus,
     CheckProviderStatus,
     DiscordSharing(bool),
@@ -202,7 +207,7 @@ enum Action {
     DashboardFlowHover(bool),
     DashboardLimitsVisible(bool),
     DashboardLimitsHighlight(bool),
-    DashboardLimitsOrder(Option<dashboard_limits::Provider>),
+    DashboardLimitsOrder(limits_view::list::Change),
     DashboardLimitsRestartCollector,
     DashboardRibbon(dashboard_ribbon::RibbonGrouping),
     DashboardWindowTrendControls(dashboard_trends::BenchmarkControls),
@@ -577,14 +582,13 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "inspect-session-activity" => Action::InspectSessionActivity,
                 "tools" => Action::Tools,
                 "models" => Action::Models,
-                "codex-limits" => Action::CodexLimits,
+                "codex-limits" | "claude-limits" => Action::Limits,
                 "confirm-codex-profile" => {
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Confirm)
                 }
                 "cancel-codex-profile" => {
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Cancel)
                 }
-                "claude-limits" => Action::ClaudeLimits,
                 "provider-status" => Action::ProviderStatus,
                 "provider-status-check" => Action::CheckProviderStatus,
                 "discord-on" => Action::DiscordSharing(true),
@@ -658,13 +662,15 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "dashboard-window-limits-hide" => Action::DashboardLimitsVisible(false),
                 "dashboard-window-limits-highlight" => Action::DashboardLimitsHighlight(true),
                 "dashboard-window-limits-normal" => Action::DashboardLimitsHighlight(false),
-                "dashboard-window-limits-order-codex" => {
-                    Action::DashboardLimitsOrder(Some(dashboard_limits::Provider::Codex))
+                "dashboard-window-limits-order-codex" => Action::DashboardLimitsOrder(
+                    limits_view::list::Change::Move(limit_providers::CODEX, 0),
+                ),
+                "dashboard-window-limits-order-claude" => Action::DashboardLimitsOrder(
+                    limits_view::list::Change::Move(limit_providers::CLAUDE, 0),
+                ),
+                "dashboard-window-limits-order-auto" => {
+                    Action::DashboardLimitsOrder(limits_view::list::Change::Reset)
                 }
-                "dashboard-window-limits-order-claude" => {
-                    Action::DashboardLimitsOrder(Some(dashboard_limits::Provider::Claude))
-                }
-                "dashboard-window-limits-order-auto" => Action::DashboardLimitsOrder(None),
                 "dashboard-window-limits-restart-collector" => {
                     Action::DashboardLimitsRestartCollector
                 }
@@ -972,9 +978,6 @@ enum BenchmarkEvent {
     DashboardFlow {
         period: Period,
         evidence: dashboard_flow::Evidence,
-    },
-    DashboardLimits {
-        presentation: dashboard_limits::Presentation,
     },
     DashboardLimitsDemand {
         active: bool,
@@ -1594,9 +1597,9 @@ enum Page {
     Models,
     Projects,
     Sessions,
-    CodexLimits,
-    ClaudeLimits,
-    ToolLimits,
+    /// Earlier versions had a view for Codex, for Claude Code and for the other tools.
+    #[serde(alias = "codexLimits", alias = "claudeLimits", alias = "toolLimits")]
+    Limits,
     ProviderStatus,
     Plugins,
     Subscriptions,
@@ -2196,9 +2199,18 @@ struct TrayApp {
     surface_readings: (Vec<Quota>, Option<live_rate::Reading>),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
+    limit_providers: limit_providers::Providers,
+    limit_credentials: limit_credentials::Credentials,
+    limit_history: Arc<Archive>,
+    limit_checks: limit_checks::Checks,
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
-    tool_limits: tool_limits::Limits,
+    limit_reports: tool_limits::Reports,
+    limit_list: limits_view::list::List,
+    /// The accounts of the enabled providers, as the Limits page and Home show them.
+    limit_accounts: Vec<limits_view::Account>,
+    /// The account names a benchmark last reported.
+    reported_accounts: Vec<String>,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
@@ -2228,6 +2240,8 @@ struct TrayApp {
     devices: devices::View,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
+    /// Whether a person went to the Limits page, which can also be the first view.
+    limits_opened: bool,
     switcher: footer::Switcher,
     refresh_button: footer::Refresh,
     rate_pill: token_rate::Pill,
@@ -2329,9 +2343,42 @@ impl TrayApp {
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
         let export = export::Settings::new(&state_root);
-        let limit_settings = limit_settings::Settings::open(&state_root);
+        let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
+        let claude_home = options.config.claude_home.clone();
+        let dashboard_window = dashboard_window::Window::load(
+            &state_root,
+            &claude_home,
+            sender.clone(),
+            Arc::clone(&billing),
+        );
+        let mut limit_settings = limit_settings::Settings::open(&state_root);
+        // A folder from the command line belongs to a test or a comparison.
+        let first = options.new_profile && !options.benchmark && !options.isolated_profile;
+        let found = first.then(|| limit_providers::found(&options.config));
+        let limit_providers = limit_providers::Providers::start(
+            &state_root,
+            limit_settings.saved(),
+            dashboard_window.preferred_limits(),
+            found,
+        );
+        limit_providers.share_switches(&mut limit_settings);
         let limits = limit_settings.saved();
         limit_settings::share(&ctx, limits);
+        let limit_credentials = limit_credentials::Credentials::open(&state_root);
+        let limit_wake = ctx.clone();
+        let limit_history = Archive::open(
+            state_root.join("limit-history.json"),
+            limit_credentials.ids(),
+        );
+        let history = Arc::clone(&limit_history);
+        let check = move |job: &limit_checks::Job| {
+            let mut quota = tool_limits::check_in_background(job)?;
+            history.keep(job, &mut quota);
+            Ok(quota)
+        };
+        let limit_checks = limit_checks::Checks::new(check, move || {
+            limit_wake.request_repaint_of(egui::ViewportId::ROOT);
+        });
         let codex_limits = codex_limits::Limits::new(
             codex_limits::Source::Codex,
             options.config.codex_home.clone(),
@@ -2347,7 +2394,6 @@ impl TrayApp {
                 .join("claude-quota-history.json"),
             limits,
         );
-        let claude_home = options.config.claude_home.clone();
         let mut collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
@@ -2370,7 +2416,6 @@ impl TrayApp {
         if quota_enabled {
             collector.set_tray_quota(true);
         }
-        let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
         let mut app = Self {
             tray,
             edge_dock,
@@ -2384,9 +2429,16 @@ impl TrayApp {
             surface_readings: Default::default(),
             quota_enabled,
             limit_settings,
+            limit_providers,
+            limit_credentials,
+            limit_history,
+            limit_checks,
             codex_limits,
             claude_limits,
-            tool_limits: tool_limits::Limits::default(),
+            limit_reports: Default::default(),
+            limit_list: Default::default(),
+            limit_accounts: Vec::new(),
+            reported_accounts: Vec::new(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             plugins: desktop_plugins::Plugins::open(&state_root, options.benchmark),
@@ -2414,8 +2466,9 @@ impl TrayApp {
             support_report: support_report::Panel::default(),
             devices: devices::View::default(),
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
-            billing: Arc::clone(&billing),
+            billing,
             page: Page::Usage,
+            limits_opened: false,
             switcher: footer::Switcher::default(),
             refresh_button: footer::Refresh::default(),
             rate_pill: token_rate::Pill::default(),
@@ -2423,12 +2476,7 @@ impl TrayApp {
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
             overview: dashboard::Overview::default(),
-            dashboard_window: dashboard_window::Window::load(
-                &state_root,
-                &claude_home,
-                sender.clone(),
-                billing,
-            ),
+            dashboard_window,
             chrome,
             model_trends: None,
             model_trends_error: None,
@@ -2479,15 +2527,34 @@ impl TrayApp {
             reported_currency: None,
             reported_appearance: None,
         };
-        app.set_page(app.workspace_views.first(), &ctx);
+        app.configure_limits();
+        if !options.benchmark {
+            thread::spawn(tool_limits::clean_up);
+        }
+        app.show_page(app.workspace_views.first(), &ctx);
         Ok(app)
     }
 
-    fn limits(&mut self, page: Page) -> Option<&mut codex_limits::Limits> {
-        match page {
-            Page::CodexLimits => Some(&mut self.codex_limits),
-            Page::ClaudeLimits => Some(&mut self.claude_limits),
-            _ => None,
+    /// What the Limits page does with the readers of Codex and Claude Code.
+    fn limit_readers(&mut self) -> [&mut codex_limits::Limits; 2] {
+        [&mut self.codex_limits, &mut self.claude_limits]
+    }
+
+    /// Ends what was typed or opened for the limits.
+    fn leave_limits(&mut self) {
+        match self.page {
+            Page::Limits => {
+                self.plugins.close_quota_alert();
+                for limits in self.limit_readers() {
+                    limits.leave();
+                }
+            }
+            Page::Settings => {
+                self.limit_list.close();
+                self.limit_reports.close();
+                self.codex_limits.leave();
+            }
+            _ => (),
         }
     }
 
@@ -2593,31 +2660,52 @@ impl TrayApp {
         std::array::from_fn(|index| surfaces.iter().any(|wanted| wanted[index]))
     }
 
-    /// The limits already read by the limits pages or from a local file, in the
-    /// order of the Dashboard's Limits panel when one is set.
-    fn limit_readings(&self) -> Vec<Quota> {
+    /// Every enabled provider in the saved order, with the last reading of each account.
+    fn limit_states(&self) -> Vec<limit_readings::State> {
         let now = Utc::now();
         let codex = self.quota.as_ref();
         let codex = codex.and_then(|quota| Quota::local_codex(quota, now));
         let claude = self.claude_quota.and_then(|quota| quota.quota(now));
-        let mut first = [
-            self.codex_limits.choose(codex, now),
-            self.claude_limits.choose(claude, now),
-        ];
-        if self.dashboard_window.preferred_limits() == Some(dashboard_limits::Provider::Claude) {
-            first.reverse();
+        let mut states = self.limit_checks.states();
+        states.extend(self.codex_limits.state(codex, now));
+        states.extend(self.claude_limits.state(claude, now));
+        states.extend(self.limit_reports.states());
+        let mut shown = self.limit_providers.shown();
+        if self.benchmark {
+            let fixtures = self.limit_reports.states();
+            let fixtures = fixtures.map(|state| state.provider.entry());
+            shown.extend(fixtures.filter(|entry| !self.limit_providers.enabled(entry.id)));
         }
-        let tools = self.tool_limits.recent().iter();
-        first
-            .into_iter()
-            .flatten()
-            .chain(tools.filter_map(|quota| quota.current(now)))
-            .collect()
+        let mut states = limit_readings::arrange(shown, states);
+        for state in &mut states {
+            self.limit_providers.trim(state);
+        }
+        states
     }
 
-    /// The Codex limits as every surface shows them.
-    fn codex_quota(&self) -> Option<&Quota> {
-        limit_readings::find(&self.surface_readings.0, limit_readings::Provider::CODEX)
+    /// Reads the limits again for every view and surface.
+    fn read_limits(&mut self) -> Vec<Quota> {
+        let states = self.limit_states();
+        let hub = &self.hub_receiver;
+        let accounts = limits_view::accounts(states.clone(), |slot, key| {
+            let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
+            let named = named.or_else(|| self.limit_credentials.name(slot?));
+            (
+                key.and_then(|key| hub.provider_rank(key)),
+                named.map(Into::into),
+            )
+        });
+        if self.limit_accounts != accounts {
+            self.limit_accounts = accounts;
+        }
+        if self.benchmark {
+            let reported = self.limit_reports.account_names(&self.limit_accounts);
+            if self.reported_accounts != reported {
+                self.reported_accounts.clone_from(&reported);
+                emit_benchmark(BenchmarkEvent::ToolAccountCards { cards: reported });
+            }
+        }
+        limit_readings::current(states, Utc::now())
     }
 
     fn usage_freshness(&self) -> export::Freshness {
@@ -2644,16 +2732,9 @@ impl TrayApp {
                     .close_dialogs(ctx, egui::ViewportId::ROOT);
             }
             self.shortcuts.stop_recording();
-            self.tool_limits.close();
-            self.plugins.close_quota_alert();
-            if let Some(limits) = self.limits(self.page) {
-                limits.close();
-            }
+            self.leave_limits();
         } else if !self.visible {
             self.chrome.refresh_native_on_show();
-            if let Some(limits) = self.limits(self.page) {
-                limits.refresh(ctx);
-            }
         }
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -2667,6 +2748,9 @@ impl TrayApp {
         self.tray_start = false;
         self.hide_after_frame = false;
         self.quit_after_dashboard = false;
+        if visible && !std::mem::replace(&mut self.visible, visible) {
+            self.open_limits(ctx);
+        }
         self.visible = visible;
         self.report_hidden = self.benchmark && !visible;
         self.drawn_total = None;
@@ -2758,13 +2842,15 @@ impl TrayApp {
 
     fn quit(&mut self, ctx: &Context) {
         self.dashboard_window.close(ctx, self.benchmark);
+        self.quitting = true;
+        self.configure_limits();
         self.codex_limits.close();
         self.claude_limits.close();
-        self.tool_limits.close();
+        self.limit_list.close();
+        self.limit_reports.close();
         self.plugins.close_quota_alert();
         self.bubble.flush();
         self.tray.flush();
-        self.quitting = true;
         if self.export.in_progress() {
             self.message = Some("Finishing the export before quitting.");
         }
@@ -2774,6 +2860,27 @@ impl TrayApp {
     fn refresh(&mut self) {
         self.message = None;
         self.refresh_button.usage = self.collector.refresh();
+        self.refresh_limits();
+    }
+
+    /// Checks the background limits again now. A provider that asked for fewer requests
+    /// keeps its wait.
+    fn refresh_limits(&mut self) {
+        self.limit_checks.refresh(None);
+        self.codex_limits.check_again();
+    }
+
+    /// Reads Codex and Claude Code for the Limits page, unless the background already does.
+    /// Reads the limits for a person who opened their page and can see it. As the first
+    /// view it asks nothing at launch or in the tray.
+    fn open_limits(&mut self, ctx: &Context) {
+        if self.page == Page::Limits && self.limits_opened && self.visible {
+            for limits in self.limit_readers() {
+                if !limits.in_background() {
+                    limits.refresh(ctx);
+                }
+            }
+        }
     }
 
     fn open_home(&mut self, ctx: &Context) {
@@ -2783,9 +2890,17 @@ impl TrayApp {
     }
 
     fn set_page(&mut self, page: Page, ctx: &Context) {
-        if self.page == page && page != Page::Settings {
-            return;
+        let opened = std::mem::replace(&mut self.limits_opened, page == Page::Limits);
+        let changed = self.page != page;
+        if changed || page == Page::Settings {
+            self.show_page(page, ctx);
         }
+        if changed || !opened {
+            self.open_limits(ctx);
+        }
+    }
+
+    fn show_page(&mut self, page: Page, ctx: &Context) {
         if matches!(
             self.page,
             Page::Subscriptions | Page::TopUps | Page::Settings
@@ -2796,15 +2911,7 @@ impl TrayApp {
                 .expect("Billing")
                 .close_dialogs(ctx, egui::ViewportId::ROOT);
         }
-        if let Some(limits) = self.limits(self.page) {
-            limits.close();
-        }
-        if self.page == Page::CodexLimits {
-            self.plugins.close_quota_alert();
-        }
-        if self.page == Page::ToolLimits {
-            self.tool_limits.close();
-        }
+        self.leave_limits();
         if self.page == Page::Settings && page != Page::Settings {
             self.plugins.leave_settings();
         }
@@ -2828,9 +2935,6 @@ impl TrayApp {
         }
         self.page = page;
         self.refresh_button.leave();
-        if let Some(limits) = self.limits(page) {
-            limits.refresh(ctx);
-        }
         self.sync_settings_navigation();
         if let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -3374,8 +3478,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
-        let codex = limit_readings::find(&self.surface_readings.0, limit_readings::Provider::CODEX);
-        let limit_display = self.home_settings.limit_display();
+        let (home_limits, limit_options) = self.home_limits();
         let active_days_range = self.home_settings.active_days_range();
         let lifetime = dashboard::verified_lifetime_overview(
             data,
@@ -3424,8 +3527,8 @@ impl TrayApp {
                     previous = Some(section);
                     match section {
                         home::Section::Limits => {
-                            if home::limits(ui, codex, limit_display) {
-                                destination = Some(Page::CodexLimits);
+                            if limits_view::compact::home(ui, &home_limits, limit_options) {
+                                destination = Some(Page::Limits);
                             }
                         }
                         home::Section::Sessions => {
@@ -3611,12 +3714,25 @@ impl TrayApp {
     }
 
     fn sync_limit_settings(&mut self, ctx: &Context) {
-        let saved = self.limit_settings.saved();
-        limit_settings::share(ctx, saved);
-        self.codex_limits.configure(saved);
-        self.claude_limits.configure(saved);
+        self.limit_providers
+            .share_switches(&mut self.limit_settings);
+        limit_settings::share(ctx, self.limit_settings.saved());
+        self.configure_limits();
         self.sync_quota_sources();
         self.dashboard_window.repaint(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Benchmarks and a closing app check nothing in the background.
+    fn configure_limits(&mut self) {
+        self.limit_history.follow(self.limit_credentials.ids());
+        self.limit_providers.configure(
+            !self.benchmark && !self.quitting,
+            self.limit_settings.saved(),
+            &self.limit_credentials,
+            &mut self.limit_checks,
+            [&mut self.codex_limits, &mut self.claude_limits],
+        );
     }
 
     fn sync_quota_demand(&mut self) {
@@ -4104,28 +4220,23 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                 }
-                Action::CodexLimits | Action::ClaudeLimits => {
-                    let page = if matches!(action, Action::CodexLimits) {
-                        Page::CodexLimits
-                    } else {
-                        Page::ClaudeLimits
-                    };
-                    if self.page == page
-                        && let Some(limits) = self.limits(page)
-                    {
-                        limits.refresh(ctx);
+                Action::Limits => {
+                    if self.page == Page::Limits {
+                        for limits in self.limit_readers() {
+                            limits.refresh(ctx);
+                        }
                     }
-                    self.set_page(page, ctx);
+                    self.set_page(Page::Limits, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::CodexAccount(action)
-                    if self.benchmark && self.page == Page::CodexLimits && self.visible =>
+                    if self.benchmark && self.page == Page::Limits && self.visible =>
                 {
                     self.codex_limits.benchmark_account(action, ctx);
                 }
                 Action::CodexAccount(_) => (),
                 Action::CodexProxy(saved)
-                    if self.benchmark && self.page == Page::CodexLimits && self.visible =>
+                    if self.benchmark && self.page == Page::Limits && self.visible =>
                 {
                     self.codex_limits.benchmark_proxy(saved, ctx);
                 }
@@ -4238,14 +4349,12 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Action::ToolAccounts(fixture) if self.benchmark => {
-                    self.set_page(Page::ToolLimits, ctx);
+                    self.set_page(Page::Limits, ctx);
                     self.set_visible(ctx, true);
-                    self.tool_limits.benchmark_accounts(&fixture);
+                    self.limit_reports.benchmark_accounts(&fixture);
                 }
-                Action::HubToolLabel(row, label)
-                    if self.benchmark && self.page == Page::ToolLimits =>
-                {
-                    if let Some(identity) = self.tool_limits.benchmark_identity(row) {
+                Action::HubToolLabel(row, label) if self.benchmark && self.page == Page::Limits => {
+                    if let Some(identity) = self.limit_reports.benchmark_identity(row) {
                         self.hub_receiver.benchmark_provider_label(
                             identity.provider,
                             &identity.key,
@@ -4341,9 +4450,12 @@ impl eframe::App for TrayApp {
                 Action::DashboardLimitsHighlight(enabled) => {
                     self.dashboard_window.set_highlight_limits(ctx, enabled);
                 }
-                Action::DashboardLimitsOrder(preferred) => self
-                    .dashboard_window
-                    .set_limit_provider_order(ctx, preferred),
+                Action::DashboardLimitsOrder(change) => {
+                    let place = limit_providers::Place::Dashboard;
+                    if let Err(message) = self.limit_providers.apply(place, change) {
+                        self.message = Some(message);
+                    }
+                }
                 Action::DashboardLimitsRestartCollector => self.restart_collection(ctx, false),
                 Action::DashboardRibbon(grouping) => {
                     self.dashboard_window.set_ribbon_grouping(ctx, grouping);
@@ -4447,8 +4559,7 @@ impl eframe::App for TrayApp {
             );
         }
         self.share_hub_usage();
-        let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
-        if self.quitting && !self.export.in_progress() && !finishing_cli {
+        if self.quitting && !self.export.in_progress() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -4480,13 +4591,24 @@ impl eframe::App for TrayApp {
         self.claude_quota = self.dashboard_window.sync_claude_limits(
             ctx,
             self.limit_settings.saved().claude,
-            self.surface_wants()[1],
+            self.surface_wants()[1] || self.home_settings.show_limits(),
         );
-        if !self.quitting
-            && self.view_visible(ctx)
-            && let Some(limits) = self.limits(self.page)
-        {
-            limits.refresh_when_due(ctx);
+        let open = self.page == Page::Limits && !self.quitting && self.view_visible(ctx);
+        let benchmark = self.benchmark;
+        let received = codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
+        if open {
+            let now = Utc::now();
+            let quota = self.codex_limits.quota_reading(now);
+            if received {
+                self.plugins.observe_quota(quota, now);
+                self.report_plugins_after_draw = true;
+            } else if quota.is_none() {
+                self.plugins.close_quota_alert();
+            }
+            if self.benchmark {
+                self.codex_limits.report(&self.hub_receiver, ctx);
+                self.claude_limits.report(&self.hub_receiver, ctx);
+            }
         }
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
@@ -4518,6 +4640,7 @@ impl eframe::App for TrayApp {
                 status: self.discord.evidence(),
             });
         }
+        let limits = self.read_limits();
         let snapshot = self
             .snapshot
             .as_ref()
@@ -4546,10 +4669,9 @@ impl eframe::App for TrayApp {
                 ),
         );
         let fresh = self.usage_freshness();
-        let readings = (
-            self.limit_readings(),
-            self.live_rate.reading(Instant::now()),
-        );
+        let readings = (limits, self.live_rate.reading(Instant::now()));
+        self.dashboard_window
+            .set_limit_order(ctx, &self.limit_providers);
         if self.surface_readings != readings {
             self.surface_readings = readings;
             self.edge_dock.invalidate();
@@ -4656,44 +4778,8 @@ impl eframe::App for TrayApp {
                         self.model_usage_ui(ui);
                         return;
                     }
-                    page @ (Page::CodexLimits | Page::ClaudeLimits) => {
-                        let limits = if page == Page::CodexLimits {
-                            &mut self.codex_limits
-                        } else {
-                            &mut self.claude_limits
-                        };
-                        let received = limits.poll(self.benchmark);
-                        if received {
-                            // The other surfaces read it on the next pass.
-                            ui.ctx().request_repaint();
-                        }
-                        if page == Page::CodexLimits {
-                            let now = Utc::now();
-                            let quota = if self.quitting
-                                || ui.input(|input| input.viewport().minimized == Some(true))
-                            {
-                                None
-                            } else {
-                                limits.quota_reading(now)
-                            };
-                            if received {
-                                self.plugins.observe_quota(quota, now);
-                                self.report_plugins_after_draw = true;
-                            } else if quota.is_none() {
-                                self.plugins.close_quota_alert();
-                            }
-                            self.plugins.show_quota_alert(ui);
-                        }
-                        limits.ui(ui, self.benchmark, &mut self.hub_receiver);
-                        return;
-                    }
-                    Page::ToolLimits => {
-                        self.tool_limits.ui(
-                            ui,
-                            !self.benchmark && !self.quitting,
-                            &mut self.hub_receiver,
-                            self.benchmark,
-                        );
+                    Page::Limits => {
+                        self.limits_page(ui);
                         return;
                     }
                     Page::ProviderStatus => {
@@ -5038,6 +5124,48 @@ fn history_date(language: Language, date: NaiveDate) -> String {
 mod tests {
     use super::*;
     use crate::usage::core_counts;
+
+    #[test]
+    fn limits_as_the_first_view_ask_nothing_until_a_person_opens_them() {
+        for tray_start in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let state = root.path().join("usage");
+            std::fs::create_dir(&state).unwrap();
+            for (name, text) in [
+                ("limits.json", r#"{"codex":true,"claude":false}"#),
+                ("workspace-views.json", r#"{"order":["limits"]}"#),
+                // Without its profiles a read ends before Codex starts.
+                ("codex-quota-profiles.json", "{"),
+            ] {
+                std::fs::write(state.join(name), text).unwrap();
+            }
+            let ctx = Context::default();
+            let options = Options {
+                config: Config::fixture(root.path()),
+                benchmark: true,
+                claude_statusline: false,
+                claude_history_profile: None,
+                tray_start,
+                hub: None,
+                isolated_profile: true,
+                new_profile: false,
+                scanner_override: None,
+            };
+            let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+            assert!(app.page == Page::Limits && !app.codex_limits.asked());
+            app.set_visible(&ctx, true);
+            assert!(!app.codex_limits.asked());
+            app.set_page(Page::Limits, &ctx);
+            assert!(app.codex_limits.asked());
+            // Hiding the window ends that, and nothing is asked while it is hidden.
+            app.set_visible(&ctx, false);
+            app.set_page(Page::Usage, &ctx);
+            app.set_page(Page::Limits, &ctx);
+            assert!(!app.codex_limits.asked());
+            app.set_visible(&ctx, true);
+            assert!(app.codex_limits.asked());
+        }
+    }
 
     #[test]
     fn no_settled_view_keeps_drawing() {

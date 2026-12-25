@@ -1,0 +1,177 @@
+//! The outlines of the rail, its handle and the card, with smooth edges.
+
+use super::Edge;
+use super::geometry::Geometry;
+use crate::windows::surface::{Rect, px};
+use eframe::egui::Color32;
+
+/// Lines sampled in each row of pixels.
+const SAMPLES: i32 = 4;
+
+/// The middle of a cubic curve at this height. Its points go down.
+fn curve([a, b, c, d]: [[f32; 2]; 4], y: f32) -> f32 {
+    let at = |t: f32, axis: usize| {
+        let u = 1.0 - t;
+        u * u * u * a[axis]
+            + 3.0 * u * u * t * b[axis]
+            + 3.0 * u * t * t * c[axis]
+            + t * t * t * d[axis]
+    };
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..16 {
+        let middle = (low + high) / 2.0;
+        if at(middle, 1) < y {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    at(low, 0)
+}
+
+/// How far a round corner stays from the side, `y` below its start.
+fn corner(radius: f32, y: f32) -> f32 {
+    let rest = (radius - y).max(0.0);
+    radius - (radius * radius - rest * rest).max(0.0).sqrt()
+}
+
+/// Where the rail starts at this height. It grows out of the screen edge on the right.
+fn rail([width, height]: [f32; 2], shoulder: f32, radius: f32, y: f32) -> [f32; 2] {
+    let y = y.min(height - y);
+    let start = if y < shoulder {
+        let end = (width * 0.47).max(radius);
+        let points = [
+            [width, 0.0],
+            [width, shoulder * 0.76],
+            [width * 0.75, shoulder],
+            [end, shoulder],
+        ];
+        curve(points, y)
+    } else {
+        corner(radius, y - shoulder)
+    };
+    [start, width]
+}
+
+/// A card with round corners and a tail to the rail on its right, whose tip is at `tip`.
+fn card([width, height]: [f32; 2], radius: f32, tail: [f32; 2], tip: f32, y: f32) -> [f32; 2] {
+    let [length, neck] = tail;
+    let body = width - length;
+    let inset = corner(radius, y.min(height - y));
+    let from_tip = (y - tip).abs();
+    if from_tip >= neck {
+        return [inset, body - inset];
+    }
+    let points = [
+        [body + length - 1.0, 0.0],
+        [body + length * 0.5, 1.5],
+        [body, neck * 0.4],
+        [body, neck],
+    ];
+    [inset, curve(points, from_tip)]
+}
+
+/// Cuts the drawn surface to its outline and multiplies the colours by their alpha.
+pub(super) fn cut(
+    pixels: &mut [[u8; 4]],
+    geometry: Geometry,
+    edge: Edge,
+    row: Option<usize>,
+    line: Color32,
+) {
+    let Rect { width, height, .. } = geometry.window;
+    let mut cover = vec![0.0_f32; pixels.len()];
+    let mut fill = |area: Rect, span: &dyn Fn(f32) -> [f32; 2]| {
+        for y in 0..area.height * SAMPLES {
+            let [start, end] = span((y as f32 + 0.5) / SAMPLES as f32);
+            let top = area.y + y / SAMPLES;
+            if !(0..height).contains(&top) {
+                continue;
+            }
+            for x in start.floor().max(0.0) as i32..(end.ceil() as i32).min(area.width) {
+                let part = (x as f32 + 1.0).min(end) - (x as f32).max(start);
+                let x = match edge {
+                    Edge::Right => area.x + x,
+                    Edge::Left => area.x + area.width - 1 - x,
+                };
+                if (0..width).contains(&x) {
+                    cover[(top * width + x) as usize] += part.max(0.0) / SAMPLES as f32;
+                }
+            }
+        }
+    };
+    let size = |area: Rect| [area.width as f32, area.height as f32];
+    let scaled = |points, dpi| px(points, dpi) as f32;
+    let (full, dpi) = (size(geometry.rail), geometry.scales.rail);
+    if geometry.collapsed {
+        let radius = scaled(5, dpi).min(full[0]);
+        fill(geometry.rail, &|y| rail(full, 0.0, radius, y));
+    } else {
+        let (shoulder, radius) = (geometry.shoulder as f32, scaled(20, dpi));
+        fill(geometry.rail, &|y| rail(full, shoulder, radius, y));
+    }
+    if let Some(area) = geometry.card {
+        let dpi = geometry.scales.card;
+        let (radius, neck) = (scaled(18, dpi), scaled(18, dpi));
+        let row = geometry.rail_row(row.unwrap_or(0));
+        let end = area.height as f32 - radius - neck;
+        let tip = ((row.start + row.end) / 2 - area.y) as f32;
+        let tip = tip.min(end).max(radius + neck);
+        let area = Rect {
+            x: match edge {
+                Edge::Right => area.x,
+                Edge::Left => area.x - geometry.tail,
+            },
+            width: area.width + geometry.tail,
+            ..area
+        };
+        let tail = [geometry.tail as f32, neck];
+        fill(area, &|y| card(size(area), radius, tail, tip, y));
+    }
+    let [red, green, blue, strength] = line.to_srgba_unmultiplied();
+    for (index, pixel) in pixels.iter_mut().enumerate() {
+        let alpha = cover[index].min(1.0);
+        let (x, y) = (index as i32 % width, index as i32 / width);
+        let near = |x: i32, y: i32| {
+            // Nothing outlines the side at the screen edge.
+            if x == [-1, width][usize::from(edge == Edge::Right)] {
+                alpha
+            } else if (0..width).contains(&x) && (0..height).contains(&y) {
+                cover[(y * width + x) as usize].min(1.0)
+            } else {
+                0.0
+            }
+        };
+        let around = [
+            near(x - 1, y),
+            near(x + 1, y),
+            near(x, y - 1),
+            near(x, y + 1),
+        ];
+        let border = alpha - around.into_iter().fold(alpha, f32::min);
+        let border = border * f32::from(strength) / 255.0;
+        for (channel, ink) in pixel.iter_mut().zip([blue, green, red]) {
+            let mixed = f32::from(*channel) * (alpha - border) + f32::from(ink) * border;
+            *channel = mixed.round() as u8;
+        }
+        pixel[3] = (alpha * 255.0).round() as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rail_flows_into_the_screen_edge_and_the_card_points_at_it() {
+        let span = |y| rail([64.0, 300.0], 28.0, 20.0, y);
+        assert!(span(0.1)[0] > 60.0 && span(299.9)[0] > 60.0);
+        assert!(span(27.9)[0] < 40.0);
+        assert!((span(28.0)[0] - 20.0).abs() < 0.5);
+        assert_eq!(span(150.0), [0.0, 64.0]);
+        let span = |y| card([292.0, 200.0], 18.0, [12.0, 18.0], 60.0, y);
+        assert!(span(60.0)[1] > 290.0);
+        assert_eq!(span(100.0), [0.0, 280.0]);
+        assert!(span(0.0)[0] > 17.0 && span(200.0)[1] < 263.0);
+    }
+}

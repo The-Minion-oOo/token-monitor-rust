@@ -1,13 +1,18 @@
+use super::geometry::{Geometry, HISTORY_LINES};
 use super::hover::{Change, Hover, Pointer, View};
-use super::items::{Cell, Item, Meter};
-use super::{Layout, Readouts, TriggerRange, Visibility, geometry::Geometry};
+use super::items::{Cell, Item, Line, Meter};
+use super::{Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
+    composition::Mark,
+    composition::draw::{Look, Picture, icon},
     emit_benchmark,
+    limit_history::{Chart, DAYS},
+    limit_readings::Provider,
     surface::{
-        Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
-        paint, popup_message, px, rect, select_display, text,
+        Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen,
+        popup_message, px, rect, select_display, text,
     },
 };
 use eframe::egui::Color32;
@@ -15,9 +20,7 @@ use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, DeleteObject, HDC, RGN_OR, SetBkMode, SetWindowRgn, TRANSPARENT,
-};
+use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -48,6 +51,8 @@ struct State {
     geometry: Option<Geometry>,
     displays: Vec<Display>,
     hover: Hover,
+    /// The row of the open card that shows its history.
+    history: Option<usize>,
     pressed: Option<(View, Pointer)>,
     tracking: bool,
     dpi: u32,
@@ -62,8 +67,12 @@ impl Window {
         let capture =
             benchmark && std::env::var_os("TOKEN_MONITOR_BENCHMARK_DOCK_CAPTURE").is_some();
         let state = State::new(benchmark, Box::new(on_open));
-        Popup::open(&REGISTERED, CLASS, TITLE, Some(window_proc), capture, state)
-            .map(|popup| Self { watch: None, popup })
+        let popup = Popup::open(&REGISTERED, CLASS, TITLE, Some(window_proc), capture, state)?;
+        unsafe {
+            let style = GetWindowLongPtrW(popup.window, GWL_EXSTYLE);
+            SetWindowLongPtrW(popup.window, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+        }
+        Some(Self { watch: None, popup })
     }
 
     pub(super) fn update(&mut self, layout: &Layout, data: Readouts) {
@@ -118,6 +127,7 @@ impl State {
             geometry: None,
             displays: Vec::new(),
             hover: Hover::new(true),
+            history: None,
             pressed: None,
             tracking: false,
             dpi: 96,
@@ -136,24 +146,36 @@ impl State {
         let dpi = unsafe { GetDpiForWindow(window) };
         self.dpi = if dpi > 0 { dpi } else { 96 };
         let card = self.hover.view.card();
-        let lines = card.map(|card| self.cell(card).map_or(0, |cell| cell.rows.len()));
+        let rows = card.and_then(|card| self.cell(card)).map(|cell| &cell.rows);
+        let most = rows.map_or(0, |rows| {
+            let opens = rows.iter().any(|row| row.history.is_some());
+            rows.len() + if opens { HISTORY_LINES } else { 0 }
+        });
+        let open = |rows: &Vec<Line>| {
+            let open = self
+                .history
+                .filter(|&row| rows.get(row).is_some_and(|row| row.history.is_some()));
+            (open, rows.len() + open.map_or(0, |_| HISTORY_LINES))
+        };
+        let (history, lines) = rows.map_or((None, 0), open);
+        self.history = history;
         let mut geometry = Geometry::new(
             display.work,
             self.layout.edge,
             self.layout.scales(self.dpi, display.work),
             self.hover.view == View::Peek,
-            self.items.len(),
-            lines,
+            &self.layout.rings(),
+            card.map(|_| most),
         );
         self.first = self
             .first
             .min(self.items.len().saturating_sub(geometry.rows));
-        if let (Some(card), Some(lines)) = (card, lines) {
+        if let Some(card) = card {
             let row = card.saturating_sub(self.first).min(geometry.rows - 1);
             geometry = geometry.beside(row, lines);
         }
         if Some(geometry) == self.geometry {
-            invalidate(window);
+            self.draw(window, geometry);
             self.sync_visibility(window, recheck_display);
             return;
         }
@@ -171,14 +193,17 @@ impl State {
             null_mut()
         };
         self.geometry = Some(geometry);
-        let placed =
-            unsafe { SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE) };
-        if placed == 0 {
+        // The picture moves and sizes the window with its new content in one step.
+        let placed = self.draw(window, geometry)
+            && unsafe {
+                let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+                SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, keep) != 0
+            };
+        if !placed {
             self.geometry = None;
             self.sync_visibility(window, recheck_display);
             return;
         }
-        clip(window, geometry);
         if self.benchmark {
             let work = display.work;
             emit_benchmark(BenchmarkEvent::DockPlacement {
@@ -192,8 +217,26 @@ impl State {
                 focus_preserved: before == unsafe { GetForegroundWindow() },
             });
         }
-        invalidate(window);
         self.sync_visibility(window, recheck_display);
+    }
+
+    /// Shows the dock at its place. Everything outside its outline stays transparent.
+    fn draw(&self, window: HWND, geometry: Geometry) -> bool {
+        let Some(data) = &self.data else {
+            return true;
+        };
+        self.picture(geometry, data)
+            .is_some_and(|canvas| canvas.show(window, geometry.window))
+    }
+
+    fn picture(&self, geometry: Geometry, data: &Readouts) -> Option<Canvas> {
+        let mut canvas = Canvas::new(geometry.window.width, geometry.window.height)?;
+        paint_content(canvas.dc, geometry, self, data);
+        let row = self.hover.view.card();
+        let row = row.map(|card| card.saturating_sub(self.first).min(geometry.rows - 1));
+        let line = data.palette.outline();
+        shape::cut(canvas.pixels_mut(), geometry, self.layout.edge, row, line);
+        Some(canvas)
     }
 
     fn cell(&self, index: usize) -> Option<&Cell> {
@@ -314,7 +357,7 @@ impl State {
         let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
         if geometry.card.is_some_and(|card| card.contains(x, y)) {
             Pointer::Card
-        } else if geometry.rail.contains(x, y) || geometry.full_card() {
+        } else if geometry.beside_card(y) || geometry.rail.contains(x, y) {
             Pointer::Rail
         } else {
             Pointer::Away
@@ -323,7 +366,11 @@ impl State {
 
     fn update_hover(&mut self, window: HWND) {
         let now = Instant::now();
+        if self.layout.quota_history == QuotaHistory::Hover {
+            self.open_history(window, self.history_row());
+        }
         if let Some(change) = self.hover.update(self.pointer(), now) {
+            self.history = None;
             match change {
                 Change::Reveal(start) => {
                     self.reflow(window, false);
@@ -351,6 +398,28 @@ impl State {
         self.schedule_hover(window, now);
     }
 
+    /// The row under the pointer when it has a history. An open one covers the lines below it.
+    fn history_row(&self) -> Option<usize> {
+        let geometry = self.geometry?;
+        let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
+        let line = geometry
+            .card_line(at.y - geometry.window.y)?
+            .checked_sub(1)?;
+        let row = match self.history {
+            Some(open) if line > open => line.saturating_sub(HISTORY_LINES).max(open),
+            _ => line,
+        };
+        let rows = &self.cell(self.hover.view.card()?)?.rows;
+        rows.get(row)?.history.as_ref().map(|_| row)
+    }
+
+    fn open_history(&mut self, window: HWND, row: Option<usize>) {
+        if self.history != row {
+            self.history = row;
+            self.reflow(window, false);
+        }
+    }
+
     fn motion(&mut self, window: HWND) {
         if !self.tracking {
             let mut track = TRACKMOUSEEVENT {
@@ -370,7 +439,13 @@ impl State {
         if self.pressed.take() != Some((before, pointer)) {
             return;
         }
-        if let Some(card) = self.hover.click(pointer) {
+        let row = self
+            .history_row()
+            .filter(|_| self.layout.quota_history == QuotaHistory::Click);
+        if let Some(row) = row {
+            let shut = self.history != Some(row);
+            self.open_history(window, shut.then_some(row));
+        } else if let Some(card) = self.hover.click(pointer) {
             if let Some(item) = self.items.get(card) {
                 (self.on_open)(*item);
             }
@@ -399,29 +474,6 @@ fn wheel_rows(rest: &mut i32, delta: i16) -> isize {
     let rows = *rest / WHEEL_DELTA as i32;
     *rest %= WHEEL_DELTA as i32;
     -rows as isize
-}
-
-/// Leaves only the rail and its card when the card is shorter than the rail.
-fn clip(window: HWND, geometry: Geometry) {
-    let region = |area: Rect| unsafe {
-        CreateRectRgn(area.x, area.y, area.x + area.width, area.y + area.height)
-    };
-    unsafe {
-        let whole = match geometry.card.filter(|_| !geometry.full_card()) {
-            Some(card) => {
-                let whole = region(geometry.rail);
-                let card = region(card);
-                CombineRgn(whole, whole, card, RGN_OR);
-                DeleteObject(card);
-                whole
-            }
-            None => null_mut(),
-        };
-        // Windows owns the region once it accepts it.
-        if SetWindowRgn(window, whole, 0) == 0 && !whole.is_null() {
-            DeleteObject(whole);
-        }
-    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -454,11 +506,6 @@ unsafe extern "system" fn window_proc(
                 WM_LBUTTONDOWN => state.pressed = Some((state.hover.view, state.pointer())),
                 WM_LBUTTONUP => state.click(window),
                 WM_CANCELMODE | WM_CAPTURECHANGED => state.pressed = None,
-                WM_PAINT => paint(window, |dc| {
-                    if let (Some(geometry), Some(data)) = (state.geometry, &state.data) {
-                        paint_content(dc, geometry, state, data);
-                    }
-                }),
                 _ => return false,
             }
             true
@@ -494,6 +541,97 @@ fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Pal
     );
 }
 
+/// The mark inside a ring of what is left, as wide as the picture.
+fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> Picture {
+    let mut picture = Picture::new(side, side);
+    let scale = side as f32 / 42.0;
+    let (center, color) = ([side as f32 / 2.0; 2], provider.color(palette));
+    let mut arc = |share, strength| {
+        picture.arc(center, 18.5 * scale, share, 4.0 * scale, (color, strength));
+    };
+    arc(1.0, 0.2);
+    if let Some(left) = left.filter(|left| *left > 0.0) {
+        arc(left as f32 / 100.0, 1.0);
+    }
+    let size = (17.0 * scale).round() as i32;
+    let mark = icon(Mark::Tool(provider), size, Look::on_card(palette));
+    picture.put(&mark, (side - size) / 2, (side - size) / 2);
+    picture
+}
+
+/// What was left over time above what each day used.
+fn paint_history(
+    dc: HDC,
+    area: RECT,
+    chart: &Chart,
+    color: Color32,
+    palette: Palette,
+    (font, dpi): (&Font, u32),
+) {
+    let scale = |points: f32| points * dpi as f32 / 96.0;
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    let line = scale(18.0) as i32;
+    let caption = |top: i32, left: &str, right: &str| {
+        let bounds = RECT {
+            top,
+            bottom: top + line,
+            ..area
+        };
+        text(dc, font, bounds, left, palette.secondary, false);
+        let taken = font.measure_width(right).unwrap_or(0);
+        let left = area.right - taken;
+        text(
+            dc,
+            font,
+            RECT { left, ..bounds },
+            right,
+            palette.text,
+            false,
+        );
+    };
+    if chart.is_empty() {
+        let note = "History starts with successful readings.";
+        text(dc, font, area, note, palette.secondary, false);
+        return;
+    }
+    let today = chart.today();
+    let today = today.as_deref().unwrap_or("Insufficient data");
+    caption(area.top, "Remaining over time", "");
+    let used = format!("Today · {today}");
+    caption(area.bottom - line, "Daily quota usage", &used);
+    let mut picture = Picture::new(width, height - 2 * line);
+    let middle = picture.height as f32 / 2.0;
+    let across = width as f32 - scale(2.0);
+    let at = |[x, y]: [f32; 2]| {
+        [
+            scale(1.0) + x * across,
+            scale(3.0) + (1.0 - y) * (middle - scale(7.0)),
+        ]
+    };
+    let grid = palette.secondary;
+    let base = |y: f32| [[0.0, y], [width as f32, y]];
+    picture.line(&base(at([0.0, 0.0])[1] + scale(1.5)), 1.0, grid, 0.3);
+    if chart.cycle {
+        picture.line(&[at([0.0, 1.0]), at([1.0, 0.0])], scale(1.0), color, 0.3);
+    }
+    for points in &chart.lines {
+        let points: Vec<_> = points.iter().copied().map(at).collect();
+        picture.line(&points, scale(1.5), color, 1.0);
+    }
+    let floor = picture.height as f32 - 1.0;
+    picture.line(&base(floor), 1.0, grid, 0.3);
+    let step = width as f32 / DAYS as f32;
+    for (index, bar) in chart.bars().into_iter().enumerate() {
+        let Some(bar) = bar else { continue };
+        let tall = (bar * (middle - scale(6.0))).max(scale(2.0));
+        let wide = (step - scale(3.0)).min(scale(10.0));
+        let left = step * (index as f32 + 0.5) - wide / 2.0;
+        let bounds = [left, floor - tall, wide, tall];
+        picture.block(bounds, color, 0.6);
+    }
+    picture.paint(dc, area.left, area.top + line, palette.card);
+}
+
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let palette = data.palette;
     let warn = state.layout.warn_colors;
@@ -502,89 +640,82 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         fill(dc, rect(geometry.rail), palette.accent);
         return;
     }
-    let font_size = |size: i32| (scale(size) as f32 * data.text_size.factor()).round() as i32;
-    let label = Font::new(font_size(12), 400);
-    let value = Font::new(font_size(16), 600);
-    let detail = Font::new(font_size(11), 400);
+    let size = |size: f32| {
+        let scale = geometry.scales.rail as f32 / 96.0;
+        (size * scale * data.text_size.factor()).round() as i32
+    };
+    let compact = geometry.compact;
+    let font = |points, weight| (size(points), Font::new(size(points), weight));
+    let label = font(9.0, 600);
+    let value = font(if compact { 11.0 } else { 12.0 }, 600);
+    let detail = font(9.5, 400);
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
     }
     let rail = geometry.rail;
-    fill(
-        dc,
-        rect(Rect {
-            y: 0,
-            height: geometry.window.height,
-            ..rail
-        }),
-        palette.card,
-    );
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        ..geometry.window
+    };
+    fill(dc, rect(whole), palette.card);
+    // The height of each line and the text in it. Letters may reach past their line.
+    let lines = |bounds: std::ops::Range<i32>, gap: i32, lines: &[(i32, &Font, &str, Color32)]| {
+        let mut top = bounds.start;
+        for &(height, font, content, color) in lines {
+            let line = RECT {
+                left: rail.x + scale(4),
+                top: top - height / 2,
+                right: rail.x + rail.width - scale(4),
+                bottom: top + height + height / 2,
+            };
+            text(dc, font, line, content, color, true);
+            top += height + gap;
+        }
+    };
     let shown = data.cells.iter().enumerate().skip(state.first);
     for (row_index, (index, cell)) in shown.take(geometry.rows).enumerate() {
-        let std::ops::Range {
-            start: top,
-            end: bottom,
-        } = geometry.rail_row(row_index);
-        let mut row = RECT {
-            left: rail.x + scale(3),
-            top,
-            right: rail.x + rail.width - scale(3),
-            bottom,
-        };
-        if state.hover.view.card() == Some(index) {
-            let marker_x = if state.layout.edge == super::Edge::Left {
-                rail.x
-            } else {
-                rail.x + rail.width - scale(3)
-            };
-            fill(
-                dc,
-                RECT {
-                    left: marker_x,
-                    right: marker_x + scale(3),
-                    ..row
-                },
-                palette.accent,
-            );
-        }
-        let height = bottom - top;
-        let value_color = quota_color(palette, cell.left)
-            .filter(|_| warn)
-            .unwrap_or(palette.accent);
-        // A plain cell splits its row in two. A second line needs thirds.
-        let split = if cell.detail.is_some() || cell.meter.is_some() {
-            [height / 3, height * 2 / 3]
+        let row = geometry.rail_row(row_index);
+        let known = !matches!(cell.value.as_str(), "—" | "--");
+        let focused = state.hover.view.card() == Some(index);
+        let ink = quota_color(palette, cell.left).filter(|_| warn);
+        let ink = ink.unwrap_or(match (known, focused) {
+            (false, _) => palette.secondary,
+            (true, true) => palette.accent,
+            (true, false) => palette.text,
+        });
+        let reading = (value.0, &value.1, cell.value.as_str(), ink);
+        let gap = scale(if compact { 2 } else { 3 });
+        if let Some(provider) = cell.provider {
+            let side = scale(if compact { 34 } else { 42 });
+            let gap = scale(if compact { 2 } else { 7 });
+            let top = (row.start + row.end - side - gap - value.0) / 2;
+            let ring = ring(side, cell.left, provider, palette);
+            ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.card);
+            lines(top + side + gap..row.end, 0, &[reading]);
         } else {
-            [height / 2, height - scale(5)]
-        };
-        row.bottom = top + split[0];
-        text(dc, &label, row, cell.label, palette.secondary, true);
-        row.top = row.bottom;
-        row.bottom = top + split[1];
-        text(dc, &value, row, &cell.value, value_color, true);
-        row.top = row.bottom;
-        if let Some(text_label) = &cell.detail {
-            row.bottom = bottom - scale(3);
-            text(dc, &detail, row, text_label, palette.secondary, true);
-        } else if let Some(meter) = cell.meter {
-            row.left += scale(6);
-            row.right -= scale(6);
-            row.top += scale(4);
-            row.bottom = row.top + scale(4);
-            let color = cell.color.unwrap_or(palette.accent);
-            paint_meter(dc, row, meter, color, palette, warn);
+            let mut texts = vec![
+                (label.0, &label.1, cell.caption, palette.secondary),
+                reading,
+            ];
+            if let Some(content) = &cell.detail {
+                texts.push((detail.0, &detail.1, content, palette.secondary));
+            }
+            let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
+            let top = (row.start + row.end - height + gap) / 2;
+            lines(top..row.end, gap, &texts);
         }
     }
     if data.cells.is_empty() {
         let row = rect(rail);
-        text(dc, &label, row, "Empty", palette.secondary, true);
+        text(dc, &label.1, row, "Empty", palette.secondary, true);
     }
     // Dots mark the end of a rail that scrolls.
     let more = [
-        (state.first > 0, rail.y + scale(1)),
+        (state.first > 0, geometry.rail_row(0).start - scale(4)),
         (
             state.first + geometry.rows < data.cells.len(),
-            rail.y + rail.height - scale(3),
+            geometry.rail_row(geometry.rows - 1).end + scale(2),
         ),
     ];
     for (_, top) in more.into_iter().filter(|(more, _)| *more) {
@@ -602,21 +733,6 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let active = state.hover.view.card().and_then(|card| state.cell(card));
     if let (Some(card), Some(cell)) = (geometry.card, active) {
         let bounds = rect(card);
-        fill(dc, bounds, palette.card);
-        let join = if state.layout.edge == super::Edge::Left {
-            bounds.left
-        } else {
-            bounds.right - 1
-        };
-        fill(
-            dc,
-            RECT {
-                left: join,
-                right: join + 1,
-                ..bounds
-            },
-            palette.secondary,
-        );
         let scale = |points| px(points, geometry.scales.card);
         let font_size = |size: i32| (scale(size) as f32 * data.text_size.factor()).round() as i32;
         let label = Font::new(font_size(12), 400);
@@ -631,19 +747,38 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         };
         let title = row(geometry.card_row(0));
         text(dc, &value, title, &cell.title, palette.text, false);
+        let color = cell.provider.map(|provider| provider.color(palette));
+        let color = color.unwrap_or(palette.accent);
         for (index, line) in cell.rows.iter().enumerate() {
-            let mut bounds = row(geometry.card_row(index + 1));
+            let below = state.history.is_some_and(|open| index > open);
+            let place = index + 1 + if below { HISTORY_LINES } else { 0 };
+            let mut bounds = row(geometry.card_row(place));
             if let Some(meter) = line.meter {
                 let track = RECT {
                     top: bounds.bottom - scale(4),
                     bottom: bounds.bottom - scale(1),
                     ..bounds
                 };
-                let color = cell.color.unwrap_or(palette.accent);
                 paint_meter(dc, track, meter, color, palette, warn);
                 bounds.bottom = track.top;
             }
             text(dc, &detail, bounds, &line.text, palette.text, false);
+            if let Some(chart) = line
+                .history
+                .as_ref()
+                .filter(|_| state.history == Some(index))
+            {
+                let first = geometry.card_row(place + 1).start;
+                let area = row(first..geometry.card_row(place + HISTORY_LINES).end);
+                paint_history(
+                    dc,
+                    area,
+                    chart,
+                    color,
+                    palette,
+                    (&label, geometry.scales.card),
+                );
+            }
         }
         let hint = row(geometry.card_hint());
         text(dc, &label, hint, cell.hint, palette.secondary, false);
@@ -653,6 +788,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Graphics::Gdi::{BitBlt, SRCCOPY};
 
     #[test]
     fn a_touchpad_moves_one_row_for_each_full_step() {
@@ -673,10 +809,16 @@ mod tests {
         assert_eq!(color(Some(10.0)), Some(palette.error));
     }
 
-    /// Draws the rail with the card of `active` open.
-    fn dock(name: &str, layout: Layout, dpi: u32, active: usize, first: usize) -> Vec<[u8; 3]> {
+    /// Draws the rail with the card of `active` open, and the history of its first row.
+    fn dock(
+        name: &str,
+        layout: Layout,
+        dpi: u32,
+        [active, first]: [usize; 2],
+        opened: Option<bool>,
+    ) -> Vec<[u8; 3]> {
         use super::super::items::{cells, tests::style};
-        use crate::windows::surface_facts::tests::with_facts;
+        use crate::windows::surface_facts::{Facts, tests::with_facts};
         let work = Rect {
             x: 0,
             y: 0,
@@ -685,30 +827,49 @@ mod tests {
         };
         let items = layout.items();
         let style = style(false, layout.items.is_none());
-        let cells = with_facts(None, |facts| cells(&items, facts, &style)).cells;
+        let quota =
+            opened.map(|_| crate::windows::limit_history::tests::weekly(chrono::Utc::now()));
+        let cells = with_facts(None, |facts| {
+            let quotas = quota.as_ref().map_or(facts.quotas, std::slice::from_ref);
+            cells(&items, &Facts { quotas, ..*facts }, &style).cells
+        });
+        let rows = cells[active].rows.len();
+        let more = |more| if more { HISTORY_LINES } else { 0 };
         let geometry = Geometry::new(
             work,
             layout.edge,
             layout.scales(dpi, work),
             false,
-            items.len(),
-            Some(cells[active].rows.len()),
+            &layout.rings(),
+            Some(rows + more(opened.is_some())),
         )
-        .beside(active.saturating_sub(first), cells[active].rows.len());
+        .beside(
+            active.saturating_sub(first),
+            rows + more(opened == Some(true)),
+        );
         let mut state = State::new(false, Box::new(|_| {}));
         state.layout = layout;
         state.items = items;
         state.first = first;
         state.hover.view = View::Card(active);
+        state.history = opened.filter(|opened| *opened).map(|_| 0);
         state.data = Some(Readouts {
             cells,
-            palette: style.palette,
+            palette: Palette::for_dark(!name.contains("light")),
             text_size: Default::default(),
         });
-        let size = (geometry.window.width, geometry.window.height);
         let data = state.data.as_ref().unwrap();
-        let picture = crate::windows::surface::tests::picture(name, size, |dc| {
-            paint_content(dc, geometry, &state, data)
+        let size = (geometry.window.width, geometry.window.height);
+        let mut drawn = state.picture(geometry, data).unwrap();
+        for [blue, green, red, alpha] in drawn.pixels_mut() {
+            // The transparent parts show the desktop behind them.
+            for part in [blue, green, red] {
+                assert!(*part <= *alpha);
+                *part += (255 - *alpha) / 2;
+            }
+        }
+        let picture = crate::windows::surface::tests::picture(name, size, |dc| unsafe {
+            BitBlt(dc, 0, 0, size.0, size.1, drawn.dc, 0, 0, SRCCOPY);
         });
         let colors: std::collections::BTreeSet<_> = picture.iter().collect();
         assert!(colors.len() > 20, "{name} has text and marks");
@@ -724,20 +885,33 @@ mod tests {
             items: Some(every_item()),
             ..Layout::default()
         };
-        dock("dock-first-rows", Layout::default(), 96, 2, 0);
+        dock("dock-first-rows", Layout::default(), 96, [2, 0], None);
+        for name in ["dock-history", "dock-history-light"] {
+            let open = dock(name, Layout::default(), 144, [2, 0], Some(true));
+            assert_ne!(
+                open,
+                dock("dock-shut", Layout::default(), 144, [2, 0], Some(false))
+            );
+        }
         for (dpi, percent) in [(96, 100), (144, 150), (192, 200), (288, 300)] {
             let name = format!("dock-custom-{percent}");
-            dock(&name, custom(), dpi, 0, 0);
+            dock(&name, custom(), dpi, [0, 0], None);
         }
-        let top = dock("dock-top", custom(), 288, 1, 0);
-        let scrolled = dock("dock-scrolled", custom(), 288, 1, 5);
+        let top = dock("dock-top", custom(), 288, [1, 0], None);
+        let scrolled = dock("dock-scrolled", custom(), 288, [1, 5], None);
         assert_ne!(top, scrolled);
         for index in 0..every_item().len() {
-            dock(&format!("dock-card-{index}"), custom(), 96, index, 0);
+            dock(
+                &format!("dock-card-{index}"),
+                custom(),
+                96,
+                [index, 0],
+                None,
+            );
         }
         let before = handles();
         for _ in 0..100 {
-            dock("dock-repeat", custom(), 96, 0, 0);
+            dock("dock-repeat", custom(), 96, [0, 0], None);
         }
         let after = handles();
         // Each picture uses eight objects. Other tests hold a few of their own.

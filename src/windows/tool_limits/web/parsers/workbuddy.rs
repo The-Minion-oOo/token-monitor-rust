@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use super::super::verified_provider_id;
-use super::{Amount, Error, Reading, field, meter, number};
+use super::{Amount, DateTime, Error, Reading, field, meter, milliseconds, number, time};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::tool_limits::readings::identify;
 
@@ -34,20 +34,67 @@ fn aliases_disagree(package: &Value, keys: [&str; 2]) -> bool {
     }
 }
 
+fn accepted(body: &Value) -> Result<(), Error> {
+    match body.get("code").map(number) {
+        None | Some(Some(0.0 | 200.0)) => Ok(()),
+        Some(Some(401.0)) => Err(Error::Unauthorized),
+        Some(Some(403.0)) => Err(Error::Forbidden),
+        Some(Some(429.0)) => Err(Error::Throttled),
+        Some(_) => Err(Error::Unavailable),
+    }
+}
+
+/// What one member used of an enterprise plan. A limit of -1 means there is none.
+pub(in crate::windows::tool_limits::web) fn workbuddy_enterprise(
+    body: &Value,
+) -> Result<Vec<Reading>, Error> {
+    accepted(body)?;
+    let usage = ["/data/data", "/data", "/Data", ""]
+        .into_iter()
+        .filter_map(|path| body.pointer(path))
+        .find(|usage| usage.is_object())
+        .ok_or(Error::Invalid)?;
+    let amount = |names| number(field(usage, names)).ok_or(Error::Invalid);
+    let limit = amount(&["limitNum", "limit_num"])?;
+    let used = amount(&["credit", "used", "usedNum", "used_num"])?;
+    if used < 0.0 || (limit < 0.0 && limit != -1.0) {
+        return Err(Error::Invalid);
+    }
+    let reset = field(usage, &["cycleResetTime", "cycle_reset_time"]);
+    let reset = match number(reset) {
+        Some(at) => milliseconds(at).and_then(DateTime::from_timestamp_millis),
+        None => time(reset),
+    };
+    let shown = |amount: f64| (amount * 100.0).round() / 100.0;
+    let mut row = if limit == -1.0 {
+        let mut row = meter("Enterprise credits", Amount::Unlimited, reset);
+        row.detail = Some(format!("{} credits used", shown(used)));
+        return Ok(vec![row]);
+    } else if limit == 0.0 {
+        let none = Amount::Balance {
+            currency: "Credits".into(),
+            total: "0".into(),
+        };
+        meter("Enterprise credits", none, reset)
+    } else {
+        let used = Amount::Used(used.min(limit) / limit * 100.0);
+        meter("Enterprise credits", used, reset)
+    };
+    row.detail = Some(format!(
+        "{} of {} credits used · {} remaining",
+        shown(used),
+        shown(limit),
+        shown((limit - used).max(0.0))
+    ));
+    Ok(vec![row])
+}
+
 pub(in crate::windows::tool_limits::web) fn workbuddy(
     body: &Value,
     page_size: usize,
     international: bool,
 ) -> Result<Vec<Reading>, Error> {
-    if let Some(code) = body.get("code") {
-        match number(code) {
-            Some(0.0 | 200.0) => (),
-            Some(401.0) => return Err(Error::Unauthorized),
-            Some(403.0) => return Err(Error::Forbidden),
-            Some(429.0) => return Err(Error::Throttled),
-            _ => return Err(Error::Unavailable),
-        }
-    }
+    accepted(body)?;
     let mut candidates = [
         "",
         "/data",

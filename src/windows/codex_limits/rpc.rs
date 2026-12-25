@@ -1,5 +1,5 @@
 use super::history::Account;
-use crate::windows::{child_job::ChildJob, proxy};
+use crate::windows::{child_job::ChildJob, limit_readings::plausible, proxy};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,7 @@ pub(super) struct Snapshot {
     pub windows: Vec<Window>,
     pub quota_session: Option<Window>,
     pub account: Option<Account>,
+    pub plan: Option<String>,
     pub credits: Option<Credits>,
     pub reset_credits: Option<NonZeroU64>,
 }
@@ -87,6 +88,23 @@ fn credits(value: &Value) -> Option<Credits> {
     legacy
         .all(|reading| reading == Some(first))
         .then_some(first)
+}
+
+/// The plan of the main Codex quota, as the service names it.
+fn plan(value: &Value) -> Option<String> {
+    let main = ["rateLimitsByLimitId", "rate_limits_by_limit_id"]
+        .into_iter()
+        .filter_map(|key| value.get(key)?.get("codex"));
+    let direct = ["rateLimits", "rate_limits"]
+        .into_iter()
+        .filter_map(|key| value.get(key));
+    let plan = main
+        .chain(direct)
+        .flat_map(|bucket| [bucket.get("planType"), bucket.get("plan_type")])
+        .find_map(|plan| plan?.as_str())?
+        .trim();
+    let named = !plan.is_empty() && plan.len() <= 64 && !plan.chars().any(char::is_control);
+    named.then(|| plan.to_owned())
 }
 
 fn reset_credits(value: &Value) -> Option<NonZeroU64> {
@@ -191,6 +209,7 @@ fn window(value: &Value, bucket: Option<String>) -> Option<Window> {
             .as_i64()
             .and_then(|stamp| DateTime::from_timestamp(stamp, 0))
             .or_else(|| value.as_str()?.parse::<DateTime<Utc>>().ok())
+            .filter(plausible)
     });
     Some(Window {
         bucket,
@@ -412,6 +431,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         windows,
         quota_session,
         account,
+        plan: plan(&response),
         credits,
         reset_credits,
     })
@@ -595,6 +615,12 @@ mod tests {
         let error = b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{\"account\":null}}\n{\"id\":2,\"error\":{}}\n";
         assert!(exchange(Vec::new(), error.as_slice()).is_err());
         assert!(parse(&json!({"unrelated": true})).is_err());
+        // Milliseconds where the protocol has seconds.
+        let (windows, _) = parse(&json!({"rateLimits": {"primary": {
+            "usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1_800_000_000_000_i64
+        }}}))
+        .unwrap();
+        assert_eq!((windows.len(), windows[0].reset), (1, None));
     }
 
     #[test]
@@ -674,7 +700,8 @@ mod tests {
         let payload = json!({
             "rateLimits": {
                 "primary": {"usedPercent": 35, "windowDurationMins": 300, "resetsAt": 1800000120},
-                "credits": {"hasCredits": true, "balance": "12.50"}
+                "credits": {"hasCredits": true, "balance": "12.50"},
+                "planType": "plus"
             },
             "rateLimitResetCredits": {"availableCount": 2}
         });
@@ -682,6 +709,7 @@ mod tests {
         assert_eq!(reading.windows.len(), 1);
         assert_eq!(reading.credits, Some(Credits::Balance(12.5)));
         assert_eq!(reading.reset_credits.map(NonZeroU64::get), Some(2));
+        assert_eq!(reading.plan.as_deref(), Some("plus"));
         let snake = json!({
             "rate_limits": payload["rateLimits"],
             "rate_limit_reset_credits": {"available_count": "1"}

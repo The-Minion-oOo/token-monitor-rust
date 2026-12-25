@@ -4,12 +4,12 @@ use super::dashboard_attribution;
 use super::dashboard_details::{self, Item};
 use super::dashboard_flow;
 use super::dashboard_history_summary::Summary;
-use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
 use super::detail_tokens;
+use super::limits_view::{self, compact};
 use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency,
-    dashboard_work, data_card, home, model_chart, model_settings,
+    dashboard_work, data_card, model_chart, model_settings,
 };
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{bold, bold_font, display, icons, rows};
@@ -40,7 +40,6 @@ pub(super) struct Overview {
     device_collapsed: bool,
     reported_metrics: Option<(Period, Option<u128>, OverviewCounts)>,
     reported_velocity: Option<(bool, usize, bool)>,
-    reported_limits: Option<dashboard_limits::Presentation>,
     reported_ribbon: Option<(Period, RibbonGrouping, Vec<RibbonSlice>)>,
     reported_summary: Option<Summary>,
     reported_attribution: Option<(Period, dashboard_attribution::Frame)>,
@@ -212,7 +211,7 @@ impl TrayApp {
                     self.refresh_detail();
                 }
             }
-            Some(Destination::Limits) => self.set_page(Page::CodexLimits, ctx),
+            Some(Destination::Limits) => self.set_page(Page::Limits, ctx),
             None => (),
         }
     }
@@ -225,7 +224,7 @@ impl TrayApp {
         details: OverviewDetails<'_>,
     ) -> Option<Destination> {
         self.prepare_dashboard_overview(period, details, false)
-            .draw(ui, overview, self.benchmark, None, None, Default::default())
+            .draw(ui, overview, self.benchmark, None, Default::default())
     }
 
     pub(super) fn prepare_dashboard_overview(
@@ -324,7 +323,7 @@ impl TrayApp {
             }),
             rate_unit: self.home_settings.rate_unit(),
             home_sessions: Arc::clone(&self.home_sessions),
-            quota: self.codex_quota().cloned(),
+            limits: self.dashboard_limits(),
             history_summary,
             attribution,
             aliases: if standalone {
@@ -458,7 +457,8 @@ pub(super) struct OverviewFrame {
     velocity: crate::live_rate::Velocity,
     rate_unit: RateUnit,
     home_sessions: Arc<[HomeSession]>,
-    quota: Option<super::limit_readings::Quota>,
+    /// Every limit account in the Dashboard's order, and whether the user set that order.
+    limits: (Vec<limits_view::Account>, bool),
     history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     /// Model names for the lower panels and the drawer.
@@ -498,7 +498,7 @@ impl PartialEq for OverviewFrame {
             velocity,
             rate_unit,
             home_sessions,
-            quota,
+            limits,
             history_summary,
             attribution,
             aliases,
@@ -521,7 +521,7 @@ impl PartialEq for OverviewFrame {
             && self.velocity == *velocity
             && self.rate_unit == *rate_unit
             && self.home_sessions == *home_sessions
-            && self.quota == *quota
+            && self.limits == *limits
             && self.history_summary == *history_summary
             && self.attribution == *attribution
             && self.aliases == *aliases
@@ -538,7 +538,6 @@ impl OverviewFrame {
         overview: &mut Overview,
         benchmark: bool,
         preferences: Option<super::dashboard_window::Preferences>,
-        claude_quota: Option<super::codex_limits::claude::DashboardQuota>,
         pointer: super::dashboard_display_mode::PointerFrame,
     ) -> Option<Destination> {
         let show_velocity = preferences.is_none_or(|prefs| prefs.show_velocity);
@@ -650,7 +649,7 @@ impl OverviewFrame {
                     let total = preferences.is_some().then_some((totals, cost.as_str()));
                     usage_card(ui, total, &ribbon, metrics, running_in_hero);
                 };
-                let velocity = |ui: &mut Ui| {
+                let velocity = |ui: &mut Ui, _: f32| {
                     if velocity::card(
                         ui,
                         &self.velocity,
@@ -662,18 +661,13 @@ impl OverviewFrame {
                     }
                 };
                 let wide = ui.available_width() > 930.0;
-                let limits = preferences.map(|prefs| {
-                    dashboard_limits::Panel::new(
-                        ui,
-                        self.quota.as_ref(),
-                        claude_quota,
-                        prefs,
-                        !wide,
-                    )
-                });
-                if benchmark && let Some(panel) = &limits {
-                    panel.report(&mut overview.reported_limits);
-                }
+                let (accounts, ordered) = &self.limits;
+                let limits = compact::Options {
+                    highlight: preferences.is_none_or(|prefs| prefs.highlight_low_limits),
+                    ordered: *ordered,
+                    dashboard: preferences.is_some(),
+                    ..compact::Options::DASHBOARD
+                };
                 if show_velocity {
                     let pair = Pair {
                         names: ["hero", "velocity"],
@@ -761,12 +755,11 @@ impl OverviewFrame {
                         );
                     }
                 };
-                let draw_limits = |ui: &mut Ui| {
-                    if let Some(panel) = &limits {
-                        panel.draw(ui);
+                let draw_limits = |ui: &mut Ui, height: f32| {
+                    if preferences.is_some() {
+                        compact::dashboard(ui, accounts, limits, height);
                     } else {
-                        open_limits =
-                            home::limits(ui, self.quota.as_ref(), home::LimitDisplay::Default);
+                        open_limits = compact::home(ui, accounts, limits);
                     }
                 };
                 let split = show_limits
@@ -781,7 +774,7 @@ impl OverviewFrame {
                     0.66
                 };
                 let band = |ui: &mut Ui| {
-                    if split || (show_limits && limits.is_some()) {
+                    if split || (show_limits && preferences.is_some()) {
                         let pair = Pair {
                             names: ["stage", "limits"],
                             beside: split.then_some(ratio),
@@ -831,7 +824,7 @@ impl OverviewFrame {
                             |ui| {
                                 drawer_open = work.draw(ui, &work_data).or(drawer_open.take());
                             },
-                            |ui| {
+                            |ui, _| {
                                 if let Some(frame) = &self.attribution {
                                     let counts =
                                         self.work.as_ref().map(|report| &report.conversations);

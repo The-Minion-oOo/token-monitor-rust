@@ -65,6 +65,29 @@ fn text(item: Item) -> String {
 }
 
 #[test]
+fn a_preset_shows_the_windows_of_one_account() {
+    let provider = Provider::find("deepseek").unwrap();
+    let read = |session, weekly| {
+        let windows = [(300, session), (10_080, weekly)];
+        let windows = windows.map(|(minutes, used)| Window::timed(minutes, used, None));
+        quota(provider, windows.into())
+    };
+    let quotas = [read(10.0, 90.0), read(50.0, 20.0)];
+    let first = "DeepSeek · 5h 90% left · 7d 10% left";
+    let second = "DeepSeek · 5h 50% left · 7d 80% left";
+    for (drawn, row) in [
+        (Drawn::Limits, second),
+        (Drawn::FirstBars, second),
+        (Drawn::SessionBars, second),
+        (Drawn::WeeklyBars, first),
+        (Drawn::LowestBars, first),
+    ] {
+        let shown = resolved(drawn, &[], false, true, Some(&quotas));
+        assert_eq!(shown.rows, [row]);
+    }
+}
+
+#[test]
 fn a_partial_cost_is_not_shown_as_complete() {
     let root = tempfile::tempdir().unwrap();
     let mut item = Item::new(Style::Cost);

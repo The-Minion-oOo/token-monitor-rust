@@ -5,6 +5,7 @@
 
 use super::advanced_settings::version;
 use super::appearance::{Palette, muted};
+use super::limit_readings::{self, Status as LimitStatus};
 use super::tool_limits::read_cli_version;
 use super::{BenchmarkEvent, TrayApp, emit_benchmark};
 use crate::collection::Cadence;
@@ -258,8 +259,7 @@ struct Sources<'a> {
     lifetime_error: Option<&'static str>,
     snapshot: Option<&'a Snapshot>,
     lifetime: Option<&'a ModelReport>,
-    quota_enabled: bool,
-    codex_quota_at: Option<DateTime<Utc>>,
+    limits: Vec<limit_readings::State>,
 }
 
 impl Sources<'_> {
@@ -381,17 +381,25 @@ impl Sources<'_> {
         self.clients(&mut body, measured);
 
         body.section("Limits");
-        body.line("enabled", self.quota_enabled);
-        body.line("  - provider", "codex");
-        body.line(
-            "    state",
-            if self.codex_quota_at.is_some() {
-                "ok"
-            } else {
-                "unknown"
-            },
-        );
-        body.line("    lastSuccessAt", self.codex_quota_at);
+        body.line("enabled", !self.limits.is_empty());
+        for limit in &self.limits {
+            let [state, failure] = match limit.status {
+                LimitStatus::Idle => ["unknown", ""],
+                LimitStatus::Pending => ["pending", ""],
+                LimitStatus::Ready => ["ok", ""],
+                LimitStatus::NotSetUp => ["not-configured", ""],
+                LimitStatus::SignedOut | LimitStatus::Rejected => ["failed", "unauthorized"],
+                LimitStatus::RateLimited => ["failed", "rateLimited"],
+                LimitStatus::Unavailable => ["failed", "unavailable"],
+            };
+            body.line("  - provider", limit.provider.entry().id);
+            body.line("    state", state);
+            let read = limit.quota.as_ref().map(|quota| quota.checked);
+            body.line("    lastSuccessAt", read);
+            if !failure.is_empty() {
+                body.line("    failureCode", failure);
+            }
+        }
 
         body.section("Findings");
         if findings.is_empty() {
@@ -684,8 +692,7 @@ impl TrayApp {
             lifetime_error: self.lifetime_error,
             snapshot: self.snapshot.as_ref(),
             lifetime: self.lifetime.as_ref(),
-            quota_enabled: self.quota_enabled,
-            codex_quota_at: self.quota.map(|reading| reading.at()),
+            limits: self.limit_states(),
         }
         .report(&measured, Utc::now());
         if self.benchmark {
@@ -698,7 +705,7 @@ impl TrayApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{codex_limits, hub_receiver};
     use super::*;
     use crate::hub::HubSettings;
@@ -708,7 +715,39 @@ mod tests {
     use std::net::TcpStream;
     use std::path::Path;
 
-    fn config(root: &Path) -> Config {
+    /// One of each kind of state, with an account key that must stay out.
+    fn limit_states(now: DateTime<Utc>) -> Vec<limit_readings::State> {
+        use hub_receiver::{AccountIdentity, AccountProvider};
+        let read = |provider| {
+            let mut quota = limit_readings::Quota::read(provider, now, TimeDelta::minutes(5), []);
+            quota.accounts.push(limit_readings::Account {
+                key: Some(AccountIdentity {
+                    provider: AccountProvider::Codex,
+                    key: "private-secret-token".into(),
+                }),
+                ..Default::default()
+            });
+            quota
+        };
+        [
+            ("codex", LimitStatus::Ready, true),
+            ("antigravity", LimitStatus::RateLimited, true),
+            ("volcengine", LimitStatus::NotSetUp, false),
+            ("deepseek", LimitStatus::Rejected, false),
+        ]
+        .map(|(id, status, loaded)| {
+            let provider = limit_readings::Provider::find(id).unwrap();
+            limit_readings::State {
+                provider,
+                status,
+                quota: loaded.then(|| read(provider)),
+                account: (id == "deepseek").then_some(7_340_033),
+            }
+        })
+        .into()
+    }
+
+    pub(in crate::windows) fn config(root: &Path) -> Config {
         Config {
             scanner: root.join("scanner.exe"),
             cache: root.join("cache"),
@@ -750,8 +789,7 @@ mod tests {
             lifetime_error: None,
             snapshot: None,
             lifetime: None,
-            quota_enabled: false,
-            codex_quota_at: None,
+            limits: Vec::new(),
         }
     }
 
@@ -802,8 +840,7 @@ mod tests {
             history_error: Some("Some history days could not be saved."),
             snapshot: Some(&snapshot),
             lifetime: Some(&lifetime),
-            quota_enabled: true,
-            codex_quota_at: Some(now),
+            limits: limit_states(now),
             ..sources(&config, &hub)
         }
         .report(&measured, now);
@@ -889,6 +926,17 @@ enabled: true
   - provider: codex
     state: ok
     lastSuccessAt: 2026-03-04T12:00:00.000Z
+  - provider: antigravity
+    state: failed
+    lastSuccessAt: 2026-03-04T12:00:00.000Z
+    failureCode: rateLimited
+  - provider: volcengine
+    state: not-configured
+    lastSuccessAt: unknown
+  - provider: deepseek
+    state: failed
+    lastSuccessAt: unknown
+    failureCode: unauthorized
 
 [Findings]
 - collector-stale
@@ -1027,8 +1075,7 @@ systemFreeMemoryMb: 16000.0
             lifetime_error: Some(ERROR),
             snapshot: Some(&snapshot),
             lifetime: Some(&lifetime),
-            quota_enabled: true,
-            codex_quota_at: Some(now),
+            limits: limit_states(now),
             ..sources(&config, connected_hub)
         };
         let connected = filled(receiver.state(), receiver.route()).report(&measured, now);
@@ -1060,6 +1107,7 @@ systemFreeMemoryMb: 16000.0
                 hub.address.ip().to_string(),
                 snapshot.total.to_string(),
                 usage.tokens.total().to_string(),
+                "7340033".into(), // The slot of a saved credential.
             ] {
                 assert!(!report.contains(&value), "{value}\n{report}");
             }

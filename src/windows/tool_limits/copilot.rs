@@ -1,11 +1,12 @@
 use std::env;
+use std::fs;
 use std::future::Future;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use copilot_sdk::{Client, ClientMode, rpc::AccountGetQuotaResult};
@@ -31,9 +32,32 @@ use super::{
 
 const AUTH_ENV: &str = "COPILOT_SDK_AUTH_TOKEN";
 const PROTOCOL_VERSION: u32 = 4;
+/// The start of the name of the folder each check gives the CLI as its home.
+const HOME: &str = "token-monitor-copilot-";
+/// A check ends long before this, so an older folder isn't in use.
+const LEFT_BEHIND: Duration = Duration::from_secs(10 * 60);
 
 #[cfg(test)]
 mod tests;
+
+/// Removes the folders that checks left in `temp` when the app ended before them.
+pub(super) fn clean_up(temp: &Path, now: SystemTime) {
+    for folder in fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = folder.file_name();
+        let suffix = name.to_str().and_then(|name| name.strip_prefix(HOME));
+        let ours = suffix.is_some_and(|suffix| {
+            suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+        // A link to a folder isn't a folder here.
+        let old = folder.metadata().is_ok_and(|data| {
+            let age = data.modified().map(|at| now.duration_since(at));
+            data.is_dir() && matches!(age, Ok(Ok(age)) if age > LEFT_BEHIND)
+        });
+        if ours && old {
+            let _ = fs::remove_dir_all(folder.path());
+        }
+    }
+}
 
 pub(super) fn valid_token(token: &str) -> bool {
     ["gho_", "ghu_", "github_pat_"].into_iter().any(|prefix| {
@@ -66,7 +90,7 @@ pub(super) fn check(token: &str, cancelled: &AtomicBool) -> Result<Snapshot, Err
 
 async fn read(exe: &Path, token: &str, cancelled: &AtomicBool) -> Result<Snapshot, Error> {
     let home = tempfile::Builder::new()
-        .prefix("token-monitor-copilot-")
+        .prefix(HOME)
         .tempdir()
         .map_err(|_| Error::Unavailable)?;
     let home = home.path();
@@ -257,13 +281,21 @@ async fn exchange(
         if client.protocol_version() != Some(PROTOCOL_VERSION) {
             return Err(Error::CopilotCliVersion);
         }
-        let result = client
-            .rpc()
-            .account()
-            .get_quota()
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        snapshot(result)
+        match client.rpc().account().get_quota().await {
+            Ok(result) => snapshot(result),
+            Err(error) => {
+                // The CLI keeps why it couldn't sign in. This asks GitHub nothing.
+                let auth = client.rpc().account().get_current_auth().await;
+                let reasons = auth.ok().and_then(|auth| auth.auth_errors);
+                let reasons = reasons.unwrap_or_default();
+                let mut reasons = reasons.iter().map(String::as_str).chain(error.message());
+                Err(if reasons.any(refused) {
+                    Error::Unauthorized
+                } else {
+                    Error::Unavailable
+                })
+            }
+        }
     })
     .await;
     if !matches!(
@@ -273,6 +305,15 @@ async fn exchange(
         client.force_stop();
     }
     result
+}
+
+/// Whether the CLI says that GitHub refused the token. It has no code for that, and being
+/// offline fails the sign-in too, so only GitHub's own answer counts.
+fn refused(reason: &str) -> bool {
+    reason
+        .split(|letter: char| !letter.is_ascii_alphanumeric())
+        .any(|word| word == "401")
+        || reason.to_ascii_lowercase().contains("bad credentials")
 }
 
 fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
@@ -327,6 +368,7 @@ fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
         rows,
         observed: Utc::now(),
         spending_enabled: None,
+        plan: None,
         notices: Vec::new(),
     })
 }

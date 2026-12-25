@@ -1,6 +1,6 @@
 # Web and desktop quotas on Windows
 
-Open **Tool quotas** from the Windows page menu. Web checks take a session for one request sequence. The app sends it to the host listed on the page, declines redirects and keeps it off disk. A different provider or workspace clears the credential and the previous reading.
+Turn on a provider under **Settings → AI Tool Limits** and add an account with a session from its website. The app sends it to the provider’s own host only and declines redirects. The saved session is encrypted for the current Windows user. [Add a provider](WINDOWS_TOOL_QUOTAS.md)
 
 | Connection | Account input | Reports |
 | --- | --- | --- |

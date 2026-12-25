@@ -1,5 +1,13 @@
+use super::super::{
+    appearance::Palette,
+    limit_checks::{Checks, Wanted},
+    limit_credentials::Credentials,
+    limit_readings,
+};
+use super::readings::{Amount, Reading};
 use super::*;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[path = "cloud_tests.rs"]
@@ -264,7 +272,7 @@ fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
         Some(false)
     );
     for (status, expected) in [
-        (302, Error::Unavailable),
+        (302, Error::Redirected),
         (401, Error::Unauthorized),
         (403, Error::Forbidden),
         (429, Error::Throttled),
@@ -394,54 +402,6 @@ fn factory_accepts_older_reports_with_relative_resets_and_epoch_dates() {
 }
 
 #[test]
-fn closing_disposes_of_late_results_without_starting_a_second_worker() {
-    let (send, result) = mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut view = Limits {
-        task: Some(Task {
-            result,
-            cancelled: Arc::clone(&cancel),
-            local: true,
-        }),
-        key: "fixture".into(),
-        ..Limits::default()
-    };
-    view.close();
-    assert!(view.key.is_empty());
-    assert!(cancel.load(Ordering::Relaxed));
-    let context = Context::default();
-    assert!(view.finishing_on_quit(&context));
-    send.send(Ok(parse(Source::Muse, &fixture()["muse"]).unwrap()))
-        .unwrap();
-    assert!(!view.finishing_on_quit(&context));
-    assert!(view.task.is_none());
-    assert!(view.result.is_none());
-}
-
-#[test]
-fn editing_a_credential_discards_the_previous_accounts_results() {
-    let (send, result) = mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut view = Limits {
-        task: Some(Task {
-            result,
-            cancelled: Arc::clone(&cancel),
-            local: false,
-        }),
-        key: "other-account".into(),
-        result: Some(parse(Source::Muse, &fixture()["muse"])),
-        ..Limits::default()
-    };
-    view.discard_check();
-    assert_eq!(view.key, "other-account");
-    assert!(view.result.is_none());
-    assert!(cancel.load(Ordering::Relaxed));
-    send.send(parse(Source::Muse, &fixture()["muse"])).unwrap();
-    view.collect();
-    assert!(view.result.is_none());
-}
-
-#[test]
 #[ignore = "use --release and --ignored --nocapture for the parser timing"]
 fn replay_quota_fixture_batch() {
     let fixture = fixture();
@@ -493,7 +453,10 @@ fn every_vendor_color_row_is_used() {
     let mut used: Vec<_> = Tool::ALL.into_iter().map(Tool::id).collect();
     used.extend(models.map(|model| theme::model_vendor(model).unwrap()));
     for provider in PROVIDERS {
-        let vendor = provider.vendor();
+        let vendor = limit_readings::Provider::find(provider.id)
+            .unwrap()
+            .entry()
+            .color;
         assert_eq!(theme::VENDORS[theme::vendor_index(vendor)].0, vendor);
         used.push(vendor);
     }
@@ -567,31 +530,408 @@ fn every_named_window_can_be_chosen() {
 }
 
 #[test]
-fn surfaces_keep_a_reading_until_the_provider_refuses_the_sign_in() {
+fn a_pasted_report_leaves_only_its_reading() {
     let report = include_str!("../../../benchmarks/typesafe_billing_fixtures.json");
     let report: Value = serde_json::from_str(report).unwrap();
-    let import = || readings::typesafe_report(&report["account"].to_string(), Utc::now());
-    let index = |source| {
-        PROVIDERS
-            .iter()
-            .position(|provider| provider.source == source)
-    };
-    let mut view = Limits {
-        selected: index(Source::TypeSafeReport).unwrap(),
-        ..Limits::default()
-    };
-    view.finish(import());
-    assert_eq!(view.recent().len(), 1);
-    view.close();
-    view.finish(Err(Error::Timeout));
-    assert_eq!(view.recent().len(), 1);
-    view.selected = index(Source::DeepSeek).unwrap();
-    view.finish(Err(Error::Unauthorized));
-    assert_eq!(view.recent().len(), 1, "Another provider keeps its reading");
-    view.selected = index(Source::TypeSafeReport).unwrap();
-    for error in [Error::Unauthorized, Error::CliSignedOut] {
-        view.finish(import());
-        view.finish(Err(error));
-        assert!(view.recent().is_empty());
+    let mut reports = Reports::default();
+    let snapshot = readings::typesafe_report(&report["account"].to_string(), Utc::now()).unwrap();
+    for _ in 0..2 {
+        reports.keep("typesafe", &snapshot);
     }
+    reports.text = Zeroizing::new("fixture".into());
+    reports.close();
+    assert!(reports.text.is_empty());
+    let states: Vec<_> = reports.states().collect();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].provider.entry().id, "typesafe");
+}
+
+#[test]
+fn a_reading_keeps_its_accounts_details_balances_and_age() {
+    let tools = fixture();
+    let factory = parse(Source::Factory, &tools["factory"]).unwrap();
+    let quota = factory.quota("factory", TimeDelta::minutes(10));
+    assert_eq!(quota.windows.len(), factory.rows.len());
+    assert_eq!(quota.accounts.len(), 1);
+    let balance = quota.windows.iter().find(|window| window.used.is_none());
+    assert!(balance.is_some());
+    let old = quota.checked + TimeDelta::minutes(10);
+    assert!(quota.current(old).is_none());
+
+    let account = |key: &str| {
+        Some(AccountIdentity {
+            provider: AccountProvider::Volcengine,
+            key: key.into(),
+        })
+    };
+    let mut plans = parse(Source::Muse, &tools["muse"]).unwrap();
+    plans.rows[0].account = account("first");
+    plans.rows[0].detail = Some("$5.00 used of $20.00".into());
+    plans.rows[1].account = account("second");
+    let mut third = readings::meter("Weekly", Amount::Used(10.0), None);
+    third.account = account("first");
+    plans.rows.push(third);
+    let quota = plans.quota("volcengine", TimeDelta::minutes(10));
+    let keys: Vec<_> = quota
+        .accounts
+        .iter()
+        .map(|known| known.key.clone())
+        .collect();
+    assert_eq!(keys, [account("first"), account("second")]);
+    let owners: Vec<_> = quota.windows.iter().map(|window| window.owner).collect();
+    assert_eq!(owners, [0, 1, 0]);
+    let detail = quota.windows[0].detail.as_deref();
+    assert_eq!(detail, Some("$5.00 used of $20.00"));
+}
+
+#[test]
+fn only_a_signed_in_cli_is_checked_without_a_credential() {
+    let check = |id| {
+        check_in_background(&Job {
+            wanted: Wanted {
+                tool: id,
+                check: id,
+                origin: Origin::Cli,
+            },
+            max_age: TimeDelta::minutes(10),
+            // A cancelled check starts nothing.
+            cancelled: Arc::new(AtomicBool::new(true)),
+            refused: None,
+        })
+        .map_err(|failure| failure.status)
+    };
+    for id in ["deepseek", "copilot", "kiro", "zed", "newapi-key", "codex"] {
+        assert_eq!(check(id), Err(Status::NotSetUp), "{id}");
+    }
+    assert_eq!(check("muse"), Err(Status::Unavailable));
+    for (error, status) in [
+        (Error::CliSignedOut, Status::SignedOut),
+        (Error::Unauthorized, Status::SignedOut),
+        (Error::Throttled, Status::RateLimited),
+        (
+            Error::ThrottledFor(Duration::from_secs(9)),
+            Status::RateLimited,
+        ),
+        (Error::NoSignIn, Status::NotSetUp),
+        (Error::NotFound, Status::Unavailable),
+        (Error::Redirected, Status::Unavailable),
+        (Error::MissingCli, Status::NotSetUp),
+        (Error::OldCli, Status::NotSetUp),
+        (Error::Timeout, Status::Unavailable),
+        (Error::CliFailed, Status::Unavailable),
+        (Error::Invalid, Status::Unavailable),
+    ] {
+        assert_eq!(error.status(), status, "{error:?}");
+    }
+}
+
+#[test]
+fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let key = Credential::new("fixture-key".into(), String::new());
+    credentials.save(None, "deepseek", &key).unwrap();
+    let record = credentials.accounts("deepseek").next().unwrap();
+    let check = |check| {
+        let wanted = Wanted {
+            tool: "deepseek",
+            check,
+            origin: Origin::Saved(record.clone()),
+        };
+        check_in_background(&Job {
+            wanted,
+            max_age: TimeDelta::minutes(10),
+            cancelled: Arc::new(AtomicBool::new(true)),
+            refused: None,
+        })
+        .map_err(|failure| failure.status)
+    };
+    // It opens and then stops, because the check is already cancelled.
+    assert_eq!(check("deepseek"), Err(Status::Unavailable));
+    let mut foreign = serde_json::to_value(record).unwrap();
+    foreign["id"] = json!(2);
+    let foreign: super::super::limit_credentials::Record = serde_json::from_value(foreign).unwrap();
+    assert!(foreign.open().is_none());
+
+    let status = |source, error| saved_failure(source, error).status;
+    let console = Source::Web(web::Provider::OpenCodeConsole);
+    for (source, error, expected) in [
+        (Source::DeepSeek, Error::Unauthorized, Status::Rejected),
+        (Source::DeepSeek, Error::Forbidden, Status::Rejected),
+        (Source::OpenCode, Error::Unauthorized, Status::Rejected),
+        (Source::OpenCode, Error::Forbidden, Status::NotSetUp),
+        (console, Error::Unauthorized, Status::Rejected),
+        (console, Error::Forbidden, Status::Unavailable),
+        (console, Error::Redirected, Status::Rejected),
+        (Source::DeepSeek, Error::Redirected, Status::Unavailable),
+        (Source::DeepSeek, Error::Unavailable, Status::Unavailable),
+    ] {
+        assert_eq!(status(source, error), expected);
+    }
+    let wait = Duration::from_secs(90);
+    let failure = saved_failure(Source::DeepSeek, Error::ThrottledFor(wait));
+    assert_eq!(failure.wait, Some(wait));
+
+    for (id, status, action) in [
+        ("deepseek", Status::Rejected, Some("Update API key")),
+        ("copilot", Status::Rejected, Some("Update API key")),
+        ("cursor", Status::Rejected, Some("Update credential")),
+        ("deepseek", Status::NotSetUp, Some("Add API key")),
+        ("cursor", Status::NotSetUp, Some("Add credential")),
+        ("cursor", Status::Unavailable, None),
+        ("muse", Status::NotSetUp, None),
+        ("kiro", Status::NotSetUp, None),
+    ] {
+        assert_eq!(credential_action(id, status), action, "{id}");
+    }
+}
+
+#[test]
+fn a_refused_sign_in_is_not_sent_again_until_it_changes() {
+    let first = Credential::new("fixture-one".into(), String::new());
+    let second = Credential::new("fixture-two".into(), String::new());
+    let refused = check_sign_in(&first, None, |_| Err(Error::Unauthorized)).unwrap_err();
+    assert_eq!(refused.status, Status::SignedOut);
+    assert_eq!(refused, Failure::refused(first.fingerprint()));
+    let again = check_sign_in(&first, refused.refused, |_| panic!("sent again"));
+    assert_eq!(again, Err(refused));
+    let reading = || parse(Source::Muse, &fixture()["muse"]);
+    assert!(check_sign_in(&second, refused.refused, |_| reading()).is_ok());
+}
+
+#[test]
+fn every_check_goes_to_one_named_host_and_only_with_its_fields() {
+    let key = |key: &str, workspace: &str| Credential::new(key.into(), workspace.into());
+    for (id, credential, host) in [
+        ("deepseek", key("fixture", ""), Some("api.deepseek.com")),
+        ("minimax", key("fixture", ""), Some("www.minimax.io")),
+        ("minimax-cn", key("fixture", ""), Some("api.minimaxi.com")),
+        ("cline", key("workos:fixture", ""), Some("api.cline.bot")),
+        ("devin", key("fixture", "example-org"), Some("app.devin.ai")),
+        ("deepseek", key("work:fixture", ""), None),
+        ("deepseek", key("", ""), None),
+        ("devin", key("fixture", ""), None),
+        ("mimo", key("tp-fixture", ""), None),
+        // These have no request a credential could go with.
+        ("muse", key("fixture", ""), None),
+        ("typesafe", key("fixture", ""), None),
+        ("kiro", key("fixture", ""), None),
+        ("unknown", key("fixture", ""), None),
+    ] {
+        assert_eq!(destination(id, &credential), host, "{id}");
+    }
+}
+
+#[test]
+fn minimax_regions_and_balances_stay_apart() {
+    for (source, host, currency) in [
+        (Source::MiniMaxBalance, "api.minimax.io", "USD"),
+        (Source::MiniMaxBalanceCn, "api.minimaxi.com", "CNY"),
+    ] {
+        let answer = |result: Result<Value, http::Error>| {
+            check_api_with(
+                source,
+                "fixture-key",
+                &Team::default(),
+                &AtomicBool::new(false),
+                |sent, route, headers| {
+                    assert_eq!((sent, route), (host, "/account/query_balance"));
+                    assert_eq!(headers[0], ("Authorization", "Bearer fixture-key"));
+                    result
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .map(Into::into)
+                        .map_err(|error| *error)
+                },
+            )
+        };
+        let body = json!({"available_amount": "12.5", "base_resp": {"status_code": 0}});
+        let snapshot = answer(Ok(body)).unwrap();
+        assert_eq!(balance(&snapshot.rows[0].amount), (currency, "12.50"));
+        for refused in [
+            Ok(json!({"base_resp": {"status_code": 1004}})),
+            Err(http::Error::Status(400)),
+        ] {
+            assert_eq!(answer(refused), Err(Error::Unauthorized));
+        }
+        assert_eq!(answer(Ok(json!({}))), Err(Error::Invalid));
+    }
+}
+
+/// A Cookie from the old MiMo address stays on this computer. The server here answers one
+/// from the new address.
+#[test]
+fn only_a_cookie_from_the_new_mimo_console_is_sent() {
+    use std::io::{Read, Write};
+    let source = web::Provider::MimoConsole;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let check = |cookie: &str| {
+        let send = |host: &str, route: &str, method: http::Method<'_>, headers: &[(&str, &str)]| {
+            assert_eq!(host, "mimo.mi.com");
+            http::request(
+                "127.0.0.1",
+                port,
+                &format!("/plain{route}"),
+                method,
+                headers,
+                4096,
+            )
+        };
+        let read = source.check_with(cookie, "", &AtomicBool::new(false), send);
+        read.map_err(|error| saved_failure(Source::Web(source), error).status)
+    };
+    let names = |cookie| web::missing_cookies(source, cookie);
+
+    let old = "api-platform_serviceToken=old-session; api-platform_ph=ph; userId=fixture";
+    assert!(matches!(check(old), Err(Status::Rejected)));
+    assert!(server.accept().is_err(), "Nothing is sent");
+    assert_eq!(names(old).as_deref(), Some("mimo-mi-st_serviceToken"));
+    let credential = Credential::new(old.into(), String::new());
+    assert_eq!(destination("mimo-console", &credential), None);
+    let action = credential_action("mimo-console", Status::Rejected);
+    assert_eq!(action, Some("Update credential"));
+
+    server.set_nonblocking(false).unwrap();
+    let answers = std::thread::spawn(move || {
+        let bodies = [
+            json!({"code": 0, "data": {"balance": "12.50", "currency": "USD"}}),
+            json!({}),
+            json!({}),
+            json!({}),
+        ];
+        bodies.map(|body| {
+            let (mut client, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                client.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let body = body.to_string();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", body.len());
+            write!(client, "{head}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            String::from_utf8(request).unwrap()
+        })
+    });
+    let new =
+        format!("Cookie: other=1; mimo-mi-st_serviceToken=new-session; mimo-mi-st_slh=slh; {old}");
+    assert_eq!(names(&new), None);
+    assert_eq!(check(&new).unwrap().rows.len(), 1);
+    let requests = answers.join().unwrap();
+    let routes = ["balance", "tokenPlan/detail", "tokenPlan/usage", "usage"];
+    for (request, route) in requests.iter().zip(routes) {
+        let line = format!("GET /plain/platform/api/v1/{route} HTTP/1.1\r\n");
+        assert!(request.starts_with(&line), "{request}");
+        let cookie = "mimo-mi-st_serviceToken=new-session; mimo-mi-st_slh=slh; userId=fixture\r\n";
+        assert!(request.contains(cookie), "{request}");
+        assert!(!request.contains("api-platform"), "{request}");
+    }
+}
+
+/// The whole way of a saved key, against a server on this computer.
+#[test]
+fn a_saved_key_follows_the_servers_answers() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let root = tempfile::tempdir().unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let key = Credential::new("fixture-key".into(), String::new());
+    credentials.save(None, "deepseek", &key).unwrap();
+    let record = credentials.accounts("deepseek").next().unwrap();
+    let id = record.id;
+    let wanted = vec![Wanted {
+        tool: "deepseek",
+        check: "deepseek",
+        origin: Origin::Saved(record.clone()),
+    }];
+
+    let ask = move |job: &Job| {
+        let Origin::Saved(record) = &job.wanted.origin else {
+            panic!("a saved key");
+        };
+        let key = record.open().unwrap();
+        let send = |_: &str, _: &str, headers: &[(&str, &str)]| {
+            let get = http::Method::Get;
+            http::request("127.0.0.1", port, "/plain", get, headers, 4096)
+        };
+        let team = Team::default();
+        let read = check_api_with(Source::DeepSeek, &key.key, &team, &job.cancelled, send);
+        let read = read.map_err(|error| saved_failure(Source::DeepSeek, error))?;
+        Ok(read.quota("deepseek", job.max_age))
+    };
+    let mut checks = Checks::new(ask, || ());
+    let answer = |status: &str, body: &str| {
+        let start = Instant::now();
+        let mut client = loop {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            match server.accept() {
+                Ok((client, _)) => break client,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        client.set_nonblocking(false).unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            client.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let request = String::from_utf8(request).unwrap();
+        assert!(request.contains("Bearer fixture-key"));
+        let length = body.len();
+        let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}");
+        write!(client, "{head}\r\nConnection: close\r\n\r\n{body}").unwrap();
+    };
+    let settle = |checks: &Checks, status, has_reading| {
+        let start = Instant::now();
+        let state = loop {
+            let state = checks.states().pop();
+            if let Some(state) = state.filter(|state| state.status == status) {
+                break state;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{status:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            (state.quota.is_some(), state.account),
+            (has_reading, Some(id))
+        );
+        assert!(!format!("{state:?}").contains("fixture-key"));
+    };
+    let quiet = || {
+        std::thread::sleep(Duration::from_millis(150));
+        server.accept().is_err()
+    };
+
+    checks.configure(Vec::new(), Default::default());
+    checks.refresh(None);
+    assert!(quiet(), "Nothing is sent for a tool that is off");
+    checks.configure(wanted.clone(), Default::default());
+    answer("200 OK", &fixture()["deepseek"].to_string());
+    settle(&checks, Status::Ready, true);
+
+    checks.refresh(None);
+    answer("307 Moved\r\nLocation: /plain/elsewhere", "");
+    settle(&checks, Status::Unavailable, true);
+    assert!(quiet(), "The key doesn't follow a redirect");
+
+    checks.refresh(None);
+    answer("401 Unauthorized", "");
+    settle(&checks, Status::Rejected, false);
+    assert!(quiet());
+
+    checks.refresh(None);
+    answer("429 Too Many Requests\r\nRetry-After: 60", "");
+    settle(&checks, Status::RateLimited, false);
+    checks.refresh(None);
+    assert!(quiet(), "A refresh waits too");
+    // Turning the tool off and on doesn't get around the wait.
+    checks.configure(Vec::new(), Default::default());
+    checks.configure(wanted, Default::default());
+    assert!(quiet());
+    settle(&checks, Status::RateLimited, false);
 }

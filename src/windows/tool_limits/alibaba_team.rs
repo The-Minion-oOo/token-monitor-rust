@@ -1,7 +1,5 @@
 use std::{
     collections::BTreeSet,
-    env,
-    process::Command,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
@@ -9,8 +7,6 @@ use std::{
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use zeroize::Zeroizing;
-
-use crate::windows::proxy;
 
 use super::{
     Error, cli,
@@ -20,50 +16,16 @@ use super::{
 const DEADLINE: Duration = Duration::from_secs(15);
 const PAGE_SIZE: u64 = 10;
 const MAX_SEATS: u64 = 1_000;
-const ENVIRONMENT: &[&str] = &[
-    "USERPROFILE",
-    "HOME",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "SYSTEMROOT",
-    "SYSTEMDRIVE",
-    "WINDIR",
-    "TEMP",
-    "TMP",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-];
 
 pub(super) fn check(cancel: &AtomicBool) -> Result<Snapshot, Error> {
     let executable = cli::bailian_executable().ok_or(Error::MissingCli)?;
-    let config_dir = cli::bailian_config_dir(env::var_os("BAILIAN_CONFIG_DIR"))?;
-    let allowed_environment: Vec<_> = ENVIRONMENT
-        .iter()
-        .filter_map(|name| env::var_os(name).map(|value| (*name, value)))
-        .collect();
     let deadline = Instant::now() + DEADLINE;
     let run = |args: &[&str]| {
         let time_left = deadline
             .checked_duration_since(Instant::now())
             .ok_or(Error::Timeout)?;
-        let mut command = Command::new(&executable);
-        command
-            .args(args)
-            .env_clear()
-            .envs(
-                allowed_environment
-                    .iter()
-                    .map(|(name, value)| (*name, value)),
-            )
-            .env("NO_UPDATE_NOTIFIER", "1")
-            .env("DO_NOT_TRACK", "1");
-        if let Some(config_dir) = &config_dir {
-            command.env("BAILIAN_CONFIG_DIR", config_dir);
-        }
-        proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
+        let mut command = cli::bailian(&executable, &cli::BAILIAN_TEAM)?;
+        command.args(args);
         cli::run_command(command, time_left, cancel)
     };
 
@@ -164,6 +126,7 @@ fn team_snapshot(
                     rows: Vec::new(),
                     observed,
                     spending_enabled: None,
+                    plan: None,
                     notices: vec!["No active Team Token Plan seats were returned."],
                 });
             }
@@ -184,6 +147,7 @@ fn team_snapshot(
                 rows: vec![row],
                 observed,
                 spending_enabled: None,
+                plan: None,
                 notices: Vec::new(),
             });
         }

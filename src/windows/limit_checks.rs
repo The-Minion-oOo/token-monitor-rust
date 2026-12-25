@@ -1,0 +1,1071 @@
+//! Checks the enabled limits away from the UI thread: signed-in CLIs, saved credentials and
+//! sign-ins that are already on this computer.
+
+use super::limit_credentials::Record;
+use super::limit_readings::{Provider, Quota, State, Status};
+use super::limit_settings::Saved;
+use burn_rate::BurnRate;
+use chrono::{TimeDelta, Utc};
+use std::hash::{BuildHasher, RandomState};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub(super) mod burn_rate;
+
+/// Two here and the separate Codex check make the desktop app's three at once.
+const AT_ONCE: usize = 2;
+const RETRY: Duration = Duration::from_secs(5);
+const RETRY_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// A provider can take a moment to start its next window.
+const AFTER_RESET: Duration = Duration::from_secs(30);
+/// A reset can bring a check forward, but no closer than this to the last one.
+const APART: Duration = Duration::from_secs(60);
+const MIN_AGE: Duration = Duration::from_secs(10 * 60);
+/// After this many failures in a row a check waits for the chosen interval too.
+const QUICK_RETRIES: u32 = 6;
+/// The most that is added to a wait the provider asked for.
+const JITTER: Duration = Duration::from_secs(5);
+
+/// Where a check gets what it signs in with.
+#[derive(Clone, PartialEq)]
+pub(super) enum Origin {
+    Cli,
+    /// Another app's file or an environment variable.
+    SignIn,
+    Saved(Record),
+}
+
+/// One background check of an enabled tool. A replaced credential makes it another check.
+#[derive(Clone, PartialEq)]
+pub(super) struct Wanted {
+    pub(super) tool: &'static str,
+    pub(super) check: &'static str,
+    pub(super) origin: Origin,
+}
+
+/// Why a check has no reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Failure {
+    pub(super) status: Status,
+    /// How long the provider asked to be left alone.
+    pub(super) wait: Option<Duration>,
+    /// A hash of the sign-in on this computer that the provider refused.
+    pub(super) refused: Option<[u8; 32]>,
+}
+
+impl From<Status> for Failure {
+    fn from(status: Status) -> Self {
+        Self {
+            status,
+            wait: None,
+            refused: None,
+        }
+    }
+}
+
+impl Failure {
+    pub(super) fn refused(sign_in: [u8; 32]) -> Self {
+        Self {
+            refused: Some(sign_in),
+            ..Status::SignedOut.into()
+        }
+    }
+}
+
+/// How long a reading counts as current: two intervals, and at least ten minutes.
+pub(super) fn max_age(settings: Saved) -> TimeDelta {
+    TimeDelta::from_std((2 * settings.interval()).max(MIN_AGE)).expect("a short interval")
+}
+
+#[derive(Default)]
+enum Next {
+    /// Never checked, or asked to check again.
+    #[default]
+    Now,
+    Interval {
+        started: Instant,
+        reset: Option<Instant>,
+    },
+    Retry {
+        started: Instant,
+        at: Instant,
+        limited: bool,
+    },
+    /// Signed out or rejected. Only a refresh checks again.
+    Stopped,
+}
+
+/// Decides when one provider is checked again.
+#[derive(Default)]
+pub(super) struct Timing {
+    next: Next,
+    failures: u32,
+    burn: BurnRate,
+}
+
+impl Timing {
+    pub(super) fn started(&mut self, now: Instant) {
+        self.next = Next::Interval {
+            started: now,
+            reset: None,
+        };
+    }
+
+    /// `random` is between 0 and 1.
+    pub(super) fn finished(
+        &mut self,
+        result: Result<&Quota, Failure>,
+        started: Instant,
+        now: Instant,
+        random: f64,
+    ) {
+        let interval = |reset| Next::Interval { started, reset };
+        self.next = match result {
+            Ok(quota) => {
+                self.failures = 0;
+                self.burn.record(quota.checked, &quota.windows);
+                let resets = quota.windows.iter().filter_map(|window| window.reset);
+                let waits = resets.filter_map(|reset| (reset - Utc::now()).to_std().ok());
+                let reset = waits.min().map(|wait| now + wait + AFTER_RESET);
+                interval(reset.map(|reset| reset.max(started + APART)))
+            }
+            Err(failure) => match failure.status {
+                Status::SignedOut | Status::Rejected => Next::Stopped,
+                status @ (Status::RateLimited | Status::Unavailable) => {
+                    let cap = RETRY * 2u32.pow(self.failures.min(QUICK_RETRIES));
+                    self.failures += 1;
+                    let wait = match failure.wait {
+                        Some(wait) => wait + JITTER.min(wait / 10).mul_f64(random),
+                        None => cap.min(RETRY_LIMIT).mul_f64(0.5 + random / 2.0),
+                    };
+                    Next::Retry {
+                        started,
+                        at: now + wait,
+                        limited: status == Status::RateLimited,
+                    }
+                }
+                _ => {
+                    self.failures = 0;
+                    interval(None)
+                }
+            },
+        };
+    }
+
+    /// Whether the provider asked for fewer requests.
+    fn limited(&self) -> bool {
+        matches!(self.next, Next::Retry { limited: true, .. })
+    }
+
+    /// Checks right away, unless the provider asked for fewer requests.
+    pub(super) fn refresh(&mut self) {
+        if !self.limited() {
+            self.next = Next::Now;
+        }
+    }
+
+    /// When the next check is due. `None` waits for a refresh.
+    pub(super) fn due(&self, settings: Saved, now: Instant) -> Option<Instant> {
+        match self.next {
+            Next::Now => Some(now),
+            Next::Interval { started, reset } => {
+                let timed = started + self.interval(settings);
+                Some(reset.map_or(timed, |reset| timed.min(reset)))
+            }
+            Next::Retry { started, at, .. } if self.failures > QUICK_RETRIES => {
+                Some(at.max(started + self.interval(settings)))
+            }
+            Next::Retry { at, .. } => Some(at),
+            Next::Stopped => None,
+        }
+    }
+
+    pub(super) fn interval(&self, settings: Saved) -> Duration {
+        if settings.adaptive {
+            self.burn.interval()
+        } else {
+            settings.interval()
+        }
+    }
+}
+
+/// Between 0 and 1, so several copies of the app don't retry together.
+pub(super) fn random() -> f64 {
+    RandomState::new().hash_one(0) as f64 / u64::MAX as f64
+}
+
+struct Running {
+    started: Instant,
+    cancelled: Arc<AtomicBool>,
+}
+
+struct Lane {
+    check: Wanted,
+    wanted: bool,
+    timing: Timing,
+    status: Status,
+    /// The last good reading. It stays through a failure that can pass.
+    quota: Option<Quota>,
+    /// The sign-in the provider refused. It isn't sent again unless the user asks.
+    refused: Option<[u8; 32]>,
+    running: Option<Running>,
+}
+
+#[derive(Clone)]
+pub(super) struct Job {
+    pub(super) wanted: Wanted,
+    pub(super) max_age: TimeDelta,
+    pub(super) cancelled: Arc<AtomicBool>,
+    pub(super) refused: Option<[u8; 32]>,
+}
+
+/// The queue without its threads or clock.
+#[derive(Default)]
+struct Lanes {
+    lanes: Vec<Lane>,
+    settings: Saved,
+    /// The waits of rate-limited checks that were turned off or got another credential.
+    held: Vec<(&'static str, Timing)>,
+}
+
+impl Lanes {
+    fn configure(&mut self, wanted: &[Wanted], settings: Saved) {
+        self.settings = settings;
+        for quota in self.lanes.iter_mut().filter_map(|lane| lane.quota.as_mut()) {
+            quota.keep_for(max_age(settings));
+        }
+        for lane in &mut self.lanes {
+            let keep = wanted.contains(&lane.check);
+            if lane.wanted && !keep {
+                lane.wanted = false;
+                if let Some(running) = &lane.running {
+                    running.cancelled.store(true, Ordering::Relaxed);
+                }
+            }
+            if keep && !lane.wanted {
+                *lane = Lane {
+                    running: lane.running.take(),
+                    ..Lane::new(lane.check.clone())
+                };
+            }
+        }
+        // A cancelled check still has to end before the same one starts again.
+        self.drop_unwanted();
+        for check in wanted {
+            if self.lanes.iter().all(|lane| lane.check != *check) {
+                let mut lane = Lane::new(check.clone());
+                let held = self.held.iter().position(|(id, _)| *id == check.check);
+                if let Some(held) = held {
+                    lane.timing = self.held.remove(held).1;
+                    lane.status = Status::RateLimited;
+                }
+                self.lanes.push(lane);
+            }
+        }
+        // The accounts of a tool stay in the order they were saved.
+        self.lanes
+            .sort_by_key(|lane| wanted.iter().position(|check| *check == lane.check));
+    }
+
+    /// Turning a tool off or replacing its credential doesn't end a wait the provider asked
+    /// for, so the next check of the same kind takes it over.
+    fn drop_unwanted(&mut self) {
+        let held = &mut self.held;
+        self.lanes.retain_mut(|lane| {
+            let keep = lane.wanted || lane.running.is_some();
+            if !keep && lane.timing.limited() {
+                held.retain(|(id, _)| *id != lane.check.check);
+                held.push((lane.check.check, std::mem::take(&mut lane.timing)));
+            }
+            keep
+        });
+    }
+
+    fn refresh(&mut self, tool: Option<&str>) {
+        let idle = self.lanes.iter_mut().filter(|lane| lane.running.is_none());
+        for lane in idle.filter(|lane| tool.is_none_or(|tool| lane.check.tool == tool)) {
+            lane.timing.refresh();
+            lane.refused = None;
+        }
+    }
+
+    fn start(&mut self, now: Instant) -> Vec<Job> {
+        let settings = self.settings;
+        let busy = self.lanes.iter().filter(|lane| lane.running.is_some());
+        let free = AT_ONCE.saturating_sub(busy.count());
+        let mut due: Vec<_> = self
+            .lanes
+            .iter_mut()
+            .filter(|lane| lane.wanted && lane.running.is_none())
+            .filter_map(|lane| Some((lane.timing.due(settings, now)?, lane)))
+            .filter(|(due, _)| *due <= now)
+            .collect();
+        due.sort_by_key(|(due, _)| *due);
+        due.into_iter()
+            .take(free)
+            .map(|(_, lane)| {
+                let cancelled = Arc::new(AtomicBool::new(false));
+                lane.timing.started(now);
+                lane.running = Some(Running {
+                    started: now,
+                    cancelled: Arc::clone(&cancelled),
+                });
+                Job {
+                    wanted: lane.check.clone(),
+                    max_age: max_age(settings),
+                    cancelled,
+                    refused: lane.refused,
+                }
+            })
+            .collect()
+    }
+
+    fn finish(
+        &mut self,
+        check: &Wanted,
+        result: Result<Quota, Failure>,
+        now: Instant,
+        random: f64,
+    ) {
+        let Some(lane) = self.lanes.iter_mut().find(|lane| lane.check == *check) else {
+            return;
+        };
+        let Some(running) = lane.running.take() else {
+            return;
+        };
+        if running.cancelled.load(Ordering::Relaxed) {
+            if let Err(failure) = result
+                && failure.status == Status::RateLimited
+            {
+                lane.timing
+                    .finished(Err(failure), running.started, now, random);
+                lane.status = failure.status;
+            }
+            self.drop_unwanted();
+            return;
+        }
+        let outcome = result.as_ref().map_err(|failure| match failure.status {
+            // The app that owns the sign-in can renew it, so its file is read again later.
+            Status::SignedOut if check.origin == Origin::SignIn => Status::NotSetUp.into(),
+            _ => *failure,
+        });
+        lane.timing.finished(outcome, running.started, now, random);
+        match result {
+            Ok(mut quota) => {
+                // The interval can have changed since the check began.
+                quota.keep_for(max_age(self.settings));
+                lane.status = Status::Ready;
+                lane.quota = Some(quota);
+                lane.refused = None;
+            }
+            Err(failure) => {
+                lane.status = failure.status;
+                lane.refused = failure.refused.or(lane.refused);
+                if !failure.status.passes() {
+                    lane.quota = None;
+                }
+            }
+        }
+    }
+
+    /// When to look again. A finished check looks by itself, so a full queue waits for one.
+    fn wake(&self, now: Instant) -> Option<Instant> {
+        let busy = self.lanes.iter().filter(|lane| lane.running.is_some());
+        if busy.count() >= AT_ONCE {
+            return None;
+        }
+        self.lanes
+            .iter()
+            .filter(|lane| lane.wanted && lane.running.is_none())
+            .filter_map(|lane| lane.timing.due(self.settings, now))
+            .min()
+    }
+
+    fn states(&self) -> Vec<State> {
+        self.lanes
+            .iter()
+            .filter(|lane| lane.wanted)
+            .filter_map(|lane| {
+                Some(State {
+                    provider: Provider::find(lane.check.check)?,
+                    status: lane.status,
+                    quota: lane.quota.clone(),
+                    account: match &lane.check.origin {
+                        Origin::Saved(record) => Some(record.id),
+                        _ => None,
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+impl Lane {
+    fn new(check: Wanted) -> Self {
+        Self {
+            check,
+            wanted: true,
+            timing: Timing::default(),
+            status: Status::Pending,
+            quota: None,
+            refused: None,
+            running: None,
+        }
+    }
+}
+
+impl Drop for Lanes {
+    fn drop(&mut self) {
+        for running in self.lanes.iter().filter_map(|lane| lane.running.as_ref()) {
+            running.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+enum Message {
+    Configure(Vec<Wanted>, Saved),
+    /// One tool or all of them, and which refresh this is.
+    Refresh(Option<&'static str>, u64),
+    Done(Wanted, Box<Result<Quota, Failure>>),
+    Stop,
+}
+
+type Check = dyn Fn(&Job) -> Result<Quota, Failure> + Send + Sync;
+type Wake = dyn Fn() + Send + Sync;
+
+/// Its thread starts with the first enabled tool and sleeps between checks.
+pub(super) struct Checks {
+    check: Arc<Check>,
+    wake: Arc<Wake>,
+    configured: (Vec<Wanted>, Saved),
+    messages: Option<Sender<Message>>,
+    /// The last refresh that was asked for.
+    asked: u64,
+    /// The states, and the last refresh whose checks have all ended.
+    states: Arc<Mutex<(Vec<State>, u64)>>,
+}
+
+impl Checks {
+    pub(super) fn new(
+        check: impl Fn(&Job) -> Result<Quota, Failure> + Send + Sync + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            check: Arc::new(check),
+            wake: Arc::new(wake),
+            configured: Default::default(),
+            messages: None,
+            asked: 0,
+            states: Arc::default(),
+        }
+    }
+
+    /// Leaving a check out of `wanted` cancels it and drops its reading.
+    pub(super) fn configure(&mut self, wanted: Vec<Wanted>, settings: Saved) {
+        let next = (wanted, settings);
+        if self.configured == next {
+            return;
+        }
+        self.configured = next.clone();
+        if self.messages.is_none() && !next.0.is_empty() {
+            self.messages = self.spawn();
+        }
+        self.send(Message::Configure(next.0, next.1));
+    }
+
+    /// Checks one tool or all of them again now.
+    pub(super) fn refresh(&mut self, tool: Option<&'static str>) {
+        self.asked += 1;
+        self.send(Message::Refresh(tool, self.asked));
+    }
+
+    pub(super) fn states(&self) -> Vec<State> {
+        self.states.lock().expect("Limit checks").0.clone()
+    }
+
+    /// Whether any tool could be read, once the checks of the last refresh have ended.
+    pub(super) fn outcome(&self) -> Option<bool> {
+        let shown = self.states.lock().expect("Limit checks");
+        let ended = shown.1 == self.asked || self.messages.is_none();
+        ended.then(|| shown.0.iter().any(|state| state.status == Status::Ready))
+    }
+
+    fn send(&self, message: Message) {
+        if let Some(messages) = &self.messages {
+            let _ = messages.send(message);
+        }
+    }
+
+    fn spawn(&self) -> Option<Sender<Message>> {
+        let (sender, messages) = mpsc::channel();
+        let done = sender.clone();
+        let (check, wake) = (Arc::clone(&self.check), Arc::clone(&self.wake));
+        let states = Arc::clone(&self.states);
+        thread::Builder::new()
+            .name("limit-checks".into())
+            .spawn(move || {
+                let mut lanes = Lanes::default();
+                let mut asked = 0;
+                loop {
+                    for job in lanes.start(Instant::now()) {
+                        let (check, done) = (Arc::clone(&check), done.clone());
+                        thread::spawn(move || {
+                            // A check that panics has to give its place back too.
+                            let result = catch_unwind(AssertUnwindSafe(|| check(&job)))
+                                .unwrap_or_else(|_| Err(Status::Unavailable.into()));
+                            let _ = done.send(Message::Done(job.wanted, Box::new(result)));
+                        });
+                    }
+                    let mut shown = states.lock().expect("Limit checks");
+                    // What is due has started, so an idle queue has answered every refresh.
+                    let idle = lanes.lanes.iter().all(|lane| lane.running.is_none());
+                    let current = (lanes.states(), if idle { asked } else { shown.1 });
+                    if *shown != current {
+                        *shown = current;
+                        drop(shown);
+                        wake();
+                    } else {
+                        drop(shown);
+                    }
+                    let now = Instant::now();
+                    let message = match lanes.wake(now) {
+                        Some(at) => messages.recv_timeout(at.saturating_duration_since(now)),
+                        None => messages.recv().map_err(RecvTimeoutError::from),
+                    };
+                    match message {
+                        Ok(Message::Configure(wanted, settings)) => {
+                            lanes.configure(&wanted, settings);
+                        }
+                        Ok(Message::Refresh(tool, refresh)) => {
+                            lanes.refresh(tool);
+                            asked = refresh;
+                        }
+                        Ok(Message::Done(check, result)) => {
+                            lanes.finish(&check, *result, Instant::now(), random());
+                        }
+                        Err(RecvTimeoutError::Timeout) => (),
+                        Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            })
+            .ok()?;
+        Some(sender)
+    }
+}
+
+impl Drop for Checks {
+    fn drop(&mut self) {
+        self.send(Message::Stop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::limit_credentials::Credentials;
+    use crate::windows::limit_readings::{Window, tests::quota};
+    use crate::windows::tool_limits::Credential;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicUsize;
+
+    const fn cli(id: &'static str) -> Wanted {
+        Wanted {
+            tool: id,
+            check: id,
+            origin: Origin::Cli,
+        }
+    }
+    const MUSE: Wanted = cli("muse");
+    const AGY: Wanted = cli("antigravity");
+    const ARK: Wanted = cli("volcengine");
+
+    fn settings(text: &str) -> Saved {
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn seconds(count: u64) -> Duration {
+        Duration::from_secs(count)
+    }
+
+    fn reading(used: f64) -> Quota {
+        let provider = Provider::find("muse").unwrap();
+        quota(provider, vec![Window::timed(300, used, None)])
+    }
+
+    fn ids(jobs: &[Job]) -> Vec<&str> {
+        jobs.iter().map(|job| job.wanted.check).collect()
+    }
+
+    #[test]
+    fn a_reading_waits_for_the_interval_or_the_next_reset() {
+        let now = Instant::now();
+        let mut timing = Timing::default();
+        let fixed = settings(r#"{"refresh_minutes":15}"#);
+        assert_eq!(timing.due(fixed, now), Some(now));
+        timing.started(now);
+        timing.finished(Ok(&reading(10.0)), now, now + seconds(3), 0.5);
+        assert_eq!(timing.due(fixed, now), Some(now + seconds(900)));
+        // A new interval counts from the same check.
+        assert_eq!(timing.due(settings("{}"), now), Some(now + seconds(300)));
+        let adaptive = settings(r#"{"adaptive":true,"refresh_minutes":30}"#);
+        assert_eq!(timing.due(adaptive, now), Some(now + seconds(300)));
+
+        let at = |offset| Some(Utc::now() + TimeDelta::seconds(offset));
+        let mut soon = reading(10.0);
+        soon.windows[0].reset = at(60);
+        timing.finished(Ok(&soon), now, now, 0.5);
+        let due = timing.due(fixed, now).unwrap() - now;
+        assert!(due > seconds(85) && due <= seconds(90), "{due:?}");
+        soon.windows[0].reset = at(5);
+        timing.finished(Ok(&soon), now, now + seconds(1), 0.5);
+        assert_eq!(timing.due(fixed, now), Some(now + seconds(60)));
+        // A provider that still reports the old reset is not asked again early.
+        soon.windows[0].reset = at(-5);
+        timing.finished(Ok(&soon), now, now, 0.5);
+        assert_eq!(timing.due(fixed, now), Some(now + seconds(900)));
+    }
+
+    #[test]
+    fn failures_back_off_and_only_a_rate_limit_outlasts_a_refresh() {
+        let now = Instant::now();
+        let saved = Saved::default();
+        let mut timing = Timing::default();
+        let wait = |timing: &mut Timing, status, random| {
+            timing.finished(Err(Status::into(status)), now, now, random);
+            timing.due(saved, now).map(|due| (due - now).as_secs_f64())
+        };
+        for expected in [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0] {
+            assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), Some(expected));
+        }
+        // Then it is asked no more often than a provider that answers.
+        assert_eq!(wait(&mut timing, Status::Unavailable, 0.0), Some(300.0));
+        let slow = settings(r#"{"refresh_minutes":30}"#);
+        assert_eq!(timing.due(slow, now), Some(now + seconds(1800)));
+        timing.refresh();
+        assert_eq!(timing.due(saved, now), Some(now));
+
+        assert_eq!(wait(&mut timing, Status::RateLimited, 1.0), Some(300.0));
+        timing.refresh();
+        assert_eq!(timing.due(saved, now), Some(now + seconds(300)));
+        // One good reading starts the back-off over.
+        timing.finished(Ok(&reading(1.0)), now, now, 0.0);
+        assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), Some(5.0));
+
+        assert_eq!(wait(&mut timing, Status::NotSetUp, 1.0), Some(300.0));
+        assert_eq!(wait(&mut timing, Status::SignedOut, 1.0), None);
+        timing.refresh();
+        assert_eq!(timing.due(saved, now), Some(now));
+        assert!((0.0..=1.0).contains(&random()));
+    }
+
+    #[test]
+    fn a_requested_wait_outlasts_a_refresh_and_adds_a_little() {
+        let now = Instant::now();
+        let saved = Saved::default();
+        let wait = |asked, random| {
+            let mut timing = Timing::default();
+            let failure = Failure {
+                wait: Some(seconds(asked)),
+                ..Status::RateLimited.into()
+            };
+            timing.finished(Err(failure), now, now, random);
+            timing.refresh();
+            timing.due(saved, now).unwrap() - now
+        };
+        assert_eq!(wait(20, 0.0), seconds(20));
+        assert_eq!(wait(20, 1.0), seconds(22));
+        assert_eq!(wait(3600, 1.0), seconds(3605));
+    }
+
+    #[test]
+    fn each_saved_account_has_its_own_check_and_a_rejected_one_stops() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let key = |key: &str| Credential::new(key.into(), String::new());
+        let mut save = |text| credentials.save(None, "deepseek", &key(text)).unwrap();
+        let (first, second) = (save("fixture-a"), save("fixture-b"));
+        let wanted = |credentials: &Credentials| -> Vec<_> {
+            let accounts = credentials.accounts("deepseek").cloned();
+            let wanted = |record| Wanted {
+                tool: "deepseek",
+                check: "deepseek",
+                origin: Origin::Saved(record),
+            };
+            accounts.map(wanted).collect()
+        };
+        let read = || {
+            let provider = Provider::find("deepseek").unwrap();
+            Ok(quota(provider, vec![Window::timed(300, 10.0, None)]))
+        };
+        let states = |lanes: &Lanes| -> Vec<_> {
+            let states = lanes.states().into_iter();
+            states.map(|state| (state.account, state.status)).collect()
+        };
+        let now = Instant::now();
+        let both = wanted(&credentials);
+        let mut lanes = Lanes::default();
+        lanes.configure(&both, Saved::default());
+        assert_eq!(lanes.start(now).len(), 2);
+        lanes.finish(&both[0], Err(Status::Rejected.into()), now, 0.5);
+        lanes.finish(&both[1], read(), now, 0.5);
+        assert_eq!(
+            states(&lanes),
+            [
+                (Some(first), Status::Rejected),
+                (Some(second), Status::Ready)
+            ]
+        );
+        // The other account goes on without the refused one.
+        let later = now + seconds(86_400);
+        let due = lanes.start(later);
+        assert!(due.len() == 1 && due[0].wanted == both[1]);
+        lanes.finish(&both[1], read(), later, 0.5);
+
+        // An updated credential starts over in the place of the old one.
+        let id = credentials.save(Some(first), "deepseek", &key("fixture-c"));
+        assert_eq!(id, Ok(first));
+        let next = wanted(&credentials);
+        lanes.configure(&next, Saved::default());
+        assert_eq!(
+            states(&lanes),
+            [
+                (Some(second), Status::Ready),
+                (Some(first), Status::Pending)
+            ]
+        );
+        let due = lanes.start(later);
+        assert!(due.len() == 1 && due[0].wanted == next[1]);
+        // Removing it cancels the check and forgets its answer.
+        credentials.remove(first).unwrap();
+        lanes.configure(&wanted(&credentials), Saved::default());
+        assert!(due[0].cancelled.load(Ordering::Relaxed));
+        lanes.finish(&next[1], read(), later, 0.5);
+        assert_eq!(states(&lanes), [(Some(second), Status::Ready)]);
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_looked_at_again_but_remembered() {
+        let sign_in = Wanted {
+            origin: Origin::SignIn,
+            ..cli("cline")
+        };
+        let now = Instant::now();
+        let mut lanes = Lanes::default();
+        lanes.configure(std::slice::from_ref(&sign_in), Saved::default());
+        assert_eq!(lanes.start(now)[0].refused, None);
+        lanes.finish(&sign_in, Err(Failure::refused([7; 32])), now, 0.5);
+        assert_eq!(lanes.states()[0].status, Status::SignedOut);
+        // The app that owns it can renew it, so the next interval reads the file again.
+        assert!(lanes.start(now + seconds(299)).is_empty());
+        let later = now + seconds(300);
+        assert_eq!(lanes.start(later)[0].refused, Some([7; 32]));
+        lanes.finish(&sign_in, Err(Failure::refused([7; 32])), later, 0.5);
+        lanes.refresh(None);
+        assert_eq!(lanes.start(later)[0].refused, None);
+    }
+
+    #[test]
+    fn two_run_at_once_and_a_tool_never_overlaps_itself() {
+        let now = Instant::now();
+        let mut lanes = Lanes::default();
+        lanes.configure(&[AGY, MUSE, ARK], Saved::default());
+        let first = lanes.start(now);
+        assert_eq!(ids(&first), ["antigravity", "muse"]);
+        // The third waits for a free place, not for a time.
+        assert!(lanes.start(now + seconds(600)).is_empty());
+        assert_eq!(lanes.wake(now), None);
+        lanes.refresh(None);
+        lanes.finish(&MUSE, Ok(reading(20.0)), now, 0.5);
+        assert_eq!(ids(&lanes.start(now)), ["volcengine"]);
+        assert!(lanes.start(now).is_empty());
+
+        // Turned off and on again while its check is still ending.
+        lanes.finish(&ARK, Ok(reading(20.0)), now, 0.5);
+        lanes.configure(&[MUSE], Saved::default());
+        assert!(first[0].cancelled.load(Ordering::Relaxed));
+        lanes.configure(&[AGY, MUSE], Saved::default());
+        assert!(lanes.start(now).is_empty());
+        lanes.finish(&AGY, Ok(reading(99.0)), now, 0.5);
+        assert_eq!(lanes.states()[0].status, Status::Pending);
+        assert!(lanes.states().iter().all(|state| {
+            let used = state.quota.as_ref().map(|quota| quota.windows[0].used);
+            used != Some(Some(99.0))
+        }));
+        let again = lanes.start(now);
+        assert_eq!(ids(&again), ["antigravity"]);
+        // Nothing is left to run or wait for once every tool is off.
+        lanes.configure(&[], Saved::default());
+        lanes.finish(&AGY, Ok(reading(1.0)), now, 0.5);
+        assert!(lanes.lanes.is_empty() && lanes.wake(now).is_none());
+        drop(lanes);
+        assert!(again[0].cancelled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_passing_failure_keeps_the_last_reading_and_a_sign_out_drops_it() {
+        let now = Instant::now();
+        let mut lanes = Lanes::default();
+        lanes.configure(&[MUSE], Saved::default());
+        let check = |lanes: &mut Lanes, result| {
+            lanes.refresh(None);
+            assert_eq!(lanes.start(now).len(), 1);
+            lanes.finish(&MUSE, result, now, 0.5);
+            let state = lanes.states().remove(0);
+            (state.status, state.quota.is_some())
+        };
+        assert_eq!(check(&mut lanes, Ok(reading(40.0))), (Status::Ready, true));
+        assert_eq!(
+            check(&mut lanes, Err(Status::Unavailable.into())),
+            (Status::Unavailable, true)
+        );
+        assert_eq!(
+            check(&mut lanes, Err(Status::SignedOut.into())),
+            (Status::SignedOut, false)
+        );
+        // Signed out, it waits for a refresh however long that takes.
+        assert!(lanes.start(now + seconds(86_400)).is_empty());
+        assert_eq!(lanes.wake(now), None);
+        check(&mut lanes, Ok(reading(40.0)));
+        assert_eq!(
+            check(&mut lanes, Err(Status::NotSetUp.into())),
+            (Status::NotSetUp, false)
+        );
+    }
+
+    #[test]
+    fn readings_age_after_two_intervals_and_at_least_ten_minutes() {
+        for (minutes, age) in [(1, 10), (5, 10), (15, 30), (30, 60)] {
+            let saved = settings(&format!(r#"{{"refresh_minutes":{minutes}}}"#));
+            assert_eq!(max_age(saved), TimeDelta::minutes(age));
+        }
+    }
+
+    #[test]
+    fn a_longer_interval_keeps_the_readings_it_already_has() {
+        let now = Instant::now();
+        let every = |minutes| settings(&format!(r#"{{"refresh_minutes":{minutes}}}"#));
+        let current = |lanes: &Lanes, minutes| {
+            let at = Utc::now() + TimeDelta::minutes(minutes);
+            let quota = lanes.states().remove(0).quota.unwrap();
+            quota.current(at).is_some()
+        };
+        let mut lanes = Lanes::default();
+        lanes.configure(&[MUSE], every(5));
+        lanes.start(now);
+        lanes.finish(&MUSE, Ok(reading(40.0)), now, 0.5);
+        assert!(current(&lanes, 9) && !current(&lanes, 11));
+        lanes.configure(&[MUSE], every(30));
+        assert!(current(&lanes, 59) && !current(&lanes, 61));
+        // One that was under way when the interval changed.
+        lanes.refresh(None);
+        lanes.start(now);
+        lanes.finish(&MUSE, Ok(reading(50.0)), now, 0.5);
+        assert!(current(&lanes, 59));
+    }
+
+    #[test]
+    fn a_rate_limit_outlasts_a_switch_and_another_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let mut save = |replace, text: &str| {
+            let key = Credential::new(text.into(), String::new());
+            let id = credentials.save(replace, "deepseek", &key).unwrap();
+            let mut accounts = credentials.accounts("deepseek");
+            let record = accounts.find(|record| record.id == id).unwrap();
+            Wanted {
+                tool: "deepseek",
+                check: "deepseek",
+                origin: Origin::Saved(record.clone()),
+            }
+        };
+        let first = save(None, "fixture-a");
+        let Origin::Saved(Record { id, .. }) = first.origin else {
+            panic!("a saved key");
+        };
+        let second = save(Some(id), "fixture-b");
+        let one = std::slice::from_ref;
+        let limited = || Err(Status::RateLimited.into());
+        let now = Instant::now();
+        let saved = Saved::default();
+        let mut lanes = Lanes::default();
+        lanes.configure(one(&first), saved);
+        lanes.start(now);
+        lanes.finish(&first, limited(), now, 1.0);
+        lanes.configure(&[], saved);
+        lanes.configure(one(&first), saved);
+        lanes.refresh(None);
+        assert!(lanes.start(now + seconds(4)).is_empty());
+        assert_eq!(lanes.states()[0].status, Status::RateLimited);
+        // The next answer doubles the wait, also for the credential after this one.
+        assert_eq!(lanes.start(now + seconds(5)).len(), 1);
+        lanes.finish(&first, limited(), now, 1.0);
+        lanes.configure(one(&second), saved);
+        assert!(lanes.start(now + seconds(9)).is_empty());
+        assert_eq!(lanes.start(now + seconds(10)).len(), 1);
+        // So does an answer that arrives after the switch.
+        lanes.configure(&[], saved);
+        lanes.finish(&second, limited(), now, 1.0);
+        lanes.configure(one(&second), saved);
+        assert!(lanes.start(now).is_empty());
+        // Another tool isn't held up.
+        lanes.configure(&[second.clone(), MUSE], saved);
+        assert_eq!(ids(&lanes.start(now)), ["muse"]);
+    }
+
+    #[test]
+    fn a_check_that_panics_gives_its_place_back() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let mut checks = Checks::new(
+            move |job| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                assert!(job.wanted == ARK, "expected by this test");
+                Ok(reading(10.0))
+            },
+            || (),
+        );
+        checks.configure(vec![AGY, MUSE, ARK], Saved::default());
+        let start = Instant::now();
+        let statuses = [Status::Unavailable, Status::Unavailable, Status::Ready];
+        while !checks
+            .states()
+            .iter()
+            .map(|state| state.status)
+            .eq(statuses)
+        {
+            assert!(start.elapsed() < seconds(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_refresh_ends_after_its_last_check() {
+        let (ask, asked) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        let answers = Mutex::new(answers);
+        let mut checks = Checks::new(
+            move |job| {
+                ask.send(job.wanted.tool).unwrap();
+                let works: bool = answers.lock().unwrap().recv().unwrap();
+                works
+                    .then(|| reading(10.0))
+                    .ok_or(Status::Unavailable.into())
+            },
+            || (),
+        );
+        assert_eq!(checks.outcome(), Some(false), "Nothing is on");
+        checks.configure(vec![AGY, MUSE, ARK], Saved::default());
+        let wait = Duration::from_secs(10);
+        for expected in [[false, true, false], [false; 3]] {
+            checks.refresh(None);
+            for works in expected {
+                asked.recv_timeout(wait).unwrap();
+                assert_eq!(checks.outcome(), None);
+                answer.send(works).unwrap();
+            }
+            let start = Instant::now();
+            while checks.outcome().is_none() {
+                assert!(start.elapsed() < wait);
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(checks.outcome(), Some(expected.contains(&true)));
+        }
+    }
+
+    /// Asks a server on this computer and reads the percentage it returns.
+    fn ask(port: u16) -> Result<Quota, Failure> {
+        let mut answer = String::new();
+        TcpStream::connect(("127.0.0.1", port))
+            .and_then(|mut server| server.read_to_string(&mut answer))
+            .map_err(|_| Status::Unavailable)?;
+        let limited = |_| Status::RateLimited.into();
+        answer.parse().map(reading).map_err(limited)
+    }
+
+    #[test]
+    fn nothing_is_asked_while_off_and_a_change_wakes_the_app_once() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let mut checks = Checks::new(
+            move |_| ask(port),
+            move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        let answer = |text: &str| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < seconds(10));
+                if let Ok((mut client, _)) = server.accept() {
+                    client.write_all(text.as_bytes()).unwrap();
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let settle = |checks: &Checks, status| {
+            let start = Instant::now();
+            while checks.states().first().map(|state| state.status) != Some(status) {
+                assert!(start.elapsed() < seconds(10));
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let quiet = || {
+            thread::sleep(Duration::from_millis(100));
+            server.accept().is_err()
+        };
+        checks.configure(Vec::new(), Saved::default());
+        checks.refresh(None);
+        assert!(checks.messages.is_none() && quiet());
+
+        checks.configure(vec![MUSE], Saved::default());
+        answer("35");
+        settle(&checks, Status::Ready);
+        // One for the waiting row and one for the reading. Then it sleeps.
+        assert!(quiet());
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        checks.configure(vec![MUSE], Saved::default());
+        assert!(quiet());
+
+        checks.refresh(None);
+        answer("slow down");
+        settle(&checks, Status::RateLimited);
+        assert!(checks.states()[0].quota.is_some());
+        checks.refresh(None);
+        assert!(quiet());
+
+        checks.configure(Vec::new(), Saved::default());
+        checks.refresh(None);
+        assert!(quiet() && checks.states().is_empty());
+    }
+
+    #[test]
+    fn closing_cancels_a_running_check() {
+        let (started, running) = mpsc::channel();
+        let (ended, stopped) = mpsc::channel();
+        let mut checks = Checks::new(
+            move |job| {
+                started.send(()).unwrap();
+                while !job.cancelled.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                ended.send(()).unwrap();
+                Err(Status::Unavailable.into())
+            },
+            || (),
+        );
+        checks.configure(vec![AGY], Saved::default());
+        running.recv_timeout(seconds(10)).unwrap();
+        drop(checks);
+        stopped.recv_timeout(seconds(10)).unwrap();
+    }
+}

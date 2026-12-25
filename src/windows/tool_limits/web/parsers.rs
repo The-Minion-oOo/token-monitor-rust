@@ -1,8 +1,14 @@
+mod cursor;
+mod mimo;
 mod ollama_html;
+mod opencode;
 mod workbuddy;
 
+pub(super) use cursor::Cursor;
+pub(super) use mimo::{mimo_body, mimo_console};
 pub(super) use ollama_html::ollama;
-pub(super) use workbuddy::workbuddy;
+pub(super) use opencode::{opencode_balance, opencode_go};
+pub(super) use workbuddy::{workbuddy, workbuddy_enterprise};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -63,71 +69,52 @@ fn quota(
     Ok(row)
 }
 
-pub(super) fn cursor_legacy_plan(body: &Value) -> Result<Option<DateTime<Utc>>, Error> {
-    let plan = &body["planInfo"];
-    let period = &plan["includedUsagePeriod"];
-    // Older proto3 responses may omit the false flag. Require positive monthly
-    // plan evidence in that case, and refuse contradictory weekly metadata.
-    if !plan.is_object()
-        || period == "INCLUDED_USAGE_PERIOD_WEEKLY"
-        || match body.get("isMerged") {
-            Some(flag) => flag != false,
-            None => period != "INCLUDED_USAGE_PERIOD_MONTHLY",
-        }
-    {
-        return Err(Error::Unavailable);
-    }
-    let end = &plan["billingCycleEnd"];
-    Ok(end
-        .as_i64()
-        .or_else(|| end.as_str()?.trim().parse().ok())
-        .filter(|value| *value > 0)
-        .and_then(DateTime::from_timestamp_millis))
-}
-
-pub(super) fn cursor_legacy_spend(
-    body: &Value,
-    plan_end: Option<DateTime<Utc>>,
-) -> Result<Vec<Reading>, Error> {
-    let spend = &body["individualUsage"]["onDemand"];
-    if spend
-        .get("currency")
-        .is_some_and(|currency| currency != "USD")
-    {
-        return Err(Error::Unavailable);
-    }
-    let used = spend["used"]
-        .as_f64()
-        .filter(|value| *value >= 0.0)
-        .ok_or(Error::Unavailable)?;
-    let limit = spend["limit"]
-        .as_f64()
-        .filter(|value| *value > 0.0)
-        .ok_or(Error::Unavailable)?;
-    let remaining = if spend["remaining"].is_null() {
-        (limit - used).max(0.0)
-    } else {
-        spend["remaining"]
-            .as_f64()
-            .filter(|value| (0.0..=limit).contains(value))
-            .ok_or(Error::Invalid)?
+/// The plan's name from its short name in the subscription.
+pub(super) fn devin_plan(body: &Value) -> Option<String> {
+    let names = [
+        "/plan_name",
+        "/planName",
+        "/slug",
+        "/plan_slug",
+        "/plan/slug",
+        "/plan/name",
+        "/subscription/slug",
+        "/subscription/name",
+    ];
+    let mut names = names.iter().filter_map(|path| body.pointer(path)?.as_str());
+    let name = names.find(|name| !name.trim().is_empty());
+    // This one can name a person, so only a plan's own name counts.
+    let known = |name: &&str| {
+        let name = name.trim().to_ascii_lowercase();
+        let plans = "free trial core pro pro-trial team teams-v2 enterprise";
+        plans.split(' ').any(|plan| plan == name)
     };
-    let percent = used.min(limit) / limit * 100.0;
-    let mut row = usd("On-demand spend", used / 100.0);
-    row.resets_at = time(&body["billingCycleEnd"]).or(plan_end);
-    row.detail = Some(format!(
-        "{percent:.1}% of USD {} · USD {} remaining",
-        money(limit / 100.0),
-        money(remaining / 100.0)
-    ));
-    Ok(vec![row])
+    let name = name.or_else(|| body["name"].as_str().filter(known))?.trim();
+    if name.eq_ignore_ascii_case("teams-v2") {
+        return Some("Teams".into());
+    }
+    plan_name(name)
 }
 
-pub(super) fn devin(body: &Value, organization: &str) -> Result<Vec<Reading>, Error> {
+/// `pro_trial` as `Pro Trial`. A name from a provider is shown, so it has to be short.
+fn plan_name(name: &str) -> Option<String> {
+    let words = name.split(['_', '-', ' ']).filter(|word| !word.is_empty());
+    let words = words.map(|word| {
+        let mut letters = word.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect::<String>()
+    });
+    let name = words.collect::<Vec<_>>().join(" ");
+    let shown = !name.is_empty() && name.len() <= 80 && !name.chars().any(char::is_control);
+    shown.then_some(name)
+}
+
+/// `organization` is known by its ID, not by its name.
+pub(super) fn devin(body: &Value, organization: Option<&str>) -> Result<Vec<Reading>, Error> {
     let scope_matches = |row: &Value| {
         ["org_id", "organization_id", "organizationId"]
             .into_iter()
-            .all(|key| row[key].is_null() || row[key] == organization)
+            .all(|key| row[key].is_null() || organization.is_none_or(|id| row[key] == id))
     };
     let quota_usage = &body["quota_usage"];
     if !body.is_object() || !scope_matches(body) || !scope_matches(quota_usage) {
@@ -355,11 +342,7 @@ pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
         number(&token_spend["limit_in_cents"]),
     ) && let Ok(mut row) = quota("Token Spend", spent, cap, None, "cents")
     {
-        row.detail = Some(format!(
-            "USD {:.2} of {:.2} used",
-            spent / 100.0,
-            cap / 100.0
-        ));
+        row.detail = Some(format!("${:.2} of ${:.2} used", spent / 100.0, cap / 100.0));
         rows.push(row);
     }
     let predictions = &current["edit_predictions"];

@@ -1,9 +1,10 @@
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::{Error, Source};
+use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::Window;
+use crate::windows::limit_readings::{Account, Provider, Quota, Window};
 
 mod cloud;
 mod coding;
@@ -28,14 +29,13 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    /// The reading as the dock, the bubble and the tray show it.
     pub fn window(&self) -> Window {
         let (used, amount) = match &self.amount {
             Amount::Used(used) => (Some(*used), None),
             Amount::Unlimited => (None, Some("∞".into())),
             Amount::NoKeyCap => (None, None),
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
-            Amount::Balance { currency, total } => (None, Some(format!("{currency} {total}"))),
+            Amount::Balance { currency, total } => (None, Some(written(currency, total))),
         };
         Window::named(
             self.label.clone(),
@@ -52,7 +52,38 @@ pub(super) struct Snapshot {
     pub rows: Vec<Reading>,
     pub observed: DateTime<Utc>,
     pub spending_enabled: Option<bool>,
+    pub plan: Option<String>,
     pub notices: Vec<&'static str>,
+}
+
+impl Snapshot {
+    /// The reading in the shape the rest of the app shows, with its rows under their accounts.
+    pub fn quota(&self, id: &str, max_age: TimeDelta) -> Quota {
+        let mut accounts: Vec<Account> = Vec::new();
+        let windows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let known = accounts.iter().position(|known| known.key == row.account);
+                let owner = known.unwrap_or_else(|| {
+                    accounts.push(Account {
+                        key: row.account.clone(),
+                        plan: self.plan.clone(),
+                        ..Default::default()
+                    });
+                    accounts.len() - 1
+                });
+                let mut window = row.window();
+                window.owner = owner;
+                window.detail.clone_from(&row.detail);
+                window
+            })
+            .collect();
+        let provider = Provider::find(id).expect("a known check");
+        let mut quota = Quota::read(provider, self.observed, max_age, windows);
+        quota.accounts = accounts;
+        quota
+    }
 }
 
 pub(super) fn parse(
@@ -75,7 +106,9 @@ pub(super) fn parse(
             mimo_balance(&body)?
         }
         Source::MimoPlanCn => mimo_plan(&body)?,
-        Source::MiniMax => minimax(&body)?,
+        Source::MiniMax | Source::MiniMaxCn => minimax(&body)?,
+        Source::MiniMaxBalance => minimax_balance(&body, "USD")?,
+        Source::MiniMaxBalanceCn => minimax_balance(&body, "CNY")?,
         Source::Kimi => coding::kimi(&body)?,
         Source::Cline => coding::cline(&body)?,
         Source::ZaiGlobal | Source::ZaiChina | Source::ZaiTeam => coding::glm(&body)?,
@@ -108,6 +141,7 @@ pub(super) fn parse(
         rows,
         observed,
         spending_enabled,
+        plan: None,
         notices,
     })
 }
@@ -149,6 +183,7 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
         ],
         observed,
         spending_enabled: None,
+        plan: None,
         notices: vec!["Imported from the pasted TypeSafe billing report."],
     })
 }
@@ -221,14 +256,13 @@ pub(super) fn money(dollars: f64) -> String {
 }
 
 pub(super) fn usd(label: &'static str, dollars: f64) -> Reading {
-    meter(
-        label,
-        Amount::Balance {
-            currency: "USD".into(),
-            total: money(dollars),
-        },
-        None,
-    )
+    balance(label, "USD", dollars)
+}
+
+pub(super) fn balance(label: &str, currency: &str, total: f64) -> Reading {
+    let currency = currency.into();
+    let total = money(total);
+    meter(label, Amount::Balance { currency, total }, None)
 }
 
 pub(super) fn field<'a>(row: &'a Value, fields: &[&str]) -> &'a Value {
@@ -434,15 +468,25 @@ fn mimo_plan(body: &Value) -> Result<Vec<Reading>, Error> {
     Ok(vec![row])
 }
 
-fn minimax(body: &Value) -> Result<Vec<Reading>, Error> {
+fn minimax_status(body: &Value) -> Result<(), Error> {
     let status = &body["base_resp"]["status_code"];
-    if !status.is_null() {
-        match integer(status) {
-            Some(0) => (),
-            Some(1004) => return Err(Error::Unauthorized),
-            _ => return Err(Error::Unavailable),
-        }
+    match integer(status) {
+        Some(0) => Ok(()),
+        None if status.is_null() => Ok(()),
+        Some(1004) => Err(Error::Unauthorized),
+        _ => Err(Error::Unavailable),
     }
+}
+
+/// What can still be spent, which includes vouchers.
+fn minimax_balance(body: &Value, currency: &str) -> Result<Vec<Reading>, Error> {
+    minimax_status(body)?;
+    let total = number(&body["available_amount"]).ok_or(Error::Invalid)?;
+    Ok(vec![balance("Balance", currency, total)])
+}
+
+fn minimax(body: &Value) -> Result<Vec<Reading>, Error> {
+    minimax_status(body)?;
     let Some(items) = body["data"]["model_remains"]
         .as_array()
         .or_else(|| body["model_remains"].as_array())
