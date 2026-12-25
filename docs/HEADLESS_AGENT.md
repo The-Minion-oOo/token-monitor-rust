@@ -97,7 +97,7 @@ The app and the agent read the same logs, so only one of them sends the usage of
 
 If the agent reaches the app’s own Hub through another name, such as a proxy, neither can tell that it is the same Hub, and both send. The Hub still counts this computer once. It uses what the agent sends and leaves out the app’s usage. Once the agent has sent nothing for 10 minutes, or for twice its interval if that is longer, the app’s usage counts again.
 
-Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
+Both use one device ID, kept in the app’s folder for your user. The usage and the days of one replace those of the other on the Hub, also after you switch. The app can know more old days, because it keeps the totals of logs that a tool has deleted. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
 
 An agent inside WSL has its own user folder and can’t see the app. Leave out WSL sources in the app when that agent sends them.
 
