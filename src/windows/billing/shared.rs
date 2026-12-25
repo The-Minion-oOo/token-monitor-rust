@@ -1,7 +1,7 @@
 //! One list of subscriptions for every device on a Hub, as Javis v0.113.0 shares it.
 //!
 //! The file on this computer then holds the last list the Hub confirmed. Records that were made
-//! here and are not in it are set aside, because adding the same plan on two devices would count
+//! here, or came from another Hub, and are not in it are set aside, because adding the same plan on two devices would count
 //! it twice. What a Hub does not store, such as a balance written down here, stays in this file.
 
 use super::*;
@@ -413,19 +413,15 @@ impl Billing {
             return;
         }
         self.revision += 1;
-        if list.updated_at.is_empty() && kept.hub == hub {
-            // A Hub that lost its list hasn't confirmed a deletion, so the file keeps the last one.
-            self.document = kept;
-            self.document.subscriptions = records;
-            return;
+        // This is the only copy of a list from another Hub, or of one that this Hub lost.
+        let only = !own && (kept.hub != hub || list.updated_at.is_empty());
+        if only || own && saved.is_none() {
+            set_aside(&mut kept.set_aside, &hub, kept.subscriptions);
         }
-        if own && saved.is_none() {
-            let missing = missing(&kept.subscriptions, &list.subscriptions);
-            set_aside(&mut kept.set_aside, &hub, missing);
+        for aside in kept.set_aside.iter_mut().filter(|aside| aside.hub == hub) {
+            aside.records = missing(&aside.records, &list.subscriptions);
         }
-        if saved.is_some_and(|change| !change.adopted.is_empty()) {
-            kept.set_aside.retain(|aside| aside.hub != hub);
-        }
+        kept.set_aside.retain(|aside| !aside.records.is_empty());
         kept.subscriptions = records;
         kept.updated_at = list.updated_at;
         kept.hub = hub;

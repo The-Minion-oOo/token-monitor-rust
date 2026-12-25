@@ -387,7 +387,7 @@ impl Subscriptions {
     /// Makes a document the list on this Mac. Records that only exist here are set aside first.
     fn install(&self, mut kept: Kept, document: &Document) -> Result<Kept, &'static str> {
         let list = &document.subscriptions;
-        if kept.hub.is_empty() {
+        if kept.hub != ICLOUD {
             let own = missing(&kept.subscriptions, list);
             kept.set_aside(own);
         }
@@ -699,6 +699,22 @@ mod tests {
         assert_eq!(drive.files.borrow().len(), 1);
         let left = mac.app.sync(&drive, Some(Choice::Discard));
         assert_eq!((left.aside, left.names.len(), left.notice), (0, 1, None));
+    }
+
+    #[test]
+    fn a_list_from_a_hub_is_set_aside_before_the_shared_one_replaces_it() {
+        let drive = Drive::default();
+        write_as(&drive, "mac-1", 1, 2, &[plan("sub_1", "Shared", LATE)]);
+        let mut mac = Mac::new("mac-2", &[]);
+        let own = [plan("sub_1", "Shared", LATE), plan("sub_2", "Mine", EARLY)];
+        let file = json!({"version": 2, "hub": "a", "updatedAt": "v1", "subscriptions": own});
+        profile_json::write(&mac.profile.path().join("billing.json"), &file).unwrap();
+        let view = mac.sync(&drive);
+        assert_eq!(
+            (view.names.as_slice(), view.aside),
+            (&["Shared".to_owned()][..], 1)
+        );
+        assert_eq!(mac.app.kept().unwrap().aside()[0]["id"], "sub_2");
     }
 
     #[test]

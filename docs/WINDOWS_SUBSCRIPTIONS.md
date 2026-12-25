@@ -34,7 +34,7 @@ Amounts are stored as whole hundredths in their own currency. Totals convert eac
 
 ## One list on every device
 
-When the app is connected to a Hub, or runs one, all its devices share one list. The first device to connect fills an empty Hub with its own records. If the Hub already has a list, records that are only on this computer or differ are set aside. You can then choose **Add them to the shared list** or **Discard**. They wait separately for each Hub.
+When the app is connected to a Hub, or runs one, all its devices share one list. The first device to connect fills an empty Hub with its own records. If the Hub already has a list, records that are only on this computer or differ are set aside. You can then choose **Add them to the shared list** or **Discard**. They wait separately for each Hub. The list of an earlier Hub, or one that a Hub has lost, is set aside in the same way, so this computer never drops its last copy.
 
 A change is saved once the Hub confirms it. If another device changed the list first, the app shows the newer list and keeps what you typed. While the Hub can’t be reached, the last confirmed list stays visible and changes wait until it is back. Balances you note under a top-up stay on this computer because the shared format has no place for them.
 
