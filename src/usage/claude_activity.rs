@@ -1,6 +1,6 @@
 use crate::platform::{
-    START_TOLERANCE, local_directory, open_ordinary, ordinary, process_domain, process_start,
-    recorded_start,
+    ROAMING_FOLDER, local_directory, open_ordinary, ordinary, process_domain, process_start,
+    recorded_start, roaming_app_data, same_start,
 };
 use crate::session_activity::State;
 use serde::Deserialize;
@@ -103,8 +103,13 @@ pub(super) fn read(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(empty()),
         Err(_) => return None,
     };
+    let app_data = if cfg!(windows) {
+        user_home.join("AppData/Local")
+    } else {
+        roaming_app_data().unwrap_or_else(|| user_home.join(ROAMING_FOLDER))
+    };
     let probes = [
-        user_home.join("AppData/Local/Token Monitor/claude-probe"),
+        app_data.join("Token Monitor/claude-probe"),
         std::env::temp_dir().join("token-monitor-claude-probe"),
     ]
     .map(|path| path.to_string_lossy().replace('/', "\\"));
@@ -161,7 +166,7 @@ pub(super) fn read(
         let Some(actual) = process_start(pid) else {
             continue;
         };
-        if declared.abs_diff(actual) <= START_TOLERANCE
+        if same_start(declared, actual)
             && verified
                 .get(&record.session_id)
                 .is_none_or(|(start, _)| actual > *start)
@@ -181,11 +186,11 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
+    use crate::platform::in_background;
+    use crate::platform::testing::{link_folder, written_start};
+    use chrono::Utc;
     use serde_json::json;
-    use std::os::windows::process::CommandExt;
     use std::process::{Child, Command};
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     struct TestProcess(Child);
 
@@ -210,35 +215,23 @@ mod tests {
             .is_some_and(|registry| registry.complete && registry.leases.is_empty())
         );
         fs::create_dir(&registry).unwrap();
-        let mut child = TestProcess(
-            Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Start-Sleep -Seconds 20",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .unwrap(),
-        );
+        let mut command = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        if cfg!(windows) {
+            command.args(["127.0.0.1", "-n"]);
+        }
+        command.arg("20").stdout(std::process::Stdio::null());
+        let mut child = TestProcess(in_background(&mut command).spawn().unwrap());
         let pid = child.0.id();
         let start = process_start(pid).unwrap();
-        let stamp = |timestamp| {
-            DateTime::<Utc>::from_timestamp_millis(timestamp)
-                .unwrap()
-                .format("%a %d %b %Y %H:%M:%S")
-                .to_string()
-        };
         let path = registry.join(format!("{pid}.json"));
         let write_record = |status: &str, entrypoint: &str, started| {
             let record = json!({
                 "pid": pid,
-                "pidDomain": "win32",
+                "pidDomain": process_domain(),
                 "sessionId": "fixture",
                 "status": status,
                 "entrypoint": entrypoint,
-                "procStart": stamp(started)
+                "procStart": written_start(started)
             });
             fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         };
@@ -272,24 +265,14 @@ mod tests {
         assert!(read(path, path, 1, || false).is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_registry_beneath_a_junction_is_outside_the_process_scope() {
         let temp = tempfile::tempdir().unwrap();
         let original = temp.path().join("claude");
         fs::create_dir_all(original.join("sessions")).unwrap();
         let alias = temp.path().join("alias");
-        let result = Command::new("cmd.exe")
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(&alias)
-            .arg(&original)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        link_folder(&original, &alias);
         let readings = read(&alias, temp.path(), 1, || false);
         fs::remove_dir(alias).unwrap();
         assert!(readings.is_none());

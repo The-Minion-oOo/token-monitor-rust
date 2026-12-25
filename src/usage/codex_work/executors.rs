@@ -36,7 +36,7 @@ fn environment(words: &[String]) -> Option<String> {
     (!id.is_empty() && id.bytes().all(valid)).then(|| id.to_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::platform::split_command;

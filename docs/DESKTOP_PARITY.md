@@ -22,9 +22,11 @@ Both apps check the Codex and Claude Code logs every 60 seconds. The check compa
 I'm moving both apps to the collector of the Windows app, so that every tool counts there too:
 
 - [x] One place for what reading usage needs from the system: child processes that end with the app, the identity of files, the folders of the user, and the processes that run.
-- [ ] The databases, folders and transcripts of every tool, and a watch on them.
+- [x] The databases, folders and transcripts of every tool, and a watch on them.
 - [ ] The collector with its history, projects, sessions, Hub client, live rate and Recap.
 - [ ] Usage from this collector in both apps, with existing profiles kept.
+
+Windows and macOS come with SQLite. The Linux app brings its own copy, so it reads the databases of the tools the same way on every distribution, and the AppImage needs nothing from the system for it. The folders of the tools follow Javis v0.114.0 on each system: Application Support on macOS, and the XDG folders on Linux. CatPaw and the Kimi app have no Linux version.
 
 ## First setup on Windows
 

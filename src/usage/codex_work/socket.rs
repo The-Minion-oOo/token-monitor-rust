@@ -1,12 +1,12 @@
 //! A WebSocket client over any connection, with only what the app server needs.
 
+use crate::platform::sha1;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::header::{CONNECTION, HeaderMap, HeaderValue, UPGRADE};
 use reqwest::{Client, StatusCode, Upgraded};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 
 /// A page of a hundred tasks stays far below this.
 const MESSAGE_LIMIT: usize = 16 * 1024 * 1024;
@@ -23,21 +23,7 @@ fn broken() -> io::Error {
 /// What the server has to answer to a key.
 fn accepted(key: &str) -> String {
     let text = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let mut hash = [0_u8; 20];
-    // Both buffers have the length that goes with them. A failure leaves zeros, which no
-    // server answers.
-    unsafe {
-        BCryptHash(
-            BCRYPT_SHA1_ALG_HANDLE,
-            std::ptr::null(),
-            0,
-            text.as_ptr(),
-            text.len() as u32,
-            hash.as_mut_ptr(),
-            hash.len() as u32,
-        )
-    };
-    STANDARD.encode(hash)
+    STANDARD.encode(sha1(text.as_bytes()))
 }
 
 /// Opens a WebSocket. The headers can hold a sign-in, so no error tells more than its kind, which
