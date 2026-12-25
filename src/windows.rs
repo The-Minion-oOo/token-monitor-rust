@@ -4467,7 +4467,10 @@ impl eframe::App for TrayApp {
             Palette::active(ctx).dark,
             self.appearance.glass_tint_alpha(),
         );
-        self.currency.poll(ctx);
+        let billing = self.billing.lock().expect("Billing");
+        let billed = !self.benchmark && billing.in_another_currency();
+        drop(billing);
+        self.currency.poll(ctx, billed);
         let wake = ctx.clone();
         let next_sync = self.collection_settings.sync_cursor(
             &self.limit_credentials,

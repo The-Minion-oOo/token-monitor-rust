@@ -194,15 +194,13 @@ impl Settings {
         self.change(ui.ctx(), options);
     }
 
-    pub(super) fn reopen_ui(&mut self, ui: &mut Ui) {
+    /// Returns whether the app reopens where it was.
+    pub(super) fn reopen_ui(&mut self, ui: &mut Ui) -> bool {
         let mut options = self.0.value;
         let label = "Open with the last page and date range";
         rows::undo_switch(ui, label, &mut options.reopen_last, true);
-        note(
-            ui,
-            "Otherwise the app opens with the first view and the default usage range.",
-        );
         self.change(ui.ctx(), options);
+        options.reopen_last
     }
 
     /// The switch that Main > Home shows below its layout.

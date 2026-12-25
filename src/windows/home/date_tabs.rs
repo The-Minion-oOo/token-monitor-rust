@@ -1,7 +1,7 @@
 use super::super::{Period, date_control};
 use crate::desktop_locale;
-use crate::desktop_locale::phrase;
-use crate::desktop_look::{Look, rows::note};
+use crate::desktop_look::rows::{note, row, undo};
+use crate::desktop_look::{Look, bold_font};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Deserializer};
 
@@ -135,11 +135,13 @@ pub(super) fn edit(
     let focus = ui.data_mut(|data| data.remove_temp::<Option<Period>>(focus_key).flatten());
     let mut change = None;
 
-    ui.label(phrase(ui, "Date tabs"));
+    let title = "Usage range buttons";
+    let undo = undo(ui, title, !saved.is_empty());
+    if row(ui, title, undo.as_deref(), 0.0, |_, _| ()) {
+        change = Some(Edit::Reset);
+    }
     for visible in [true, false] {
-        note(ui, if visible { "Shown" } else { "Available" });
-        ui.horizontal_wrapped(|ui| {
-            tab_style(ui);
+        tab_list(ui, visible, |ui| {
             let candidates = if visible { shown } else { &Period::HOME };
             for &period in candidates {
                 if !visible && shown.contains(&period) {
@@ -150,14 +152,14 @@ pub(super) fn edit(
                 } else {
                     shown.len() < MAX_TABS
                 };
+                let name = date_control::label(period, language);
+                let text = egui::RichText::new(name).font(bold_font(ui, 9.0));
                 let chip = ui
                     .push_id(period.label(), |ui| {
                         ui.add(
-                            egui::Button::selectable(
-                                visible,
-                                date_control::label(period, language),
-                            )
-                            .sense(egui::Sense::click_and_drag()),
+                            egui::Button::selectable(visible, text)
+                                .min_size(egui::vec2(30.0, 24.0))
+                                .sense(egui::Sense::click_and_drag()),
                         )
                         .on_hover_text(language.text(period.title()))
                     })
@@ -201,11 +203,8 @@ pub(super) fn edit(
 
     note(
         ui,
-        "Choose 3 to 6 tabs. Drag or use Alt+Left and Alt+Right to reorder.",
+        "Choose 3–6 ranges. Drag between rows to show or hide, and within the top row to reorder. You can also click to show or hide.",
     );
-    if !saved.is_empty() && ui.button(phrase(ui, "Reset date tabs")).clicked() {
-        change = Some(Edit::Reset);
-    }
     let change = change?;
     let mut next = shown.to_vec();
     let focus = change.apply(&mut next);
@@ -216,28 +215,42 @@ pub(super) fn edit(
     Some(next)
 }
 
-/// Round chips. The shown ones are filled.
-fn tab_style(ui: &mut Ui) {
+/// A row of round chips. The shown ones are filled and share a frame.
+fn tab_list(ui: &mut Ui, shown: bool, add: impl FnOnce(&mut Ui)) {
     let look = Look::of(ui);
-    let spacing = ui.spacing_mut();
-    spacing.button_padding = egui::vec2(8.0, 5.0);
-    spacing.interact_size.y = 24.0;
-    let visuals = ui.visuals_mut();
-    visuals.selection.bg_fill = look.overlay(0.12);
-    visuals.selection.stroke.color = look.text;
-    let widgets = &mut visuals.widgets;
-    for state in [
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
-    ] {
-        state.corner_radius = 255.into();
-    }
+    let line = egui::Stroke::new(1.0, look.line);
+    let frame = egui::Frame::new().corner_radius(10);
+    let frame = if shown {
+        let frame = frame.inner_margin(3).stroke(line);
+        frame.fill(look.overlay(0.026))
+    } else {
+        frame
+    };
+    frame.show(ui, |ui| {
+        let spacing = ui.spacing_mut();
+        spacing.item_spacing = egui::Vec2::splat(3.0);
+        spacing.button_padding = egui::vec2(5.0, 3.0);
+        spacing.interact_size = egui::vec2(30.0, 24.0);
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = look.overlay(0.08);
+        visuals.selection.stroke = egui::Stroke::new(1.0, look.text);
+        let widgets = &mut visuals.widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.corner_radius = 255.into();
+            state.bg_stroke = line;
+        }
+        ui.horizontal_wrapped(add);
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_look::rows::clicked;
     use Period::*;
     use egui::{Context, Event, PointerButton, Pos2, Rect, epaint::Shape};
 
@@ -345,7 +358,12 @@ mod tests {
         assert_eq!(saved.len(), MAX_TABS);
         click(&ctx, &mut saved, "DAY");
         assert_eq!(saved.len(), MAX_TABS);
-        click(&ctx, &mut saved, "Reset date tabs");
+        let reset = Some("Reset Usage range buttons to default");
+        clicked(reset, |ui| {
+            if let Some(order) = edit(ui, &saved, Last30, Today) {
+                saved = order;
+            }
+        });
         assert!(saved.is_empty());
     }
 }

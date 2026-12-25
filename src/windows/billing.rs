@@ -790,6 +790,12 @@ impl Billing {
         self.replay_pending = true;
     }
 
+    /// Whether a record is in another currency than dollars.
+    pub(super) fn in_another_currency(&self) -> bool {
+        let mut records = self.records().iter();
+        records.any(|record| record.terms.currency != "USD")
+    }
+
     /// How many records cost something now, and what they add up to for the month.
     fn monthly(&self, rates: currency::BillingRates, language: Language) -> (usize, String) {
         let today = self.today();

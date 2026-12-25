@@ -583,25 +583,26 @@ impl Settings {
     }
 
     pub(super) fn date_tab_settings(&mut self, ui: &mut Ui, selected: &mut Period) {
+        if let Some(order) = date_tabs::edit(ui, self.date_tabs(), self.middle_range(), *selected) {
+            self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
+        }
         if self.date_tabs().is_empty() {
             let language = desktop_locale::language(ui);
             let saved = self.middle_range();
             let mut period = saved;
             let title = |period: Period| language.text(period.title());
             let (all, first) = (Period::MIDDLE, default_middle_range());
-            let label = "Default middle date tab";
+            let label = "Default usage range";
             if undo_menu(ui, label, &mut period, all, title, first) {
                 self.date_tabs_save_failed = self.set_middle_date_tab(period, selected).is_err();
             }
-        }
-        if let Some(order) = date_tabs::edit(ui, self.date_tabs(), self.middle_range(), *selected) {
-            self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
+            note(
+                ui,
+                "Choose the default usage range shown on Home. On Home, click the selected period at the top again to open the menu and switch quickly.",
+            );
         }
         if self.date_tabs_save_failed {
             note(ui, "Could not save date tabs. Try again.");
-        }
-        if let Some(range) = self.default_range_ui(ui) {
-            *selected = self.visible_range(range);
         }
     }
 
@@ -1023,19 +1024,15 @@ impl Settings {
     }
 
     /// The range a new start opens with. Returns it when it was changed.
-    fn default_range_ui(&mut self, ui: &mut Ui) -> Option<Period> {
+    pub(super) fn start_range_ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let range = &mut self.draft.default_range;
         let first = Layout::default().default_range;
-        let label = "Default usage range";
+        let label = "Range at start";
         let changed = undo_menu(ui, label, range, Period::HOME, Period::label, first);
-        note(
-            ui,
-            "Choose the default usage range shown on Home. On Home, click the selected period at the top again to open the menu and switch quickly.",
-        );
         if changed {
             self.save_draft();
         }
-        changed.then_some(self.saved.default_range)
+        changed.then(|| self.visible_range(self.saved.default_range))
     }
 }
 
