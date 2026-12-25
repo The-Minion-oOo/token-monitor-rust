@@ -1,19 +1,21 @@
 //! The rows of a card.
 
-use super::items::{MAX_CARD_ROWS, Style};
+use super::items::Style;
 use crate::desktop_locale::{Language, Text};
 use crate::desktop_look::marks::Mark;
 use crate::desktop_ui::Compact;
 use crate::live_rate::RateUnit;
 use crate::session_activity::{Context, State};
 use crate::transcripts::process_tool;
-use crate::usage::{ByTool, HOME_MAX_ROWS, HomeSession, ModelReport, Session, Tokens, Tool};
+use crate::usage::{
+    ByTool, HOME_MAX_ROWS, HomeSession, ModelReport, Session, Tokens, Tool, minutes_left,
+};
 use crate::windows::{
     Palette, format_tokens,
     home::{
         model_rows::{combine_models, model_mark},
         session_rows::{
-            PreviewRow, ago, claude_process_title, model_line, next_change, preview_rows,
+            PreviewRow, UNDER_A_MINUTE, ago, claude_process_title, model_line, preview_rows,
             session_name,
         },
         usage_lines::percent,
@@ -31,7 +33,6 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::time::{Duration, Instant};
 
-pub(super) const MAX_TOOL_ROWS: usize = 7;
 /// The curve of the live rate is as tall as so many rows.
 pub(super) const CURVE_LINES: usize = 3;
 const RUNNING_FOR: TimeDelta = TimeDelta::minutes(10);
@@ -56,6 +57,23 @@ pub(super) struct Line {
     pub(super) curve: Vec<Pos2>,
     /// A click on the row changes the unit of the live rate.
     pub(super) switches: bool,
+    /// The time that the text also names.
+    pub(super) moment: Option<Moment>,
+    /// When the prompt cache runs out, whose minutes take the place of the value.
+    pub(super) cache_ends_ms: Option<i64>,
+    /// The group of sessions that a click opens.
+    pub(super) opens: Option<String>,
+    /// The group that has to be open to show this row.
+    pub(super) within: Option<String>,
+}
+
+/// It is written when the row is drawn, so nothing has to follow it while the card is closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Moment {
+    /// When a limit was read, and whether that is too long ago.
+    Read(DateTime<Utc>, bool),
+    /// The last use of a session, and whether it still works.
+    Used(i64, bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -95,12 +113,54 @@ impl Line {
         }
     }
 
+    pub(super) fn label(&self, language: Language, now: DateTime<Utc>) -> Cow<'_, str> {
+        let text = self.text.as_str();
+        let parts = match self.moment {
+            None => return text.into(),
+            Some(Moment::Read(at, false)) => {
+                let time = language.age(at, now);
+                [
+                    language.fill("Updated {time}", &[("time", &time)]),
+                    text.into(),
+                ]
+            }
+            Some(Moment::Read(at, true)) => {
+                let time = language.age(at, now);
+                [
+                    format!("{} · {time}", language.phrase("Stale")),
+                    text.into(),
+                ]
+            }
+            Some(Moment::Used(at, working)) => {
+                let age = ago(Some(at), now);
+                // The mark already says that it just did something.
+                let known = working && age == UNDER_A_MINUTE;
+                [text.into(), if known { String::new() } else { age }]
+            }
+        };
+        joined(&parts).into()
+    }
+
+    pub(super) fn end(&self, language: Language, now: DateTime<Utc>) -> Cow<'_, str> {
+        match self.cache_ends_ms.and_then(|ends| minutes_left(ends, now)) {
+            Some(minutes) => language
+                .fill("Cache {minutes}m", &[("minutes", &minutes)])
+                .into(),
+            None => self.value.as_str().into(),
+        }
+    }
+
     /// The whole row in one text, for the replays.
     pub(super) fn whole(&self) -> String {
-        let parts = [self.text.as_str(), &self.value];
-        let parts = parts.into_iter().filter(|part| !part.is_empty());
-        parts.collect::<Vec<_>>().join(" · ")
+        let (language, now) = (Language::English, Utc::now());
+        joined(&[self.label(language, now), self.end(language, now)])
     }
+}
+
+fn joined(parts: &[impl AsRef<str>]) -> String {
+    let parts = parts.iter().map(AsRef::as_ref);
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
 }
 
 pub(super) fn tokens(language: Language, count: impl Display) -> String {
@@ -121,9 +181,10 @@ pub(super) struct Shown {
     pub(super) state: State,
     finished: bool,
     context: Option<Context>,
-    cache_minutes: Option<i64>,
-    subagents: usize,
-    /// When one of these changes by itself.
+    cache_ends_ms: Option<i64>,
+    /// The main session and its subagents, when it has any.
+    members: Vec<Self>,
+    /// When the state changes by itself.
     changes: Option<Duration>,
 }
 
@@ -161,14 +222,14 @@ pub(super) fn sessions(facts: &Facts<'_>, now: DateTime<Utc>) -> Vec<Shown> {
                     state,
                     finished: false,
                     context: None,
-                    cache_minutes: None,
-                    subagents: 0,
+                    cache_ends_ms: None,
+                    members: Vec::new(),
                     changes: process.expires_after(now.timestamp_millis()),
                 };
             }
         };
         let mut state = state;
-        let mut changes = next_change(session, now);
+        let mut changes = session.settles_after(now);
         // Usage alone, and the logs of some tools, say nothing about the state.
         if (details.sessions.is_empty() || !session.key.0.records_activity())
             && let Some(at) = session.last_active_ms
@@ -192,8 +253,8 @@ pub(super) fn sessions(facts: &Facts<'_>, now: DateTime<Utc>) -> Vec<Shown> {
             state,
             finished: session.finished(now),
             context: session.context(now),
-            cache_minutes: session.cache_minutes(now),
-            subagents: 0,
+            cache_ends_ms: session.cache_ends_ms(),
+            members: Vec::new(),
             changes,
         }
     });
@@ -223,7 +284,10 @@ fn folded(rows: Vec<Shown>) -> Vec<Shown> {
     let mut whole = rows.clone();
     for (place, row) in rows.iter().enumerate().filter(|(at, _)| roots[*at] != *at) {
         let main = &mut whole[roots[place]];
-        main.subagents += 1;
+        if main.members.is_empty() {
+            main.members.push(rows[roots[place]].clone());
+        }
+        main.members.push(row.clone());
         main.tokens = match (main.tokens, row.tokens) {
             (Some(own), Some(more)) => Some(own + more),
             (own, more) => own.or(more),
@@ -243,16 +307,23 @@ fn folded(rows: Vec<Shown>) -> Vec<Shown> {
     whole
 }
 
-/// The active sessions and then the others, the latest ones first.
+/// Every active session, and the latest others up to the limit.
 pub(super) fn recent(rows: &[Shown], limit: usize, running_only: bool) -> Vec<&Shown> {
-    let fits = |row: &&Shown| !running_only || row.state == State::Running;
-    let mut shown: Vec<_> = rows.iter().filter(fits).collect();
-    shown.sort_by_key(|row| row.state == State::Idle);
-    shown.truncate(limit);
-    shown
+    if running_only {
+        let running = rows.iter().filter(|row| row.state == State::Running);
+        return running.collect();
+    }
+    let active = rows.iter().filter(|row| row.state != State::Idle).count();
+    let mut quiet = limit.saturating_sub(active);
+    let fits = |row: &&Shown| {
+        let fits = row.state != State::Idle || quiet > 0;
+        quiet = quiet.saturating_sub(usize::from(row.state == State::Idle));
+        fits
+    };
+    rows.iter().filter(fits).collect()
 }
 
-/// When the first of these rows changes by itself.
+/// When the state of the first of these rows changes by itself.
 pub(super) fn expiry<'a>(rows: impl IntoIterator<Item = &'a Shown>) -> Option<Instant> {
     let changes = rows.into_iter().filter_map(|row| row.changes).min()?;
     Instant::now().checked_add(changes)
@@ -269,60 +340,64 @@ pub(super) fn running_count<'a>(
     }
 }
 
-/// Two rows for each session.
+/// Two rows for each session, and those of its subagents, which only show once it is open.
 pub(super) fn session_rows<'a>(
     rows: impl IntoIterator<Item = &'a Shown>,
     compact: Compact,
     style: &Style,
-    now: DateTime<Utc>,
 ) -> Vec<Line> {
-    let language = compact.language;
-    let lines = |row: &Shown| {
-        let age = ago(row.at, now);
-        // The mark already says that it just did something.
-        let age = (row.state == State::Idle || age != "<1m").then_some(age);
-        let subagents = (row.subagents > 0)
-            .then(|| language.fill("{count} subagents", &[("count", &row.subagents)]));
-        let model = Some(row.model.clone());
-        let about = [model, subagents, age].into_iter().flatten();
-        let about: Vec<_> = about.filter(|part| !part.is_empty()).collect();
-        let gauge = row.context.map(|context| {
-            let left = context.percent_left();
-            let shown = if style.context_left { left } else { 100 - left };
-            (shown, context_color(left, style.palette))
-        });
-        let value = match (gauge, row.cache_minutes) {
-            (Some((shown, _)), _) => format!("{shown}%"),
-            (None, Some(minutes)) => language.fill("Cache {minutes}m", &[("minutes", &minutes)]),
-            (None, None) => String::new(),
+    let mut lines = Vec::new();
+    for row in rows {
+        lines.extend(session_lines(row, compact, style));
+        let Some(group) = lines.last().and_then(|line| line.opens.clone()) else {
+            continue;
         };
-        [
-            Line {
-                mark: Some(Mark::Tool(row.tool)),
-                state: Some((row.state, row.finished)),
-                value: row
-                    .tokens
-                    .map_or_else(|| "—".into(), |tokens| compact.count(tokens)),
-                ..row.name.clone().into()
-            },
-            Line {
-                kind: Kind::Below,
-                value,
-                gauge,
-                ..about.join(" · ").into()
-            },
-        ]
-    };
-    rows.into_iter().flat_map(lines).collect()
+        let members = row.members.iter();
+        let members = members.flat_map(|row| session_lines(row, compact, style));
+        lines.extend(members.map(|line| Line {
+            within: Some(group.clone()),
+            ..line
+        }));
+    }
+    lines
+}
+
+fn session_lines(row: &Shown, compact: Compact, style: &Style) -> [Line; 2] {
+    let language = compact.language;
+    let subagents = row.members.len().saturating_sub(1);
+    let opens = (subagents > 0).then(|| format!("{} {}", row.tool.id(), row.id));
+    let subagents = opens
+        .as_ref()
+        .map(|_| language.fill("{count} subagents", &[("count", &subagents)]));
+    let about = joined(&[row.model.as_str(), subagents.as_deref().unwrap_or("")]);
+    let gauge = row.context.map(|context| {
+        let left = context.percent_left();
+        let shown = if style.context_left { left } else { 100 - left };
+        (shown, context_color(left, style.palette))
+    });
+    let tokens = row.tokens.map(|tokens| compact.count(tokens));
+    [
+        Line {
+            mark: Some(Mark::Tool(row.tool)),
+            state: Some((row.state, row.finished)),
+            value: tokens.unwrap_or_else(|| "—".into()),
+            opens: opens.clone(),
+            ..row.name.clone().into()
+        },
+        Line {
+            kind: Kind::Below,
+            value: gauge.map_or_else(String::new, |(shown, _)| format!("{shown}%")),
+            gauge,
+            moment: row.at.map(|at| Moment::Used(at, row.state != State::Idle)),
+            cache_ends_ms: row.cache_ends_ms.filter(|_| gauge.is_none()),
+            opens,
+            ..about.into()
+        },
+    ]
 }
 
 /// One section for each tool, in the order of its latest session.
-pub(super) fn sessions_by_tool(
-    rows: &[&Shown],
-    compact: Compact,
-    style: &Style,
-    now: DateTime<Utc>,
-) -> Vec<Line> {
+pub(super) fn sessions_by_tool(rows: &[&Shown], compact: Compact, style: &Style) -> Vec<Line> {
     let mut lines = Vec::new();
     for tool in tools_of(rows.iter().copied()) {
         let own = || rows.iter().copied().filter(|row| row.tool == tool);
@@ -330,7 +405,7 @@ pub(super) fn sessions_by_tool(
             mark: Some(Mark::Tool(tool)),
             ..Line::caption(tool.name().into(), running_count(compact.language, own()))
         });
-        lines.extend(session_rows(own(), compact, style, now));
+        lines.extend(session_rows(own(), compact, style));
     }
     lines
 }
@@ -369,22 +444,15 @@ pub(super) fn model_parts(
     combine_models(report).into_iter().map(part).collect()
 }
 
-/// The largest parts with their share, and the others together in the last row. A bar compares
-/// each one with the largest.
-pub(super) fn breakdown(mut parts: Vec<Part>, others: &str, compact: Compact) -> Vec<Line> {
+/// Each part with its share, the largest first. A bar compares it with the largest.
+pub(super) fn breakdown(mut parts: Vec<Part>, compact: Compact) -> Vec<Line> {
     parts.retain(|part| part.2 > 0);
     parts.sort_by_key(|part| Reverse(part.2));
     let total = parts.iter().map(|part| part.2).sum::<u128>();
     let top = parts.first().map_or(1, |part| part.2);
-    let rest = if parts.len() > MAX_TOOL_ROWS {
-        parts.split_off(MAX_TOOL_ROWS - 1)
-    } else {
-        Vec::new()
-    };
-    let value = |count| format!("{} · {}%", compact.count(count), percent(count, total));
     let line = |(mark, name, count, color): Part| Line {
         mark: Some(mark),
-        value: value(count),
+        value: format!("{} · {}%", compact.count(count), percent(count, total)),
         meter: Some(Meter {
             left: None,
             shown: (count as f64 / top as f64 * 100.0).max(2.0),
@@ -392,15 +460,7 @@ pub(super) fn breakdown(mut parts: Vec<Part>, others: &str, compact: Compact) ->
         }),
         ..name.into()
     };
-    let mut rows: Vec<_> = parts.into_iter().map(line).collect();
-    if !rest.is_empty() {
-        let others = compact.language.fill(others, &[("count", &rest.len())]);
-        rows.push(Line {
-            value: value(rest.iter().map(|part| part.2).sum()),
-            ..others.into()
-        });
-    }
-    rows
+    parts.into_iter().map(line).collect()
 }
 
 /// The state, the rate in both units, its curve and its models, and when that changes.
@@ -437,7 +497,7 @@ pub(super) fn live_rate(
         value: read(usage, unit),
         ..model.to_owned().into()
     });
-    rows.extend(models.take(MAX_TOOL_ROWS));
+    rows.extend(models);
     let state = if latest.idle { "Idle" } else { "Live" };
     (state, rows, Some(latest.until))
 }
@@ -482,8 +542,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
     today.sort_by_key(|(row, _)| Reverse(cache_split(row.tokens).into_iter().sum::<u128>()));
     let title = language.text(Text::Sessions).to_owned();
     rows.push(Line::caption(title, today.len().to_string()));
-    let room = (MAX_CARD_ROWS - rows.len()) / 2;
-    for (session, rate) in today.into_iter().take(room) {
+    for (session, rate) in today.into_iter().take(HOME_MAX_ROWS.into()) {
         let mut known = facts.details.sessions.iter();
         let known = known.find(|row| row.key.0 == session.tool && row.key.1 == session.id);
         let name = known.map_or_else(|| session_name(&plain(facts, session)), session_name);
@@ -520,6 +579,8 @@ pub(super) fn total(compact: Compact, total: u128) -> Line {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::super::items::tests::style;
     use super::super::items::{Cell, Item};
     use super::*;
@@ -596,12 +657,16 @@ mod tests {
         assert_eq!(name.state, Some((State::Waiting, false)));
         assert_eq!(name.mark, Some(Mark::Tool(Tool::Claude)));
         assert_eq!(about.kind, Kind::Below);
-        assert!(about.text.ends_with(" · 3m"), "{about:?}");
+        assert!(about.whole().contains(" · 3m · "), "{about:?}");
+        // The age follows the clock while the card stays as it is.
+        let later = Utc::now() + TimeDelta::minutes(5);
+        let label = about.label(Language::English, later);
+        assert!(label.ends_with(" · 8m"), "{label}");
         let used = 100 - context.percent_left();
         assert_eq!(about.gauge.map(|gauge| gauge.0), Some(used));
         assert_eq!(about.value, format!("{used}%"));
         assert_eq!(other.state, Some((State::Idle, false)));
-        assert!(age.text == "2h" && age.gauge.is_none(), "{age:?}");
+        assert!(age.whole() == "2h" && age.gauge.is_none(), "{age:?}");
 
         let mut left = style(false, false);
         left.context_left = true;
@@ -631,11 +696,24 @@ mod tests {
         let main = session(Tool::Codex, "main", 40, Live::default());
         let cell = read(Item::RECENT, &[child, deeper, main, lost]);
         assert_eq!(cell.note, "1 running");
-        assert_eq!(cell.rows.len(), 4);
-        assert_eq!(cell.rows[0].whole(), "Title of main · 3K");
-        assert_eq!(cell.rows[0].state, Some((State::Running, false)));
-        assert!(cell.rows[1].text.starts_with("2 subagents"));
-        assert_eq!(cell.rows[2].whole(), "Title of lost · 1K");
+        let mut open = BTreeSet::new();
+        let rows = cell.shown(false, &open);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].whole(), "Title of main · 3K");
+        assert_eq!(rows[0].state, Some((State::Running, false)));
+        assert!(rows[1].text.starts_with("2 subagents"));
+        assert_eq!(rows[2].whole(), "Title of lost · 1K");
+        assert!(rows[2].opens.is_none());
+        // Open, it lists itself and its subagents with their own numbers.
+        open.insert(rows[1].opens.clone().unwrap());
+        let rows = cell.shown(false, &open);
+        let names = rows
+            .iter()
+            .filter(|row| row.within.is_some() && row.state.is_some());
+        let names: Vec<_> = names.map(|row| row.whole()).collect();
+        let own = ["main", "child", "deeper"].map(|id| format!("Title of {id} · 1K"));
+        assert_eq!(names, own);
+        assert_eq!(rows[2].state, Some((State::Idle, false)));
 
         // Two that name each other stay two rows.
         let mut rows = ["a", "b"].map(|id| session(Tool::Codex, id, 40, Live::default()));
@@ -644,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn active_sessions_come_before_later_quiet_ones() {
+    fn active_sessions_stay_when_later_quiet_ones_fill_the_card() {
         let mut rows: Vec<_> = (0..8)
             .map(|minutes| {
                 session(
@@ -669,11 +747,11 @@ mod tests {
         };
         let shown = names(false);
         assert_eq!(shown.len(), 6);
+        assert_eq!(shown[3], "Title of q3");
         assert!(
-            shown[..2].iter().all(|name| !name.contains(" q")),
+            shown[4..].iter().all(|name| !name.contains(" q")),
             "{shown:?}"
         );
-        assert_eq!(shown[2], "Title of q0");
         assert_eq!(names(true), ["Title of works"]);
     }
 
@@ -802,7 +880,7 @@ mod tests {
             part("large", 300),
             part("middle", 99),
         ];
-        let rows = breakdown(rows, "{count} other models", Compact::default());
+        let rows = breakdown(rows, Compact::default());
         let whole: Vec<_> = rows.iter().map(Line::whole).collect();
         assert_eq!(
             whole,

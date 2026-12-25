@@ -766,6 +766,7 @@ pub(super) mod tests {
             untracked: [Tool::CatPaw].into(),
             codex_work: Default::default(),
             hide_titles: Default::default(),
+            calm_sessions: Default::default(),
             scan_wsl: true,
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),

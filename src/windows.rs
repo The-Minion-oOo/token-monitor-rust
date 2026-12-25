@@ -466,6 +466,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
+            calm_sessions: Default::default(),
             cadence: Default::default(),
             trend_interval: std::time::Duration::from_secs(
                 crate::collection::DEFAULT_TREND_MINUTES * 60,
@@ -3232,10 +3233,7 @@ impl TrayApp {
             let mut sections = self.home_settings.sections();
             sections.any(|section| section == home::Section::Sessions)
         };
-        let preview_rows = if self.edge_dock.wants_sessions() {
-            // Each provider has a card with its own latest ones.
-            HOME_MAX_ROWS
-        } else if visible && self.page == Page::Usage && home_sessions() {
+        let preview_rows = if visible && self.page == Page::Usage && home_sessions() {
             self.home_settings
                 .session_row_count()
                 .max(HOME_DEFAULT_ROWS)
@@ -3244,7 +3242,10 @@ impl TrayApp {
         } else {
             0
         };
-        self.collector.watch_home_sessions(preview_rows);
+        // Each provider has a card of the dock with its own latest ones.
+        let dock = self.edge_dock.wants_sessions();
+        let rows = if dock { HOME_MAX_ROWS } else { preview_rows };
+        self.collector.watch_home_sessions(rows, preview_rows == 0);
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
             || self.dashboard_window.needs_flow_rate()
@@ -4929,6 +4930,7 @@ impl eframe::App for TrayApp {
                     if self.edge_dock.handle(event) {
                         self.tray.sync_dock(&self.edge_dock);
                     }
+                    self.sync_detail_visibility(ctx);
                 }
                 Action::Setup(event) => self.handle_setup(event, ctx),
                 Action::TrayWindow(mode) => {

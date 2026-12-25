@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::project_roots::Project;
@@ -19,6 +20,8 @@ const ACTIVITY_MS: i64 = 10 * 60 * 1000;
 const MINUTE_MS: i64 = 60_000;
 /// Claude's prompt cache can outlast the activity by up to an hour.
 const READING_MS: i64 = 60 * MINUTE_MS;
+/// How soon a state is read again that ends after 30 seconds, while nothing else asks for it.
+const CALM_POLL: Duration = Duration::from_secs(20);
 const LOOKUP_RETRY: Duration = Duration::from_secs(15);
 const LOOKUP_BUDGET: Duration = budget(120);
 const ACTIVITY_BUDGET: Duration = budget(100);
@@ -39,6 +42,14 @@ fn active_within(window_ms: i64, last_active_ms: Option<i64>, now_ms: i64) -> bo
 
 fn recently_active(last_active_ms: Option<i64>, now_ms: i64) -> bool {
     active_within(ACTIVITY_MS, last_active_ms, now_ms)
+}
+
+/// Whole minutes until a prompt cache runs out.
+pub(crate) fn minutes_left(ends_ms: i64, now: DateTime<Utc>) -> Option<i64> {
+    let left = ends_ms - now.timestamp_millis();
+    (1..=READING_MS)
+        .contains(&left)
+        .then(|| (left + MINUTE_MS - 1) / MINUTE_MS)
 }
 
 /// A session that works before its usage is recorded: a Claude process, or a log Codex just wrote.
@@ -189,16 +200,17 @@ impl HomeSession {
         self.live.context
     }
 
-    /// Whole minutes until Claude's prompt cache runs out.
-    pub(crate) fn cache_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
-        let left = self.live.cache_ends_ms? - now.timestamp_millis();
-        (1..=READING_MS)
-            .contains(&left)
-            .then(|| (left + MINUTE_MS - 1) / MINUTE_MS)
+    /// When Claude's prompt cache runs out.
+    pub(crate) fn cache_ends_ms(&self) -> Option<i64> {
+        self.live.cache_ends_ms
     }
 
-    /// When the state, the context or the cache minutes next change by themselves.
-    pub(crate) fn changes_after(&self, now: DateTime<Utc>) -> Option<Duration> {
+    pub(crate) fn cache_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
+        minutes_left(self.live.cache_ends_ms?, now)
+    }
+
+    /// When the state or the context next changes by itself.
+    pub(crate) fn settles_after(&self, now: DateTime<Utc>) -> Option<Duration> {
         let now_ms = now.timestamp_millis();
         let quiet = self
             .finished(now)
@@ -206,16 +218,20 @@ impl HomeSession {
                 self.last_active_ms
                     .map(|stamp| stamp + ACTIVITY_MS + 1 - now_ms)
             })
-            .flatten();
+            .flatten()
+            .map(|wait| Duration::from_millis(wait.max(1) as u64));
+        quiet.into_iter().chain(self.expires_after(now)).min()
+    }
+
+    /// The same with the cache minutes.
+    pub(crate) fn changes_after(&self, now: DateTime<Utc>) -> Option<Duration> {
         let minute = self.cache_minutes(now).and_then(|minutes| {
-            Some(self.live.cache_ends_ms? - now_ms - (minutes - 1) * MINUTE_MS)
+            let left = self.live.cache_ends_ms? - now.timestamp_millis();
+            Some(Duration::from_millis(
+                (left - (minutes - 1) * MINUTE_MS).max(1) as u64,
+            ))
         });
-        quiet
-            .into_iter()
-            .chain(minute)
-            .map(|wait| Duration::from_millis(wait.max(1) as u64))
-            .chain(self.expires_after(now))
-            .min()
+        minute.into_iter().chain(self.settles_after(now)).min()
     }
 
     pub(crate) fn expires_after(&self, now: DateTime<Utc>) -> Option<Duration> {
@@ -356,7 +372,10 @@ impl HomeSessions {
             self.retries = 0;
             self.retry_at = None;
         }
-        let due = keys_changed || self.next_lookup.is_none_or(|when| when <= Instant::now());
+        let calm = config.calm_sessions.load(Ordering::Relaxed);
+        let looks = !calm || self.new_usage || self.retry_at.is_some();
+        let due =
+            keys_changed || (looks && self.next_lookup.is_none_or(|when| when <= Instant::now()));
         if keys.is_empty() {
             self.lookup_keys.clear();
             self.sources.clear();
@@ -364,7 +383,12 @@ impl HomeSessions {
             if due {
                 self.next_lookup = Some(Instant::now() + LOOKUP_RETRY);
             }
-        } else if due {
+        } else if !due {
+            if calm && self.new_usage {
+                // It came too soon after the last lookup.
+                self.retry_at = self.next_lookup;
+            }
+        } else {
             self.lookup_keys = keys;
             self.new_usage = false;
             let catalog =
@@ -491,6 +515,13 @@ impl HomeSessions {
             process.source_search_complete = complete;
         }
         claude.append(&mut codex);
+        if calm {
+            let active = |process: &ClaudeProcessSession| {
+                matches!(process.state(now_ms), Some(State::Running | State::Waiting))
+            };
+            let active = claude.values().any(active);
+            self.lease_poll_at = active.then(|| Instant::now() + CALM_POLL);
+        }
         if cancelled() {
             return None;
         }
@@ -909,6 +940,47 @@ mod tests {
         assert_eq!(running(&config), (1, true));
         config.untracked.insert(Tool::Claude);
         assert_eq!(running(&config), (0, false));
+    }
+
+    #[test]
+    fn a_calm_look_comes_back_only_while_a_session_works() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let registry = config.claude_home.join("sessions");
+        std::fs::create_dir_all(&registry).unwrap();
+        let pid = std::process::id();
+        let started = crate::platform::process_start(pid).unwrap();
+        let write = |status: &str| {
+            let record = serde_json::json!({
+                "pid": pid, "pidDomain": crate::platform::process_domain(), "sessionId": "fixture", "status": status,
+                "entrypoint": "cli", "procStart": crate::platform::testing::written_start(started),
+            });
+            std::fs::write(registry.join(format!("{pid}.json")), record.to_string()).unwrap();
+        };
+        let mut home = HomeSessions::default();
+        let mut next = |calm| {
+            config.calm_sessions.store(calm, Ordering::Relaxed);
+            let projects = |_, _| BTreeMap::new();
+            let now = Instant::now();
+            home.update(
+                &config,
+                Utc::now(),
+                50,
+                &Default::default(),
+                projects,
+                || false,
+            );
+            home.retry_at().map(|at| at - now)
+        };
+        write("busy");
+        // Before its state runs out, and not as often as for an open window.
+        let wait = next(true).unwrap();
+        assert!(wait > claude_activity::POLL_INTERVAL && wait < Duration::from_secs(30));
+        write("idle");
+        assert_eq!(next(true), None);
+        assert!(next(false).is_some());
+        std::fs::remove_file(registry.join(format!("{pid}.json"))).unwrap();
+        assert_eq!(next(true), None);
     }
 
     #[test]

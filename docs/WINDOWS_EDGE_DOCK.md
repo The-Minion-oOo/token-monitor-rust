@@ -30,7 +30,7 @@ The placement tests cover a display that goes and comes back, a changed main dis
 
 Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a specific account for other providers than Codex, floating placement, or the glass style.
 
-These parts of the cards are still different. A card has room for 18 rows and doesn't scroll. Folded subagents show as a count and don't open. The circle of a waiting session stands still, where Javis lets it pulse. **Updated** shows the time of the reading, where Javis counts the minutes since then.
+A card shows up to 18 lines, and the mouse wheel scrolls to the others, as in Javis. A click on a session with subagents opens the list of them below it. The circle of a waiting session pulses in the same rhythm, and **Updated** counts the minutes. An open card writes its minutes again every 30 seconds. A closed one has no timer.
 
 ### Language
 
@@ -49,7 +49,7 @@ flowchart LR
 
 I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three Rust rows used 174 DIPs then and use 250 DIPs with the curved ends and the quota ring. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
-The usage cards list up to seven tools or models, the largest first, under the total and the cost. With more than seven, they show the six largest and add the rest together in one row. The rail stays in place while the card grows. Javis also shows six tools before its list scrolls. [Javis card list](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/edgeDock/dock.js#L2286)
+The usage cards list every tool or model, the largest first, under the total and the cost. A long list scrolls. The rail stays in place while the card grows. Javis shows six tools before its list scrolls. [Javis card list](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/edgeDock/dock.js#L2286)
 
 ### Size, trigger area and colours
 
@@ -86,11 +86,13 @@ A new dock starts with up to three connected limits, in the order of AI Tool Lim
 
 A session takes two lines. The first has the logo of the tool with its state, the title and the tokens. The second has the model with its effort, the subagents, the age, and the context meter or the minutes left in the prompt cache. A green dot is running, an orange mark waits for an answer, and a check has finished. The rows come from the same readings as Home, with sessions of this month and ones that have no usage yet. Codex subagents count toward the session that started them. With session titles turned off, a row shows its project or the start of its ID.
 
+With the main window hidden, the app reads the sessions for the dock only while a rail with a limits, sessions or cache item is on the screen. It reads them when the rail opens and after a usage scan. While Claude Code or a new Codex session is working or waiting, it also looks every 20 seconds, because such a state ends after 30 seconds without a new sign. Nothing is read for a folded dock, behind a full-screen app, or while the computer is locked or the displays are off.
+
 Click **Tools** or **Models** in a usage card to switch its list. Each dock keeps that choice until the app closes. Click the figure in the live rate card to change between tokens per second and per minute, which also changes the rail.
 
 **Quota window** lists the windows the accounts of that provider have now. A chosen window that is gone stays in the list as **Selected window unavailable**. **+** offers every provider that is on in AI Tool Limits, also before its first reading.
 
-Percentages follow the Used or Remaining choice in AI Tool Limits, and the card says which one it is. The ring always shows what is left. A thin arc turns inside it while a session of that tool is running. An orange circle takes its place while one waits for an answer. For tools whose logs do not say what a session does, a session counts as running for ten minutes after its last use. The arc rests while the computer is locked or the displays are off. The arc makes ten steps a second and only while the rail is on the screen, and it stands still when animations are off in Windows. **Rail value** chooses between the current Codex account and the one with the least left. Only the selected Codex profile is read, so both show the same number for now. Other providers show the one with the least left. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
+Percentages follow the Used or Remaining choice in AI Tool Limits, and the card says which one it is. The ring always shows what is left. A thin arc turns inside it while a session of that tool is running. An orange circle that fades and comes back takes its place while one waits for an answer. For tools whose logs do not say what a session does, a session counts as running for ten minutes after its last use. Both rest while the computer is locked or the displays are off. The arc makes ten steps a second and the circle about three, only while the rail is on the screen. They stand still when animations are off in Windows. **Rail value** chooses between the current Codex account and the one with the least left. Only the selected Codex profile is read, so both show the same number for now. Other providers show the one with the least left. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
 
 A quota row takes 70 DIPs and any other row 56. They shrink to 54 and 48 to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
 

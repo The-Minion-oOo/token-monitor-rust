@@ -43,6 +43,7 @@ use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
 pub(crate) use home_sessions::{
     ClaudeProcessSession, HOME_DEFAULT_ROWS, HOME_MAX_ROWS, HomeSession, SessionPreviews,
+    minutes_left,
 };
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -905,6 +906,8 @@ pub struct Config {
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     /// Reports leave out the titles of sessions while this is on.
     pub(crate) hide_titles: Arc<AtomicBool>,
+    /// The sessions of Home are read only after new usage and while a state can change.
+    pub(crate) calm_sessions: Arc<AtomicBool>,
     pub cadence: Cadence,
     pub trend_interval: Duration,
     pub preserve_deleted: bool,
@@ -1096,6 +1099,7 @@ impl Config {
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
+            calm_sessions: Default::default(),
             cadence: Default::default(),
             trend_interval: Duration::from_secs(900),
             preserve_deleted: true,
@@ -2410,6 +2414,7 @@ pub struct Collector {
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicU8>,
+    calm_sessions: Arc<AtomicBool>,
     watching_counts: Arc<AtomicU8>,
     sharing_session_days: Arc<AtomicU8>,
     hub_title_epoch: Arc<AtomicU64>,
@@ -2463,6 +2468,7 @@ impl Collector {
         let watch_titles = Arc::clone(&watching_sessions);
         let watching_home = Arc::new(AtomicU8::new(0));
         let show_home = Arc::clone(&watching_home);
+        let calm_sessions = Arc::clone(&config.calm_sessions);
         let watching_counts = Arc::new(AtomicU8::new(ModelWatch::Off as u8));
         let show_counts = Arc::clone(&watching_counts);
         let sharing_session_days = Arc::new(AtomicU8::new(SessionSharing::Off as u8));
@@ -3477,6 +3483,7 @@ impl Collector {
             turn_revision,
             watching_sessions,
             watching_home,
+            calm_sessions,
             watching_counts,
             sharing_session_days,
             hub_title_epoch,
@@ -3522,8 +3529,10 @@ impl Collector {
         let _ = self.requests.send(Request::FullScan);
     }
 
-    pub(crate) fn watch_home_sessions(&self, rows: u8) {
-        if self.watching_home.swap(rows, Ordering::Relaxed) != rows {
+    /// `calm` waits for new usage instead of looking again and again.
+    pub(crate) fn watch_home_sessions(&self, rows: u8, calm: bool) {
+        let changed = self.calm_sessions.swap(calm, Ordering::Relaxed) && !calm;
+        if self.watching_home.swap(rows, Ordering::Relaxed) != rows || changed {
             let _ = self.requests.send(Request::HomeSessions);
         }
     }

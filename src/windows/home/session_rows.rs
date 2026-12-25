@@ -427,7 +427,7 @@ fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: boo
     ui.painter().add(egui::Shape::line(points, line));
 }
 
-const UNDER_A_MINUTE: &str = "<1m";
+pub(in crate::windows) const UNDER_A_MINUTE: &str = "<1m";
 
 pub(in crate::windows) fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     let Some(stamp) = value else {
@@ -448,7 +448,7 @@ pub(in crate::windows) fn ago(value: Option<i64>, now: DateTime<Utc>) -> String 
 }
 
 /// When the state, the age or another reading of a row changes by itself.
-pub(in crate::windows) fn next_change(row: &HomeSession, now: DateTime<Utc>) -> Option<Duration> {
+fn next_change(row: &HomeSession, now: DateTime<Utc>) -> Option<Duration> {
     // A quiet row shows no cache minutes.
     let reading = if row.state(now) != State::Idle || row.finished(now) {
         row.changes_after(now)

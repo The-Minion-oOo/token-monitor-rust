@@ -177,6 +177,8 @@ pub(super) enum Event {
     Unit {
         per_minute: bool,
     },
+    /// The rail can be seen now, or no longer.
+    Seen,
     /// A display was added, removed or changed.
     Displays,
 }
@@ -400,14 +402,18 @@ impl Dock {
         ]
     }
 
-    /// Whether a card lists sessions with their titles.
+    /// Whether someone can see a rail with cards that list sessions.
     pub(super) fn wants_sessions(&self) -> bool {
         let listed = |item: &Item| match item {
             Item::Sessions { .. } | Item::CacheHit => true,
             Item::Limits { provider, .. } => provider.tool().is_some(),
             _ => false,
         };
-        self.enabled() && !self.unavailable && self.saved.items().iter().any(listed)
+        self.is_seen() && self.saved.items().iter().any(listed)
+    }
+
+    fn is_seen(&self) -> bool {
+        self.windows.values().any(native::Window::is_seen)
     }
 
     /// Tells which providers are on, and whether each has a reading, even an old one.
@@ -481,6 +487,7 @@ impl Dock {
                 self.save_layout(next);
                 false
             }
+            Event::Seen => false,
             Event::Displays => {
                 self.displays = None;
                 self.placed = false;
@@ -722,6 +729,8 @@ impl Dock {
             hidden: self.saved.hidden_accounts.clone(),
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
+        // Nobody sees what changes by itself. The rail asks for it when it opens.
+        let next = next.filter(|_| self.is_seen());
         self.expiry = next;
         if let Some(when) = next {
             ctx.request_repaint_after(when.saturating_duration_since(now));

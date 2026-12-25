@@ -1,7 +1,7 @@
 use super::cards::{CURVE_LINES, Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, HISTORY_LINES, Place};
 use super::hover::{Change, Hover, Pointer, View};
-use super::items::{Cell, Item};
+use super::items::{Cell, Item, MAX_CARD_ROWS};
 use super::places::{Home, Spot, nearest};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
@@ -21,13 +21,17 @@ use crate::windows::{
         displays, fill, fullscreen, popup_message, px, rect, seen, text,
     },
 };
+use chrono::Utc;
 use eframe::egui::{Color32, Pos2};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
+use windows_sys::Win32::Graphics::Gdi::{
+    HDC, IntersectClipRect, RestoreDC, SaveDC, SetBkMode, TRANSPARENT,
+};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
@@ -41,9 +45,16 @@ const TITLE: windows_sys::core::PCWSTR = w!("Token Monitor Edge Dock");
 const HOVER_TIMER: usize = 1;
 const RETRY_TIMER: usize = 2;
 const TURN_TIMER: usize = 3;
+const MINUTE_TIMER: usize = 4;
 /// The arc of a running tool turns in this many steps, so often.
 const TURN_STEPS: u8 = 14;
 const TURN_MS: u32 = 100;
+/// The ring of a waiting session fades and comes back in this many of them.
+const PULSE_STEPS: u8 = 24;
+/// Both start over together after this many.
+const TURNS: u8 = 168;
+/// How often an open card writes its minutes again.
+const MINUTE_MS: u32 = 30_000;
 const PEEK_POLL_MS: u32 = 90;
 const OPEN_POLL_MS: u32 = 40;
 /// The wait before a dock that could not be drawn is tried again.
@@ -131,6 +142,10 @@ struct State {
     history: Option<usize>,
     /// The usage cards show the models in place of the tools.
     models: bool,
+    /// The lines of the open card above its first one on the screen.
+    scrolled: usize,
+    /// The groups of sessions that are open.
+    groups: BTreeSet<String>,
     pressed: Option<(View, Pointer)>,
     drag: Option<Drag>,
     tracking: bool,
@@ -143,6 +158,10 @@ struct State {
     /// The step of the arcs, and whether they turn now.
     turn: u8,
     turning: bool,
+    /// Whether the open card follows the minutes.
+    counting: bool,
+    /// Whether the app knows that someone can see the rail.
+    seen: bool,
     fullscreen: HWND,
     on_open: Box<dyn Fn(Item)>,
     tell: Box<dyn Fn(Event)>,
@@ -197,7 +216,10 @@ impl Window {
                 cards: data
                     .cells
                     .iter()
-                    .map(|cell| cell.rows.iter().map(Line::whole).collect())
+                    .map(|cell| {
+                        let rows = cell.rows.iter().filter(|row| row.within.is_none());
+                        rows.map(Line::whole).collect()
+                    })
                     .collect(),
                 order: data.cells.iter().map(|cell| cell.label).collect(),
             });
@@ -211,6 +233,13 @@ impl Window {
         } else if changed_data {
             state.reflow(window, false);
         }
+    }
+}
+
+impl Window {
+    /// Whether someone can see the rail now, and not only its handle.
+    pub(super) fn is_seen(&self) -> bool {
+        self.popup.state.borrow().seen
     }
 }
 
@@ -233,6 +262,8 @@ impl State {
             hover: Hover::new(true),
             history: None,
             models: false,
+            scrolled: 0,
+            groups: BTreeSet::new(),
             pressed: None,
             drag: None,
             tracking: false,
@@ -242,6 +273,8 @@ impl State {
             unseen: Default::default(),
             turn: 0,
             turning: false,
+            counting: false,
+            seen: false,
             fullscreen: null_mut(),
             on_open,
             tell,
@@ -272,20 +305,17 @@ impl State {
         self.dpi = display.dpi;
         let card = self.hover.view.card();
         let cell = card.and_then(|card| self.cell(card));
-        let rows = cell.map(|cell| cell.shown(self.models));
         let most = cell.map_or(0, |cell| {
             let opens = cell.rows.iter().any(|row| row.history.is_some());
             let rows = cell.rows.len() + if opens { HISTORY_LINES } else { 0 };
-            rows.max(cell.models.len())
+            rows.max(cell.models.len()).min(MAX_CARD_ROWS)
         });
-        let open = |rows: &[Line]| {
-            let open = self
-                .history
-                .filter(|&row| rows.get(row).is_some_and(|row| row.history.is_some()));
-            (open, rows.len() + open.map_or(0, |_| HISTORY_LINES))
-        };
-        let (history, lines) = rows.map_or((None, 0), open);
-        self.history = history;
+        let rows = self.card_rows();
+        let opens = |row: &usize| rows.get(*row).is_some_and(|row| row.history.is_some());
+        self.history = self.history.filter(opens);
+        let total = self.card_lines();
+        let lines = total.min(MAX_CARD_ROWS);
+        self.scrolled = self.scrolled.min(total - lines);
         let mut geometry = Geometry::new(
             work,
             place,
@@ -386,12 +416,28 @@ impl State {
         self.data.as_ref()?.cells.get(index)
     }
 
+    /// The rows of the open card.
+    fn card_rows(&self) -> Vec<&Line> {
+        let cell = self.hover.view.card().and_then(|card| self.cell(card));
+        cell.map_or(Vec::new(), |cell| cell.shown(self.models, &self.groups))
+    }
+
+    /// The same with the lines of an open history.
+    fn card_lines(&self) -> usize {
+        self.card_rows().len() + self.history.map_or(0, |_| HISTORY_LINES)
+    }
+
     fn card_label(&self) -> Option<&'static str> {
         Some(self.cell(self.hover.view.card()?)?.label)
     }
 
-    /// Moves a long rail by one row for each full wheel step.
+    /// Moves a long card by two lines for each full wheel step, or a long rail by one row.
     fn scroll(&mut self, window: HWND, delta: i16) {
+        if self.pointer() == Pointer::Card {
+            let rows = wheel_rows(&mut self.wheel, delta);
+            self.scroll_card(window, 2 * rows);
+            return;
+        }
         let Some(geometry) = self.geometry.filter(|_| self.hover.view != View::Peek) else {
             self.wheel = 0;
             return;
@@ -404,6 +450,16 @@ impl State {
             self.pressed = None;
             self.reflow(window, false);
             self.update_hover(window);
+        }
+    }
+
+    fn scroll_card(&mut self, window: HWND, lines: isize) {
+        let last = self.card_lines().saturating_sub(MAX_CARD_ROWS);
+        let scrolled = self.scrolled.saturating_add_signed(lines).min(last);
+        if scrolled != self.scrolled {
+            self.scrolled = scrolled;
+            self.pressed = None;
+            self.reflow(window, false);
         }
     }
 
@@ -445,19 +501,44 @@ impl State {
         self.schedule_hover(window, Instant::now());
     }
 
-    /// Whether the rail shows the arc of a running tool.
-    fn has_arc(&self) -> bool {
-        let rows = self.geometry.map_or(0, |geometry| geometry.rows);
+    /// The cells on the open rail.
+    fn rail_cells(&self) -> impl Iterator<Item = &Cell> {
+        let open = self.hover.view != View::Peek;
+        let geometry = self.geometry.filter(|_| open);
+        let rows = geometry.map_or(0, |geometry| geometry.rows);
         let cells = self.data.iter().flat_map(|data| &data.cells);
-        let mut shown = cells.skip(self.first).take(rows);
-        self.hover.view != View::Peek && shown.any(|cell| cell.running && !cell.waiting)
+        cells.skip(self.first).take(rows)
     }
 
-    /// Turns the arcs only while the dock can be drawn and seen.
+    /// Whether the rail shows the arc of a running tool.
+    fn has_arc(&self) -> bool {
+        self.rail_cells().any(|cell| cell.running && !cell.waiting)
+    }
+
+    /// Moves the rings and counts the minutes only while the dock can be drawn and seen, and
+    /// tells the app when that changes.
     fn sync_turning(&mut self, window: HWND) {
         let shown = self.geometry.is_some() && !self.suppressed() && !self.undrawn;
-        let turning =
-            shown && !self.unseen.is_now() && self.has_arc() && client_animations_enabled();
+        let shown = shown && !self.unseen.is_now();
+        let seen = shown && self.hover.view != View::Peek;
+        if seen != self.seen {
+            self.seen = seen;
+            (self.tell)(Event::Seen);
+        }
+        let timed = |row: &&Line| row.moment.is_some() || row.cache_ends_ms.is_some();
+        let counting = shown && self.card_rows().iter().any(timed);
+        if counting != self.counting {
+            self.counting = counting;
+            unsafe {
+                if counting {
+                    SetTimer(window, MINUTE_TIMER, MINUTE_MS, None);
+                } else {
+                    KillTimer(window, MINUTE_TIMER);
+                }
+            }
+        }
+        let moves = self.has_arc() || self.rail_cells().any(|cell| cell.waiting);
+        let turning = shown && moves && client_animations_enabled();
         if turning != self.turning {
             self.turning = turning;
             unsafe {
@@ -539,6 +620,7 @@ impl State {
         }
         if let Some(change) = self.hover.update(self.pointer(), now) {
             self.history = None;
+            self.scrolled = 0;
             match change {
                 Change::Reveal(start) => {
                     self.reflow(window, false);
@@ -571,6 +653,10 @@ impl State {
     fn line_at(&self, at: POINT) -> Option<usize> {
         let geometry = self.geometry?;
         let line = geometry.card_line(at.y - geometry.window.y)?;
+        if line == 0 {
+            return Some(0);
+        }
+        let line = Some(line).filter(|line| *line <= MAX_CARD_ROWS)? + self.scrolled;
         Some(match self.history {
             Some(open) if line > open + 1 => line.saturating_sub(HISTORY_LINES).max(open + 1),
             _ => line,
@@ -581,8 +667,7 @@ impl State {
     fn history_row(&self) -> Option<usize> {
         let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
         let row = self.line_at(at)?.checked_sub(1)?;
-        let rows = self.cell(self.hover.view.card()?)?.shown(self.models);
-        rows.get(row)?.history.as_ref().map(|_| row)
+        self.card_rows().get(row)?.history.as_ref().map(|_| row)
     }
 
     /// Changes what the open card shows here. Returns whether there was a switch.
@@ -600,13 +685,23 @@ impl State {
             if switches {
                 self.models = !self.models;
                 self.history = None;
+                self.scrolled = 0;
                 self.reflow(window, false);
             }
             return switches;
         };
-        let rows = cell.shown(self.models);
-        let rate = self.items.get(index);
-        let rate = rate.filter(|_| rows.get(row).is_some_and(|row| row.switches));
+        let rows = self.card_rows();
+        let Some(&row) = rows.get(row) else {
+            return false;
+        };
+        if let Some(group) = row.opens.clone() {
+            if !self.groups.remove(&group) {
+                self.groups.insert(group);
+            }
+            self.reflow(window, false);
+            return true;
+        }
+        let rate = self.items.get(index).filter(|_| row.switches);
         if let Some(&Item::LiveRate { per_minute }) = rate {
             let per_minute = !per_minute;
             (self.tell)(Event::Unit { per_minute });
@@ -617,6 +712,11 @@ impl State {
     fn open_history(&mut self, window: HWND, row: Option<usize>) {
         if self.history != row {
             self.history = row;
+            if let Some(row) = row {
+                // Its last line stays in sight.
+                let end = row + 1 + HISTORY_LINES;
+                self.scrolled = self.scrolled.max(end.saturating_sub(MAX_CARD_ROWS));
+            }
             self.reflow(window, false);
         }
     }
@@ -818,11 +918,19 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
                 WM_TIMER if wparam == TURN_TIMER => {
-                    state.turn = (state.turn + 1) % TURN_STEPS;
-                    if let Some(geometry) = state.geometry {
+                    state.turn = (state.turn + 1) % TURNS;
+                    // A ring that only fades takes fewer pictures.
+                    let moved = state.turn.is_multiple_of(3) || state.has_arc();
+                    if let Some(geometry) = state.geometry.filter(|_| moved) {
                         state.drawn(window, geometry);
                     }
                     // A dock that can't be drawn waits for its next try.
+                    state.sync_turning(window);
+                }
+                WM_TIMER if wparam == MINUTE_TIMER => {
+                    if let Some(geometry) = state.geometry {
+                        state.drawn(window, geometry);
+                    }
                     state.sync_turning(window);
                 }
                 WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
@@ -894,6 +1002,17 @@ fn badge(side: i32, state: Activity, finished: bool, palette: Palette) -> Option
     Some(picture)
 }
 
+/// Points to the subagents below it once they are shown.
+fn arrow(side: i32, open: bool, palette: Palette) -> Picture {
+    let mut picture = Picture::new(side, side);
+    let scale = side as f32 / 13.0;
+    let points = [[5.0, 3.5], [8.0, 6.5], [5.0, 9.5]];
+    let points = points.map(|[x, y]| if open { [y, x] } else { [x, y] });
+    let points = points.map(|point| point.map(|at| at * scale));
+    picture.line(&points, 1.2 * scale, palette.secondary, 1.0);
+    picture
+}
+
 /// The curve of the live rate over the whole area.
 fn paint_curve(dc: HDC, area: RECT, curve: &[Pos2], color: Color32, palette: Palette) {
     let mut picture = Picture::new(area.right - area.left, area.bottom - area.top);
@@ -927,16 +1046,13 @@ fn ring(
         arc(left as f32 / 100.0, 1.0);
     }
     if waiting {
-        picture.arc(
-            center,
-            14.0 * scale,
-            1.0,
-            1.5 * scale,
-            (palette.warning, 1.0),
-        );
+        let share = f32::from(turn.unwrap_or(0) % PULSE_STEPS) / f32::from(PULSE_STEPS);
+        let strength = 0.775 + 0.225 * (share * std::f32::consts::TAU).cos();
+        let ink = (palette.warning, strength);
+        picture.arc(center, 14.0 * scale, 1.0, 1.5 * scale, ink);
     } else if let Some(turn) = turn {
         let points = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|part| {
-            let share = f32::from(turn) / f32::from(TURN_STEPS) + part as f32 / 32.0;
+            let share = f32::from(turn % TURN_STEPS) / f32::from(TURN_STEPS) + part as f32 / 32.0;
             let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
             [
                 center[0] + 14.0 * scale * sin,
@@ -1145,7 +1261,13 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let side = scale(if compact { 34 } else { 42 });
             let gap = scale(if compact { 2 } else { 7 });
             let top = (row.start + row.end - side - gap - value.0) / 2;
-            let turn = cell.running.then_some(state.turn);
+            // A waiting ring keeps its full strength without animations.
+            let moves = if cell.waiting {
+                state.turning
+            } else {
+                cell.running
+            };
+            let turn = moves.then_some(state.turn);
             let ring = ring(side, cell.left, cell.waiting, turn, provider, palette);
             ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(top + side + gap..row.end, 0, &[reading]);
@@ -1258,19 +1380,52 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         text(dc, &value, title, &cell.title, palette.text, false);
         let color = cell.provider.map(|provider| provider.color(palette));
         let color = color.unwrap_or(palette.accent);
-        let rows = cell.shown(state.models);
-        for (index, line) in rows.iter().enumerate() {
+        let rows = state.card_rows();
+        let (now, total) = (Utc::now(), state.card_lines());
+        let lines = total.min(MAX_CARD_ROWS);
+        let [first, last] = [1, lines.max(1)].map(|line| geometry.card_row(line));
+        let (first, tall) = (first.start, first.end - first.start);
+        // Where so many lines below the title are now, also above and below the card.
+        let place = |line: usize| {
+            let top = first + tall * (line as i32 - state.scrolled as i32);
+            top..top + tall
+        };
+        // Scrolled lines end at the title and at the hint.
+        let whole = unsafe { SaveDC(dc) };
+        if total > lines {
+            let (left, right) = (bounds.left, bounds.right);
+            unsafe { IntersectClipRect(dc, left, first, right, last.end) };
+            let track = last.end - first;
+            let share = |lines: usize| track * lines as i32 / total as i32;
+            let thumb = RECT {
+                left: right - scale(6),
+                top: first + share(state.scrolled),
+                right: right - scale(4),
+                bottom: first + share(state.scrolled + lines),
+            };
+            let ink = palette.secondary.gamma_multiply(0.5);
+            fill(dc, thumb, palette.panel.blend(ink));
+        }
+        for (index, line) in rows.iter().copied().enumerate() {
             let below = state.history.is_some_and(|open| index > open);
-            let place = index + 1 + if below { HISTORY_LINES } else { 0 };
-            let mut bounds = row(geometry.card_row(place));
+            let at = index + if below { HISTORY_LINES } else { 0 };
+            let mut bounds = row(place(at));
+            let open = state.history == Some(index);
+            let deep = if open { HISTORY_LINES } else { CURVE_LINES };
+            if at + deep < state.scrolled || at >= state.scrolled + lines {
+                continue;
+            }
+            if line.within.is_some() {
+                bounds.left += scale(16);
+            }
             if !line.curve.is_empty() {
-                let area = row(bounds.top..geometry.card_row(place + CURVE_LINES - 1).end);
+                let area = row(bounds.top..place(at + CURVE_LINES - 1).end);
                 paint_curve(dc, area, &line.curve, color, palette);
                 continue;
             }
             // The two rows of a session stand closer together.
-            let joined = |line: Option<&Line>| line.is_some_and(|line| line.kind == Kind::Below);
-            let shift = i32::from(joined(rows.get(index + 1))) - i32::from(joined(Some(line)));
+            let joined = |line: Option<&&Line>| line.is_some_and(|line| line.kind == Kind::Below);
+            let shift = i32::from(joined(rows.get(index + 1))) - i32::from(joined(Some(&line)));
             bounds.top += shift * scale(3);
             bounds.bottom += shift * scale(3);
             if let Some(meter) = line.meter {
@@ -1296,6 +1451,12 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     badge.paint(dc, corner, middle + side / 4, palette.panel);
                 }
             } else if line.kind == Kind::Below {
+                if let Some(group) = &line.opens {
+                    let side = font_size(13);
+                    let arrow = arrow(side, state.groups.contains(group), palette);
+                    let middle = (bounds.top + bounds.bottom - side) / 2;
+                    arrow.paint(dc, bounds.left, middle, palette.panel);
+                }
                 bounds.left += font_size(13) + scale(6);
             }
             let (font, ink) = match line.kind {
@@ -1303,7 +1464,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 Kind::Figure => (&value, palette.text),
                 Kind::Caption | Kind::Below => (&label, palette.secondary),
             };
-            if !line.value.is_empty() {
+            let end = line.end(data.language, now);
+            if !end.is_empty() {
                 let tone = line.gauge.and_then(|(_, color)| color);
                 let font = if line.kind == Kind::Plain {
                     &detail
@@ -1311,7 +1473,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     &label
                 };
                 let ink = tone.unwrap_or(palette.secondary);
-                bounds.right = ending(font, bounds, &line.value, ink) - scale(6);
+                bounds.right = ending(font, bounds, &end, ink) - scale(6);
             }
             if let Some((shown, tone)) = line.gauge {
                 let middle = (bounds.top + bounds.bottom) / 2;
@@ -1329,14 +1491,16 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 paint_meter(dc, track, meter, palette.secondary, palette, false);
                 bounds.right = track.left - scale(6);
             }
-            text(dc, font, bounds, &line.text, ink, false);
-            if let Some(chart) = line
-                .history
-                .as_ref()
-                .filter(|_| state.history == Some(index))
-            {
-                let first = geometry.card_row(place + 1).start;
-                let area = row(first..geometry.card_row(place + HISTORY_LINES).end);
+            text(
+                dc,
+                font,
+                bounds,
+                &line.label(data.language, now),
+                ink,
+                false,
+            );
+            if let Some(chart) = line.history.as_ref().filter(|_| open) {
+                let area = row(place(at + 1).start..place(at + HISTORY_LINES).end);
                 paint_history(
                     dc,
                     area,
@@ -1347,6 +1511,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 );
             }
         }
+        unsafe { RestoreDC(dc, whole) };
         let hint = row(geometry.card_hint());
         text(dc, &label, hint, cell.hint, palette.secondary, false);
     }
@@ -1402,7 +1567,9 @@ mod tests {
                 home.map(str::to_owned),
                 |_| {},
                 move |event| {
-                    tell.borrow_mut().push(event);
+                    if !matches!(event, Event::Seen) {
+                        tell.borrow_mut().push(event);
+                    }
                 },
             )
             .unwrap();
@@ -1723,10 +1890,133 @@ mod tests {
         open(&mut state, 1);
         let point = at(&state, 5, 1);
         assert!(state.switch(window, point));
+        let told = told.borrow();
         assert!(matches!(
-            told.borrow().as_slice(),
-            [Event::Unit { per_minute: true }]
+            told.last(),
+            Some(Event::Unit { per_minute: true })
         ));
+    }
+
+    #[test]
+    fn a_long_card_scrolls_and_opens_the_subagents_of_a_session() {
+        use super::super::items::{cells, tests::style};
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use crate::windows::surface_facts::tests::with_facts;
+        let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        state.layout.hide_on_fullscreen = false;
+        state.items = vec![Item::TODAY];
+        state.layout.items = Some(state.items.clone());
+        let mut cells = with_facts(None, |facts| {
+            cells(&state.items, facts, &style(false, false)).cells
+        });
+        let group = || Some("group".to_owned());
+        cells[0].rows = (0..24)
+            .map(|index| Line {
+                kind: if index == 5 { Kind::Below } else { Kind::Plain },
+                opens: group().filter(|_| index == 5),
+                within: group().filter(|_| (6..10).contains(&index)),
+                ..Line::from(format!("Row {index}"))
+            })
+            .collect();
+        state.data = Some(Readouts {
+            cells,
+            language: Language::English,
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        });
+        state.hover.view = View::Card(0);
+        state.reflow(window, false);
+        let at = |state: &State, line| {
+            let geometry = state.geometry.unwrap();
+            let (card, row) = (geometry.card.unwrap(), geometry.card_row(line));
+            POINT {
+                x: geometry.window.x + card.x + card.width / 2,
+                y: geometry.window.y + (row.start + row.end) / 2,
+            }
+        };
+        let drawn = |state: &State, name| {
+            let geometry = state.geometry.unwrap();
+            let drawn = state
+                .picture(geometry, state.data.as_ref().unwrap())
+                .unwrap();
+            let size = (geometry.window.width, geometry.window.height);
+            crate::windows::surface::tests::picture(name, size, |dc| unsafe {
+                BitBlt(dc, 0, 0, size.0, size.1, drawn.dc, 0, 0, SRCCOPY);
+            })
+        };
+        // 20 of its rows show while the group is closed.
+        let height = state.geometry.unwrap().card.unwrap().height;
+        let top = drawn(&state, "dock-scroll-top");
+        state.scroll_card(window, 9);
+        assert_eq!(state.scrolled, 2);
+        assert_ne!(top, drawn(&state, "dock-scroll-end"));
+        assert_eq!(state.line_at(at(&state, 1)), Some(3));
+        assert_eq!(state.line_at(at(&state, 0)), Some(0));
+
+        let point = at(&state, 4);
+        assert!(state.switch(window, point));
+        assert_eq!((state.card_lines(), state.scrolled), (24, 2));
+        drawn(&state, "dock-scroll-open");
+        state.scroll_card(window, 9);
+        assert_eq!(state.scrolled, 6);
+        assert_eq!(state.geometry.unwrap().card.unwrap().height, height);
+        state.scroll_card(window, -2);
+        // It closes again, and the card doesn't end above its last row.
+        let point = at(&state, 2);
+        assert!(state.switch(window, point));
+        assert_eq!((state.card_lines(), state.scrolled), (20, 2));
+        let point = at(&state, 5);
+        assert!(!state.switch(window, point));
+    }
+
+    #[test]
+    fn the_app_hears_when_the_rail_can_be_seen_and_nothing_counts_while_it_is_closed() {
+        use super::super::items::{cells, tests::style};
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use crate::windows::surface_facts::tests::with_facts;
+        use std::{cell::Cell, rc::Rc};
+        let told = Rc::new(Cell::new(0));
+        let tell = told.clone();
+        let dock = Window::new(
+            false,
+            None,
+            |_| {},
+            move |event| {
+                assert!(matches!(event, Event::Seen));
+                tell.set(tell.get() + 1);
+            },
+        )
+        .unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        state.layout.hide_on_fullscreen = false;
+        state.items = vec![Item::RECENT];
+        state.layout.items = Some(state.items.clone());
+        let cells = with_facts(None, |facts| {
+            cells(&state.items, facts, &style(false, false)).cells
+        });
+        state.data = Some(Readouts {
+            cells,
+            language: Language::English,
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        });
+        let mut show = |view| {
+            state.hover.view = view;
+            state.reflow(window, false);
+            (state.seen, state.counting, told.get())
+        };
+        let before = show(View::Peek);
+        assert!(!before.0 && !before.1);
+        assert_eq!(show(View::Rail), (true, false, before.2 + 1));
+        assert_eq!(show(View::Card(0)), (true, true, before.2 + 1));
+        assert_eq!(show(View::Peek), (false, false, before.2 + 2));
     }
 
     #[test]
@@ -1852,13 +2142,16 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_session_rings_its_provider_without_turning() {
+    fn a_waiting_session_rings_its_provider_and_fades() {
         let palette = Palette::for_dark(true);
         let ring = |waiting, turn: Option<u8>| {
             ring(42, Some(50.0), waiting, turn, Provider::CLAUDE, palette)
         };
-        let waiting = ring(true, Some(0));
-        assert_eq!(waiting, ring(true, Some(5)));
+        // It keeps its full strength without animations.
+        let waiting = ring(true, None);
+        assert_eq!(waiting, ring(true, Some(0)));
+        assert_eq!(waiting, ring(true, Some(PULSE_STEPS)));
+        assert_ne!(waiting, ring(true, Some(PULSE_STEPS / 2)));
         assert_ne!(waiting, ring(false, None));
         assert_ne!(waiting, ring(false, Some(0)));
     }
@@ -1987,9 +2280,12 @@ mod tests {
             } else {
                 &small
             };
-            let mut width = font.measure_width(&line.text).unwrap();
-            if !line.value.is_empty() {
-                width += 6 + end.measure_width(&line.value).unwrap();
+            let now = Utc::now();
+            let text = line.label(language, now);
+            let value = line.end(language, now);
+            let mut width = font.measure_width(&text).unwrap();
+            if !value.is_empty() {
+                width += 6 + end.measure_width(&value).unwrap();
             }
             if line.mark.is_some() || line.kind == Kind::Below {
                 width += 19;
@@ -2059,7 +2355,7 @@ mod tests {
             }
             let counts = std::array::from_fn::<_, { Tool::ALL.len() }, _>(|_| 12_345_678);
             let parts = tool_parts(counts, Palette::for_dark(true));
-            for line in breakdown(parts, "{count} other tools", compact) {
+            for line in breakdown(parts, compact) {
                 check_line(language, &line);
             }
             let phrase = |text| language.phrase(text);

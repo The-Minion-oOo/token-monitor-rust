@@ -2134,8 +2134,6 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["{count} entries", "{count} 筆", "{count} 笔", "{count}건", "{count} 件", "{count} registros", "{count} registros"],
     ["{count} local AI tools ready to track.", "已準備好即時追蹤這 {count} 款本機 AI 工具。", "已就绪，将实时追踪这 {count} 款本地 AI 工具。", "로컬 AI 도구 {count}개를 실시간 추적할 준비가 되었습니다.", "{count} 個のローカル AI ツールをリアルタイム追跡できます。", "{count} ferramentas de IA locais prontas para acompanhar.", "{count} herramientas de IA locales listas para seguir en vivo."],
     ["{count} models", "{count} 個模型", "{count} 个模型", "모델 {count}개", "{count} 個のモデル", "{count} modelos", "{count} modelos"],
-    ["{count} other models", "其他 {count} 個模型", "其他 {count} 个模型", "다른 모델 {count}개", "その他 {count} モデル", "+{count} modelos", "+{count} modelos"],
-    ["{count} other tools", "其他 {count} 個工具", "其他 {count} 个工具", "다른 도구 {count}개", "その他 {count} ツール", "+{count} ferramentas", "+{count} herramientas"],
     ["{count} override(s)", "{count} 筆覆蓋", "{count} 条覆盖", "{count}개의 재정의", "{count}件の上書き", "{count} substituição(ões)", "{count} precios personalizados"],
     ["{count} payments", "{count} 筆付款", "{count} 笔付款", "결제 {count}건", "支払い {count} 件", "{count} pagamentos", "{count} pagos"],
     ["{count} plans", "{count} 段方案", "{count} 段方案", "요금제 {count}개", "{count} プラン", "{count} planos", "{count} planes"],

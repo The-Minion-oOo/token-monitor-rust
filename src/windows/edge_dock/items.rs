@@ -1,6 +1,6 @@
 //! The items on the rail, their settings and what each card shows.
 
-use super::cards::{self, Line, Meter, breakdown};
+use super::cards::{self, Line, Meter, Moment, breakdown};
 use crate::desktop_locale::{Language, Text, language};
 use crate::desktop_look::rows::{choices, menu, note, switch_row};
 use crate::desktop_ui::Compact;
@@ -19,13 +19,15 @@ use crate::windows::{
     sessions::cache_hit_label,
     surface_facts::{self, Facts, period_name},
 };
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 pub(super) const MAX_ITEMS: usize = 24;
 /// A longer card would no longer fit a small work area at a readable size.
+/// A card shows so many lines at once. The rest scrolls.
 pub(super) const MAX_CARD_ROWS: usize = 18;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -401,12 +403,19 @@ pub(super) struct Cell {
 }
 
 impl Cell {
-    pub(super) fn shown(&self, models: bool) -> &[Line] {
-        if models && !self.models.is_empty() {
+    /// The rows with these groups of sessions open.
+    pub(super) fn shown(&self, models: bool, open: &BTreeSet<String>) -> Vec<&Line> {
+        let rows = if models && !self.models.is_empty() {
             &self.models
         } else {
             &self.rows
-        }
+        };
+        let fits = |line: &&Line| {
+            line.within
+                .as_ref()
+                .is_none_or(|group| open.contains(group))
+        };
+        rows.iter().filter(fits).collect()
     }
 }
 
@@ -495,12 +504,12 @@ impl Item {
                     let models = usage.pricing.map_or(Vec::new(), |report| {
                         cards::model_parts(report, aliases, style.palette)
                     });
-                    let models = breakdown(models, "{count} other models", facts.compact);
+                    let models = breakdown(models, facts.compact);
                     if !models.is_empty() {
                         cell.models = [cell.rows.clone(), models].concat();
                     }
                     let tools = cards::tool_parts(totals, style.palette);
-                    let tools = breakdown(tools, "{count} other tools", facts.compact);
+                    let tools = breakdown(tools, facts.compact);
                     if tools.is_empty() {
                         let empty = language.phrase("No usage recorded");
                         cell.rows.push(empty.to_owned().into());
@@ -564,10 +573,10 @@ impl Item {
                     }
                 }
                 if by_tool {
-                    cell.rows = cards::sessions_by_tool(&shown, facts.compact, style, now);
+                    cell.rows = cards::sessions_by_tool(&shown, facts.compact, style);
                 } else {
                     cell.note = cards::running_count(language, &rows);
-                    cell.rows = cards::session_rows(shown, facts.compact, style, now);
+                    cell.rows = cards::session_rows(shown, facts.compact, style);
                 }
                 if cell.rows.is_empty() {
                     let empty = if running_only {
@@ -661,7 +670,7 @@ impl Item {
                         let windows = quota.windows.iter().take(most).map(line);
                         let mut rows = Vec::new();
                         if quota.stale || accounts == 1 {
-                            rows.push(Line::caption(read_at(language, quota), String::new()));
+                            rows.push(read_at(quota));
                         }
                         rows.extend(windows);
                         let details = quota.accounts.first();
@@ -688,7 +697,7 @@ impl Item {
                     cell.rows
                         .extend(rows(quota, if accounts > 1 { 2 } else { 5 }));
                     // The other accounts follow with their names.
-                    for other in own.clone().filter(|other| *other != quota).take(2) {
+                    for other in own.clone().filter(|other| *other != quota) {
                         cell.rows.push(title(other));
                         cell.rows.extend(rows(other, 2));
                     }
@@ -716,10 +725,11 @@ impl Item {
                     |state| style.running && sessions.iter().any(|row| row.state == state);
                 cell.running = working(State::Running);
                 cell.waiting = working(State::Waiting);
-                // The usage of the tool takes two rows, and the title of the sessions one.
-                let room = MAX_CARD_ROWS.saturating_sub(cell.rows.len() + 3) / 2;
-                let limit = if show_sessions { room.min(3) } else { 0 };
-                let shown = cards::recent(&sessions, limit, false);
+                let shown = if show_sessions {
+                    cards::recent(&sessions, 3, false)
+                } else {
+                    Vec::new()
+                };
                 if !shown.is_empty() {
                     let title = language.text(Text::Sessions).to_owned();
                     let running = cards::running_count(language, &sessions);
@@ -728,7 +738,7 @@ impl Item {
                 let active = sessions.iter().filter(|row| row.state != State::Idle);
                 let changes = cards::expiry(active.chain(shown.iter().copied()));
                 expiry = [expiry, changes].into_iter().flatten().min();
-                let rows = cards::session_rows(shown, facts.compact, style, now);
+                let rows = cards::session_rows(shown, facts.compact, style);
                 cell.rows.extend(rows);
                 if show_usage {
                     for period in [Period::Today, Period::Month] {
@@ -738,7 +748,6 @@ impl Item {
                 }
             }
         }
-        cell.rows.truncate(MAX_CARD_ROWS);
         (cell, expiry)
     }
 }
@@ -759,17 +768,15 @@ fn plan(quota: &Quota) -> String {
     plan.filter(|plan| !has_address(plan)).unwrap_or_default()
 }
 
-/// When a quota was read, as a clock time, so an open card needs no timer. An old one says
-/// which device it is from.
-fn read_at(language: Language, quota: &Quota) -> String {
-    if !quota.stale {
-        let time = quota.checked.with_timezone(&Local).format("%H:%M");
-        return language.fill("Updated {time}", &[("time", &time)]);
-    }
+/// When a quota was read. An old one says which device it is from.
+fn read_at(quota: &Quota) -> Line {
     let origin = quota.accounts.first().and_then(|own| own.origin.as_ref());
-    let device = origin.and_then(|origin| origin.device.as_deref());
-    let parts = [language.phrase("Stale")].into_iter().chain(device);
-    parts.collect::<Vec<_>>().join(" · ")
+    let device = origin.and_then(|origin| origin.device.clone());
+    let device = device.filter(|_| quota.stale).unwrap_or_default();
+    Line {
+        moment: Some(Moment::Read(quota.checked, quota.stale)),
+        ..Line::caption(device, String::new())
+    }
 }
 
 /// The windows that the accounts of a provider have now.
@@ -845,7 +852,6 @@ fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> O
 pub(super) mod tests {
     use super::*;
     use crate::desktop_ui::Compact;
-    use crate::windows::edge_dock::cards::MAX_TOOL_ROWS;
     use crate::windows::surface_facts::tests::{with_facts, with_partial_facts};
     use eframe::egui;
     use std::time::Duration;
@@ -1412,23 +1418,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn today_lists_every_tool_until_the_smallest_share_one_row() {
+    fn today_lists_every_tool() {
         let mut counts = crate::usage::core_counts(140, 260);
         for extra in 0..=Tool::ALL.len() - 2 {
             if extra > 0 {
                 counts[extra + 1] = extra as u64;
             }
             let parts = cards::tool_parts(counts.map(u128::from), Palette::for_dark(true));
-            let lines = breakdown(parts, "{count} other tools", Compact::default());
-            assert_eq!(lines.len(), (extra + 2).min(MAX_TOOL_ROWS));
+            let lines = breakdown(parts, Compact::default());
+            assert_eq!(lines.len(), extra + 2);
             assert_eq!(lines[0].text, "Claude");
             assert!(lines[0].value.starts_with("260 · "));
-            let last = lines.last().unwrap();
-            let hidden = (extra + 2).saturating_sub(MAX_TOOL_ROWS - 1);
-            assert_eq!(last.mark.is_none(), extra + 2 > MAX_TOOL_ROWS);
-            if last.mark.is_none() {
-                assert_eq!(last.text, format!("{hidden} other tools"));
-            }
+            assert!(lines.iter().all(|line| line.mark.is_some()));
         }
     }
 }
