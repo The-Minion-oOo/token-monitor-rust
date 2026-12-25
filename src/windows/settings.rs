@@ -351,6 +351,7 @@ impl TrayApp {
                         if let Some(range) = self.home_settings.ui(ui) {
                             self.period = self.home_settings.visible_range(range);
                         }
+                        self.display.home_ui(ui);
                         limits_view::list::home_order(ui, &mut self.limit_providers);
                     }
                 });
@@ -359,6 +360,7 @@ impl TrayApp {
                 }
                 card(ui, "Stats & currency", |ui| {
                     self.home_settings.date_tab_settings(ui, &mut self.period);
+                    self.display.reopen_ui(ui);
                     self.currency.ui(ui);
                 });
                 if had_limits != self.home_settings.show_limits() {
@@ -408,8 +410,9 @@ impl TrayApp {
             }
             Section::Appearance => {
                 let owner = super::frame_window(frame).unwrap_or_default();
-                self.appearance
-                    .ui(ui, owner, |ui| self.home_settings.live_rate_setting(ui));
+                self.appearance.ui(ui, owner, &mut self.display, |ui| {
+                    self.home_settings.live_rate_setting(ui);
+                });
             }
             Section::Collection => {
                 self.collection_ui(ui, frame);

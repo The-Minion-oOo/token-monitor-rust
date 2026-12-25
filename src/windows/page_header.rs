@@ -3,6 +3,8 @@
 use super::billing_widget::Scope;
 use super::currency;
 use super::date_control::DateControl;
+use super::display_options::{Numbers, Options};
+use super::number_roll::{self, Reading};
 use super::*;
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::display;
@@ -91,7 +93,9 @@ impl Headline {
         let size = body * ((room + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
         let id = egui::Id::unique("headline-number");
         let [text, shown] = self.tokens.map_or(["—".into(), "—".into()], |tokens| {
-            let shown = motion::count(ui, id, tokens, period, motion::watched(ui));
+            let counts = Options::of(ui.ctx()).numbers == Numbers::Count;
+            let animated = counts && motion::watched(ui);
+            let shown = motion::count(ui, id, tokens, period, animated);
             [tokens, shown].map(|tokens| language.count(tokens))
         });
         let layout = |ui: &Ui, text: &str, size: f32| {
@@ -114,7 +118,23 @@ impl Headline {
         if width > room {
             size = (size * room / width).floor();
         }
-        let number = ui.label(layout(ui, &shown, size));
+        let whole = layout(ui, &shown, size);
+        let rolls = self.tokens.map(|value| {
+            let place = ui.next_widget_position();
+            let reading = Reading {
+                id: id.with("roll"),
+                value,
+                text: &text,
+            };
+            let layout = |text: &str| layout(ui, text, size);
+            let rolls = number_roll::rolls(ui);
+            number_roll::show(ui, &reading, period, look.text, rolls, layout, |_| place)
+        });
+        let number = if rolls == Some(true) {
+            ui.allocate_exact_size(whole.size(), egui::Sense::hover()).1
+        } else {
+            ui.label(whole)
+        };
         number.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
         let row = number.rect;
         let Some(compact) = compact else { return };

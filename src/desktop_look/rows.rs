@@ -394,6 +394,19 @@ pub(crate) fn switch_row_named(ui: &mut Ui, label: &str, name: &str, on: &mut bo
     split(ui, ROW, title, |ui| switch(ui, name, on))
 }
 
+/// A switch with a button that takes it back to its first value. Returns whether the button
+/// was pressed.
+pub(crate) fn switch_row_with_reset(
+    ui: &mut Ui,
+    label: &str,
+    undo: Option<&str>,
+    on: &mut bool,
+) -> bool {
+    row(ui, label, undo, 34.0, |ui, _| {
+        switch(ui, label, on);
+    })
+}
+
 /// A setting with its control at the right, or underneath when both do not fit. Returns
 /// whether its reset button was pressed. The control's contents run right to left. It also
 /// gets the title's id, for [`Response::labelled_by`].

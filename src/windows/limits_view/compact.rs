@@ -5,6 +5,7 @@ use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
 use crate::windows::appearance::Palette;
+use crate::windows::display_options::{Options as Display, home_mark, vendor_ink};
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
 use crate::windows::limit_readings::{Status, Window};
@@ -307,8 +308,15 @@ impl<'a> Panel<'a> {
         let hovered = ui.rect_contains_pointer(whole);
         let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(10.0, 10.0), head);
         let logo = Mark::Provider(account.provider.logo());
-        marks::paint(ui, logo, icon.center(), 10.0, look.text);
-        let name = account.heading(ui, self.options.names);
+        let color = account.provider.color(Palette::workspace(ui));
+        if self.options.dashboard {
+            marks::paint(ui, logo, icon.center(), 10.0, look.text);
+        } else {
+            home_mark(ui, logo, icon.center(), look.text, color);
+        }
+        // Without its logo only the name says which provider it is.
+        let names = self.options.names || !Display::of(ui.ctx()).tool_icons;
+        let name = account.heading(ui, names);
         let body = font(ui, 11.0);
         let galley = ui
             .painter()
@@ -430,7 +438,9 @@ impl<'a> Panel<'a> {
         let opacity = if untouched { 0.72 } else { 1.0 };
         let fill = match warning {
             _ if self.options.dashboard => account.provider.color(palette),
-            Warning::None if lit => account.provider.color(palette),
+            Warning::None if lit || Display::of(ui.ctx()).home_vendor_colors => {
+                vendor_ink(ui, account.provider.color(palette))
+            }
             Warning::None => look.text,
             Warning::Low => LOW,
             Warning::Exhausted => color,

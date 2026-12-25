@@ -1,6 +1,7 @@
 //! The services a subscription can be recorded for, and the accounts it can be bound to.
 
 use super::appearance::Palette;
+use super::display_options::Options;
 use super::subscriptions::{Binding, Record};
 use super::theme;
 use crate::desktop_locale::{self, Language};
@@ -161,7 +162,8 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
     // Gemini is billed for its command line here, not for its app.
     let of = if id == "gemini" { "gemini-cli" } else { id };
     let (logo, glyph) = (marks::Mark::Provider(of), size * 0.56);
-    if index(id).is_some() && logo.logo().is_ok() {
+    let icons = Options::of(ui.ctx()).tool_icons;
+    if icons && index(id).is_some() && logo.logo().is_ok() {
         let ink = look.text.gamma_multiply(0.78);
         marks::paint(ui, logo, rect.center(), glyph, ink);
     } else {

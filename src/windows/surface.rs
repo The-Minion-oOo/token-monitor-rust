@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,7 +20,20 @@ use windows_sys::w;
 
 pub(super) const LAYOUT_CHANGED: u32 = WM_APP + 1;
 
+/// The choice in Appearance: 0 follows Windows, 1 shows animations, 2 doesn't.
+static ANIMATIONS: AtomicU8 = AtomicU8::new(0);
+
+/// `None` follows Windows.
+pub(super) fn set_animations(shown: Option<bool>) {
+    let choice = shown.map_or(0, |shown| if shown { 1 } else { 2 });
+    ANIMATIONS.store(choice, Ordering::Relaxed);
+}
+
 pub(super) fn client_animations_enabled() -> bool {
+    let choice = ANIMATIONS.load(Ordering::Relaxed);
+    if choice != 0 {
+        return choice == 1;
+    }
     let mut enabled = 1_i32;
     unsafe {
         SystemParametersInfoW(

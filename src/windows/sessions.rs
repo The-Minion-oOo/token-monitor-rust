@@ -1,5 +1,6 @@
 use super::appearance::Palette;
 use super::currency;
+use super::display_options::list_mark;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
 use super::session_settings;
@@ -2212,7 +2213,9 @@ fn session_row(
         );
     }
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
-    marks::paint(ui, Mark::Tool(row.session.tool), mark, 11.0, palette.text);
+    let tool = row.session.tool;
+    let colors = [palette.text, palette.tool_color(tool)];
+    list_mark(ui, Mark::Tool(tool), mark, 11.0, colors);
     paint_state(ui, mark, live, palette);
     ui.painter().galley(amount_pos, amount, palette.text);
     if let Some(price) = price {
