@@ -112,7 +112,19 @@ fn light(report: &str) -> Option<bool> {
     });
     let mut next = || parts.next().flatten();
     let (red, green, blue) = (next()?, next()?, next()?);
-    Some(0.299 * red + 0.587 * green + 0.114 * blue > 0.5)
+    Some(is_light([red, green, blue]))
+}
+
+fn is_light([red, green, blue]: [f64; 3]) -> bool {
+    0.299 * red + 0.587 * green + 0.114 * blue > 0.5
+}
+
+/// What the old Windows console says about its background. It doesn't know the question above.
+pub(super) fn console_is_light() -> bool {
+    #[cfg(windows)]
+    return system::background().is_some_and(is_light);
+    #[cfg(unix)]
+    false
 }
 
 /// Whether a person can answer here. Anything else gets plain lines.
@@ -325,9 +337,10 @@ mod system {
     use std::io;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Console::{
-        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
-        ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        ENABLE_WINDOW_INPUT, GetConsoleMode, GetConsoleScreenBufferInfo,
+        CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_SCREEN_BUFFER_INFOEX, ENABLE_ECHO_INPUT,
+        ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
+        ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT,
+        GetConsoleMode, GetConsoleScreenBufferInfo, GetConsoleScreenBufferInfoEx,
         GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
         STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT,
     };
@@ -389,6 +402,17 @@ mod system {
             SetConsoleMode(input(), modes.input);
             SetConsoleMode(output(), modes.output);
         }
+    }
+
+    pub(super) fn background() -> Option<[f64; 3]> {
+        let mut info = CONSOLE_SCREEN_BUFFER_INFOEX {
+            cbSize: size_of::<CONSOLE_SCREEN_BUFFER_INFOEX>() as u32,
+            ..Default::default()
+        };
+        done(unsafe { GetConsoleScreenBufferInfoEx(output(), &mut info) }).ok()?;
+        let color = info.ColorTable[usize::from(info.wAttributes >> 4 & 15)];
+        let [red, green, blue, _] = color.to_le_bytes();
+        Some([red, green, blue].map(|part| f64::from(part) / 255.0))
     }
 
     pub(super) fn size() -> Option<(u16, u16)> {
@@ -537,11 +561,21 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_program_in_a_hidden_console() {
-        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+        use windows_sys::Win32::System::Console::{
+            CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetStdHandle, STD_OUTPUT_HANDLE,
+            SetConsoleTextAttribute,
+        };
 
         let Ok(end) = std::env::var(CHILD) else {
             return;
         };
+        for (colors, light) in [(0xf0, true), (0x07, false)] {
+            assert_ne!(
+                unsafe { SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), colors) },
+                0
+            );
+            assert_eq!(console_is_light(), light);
+        }
         let modes = || system::modes().unwrap();
         let before = modes();
         let raw = Raw::screen().unwrap();

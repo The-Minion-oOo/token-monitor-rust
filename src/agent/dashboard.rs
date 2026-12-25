@@ -42,10 +42,10 @@ fn simple(get: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Some terminals say which of the 16 colors is behind the text, as in `0;15`.
-fn light(get: impl Fn(&str) -> Option<String>) -> bool {
-    let colors = get("COLORFGBG").unwrap_or_default();
-    let back = colors.rsplit(';').next().and_then(|back| back.parse().ok());
-    matches!(back, Some(7 | 9..=15))
+fn light(get: impl Fn(&str) -> Option<String>) -> Option<bool> {
+    let colors = get("COLORFGBG")?;
+    let back: u8 = colors.rsplit(';').next()?.parse().ok()?;
+    Some(matches!(back, 7 | 9..=15))
 }
 
 impl Dashboard {
@@ -67,7 +67,7 @@ impl Dashboard {
             simple: simple(get),
             framed: true,
             outline: false,
-            light: light(get),
+            light: light(get).unwrap_or_else(term::console_is_light),
             language,
         };
         Self {
@@ -665,8 +665,9 @@ mod tests {
         let says = |value: &'static str| {
             super::light(move |key| (key == "COLORFGBG").then(|| value.to_owned()))
         };
-        assert!(says("0;15") && says("0;default;7"));
-        assert!(!says("15;0") && !says("7;8") && !says("0;default") && !super::light(|_| None));
+        assert_eq!([says("0;15"), says("0;default;7")], [Some(true); 2]);
+        assert_eq!([says("15;0"), says("7;8")], [Some(false); 2]);
+        assert_eq!([says("0;default"), super::light(|_| None)], [None; 2]);
     }
 
     #[test]
