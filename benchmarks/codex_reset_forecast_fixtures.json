@@ -1,0 +1,334 @@
+{
+  "now": "2026-12-25T12:00:00.000Z",
+  "cases": [
+    {
+      "name": "a scheduled reset",
+      "answer": {
+        "data": {
+          "scheduled_reset": {
+            "status": "scheduled",
+            "scheduled_for": "2026-12-26T18:00:00Z",
+            "announced_at": "2026-12-25T08:00:00Z",
+            "reset_type": "Banked",
+            "source": {
+              "author_handle": "fixture",
+              "posted_at": "2026-12-25T09:00:00Z"
+            }
+          },
+          "active_watch": null,
+          "latest_reset": {
+            "reset_at": "2026-12-20T18:00:00Z",
+            "reset_type": "regular"
+          }
+        }
+      },
+      "expected": {
+        "status": "scheduled",
+        "observedAt": "2026-12-25T09:00:00.000Z",
+        "sourceAuthor": "fixture",
+        "scheduledFor": "2026-12-26T18:00:00.000Z",
+        "scheduledAnnouncedAt": "2026-12-25T08:00:00.000Z",
+        "scheduledResetType": "banked",
+        "latestResetAt": "2026-12-20T18:00:00.000Z",
+        "latestResetType": "regular"
+      }
+    },
+    {
+      "name": "a scheduled reset without a time",
+      "answer": {
+        "data": {
+          "scheduledReset": {
+            "status": "SCHEDULED"
+          }
+        }
+      },
+      "expected": {
+        "status": "scheduled"
+      }
+    },
+    {
+      "name": "an active watch",
+      "answer": {
+        "data": {
+          "active_watch": {
+            "status": "active",
+            "forecast": {
+              "reset_chance_percent": 62.5,
+              "predicted_at": "2026-12-26T00:00:00Z",
+              "valid_until": "2026-12-27T00:00:00Z"
+            },
+            "source": {
+              "author_handle": "fixture",
+              "posted_at": "2026-12-25T09:00:00Z"
+            }
+          },
+          "latest_reset": "2026-12-20T18:00:00Z"
+        }
+      },
+      "expected": {
+        "status": "active",
+        "chancePercent": 62.5,
+        "predictedAt": "2026-12-26T00:00:00.000Z",
+        "expiresAt": "2026-12-27T00:00:00.000Z",
+        "observedAt": "2026-12-25T09:00:00.000Z",
+        "sourceAuthor": "fixture",
+        "latestResetAt": "2026-12-20T18:00:00.000Z"
+      }
+    },
+    {
+      "name": "a chance as a share of one",
+      "answer": {
+        "activeWatch": {
+          "probability": 0.25
+        }
+      },
+      "expected": {
+        "status": "active",
+        "chancePercent": 25
+      }
+    },
+    {
+      "name": "a chance as text",
+      "answer": {
+        "forecast": {
+          "chancePercent": " 40 "
+        }
+      },
+      "expected": {
+        "status": "active",
+        "chancePercent": 40
+      }
+    },
+    {
+      "name": "a chance that is no number",
+      "answer": {
+        "forecast": {
+          "chancePercent": "4e1"
+        }
+      },
+      "expected": {
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "a chance above the whole",
+      "answer": {
+        "forecast": {
+          "chancePercent": 140,
+          "probability": 2,
+          "active": true
+        }
+      },
+      "expected": {
+        "status": "active"
+      }
+    },
+    {
+      "name": "a strong signal alone",
+      "answer": {
+        "data": {
+          "activeWatch": {
+            "level": "Strong",
+            "source": {
+              "handle": "@someone",
+              "timestamp": 1798189200000
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "active",
+        "observedAt": "2026-12-25T09:00:00.000Z",
+        "sourceAuthor": "@someone"
+      }
+    },
+    {
+      "name": "a weak signal alone",
+      "answer": {
+        "data": {
+          "activeWatch": {
+            "level": "weak"
+          }
+        }
+      },
+      "expected": {
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "no watch",
+      "answer": {
+        "data": {
+          "activeWatch": null,
+          "lastReset": {
+            "timestamp": "2026-12-01T00:00:00Z",
+            "resetType": "other"
+          }
+        }
+      },
+      "expected": {
+        "status": "inactive",
+        "latestResetAt": "2026-12-01T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "no watch in the other spelling",
+      "answer": {
+        "active_watch": null,
+        "data": {
+          "forecast": {
+            "chancePercent": 90
+          }
+        }
+      },
+      "expected": {
+        "status": "inactive",
+        "chancePercent": 90
+      }
+    },
+    {
+      "name": "a watch that ended",
+      "answer": {
+        "data": {
+          "watch": {
+            "active": "closed",
+            "forecast": {
+              "chancePercent": 10
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "inactive",
+        "chancePercent": 10
+      }
+    },
+    {
+      "name": "a watch after its time",
+      "answer": {
+        "data": {
+          "activeWatch": {
+            "active": 1,
+            "expires_at": "2026-12-25T11:59:59Z",
+            "chance": 0.5
+          }
+        }
+      },
+      "expected": {
+        "status": "inactive",
+        "chancePercent": 50,
+        "expiresAt": "2026-12-25T11:59:59.000Z"
+      }
+    },
+    {
+      "name": "a watch until now",
+      "answer": {
+        "data": {
+          "activeWatch": {
+            "active": true,
+            "expiresAt": "2026-12-25T12:00:00Z"
+          }
+        }
+      },
+      "expected": {
+        "status": "inactive",
+        "expiresAt": "2026-12-25T12:00:00.000Z"
+      }
+    },
+    {
+      "name": "dates that are none",
+      "answer": {
+        "data": {
+          "prediction": {
+            "chancePercent": 5,
+            "predictedAt": "soon",
+            "expiresAt": "",
+            "observedAt": {}
+          }
+        }
+      },
+      "expected": {
+        "status": "active",
+        "chancePercent": 5
+      }
+    },
+    {
+      "name": "a date without a time",
+      "answer": {
+        "data": {
+          "prediction": {
+            "deadline": "2026-12-28"
+          }
+        }
+      },
+      "expected": {
+        "status": "active",
+        "predictedAt": "2026-12-28T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "nothing known",
+      "answer": {
+        "data": {
+          "latestReset": {
+            "date": "2026-12-02T10:00:00+02:00",
+            "reset_type": "banked"
+          }
+        }
+      },
+      "expected": {
+        "status": "unavailable",
+        "latestResetAt": "2026-12-02T08:00:00.000Z",
+        "latestResetType": "banked"
+      }
+    },
+    {
+      "name": "an empty answer",
+      "answer": {},
+      "expected": {
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "a list",
+      "answer": [
+        1,
+        2
+      ],
+      "expected": {
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "text",
+      "answer": "ok",
+      "expected": {
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "nothing",
+      "answer": null,
+      "expected": {
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "a long name",
+      "answer": {
+        "data": {
+          "activeWatch": {
+            "active": true,
+            "source": {
+              "username": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "active",
+        "sourceAuthor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    }
+  ]
+}
