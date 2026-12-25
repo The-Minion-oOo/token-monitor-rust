@@ -345,6 +345,7 @@ pub(super) fn read_turns(
     let room = Room::new();
     let stop = |replies: usize| cancelled() || room.is_full(replies);
     let (events, complete) = db.with_progress(&|| stop(0), || events(&db, changed.ok(), &stop))?;
+    room.check()?;
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     for event in events {
@@ -356,9 +357,7 @@ pub(super) fn read_turns(
             Event::Reply { .. } => (),
         }
     }
-    let mut turns = finish_turns(rows, parser.prompts, complete, false);
-    turns.cut = room.cut.get();
-    Ok(turns)
+    Ok(finish_turns(rows, parser.prompts, complete, false))
 }
 
 fn events(

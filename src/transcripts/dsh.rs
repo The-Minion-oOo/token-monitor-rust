@@ -1,6 +1,6 @@
 use super::{
     Backing, Operation, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
-    finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview,
+    finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview, read_error,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
@@ -31,12 +31,26 @@ fn log_rank(name: &str) -> Option<u64> {
 /// The first bytes of a zstd file.
 pub(super) const ZSTD: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
+/// A small compressed log can expand to any size.
+pub(super) const EXPANDED_LIMIT: u64 = 512 * 1024 * 1024;
+
+struct Expanded<R>(io::Take<R>);
+
+impl<R: Read> Read for Expanded<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.0.limit() == 0 && !buffer.is_empty() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.read(buffer)
+    }
+}
+
 pub(super) fn reader(file: File) -> io::Result<Box<dyn Read>> {
     let mut file = BufReader::new(file);
     if file.fill_buf()?.starts_with(&ZSTD) {
         let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
         decoder.window_log_max(27)?;
-        Ok(Box::new(decoder))
+        Ok(Box::new(Expanded(decoder.take(EXPANDED_LIMIT))))
     } else {
         Ok(Box::new(file))
     }
@@ -274,33 +288,44 @@ pub(super) fn read_turns(
     let mut tagged_cut = None;
     let mut seeded = false;
     let mut valid = true;
-    let scan = for_reader(file, 0, &cancelled, |line| {
-        if room.is_full(entries.len() / 2) {
-            return false;
-        }
-        let Some(record) = parse_line(line) else {
-            valid &= line.iter().all(u8::is_ascii_whitespace);
-            return true;
-        };
-        if record["type"] == "session" && session_id.is_none() {
-            session_id = Some(record["id"].as_str().unwrap_or_default().to_owned());
-            legacy_cut = record["seedLength"].as_i64();
-            seeded = record["isSeeded"] == true;
-        } else if record["type"] == "session/end-seed"
-            && record["data"]["inherited"] == true
-            && let Some(seq) = record["seq"].as_i64()
-        {
-            tagged_cut = Some(seq);
-        } else if let Some(entry) = entry(&record, session_id.as_deref().unwrap_or_default()) {
-            entries.push((session_id.is_some(), record["seq"].as_i64(), entry));
-        }
-        true
-    });
+    let scan = for_reader(
+        file,
+        0,
+        || cancelled() || room.is_full(0),
+        |line| {
+            if room.is_full(entries.len() / 2) {
+                return false;
+            }
+            let Some(record) = parse_line(line) else {
+                valid &= line.iter().all(u8::is_ascii_whitespace);
+                return true;
+            };
+            if record["type"] == "session" && session_id.is_none() {
+                session_id = Some(record["id"].as_str().unwrap_or_default().to_owned());
+                legacy_cut = record["seedLength"].as_i64();
+                seeded = record["isSeeded"] == true;
+            } else if record["type"] == "session/end-seed"
+                && record["data"]["inherited"] == true
+                && let Some(seq) = record["seq"].as_i64()
+            {
+                tagged_cut = Some(seq);
+            } else if let Some(entry) = entry(&record, session_id.as_deref().unwrap_or_default()) {
+                entries.push((session_id.is_some(), record["seq"].as_i64(), entry));
+            }
+            true
+        },
+    );
     let complete = match scan {
         Ok(scan) => scan.complete && valid,
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && !entries.is_empty() => false,
-        Err(_) => return Err("Could not read the DeepSeek Harness transcript."),
+        Err(error) => {
+            return Err(read_error(
+                &error,
+                "Could not read the DeepSeek Harness transcript.",
+            ));
+        }
     };
+    room.check()?;
     let cut = legacy_cut.or(seeded.then_some(tagged_cut).flatten());
     let mut seen = BTreeSet::new();
     let mut parser = TurnParser::default();
@@ -320,9 +345,7 @@ pub(super) fn read_turns(
             }
         }
     }
-    let mut turns = finish_turns(rows, parser.prompts, complete, false);
-    turns.cut = room.cut.get();
-    Ok(turns)
+    Ok(finish_turns(rows, parser.prompts, complete, false))
 }
 
 #[cfg(test)]

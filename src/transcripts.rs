@@ -26,29 +26,49 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const LINE_LIMIT: u64 = 16 * 1024 * 1024;
-const TURN_LIMIT: usize = 100_000;
+/// Far more replies than a session has. It keeps the memory bounded.
+const TURN_LIMIT: usize = if cfg!(test) { 1_000 } else { 500_000 };
+const TOO_LONG: &str = "This session is too long to show its replies.";
 
 /// How much of a session is read. Its log can be of any length, since it is read line by line.
 struct Room {
     deadline: Instant,
-    cut: Cell<bool>,
+    full: Cell<bool>,
 }
 
 impl Room {
     fn new() -> Self {
         // A busy PC can take much longer for the long logs of a test.
-        let seconds = if cfg!(test) { 600 } else { 10 };
+        let seconds = if cfg!(test) { 600 } else { 20 };
         Self {
             deadline: Instant::now() + Duration::from_secs(seconds),
-            cut: Cell::new(false),
+            full: Cell::new(false),
         }
     }
 
-    /// Whether the rest is left out, after this many replies.
+    /// Whether there is no room after this many replies.
     fn is_full(&self, replies: usize) -> bool {
         let full = replies >= TURN_LIMIT || Instant::now() >= self.deadline;
-        self.cut.set(self.cut.get() || full);
+        self.full.set(self.full.get() || full);
         full
+    }
+
+    /// A part of a session would look like the whole one, so it isn't shown.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.full.get() {
+            Err(TOO_LONG)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What to tell about a log that could not be read to its end.
+fn read_error(error: &io::Error, other: &'static str) -> &'static str {
+    if error.kind() == io::ErrorKind::FileTooLarge {
+        TOO_LONG
+    } else {
+        other
     }
 }
 
@@ -838,11 +858,8 @@ impl TitleCache {
                 for_lines(
                     file,
                     state.next,
-                    || false,
+                    || Instant::now() >= deadline || cancelled(),
                     |line| {
-                        if Instant::now() >= deadline || cancelled() {
-                            return false;
-                        }
                         // Skip ordinary message records without parsing their content.
                         let kind = claude_line(line);
                         if kind == ClaudeLine::Reply {
@@ -882,7 +899,9 @@ impl TitleCache {
                     scan.done
                 }
                 Err(_) => {
-                    state.failures = state.failures.saturating_add(1);
+                    // Newer usage can interrupt this at any time.
+                    let failed = u8::from(!cancelled());
+                    state.failures = state.failures.saturating_add(failed);
                     false
                 }
             };
@@ -995,11 +1014,8 @@ impl CodexTitles {
                 let scan = for_lines(
                     file,
                     self.next,
-                    || false,
+                    || Instant::now() >= deadline || cancelled(),
                     |line| {
-                        if Instant::now() >= deadline || cancelled() {
-                            return false;
-                        }
                         if let Ok(value) = serde_json::from_slice::<Value>(line)
                             && let Some(id) = value["id"].as_str()
                             && let Some(title) =
@@ -1280,19 +1296,22 @@ fn without(text: &str, mark: &str, end: impl Fn(&str) -> Option<usize>) -> Strin
     kept + rest
 }
 
+fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let own = text.get(..name.len())?;
+    own.eq_ignore_ascii_case(name).then(|| &text[name.len()..])
+}
+
 /// The text after the closed `<tag>` blocks that a tool put before it.
 fn after_blocks<'a>(mut text: &'a str, tags: &[&str]) -> &'a str {
     loop {
         text = text.trim_start();
         let rest = tags.iter().find_map(|tag| {
-            let start = text.strip_prefix('<')?.get(..=tag.len())?;
-            let (name, end) = start.split_at(tag.len());
-            if !name.eq_ignore_ascii_case(tag) || !end.starts_with(['>', ' ', '\n', '\t']) {
+            let block = after_name(text.strip_prefix('<')?, tag)?;
+            if !block.starts_with(['>', ' ', '\n', '\t']) {
                 return None;
             }
-            let close = format!("</{tag}>");
-            let at = text.to_ascii_lowercase().find(&close)?;
-            Some(&text[at + close.len()..])
+            let mut ends = block.match_indices("</");
+            ends.find_map(|(at, _)| after_name(&block[at + 2..], tag)?.strip_prefix('>'))
         });
         let Some(rest) = rest else { return text };
         text = rest;
@@ -1348,7 +1367,8 @@ fn log_name(tool: Tool, path: &Path) -> Option<PathBuf> {
     (has_extension(&log, "jsonl") && !(compressed && log.is_file())).then_some(log)
 }
 
-// Keep one bounded buffer even if a tool writes a large image record.
+/// Keeps one bounded buffer even if a tool writes a large image record. A stop leaves the scan
+/// where it was, unless a compressed log hasn't come that far again.
 fn for_lines(
     mut file: File,
     next: u64,
@@ -1359,7 +1379,15 @@ fn for_lines(
     if file.read(&mut start)? == start.len() && start == dsh::ZSTD {
         file.rewind()?;
         let mut input = dsh::reader(file)?;
-        io::copy(&mut input.by_ref().take(next), &mut io::sink())?;
+        let mut before = input.by_ref().take(next);
+        while before.limit() > 0 {
+            if cancelled() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if io::copy(&mut before.by_ref().take(1 << 20), &mut io::sink())? == 0 {
+                break;
+            }
+        }
         return for_reader(input, next, cancelled, consume);
     }
     file.seek(SeekFrom::Start(next))?;
@@ -1378,7 +1406,12 @@ fn for_reader(
     let mut oversized = false;
     loop {
         if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
+            return Ok(LineScan {
+                next,
+                done: false,
+                complete: false,
+                oversized,
+            });
         }
         line.clear();
         if (&mut reader)
@@ -1405,7 +1438,18 @@ fn for_reader(
             }
             complete = false;
             oversized = true;
-            next += (line.len() + reader.skip_until(b'\n')?) as u64;
+            next += line.len() as u64;
+            // The rest of the line can be endless. After a stop it goes on from here.
+            while !cancelled() {
+                let buffer = reader.fill_buf()?;
+                let end = buffer.iter().position(|&byte| byte == b'\n');
+                let skipped = end.map_or(buffer.len(), |end| end + 1);
+                reader.consume(skipped);
+                next += skipped as u64;
+                if end.is_some() || skipped == 0 {
+                    break;
+                }
+            }
             continue;
         }
         if !consume(&line) {
@@ -1516,8 +1560,6 @@ pub struct Turns {
     pub rows: Vec<Turn>,
     pub groups: Vec<PromptGroup>,
     pub complete: bool,
-    /// The session is too long, so its end is missing.
-    pub cut: bool,
     pub total: u128,
 }
 
@@ -1545,7 +1587,8 @@ struct TurnParser {
 struct CodexPrompt {
     event: bool,
     paired: bool,
-    text: String,
+    /// Without its images, which the two records can count differently.
+    typed: String,
 }
 
 /// What Codex itself writes in the name of the user.
@@ -1565,8 +1608,9 @@ fn codex_request(text: &str) -> &str {
         .map_or(text, |(_, prompt)| prompt)
 }
 
-/// A prompt in a Codex log without the context that Codex added, and whether its event gave it.
-fn codex_prompt(value: &Value) -> Option<(bool, String)> {
+/// A prompt in a Codex log without the context that Codex added: whether its event gave it, what
+/// was typed, and that with its images.
+fn codex_prompt(value: &Value) -> Option<(bool, String, String)> {
     let payload = &value["payload"];
     let injected = |text: &str| {
         let text = text.trim_start().as_bytes();
@@ -1584,8 +1628,9 @@ fn codex_prompt(value: &Value) -> Option<(bool, String)> {
             let images = ["images", "local_images"].iter();
             let images = images.filter_map(|key| Some(payload[key].as_array()?.len()));
             let marker = image_marker(images.sum());
-            let text = marker.as_deref().into_iter().chain([codex_request(text)]);
-            Some((true, preview(text)?))
+            let text = codex_request(text);
+            let title = preview(marker.as_deref().into_iter().chain([text]))?;
+            Some((true, preview([text]).unwrap_or_default(), title))
         }
         ("response_item", "message") if payload["role"] == "user" => {
             // Newer versions name what each part is.
@@ -1613,11 +1658,10 @@ fn codex_prompt(value: &Value) -> Option<(bool, String)> {
                 tag != "</image>"
                     && !(tag.starts_with("<image") && tag.find('>') == Some(tag.len() - 1))
             });
-            let texts = marker
-                .as_deref()
-                .into_iter()
-                .chain(texts.map(codex_request));
-            Some((false, preview(texts)?))
+            let texts: Vec<_> = texts.map(codex_request).collect();
+            let typed = preview(texts.iter().copied()).unwrap_or_default();
+            let title = preview(marker.as_deref().into_iter().chain(texts))?;
+            Some((false, typed, title))
         }
         _ => None,
     }
@@ -1641,13 +1685,17 @@ fn codex_tool(value: &Value) -> Option<String> {
 }
 
 /// What Claude Code writes as the user around commands, interruptions and skills.
-const CLAUDE_NOTICES: [&str; 6] = [
-    "[Request interrupted",
-    "Base directory for this skill:",
-    "<command-",
-    "<local-command-",
-    "<bash-",
-    "<system-reminder>",
+const CLAUDE_NOTICES: [&str; 2] = ["[Request interrupted", "Base directory for this skill:"];
+const CLAUDE_COMMANDS: [&str; 9] = [
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
 ];
 
 /// A prompt in a Claude Code log, from all the text that was typed.
@@ -1671,16 +1719,24 @@ fn claude_prompt(value: &Value) -> Option<String> {
         _ => part.as_str(),
     });
     let mut typed = Vec::new();
+    let mut notice = false;
     for text in texts {
         let context = ["system-reminder", "ide_opened_file", "ide_selection"];
         let text = after_blocks(text, &context);
-        if CLAUDE_NOTICES.iter().any(|start| text.starts_with(start)) {
-            return None;
+        // What follows a command belongs to it.
+        notice = CLAUDE_NOTICES.iter().any(|start| text.starts_with(start))
+            || after_blocks(text, &CLAUDE_COMMANDS).len() < text.len();
+        if notice {
+            break;
+        }
+        if text.starts_with("<system-reminder>") {
+            continue;
         }
         // The path of an image that is a part of its own.
         typed.push(without(text, "[Image:", |link| Some(link.find(']')? + 1)));
     }
-    preview(typed.iter().map(String::as_str)).or_else(|| image_marker(count("image")))
+    let images = if notice { 0 } else { count("image") };
+    preview(typed.iter().map(String::as_str)).or_else(|| image_marker(images))
 }
 
 fn image_marker(count: usize) -> Option<String> {
@@ -1777,9 +1833,6 @@ impl TurnParser {
             || last == Some([0; 4])
             || (last.is_none() && total == Some([0; 4]))
         {
-            if last.is_some() || total.is_some() {
-                self.tools.clear();
-            }
             return None;
         }
         let previous = self.codex_totals;
@@ -1830,11 +1883,14 @@ impl TurnParser {
     }
 
     /// Starts a prompt unless another Codex record already gave it.
-    fn push_codex_prompt(&mut self, event: bool, text: String) {
+    fn push_codex_prompt(&mut self, event: bool, typed: String, title: String) {
         if let Some(last) = &mut self.codex_prompt {
-            if last.event != event && !last.paired && last.text == text {
+            if last.event != event && !last.paired && last.typed == typed {
                 last.paired = true;
                 last.event = true;
+                if event && let Some(shown) = &mut self.next_prompt {
+                    *shown = title;
+                }
                 return;
             }
             // Context that Codex adds to a prompt doesn't rename it.
@@ -1843,11 +1899,11 @@ impl TurnParser {
             }
         }
         self.tools.clear();
-        self.next_prompt = Some(text.clone());
+        self.next_prompt = Some(title);
         self.codex_prompt = Some(CodexPrompt {
             event,
             paired: false,
-            text,
+            typed,
         });
     }
 
@@ -1881,8 +1937,8 @@ impl TurnParser {
             return;
         }
         if tool == Tool::Codex {
-            if let Some((event, title)) = codex_prompt(value) {
-                self.push_codex_prompt(event, title);
+            if let Some((event, typed, title)) = codex_prompt(value) {
+                self.push_codex_prompt(event, typed, title);
                 return;
             }
             add_tool(&mut self.tools, codex_tool(value));
@@ -1988,32 +2044,38 @@ pub fn read_turns(
     let mut records_valid = true;
     let mut saw_session_meta = false;
     let mut canonical_session_id = None;
-    let scan = for_lines(file, 0, &cancelled, |line| {
-        if room.is_full(rows.len()) {
-            return false;
-        }
-        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            records_valid &= line.iter().all(u8::is_ascii_whitespace);
-            return true;
-        };
-        if source.tool == Tool::Codex && !saw_session_meta && value["type"] == "session_meta" {
-            saw_session_meta = true;
-            canonical_session_id = value["payload"]["id"]
-                .as_str()
-                .map(str::trim)
-                .filter(|id| is_conversation_uuid(id))
-                .map(str::to_owned);
-        }
-        parser.push(source.tool, &value, &mut rows);
-        true
-    })
-    .map_err(|_| "Could not read the transcript. Please try again.")?;
+    let scan = for_lines(
+        file,
+        0,
+        || cancelled() || room.is_full(0),
+        |line| {
+            if room.is_full(rows.len()) {
+                return false;
+            }
+            let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+            let Ok(value) = serde_json::from_slice::<Value>(line) else {
+                records_valid &= line.iter().all(u8::is_ascii_whitespace);
+                return true;
+            };
+            if source.tool == Tool::Codex && !saw_session_meta && value["type"] == "session_meta" {
+                saw_session_meta = true;
+                canonical_session_id = value["payload"]["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| is_conversation_uuid(id))
+                    .map(str::to_owned);
+            }
+            parser.push(source.tool, &value, &mut rows);
+            true
+        },
+    )
+    .map_err(|error| read_error(&error, "Could not read the transcript. Please try again."))?;
     if scan.oversized {
         return Err(
             "A transcript entry exceeds the 16 MiB limit. Session details cannot be loaded.",
         );
     }
+    room.check()?;
     let mut turns = finish_turns(
         rows,
         parser.prompts,
@@ -2021,7 +2083,6 @@ pub fn read_turns(
         source.tool.uses_pi_transcript(),
     );
     turns.canonical_session_id = canonical_session_id;
-    turns.cut = room.cut.get();
     Ok(turns)
 }
 
@@ -2067,7 +2128,6 @@ fn finish_turns(
         rows,
         groups,
         complete,
-        cut: false,
         total,
     }
 }
@@ -2245,10 +2305,8 @@ mod tests {
             [1, 1, 2]
         );
         let event = codex_event("Editor context\n## My request for Codex: Summarize the count.");
-        assert_eq!(
-            codex_prompt(&event),
-            Some((true, "Summarize the count.".to_owned()))
-        );
+        let title = "Summarize the count.".to_owned();
+        assert_eq!(codex_prompt(&event), Some((true, title.clone(), title)));
     }
 
     /// Reads Codex records like a whole log, and gives its groups with the tools of each reply.
@@ -2299,7 +2357,7 @@ mod tests {
             call("function_call_output", "ignored".into()),
             codex_reply(10),
             codex_reply(20),
-            // A request without usage keeps its tools to itself.
+            // An empty count is not a reply, so the tools stay for the next one.
             call("function_call", "view_image".into()),
             codex_reply(0),
             codex_reply(30),
@@ -2316,7 +2374,7 @@ mod tests {
                     vec![
                         first.into_iter().map(str::to_owned).collect(),
                         vec![],
-                        vec![]
+                        vec!["view_image".to_owned()]
                     ]
                 ),
                 (Some("Count the boxes".to_owned()), vec![vec![]]),
@@ -2396,8 +2454,25 @@ mod tests {
             (json!([text("[Image: source: C:/shop/a.png]")]), None),
             (json!([text("[Request interrupted by user]")]), None),
             (
-                json!([text("Sort"), text("<command-name>/clear</command-name>")]),
+                json!([
+                    text("<command-name>/sort</command-name>"),
+                    text("Its body"),
+                    image()
+                ]),
                 None,
+            ),
+            // Only that part is left out.
+            (
+                json!([text("Sort"), text("<command-name>/clear</command-name>")]),
+                Some("Sort"),
+            ),
+            (
+                json!([text("<system-reminder>Be brief"), text("Sort")]),
+                Some("Sort"),
+            ),
+            (
+                json!([text("<command-line> flags"), text("fail")]),
+                Some("<command-line> flags fail"),
             ),
             ("<system-reminder>Be brief</system-reminder>".into(), None),
             (json!([{"type":"tool_result"}, image()]), None),
@@ -2421,9 +2496,89 @@ mod tests {
             item
         };
         for (text, title) in [("", "[image]"), ("Sort this", "[image] Sort this")] {
-            assert_eq!(codex_prompt(&event(text)), Some((true, title.to_owned())));
-            assert_eq!(codex_prompt(&item(text)), Some((false, title.to_owned())));
+            let found = |event| Some((event, text.to_owned(), title.to_owned()));
+            assert_eq!(codex_prompt(&event(text)), found(true));
+            assert_eq!(codex_prompt(&item(text)), found(false));
+            // The two records can name a different number of images.
+            let mut two = event(text);
+            two["payload"]["local_images"] = json!(["a.png", "b.png"]);
+            for records in [[two.clone(), item(text)], [item(text), two]] {
+                let mut parser = TurnParser::default();
+                let mut rows = Vec::new();
+                for record in records.iter().chain([&codex_reply(1)]) {
+                    parser.push(Tool::Codex, record, &mut rows);
+                }
+                let title = title.replace("[image]", "[2 images]");
+                assert_eq!(parser.prompts, [title]);
+            }
         }
+    }
+
+    #[test]
+    fn blocks_are_left_out_wherever_a_character_ends() {
+        for tag in ["ide_selection", "system-reminder", "b"] {
+            // A tag that is cut off at any place, before characters of several bytes.
+            for length in 0..=tag.len() + 1 {
+                for start in ["<", "</"] {
+                    for text in ["你好世界", "é你", "🦀🦀"] {
+                        let name = &tag[..length.min(tag.len())];
+                        let text = format!("{start}{name}{text}");
+                        assert_eq!(after_blocks(&text, &[tag]), text);
+                        let block = format!("<{tag}>{text}</{}> {text}", tag.to_uppercase());
+                        assert_eq!(after_blocks(&block, &[tag]), text);
+                    }
+                }
+            }
+        }
+        // Many blocks are left out in one pass.
+        let blocks = "<b>1</b>\n".repeat(200_000);
+        let started = Instant::now();
+        assert_eq!(after_blocks(&(blocks + "Sort"), &["b"]), "Sort");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_stop_is_noticed_within_an_endless_line_and_the_scan_goes_on_there() {
+        let line = LINE_LIMIT + (4 << 20);
+        let data = [vec![b'x'; line as usize], b"\nsaved title\n".to_vec()].concat();
+        let checks = Cell::new(0);
+        let stop = || checks.replace(checks.get() + 1) > 3;
+        let paused = for_reader(&data[..], 0, stop, |_| true).unwrap();
+        assert!(!paused.done && paused.oversized);
+        assert!(paused.next > LINE_LIMIT && paused.next < line);
+        let mut lines = Vec::new();
+        let rest = &data[paused.next as usize..];
+        let done = for_reader(
+            rest,
+            paused.next,
+            || false,
+            |line| {
+                lines.push(line.to_vec());
+                true
+            },
+        )
+        .unwrap();
+        assert!(done.done);
+        assert_eq!(lines.last().unwrap(), b"saved title\n");
+    }
+
+    #[test]
+    fn a_compressed_log_is_read_up_to_a_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let path = root.join("rollout.jsonl.zst");
+        let mut file = zstd::stream::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
+        let blank = [vec![b' '; (1 << 20) - 1], vec![b'\n']].concat();
+        for _ in 0..=dsh::EXPANDED_LIMIT >> 20 {
+            io::Write::write_all(&mut file, &blank).unwrap();
+        }
+        file.finish().unwrap();
+        let open = || File::open(&path).unwrap();
+        let error = for_lines(open(), 0, || false, |_| true).err().unwrap();
+        assert_eq!(read_error(&error, ""), TOO_LONG);
+        // Coming back to a place in it can be stopped as well.
+        let error = for_lines(open(), 1 << 20, || true, |_| true).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -2980,7 +3135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_log_is_read_as_far_as_there_is_room() {
+    fn a_long_log_is_read_to_its_end_or_not_shown() {
         use std::io::Write;
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap().join("long.jsonl");
@@ -3004,7 +3159,7 @@ mod tests {
         file.into_inner().unwrap();
         assert!(source.refresh_stamp());
         let turns = read_turns(&source, || false).unwrap();
-        assert_eq!((turns.total, turns.complete, turns.cut), (3, true, false));
+        assert_eq!((turns.total, turns.complete), (3, true));
 
         let mut file = io::BufWriter::new(File::create(&path).unwrap());
         let reply = codex_reply(1).to_string();
@@ -3012,11 +3167,7 @@ mod tests {
             writeln!(file, "{reply}").unwrap();
         }
         file.into_inner().unwrap();
-        let turns = read_turns(&source, || false).unwrap();
-        assert_eq!(
-            (turns.rows.len(), turns.complete, turns.cut),
-            (TURN_LIMIT, false, true)
-        );
+        assert_eq!(read_turns(&source, || false).err(), Some(TOO_LONG));
     }
 
     #[test]

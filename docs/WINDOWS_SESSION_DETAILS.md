@@ -18,7 +18,7 @@ Antigravity sessions open too when their conversation is stored on this computer
 
 When OpenCode compacts a conversation, the tokens for that are listed as **Compaction summary**. They count for the session but not as a reply.
 
-Logs of any size open, since the app reads them line by line. It shows up to 100,000 replies and reads for at most 10 seconds. When a session is longer than that, a line above the replies says that only its first part is shown.
+Logs of any size open, since the app reads them line by line and next to its usage scans. A session that takes more than 20 seconds to read, has over 500,000 replies, or has a compressed log that expands to over 512 MiB says that it is too long. The app doesn’t show a part of it as if it were the whole session.
 
 Open **Session totals** for the selected date range and the all-dates token categories. Partial and missing usage messages stay visible above the replies. [Matched captures](WINDOWS_MATCHED_PARITY.md#windows-session-totals-disclosure)
 

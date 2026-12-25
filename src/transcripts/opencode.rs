@@ -11,9 +11,11 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const LEGACY: &CStr = c"SELECT id, data, time_created, NULL FROM message WHERE session_id = ?1 ORDER BY time_created, id LIMIT 100001";
-const CURRENT: &CStr = c"SELECT id, data, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq LIMIT 100001";
-const PARTS: &CStr = c"SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY time_created, id LIMIT 1000001";
+const LEGACY: &CStr = c"SELECT id, data, time_created, NULL FROM message WHERE session_id = ?1 ORDER BY time_created, id";
+const CURRENT: &CStr =
+    c"SELECT id, data, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq";
+const PARTS: &CStr =
+    c"SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY time_created, id";
 
 pub(super) fn add_sources(
     config: &Config,
@@ -411,21 +413,17 @@ pub(super) fn read_turns(
                 parts_complete,
             )
         });
+    room.check()?;
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     for message in reconcile(current, legacy, &parts) {
-        if stop(rows.len()) {
-            break;
-        }
         message.push(&mut parser, &mut rows);
     }
-    let complete = current_complete && legacy_complete && parts_complete && !stop(0);
+    let complete = current_complete && legacy_complete && parts_complete;
     if complete {
         reconcile_reasoning(&mut rows, revision.tokens);
     }
-    let mut turns = finish_turns(rows, parser.prompts, complete && !room.cut.get(), false);
-    turns.cut = room.cut.get();
-    Ok(turns)
+    Ok(finish_turns(rows, parser.prompts, complete, false))
 }
 
 fn reconcile_reasoning(rows: &mut [Turn], summary: Tokens) {
@@ -486,8 +484,10 @@ mod tests {
         super::super::read_turns(&source, || false).unwrap()
     }
 
+    type Outline<'a> = (Vec<(Option<&'a str>, usize)>, Vec<(Option<Operation>, u64)>);
+
     /// Each prompt with the number of its replies, and the kind and input of each row.
-    fn outline(turns: &Turns) -> (Vec<(Option<&str>, usize)>, Vec<(Option<Operation>, u64)>) {
+    fn outline(turns: &Turns) -> Outline<'_> {
         let groups = turns.groups.iter();
         let rows = turns.rows.iter();
         (
