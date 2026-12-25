@@ -4,7 +4,7 @@ use crate::hub_stream::StreamUpdate;
 #[cfg(windows)]
 use crate::hub_wire;
 #[cfg(windows)]
-use crate::usage::{ModelReport, RecentModelReports, Snapshot};
+use crate::usage::{ModelReport, RecentModelReports, Snapshot, YearDays};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -590,6 +590,7 @@ pub(crate) struct LocalUsage {
     history: Option<History>,
     lifetime: Option<ModelReport>,
     recent: Option<RecentModelReports>,
+    costs: Option<Arc<YearDays>>,
     computer: Arc<str>,
 }
 
@@ -597,13 +598,8 @@ pub(crate) struct LocalUsage {
 impl LocalUsage {
     /// Copies the totals per tool and model, not the sessions. `computer` is the device ID that an
     /// agent on this computer uses.
-    pub(crate) fn new(
-        computer: &str,
-        snapshot: &Snapshot,
-        history: Option<&History>,
-        lifetime: Option<&ModelReport>,
-        recent: Option<&RecentModelReports>,
-    ) -> Self {
+    pub(crate) fn new(computer: &str, usage: hub_wire::Usage<'_>) -> Self {
+        let snapshot = usage.snapshot;
         Self {
             snapshot: Snapshot {
                 day: snapshot.day,
@@ -611,16 +607,27 @@ impl LocalUsage {
                 tools: snapshot.tools.clone(),
                 sessions: Vec::new(),
             },
-            history: history.cloned(),
-            lifetime: lifetime.cloned(),
-            recent: recent.map(|recent| RecentModelReports {
+            history: usage.history.cloned(),
+            lifetime: usage.lifetime.cloned(),
+            recent: usage.recent.map(|recent| RecentModelReports {
                 today: recent.today.clone(),
                 month: recent.month.clone(),
                 overview: Default::default(),
                 ranges: Vec::new(),
                 graph_matched: recent.graph_matched,
             }),
+            costs: usage.costs.cloned(),
             computer: computer.into(),
+        }
+    }
+
+    fn usage(&self) -> hub_wire::Usage<'_> {
+        hub_wire::Usage {
+            snapshot: &self.snapshot,
+            history: self.history.as_ref(),
+            lifetime: self.lifetime.as_ref(),
+            recent: self.recent.as_ref(),
+            costs: self.costs.as_ref(),
         }
     }
 }
@@ -715,13 +722,7 @@ impl Hub {
                 at: observed,
                 stale,
                 max_age_ms,
-                published: Arc::new(hub_wire::snapshot(
-                    &usage.snapshot,
-                    usage.history.as_ref(),
-                    usage.lifetime.as_ref(),
-                    usage.recent.as_ref(),
-                    observed,
-                )),
+                published: Arc::new(hub_wire::snapshot(usage.usage(), observed)),
             };
             let now = Utc::now();
             observation.mark_stale(stale || observation.expired(now));
@@ -790,7 +791,7 @@ impl Hub {
         observed: DateTime<Utc>,
         stale: bool,
     ) {
-        let usage = LocalUsage::new("this-computer", snapshot, None, None, None);
+        let usage = LocalUsage::new("this-computer", hub_wire::Usage::of(snapshot));
         self.publish(usage, observed, stale);
         self.settle();
     }
@@ -1531,7 +1532,7 @@ mod tests {
                 tools: BTreeMap::from([(Tool::Codex, tokens)]),
                 sessions: vec![],
             };
-            LocalUsage::new("this-computer", &snapshot, None, None, None)
+            LocalUsage::new("this-computer", hub_wire::Usage::of(&snapshot))
         };
         let upload = hub.uploads.lock().unwrap();
         for input in 1..=20 {
@@ -1653,15 +1654,11 @@ mod tests {
             "periodWindows": end, "historyAvailable": true,
             "history": {"daily": [row(before, 5), row(day, 17)], "monthly": []},
         });
-        let app = hub_wire::sender_device(
-            "this-computer",
-            &usage,
-            Some(&known),
-            None,
-            None,
-            Utc::now(),
-            Duration::ZERO,
-        );
+        let usage = hub_wire::Usage {
+            history: Some(&known),
+            ..hub_wire::Usage::of(&usage)
+        };
+        let app = hub_wire::sender_device("this-computer", usage, Utc::now(), Duration::ZERO);
         let days = |hub: &Hub| {
             let history = json_reply(&response(hub, "GET", "/api/history", &auth)).1;
             assert_eq!(history["coverage"]["missingDevices"], 0);
@@ -1680,7 +1677,7 @@ mod tests {
         // On the app's own Hub, one of them is left out.
         let own = Hub::start(settings()).unwrap();
         let publish = || {
-            let usage = LocalUsage::new("this-computer", &usage, Some(&known), None, None);
+            let usage = LocalUsage::new("this-computer", usage);
             own.publish(usage, Utc::now(), false);
             own.settle();
         };

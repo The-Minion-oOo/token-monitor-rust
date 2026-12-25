@@ -521,10 +521,10 @@ pub(crate) struct LifetimeOverview {
     pub recap_note: Option<(i32, recap::YearNote)>,
 }
 
-type YearDays = BTreeMap<NaiveDate, BTreeMap<Tool, ModelUsage>>;
+pub(crate) type YearDays = BTreeMap<NaiveDate, BTreeMap<Tool, ModelUsage>>;
 
 pub(crate) struct YearUsage {
-    pub days: YearDays,
+    pub days: Arc<YearDays>,
     /// Different after every change and in every report, so sums of the days can be kept.
     pub revision: u64,
 }
@@ -533,14 +533,14 @@ impl YearUsage {
     fn new(days: YearDays) -> Self {
         static REVISIONS: AtomicU64 = AtomicU64::new(0);
         Self {
-            days,
+            days: days.into(),
             revision: REVISIONS.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     fn set(&mut self, day: NaiveDate, tools: &BTreeMap<Tool, ModelUsage>) {
         if self.days.get(&day) != Some(tools) {
-            let mut days = std::mem::take(&mut self.days);
+            let mut days = Arc::unwrap_or_clone(std::mem::take(&mut self.days));
             days.insert(day, tools.clone());
             *self = Self::new(days);
         }

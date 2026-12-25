@@ -3566,13 +3566,18 @@ impl TrayApp {
             && self.usage_senders[0].sends()
         {
             hub.set_collection_interval(self.collection_settings.interval());
-            let usage = crate::hub::LocalUsage::new(
-                self.hub_receiver.computer(),
+            let year = self
+                .lifetime_overview
+                .as_ref()
+                .and_then(|all| all.year.as_ref());
+            let usage = crate::hub_wire::Usage {
                 snapshot,
-                self.history.as_ref(),
-                self.lifetime.as_ref(),
-                self.recent_models.as_ref(),
-            );
+                history: self.history.as_ref(),
+                lifetime: self.lifetime.as_ref(),
+                recent: self.recent_models.as_ref(),
+                costs: year.map(|year| &year.days),
+            };
+            let usage = crate::hub::LocalUsage::new(self.hub_receiver.computer(), usage);
             hub.publish(usage, observed, self.hub_stale);
         }
     }
@@ -3664,17 +3669,20 @@ impl TrayApp {
                     return None;
                 }
                 let interval = self.collection_settings.interval().max(upload_interval);
-                let mut summary = crate::hub_wire::sender_device(
-                    id,
+                let year = self
+                    .lifetime_overview
+                    .as_ref()
+                    .and_then(|all| all.year.as_ref());
+                let usage = crate::hub_wire::Usage {
                     snapshot,
                     // The report builder checks these against Today. All Time can lag
                     // behind it until a full scan when the two cannot be reconciled.
-                    self.history.as_ref().filter(|_| self.history_reconciled),
-                    self.lifetime.as_ref(),
-                    self.recent_models.as_ref(),
-                    stamp,
-                    interval,
-                );
+                    history: self.history.as_ref().filter(|_| self.history_reconciled),
+                    lifetime: self.lifetime.as_ref(),
+                    recent: self.recent_models.as_ref(),
+                    costs: year.map(|year| &year.days),
+                };
+                let mut summary = crate::hub_wire::sender_device(id, usage, stamp, interval);
                 let untracked = self.collection_settings.config().untracked;
                 crate::hub_wire::name_tracked(&mut summary, |tool| !untracked.contains(&tool));
                 if let Some(limits) = self.shared_limits.upload() {
