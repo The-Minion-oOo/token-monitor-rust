@@ -1,6 +1,7 @@
 //! The connection, device and content cards of Multi-device Sync.
 
 use super::super::appearance::Palette;
+use super::super::device_icons::{self, Key};
 use super::super::model_settings;
 use super::Receiver;
 use super::profiles::UPLOAD_MINUTES;
@@ -9,6 +10,7 @@ use crate::desktop_look::rows::{
     self, Side, card, fold_row, hint_field, menu, note, rule, switch_row, text_edit,
 };
 use crate::desktop_look::{Look, icons};
+use crate::device_kind::{self, Kind};
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_client::{Connection, Status, UploadStatus};
 use crate::hub_endpoint::is_short_secret;
@@ -341,6 +343,10 @@ impl Receiver {
         if rail.is_none() {
             rule(ui);
         }
+        let hub = match source {
+            Devices::Hosted(_) => None,
+            Devices::Connected => self.active,
+        };
         let look = Look::of(ui);
         let rail_x = ui.max_rect().left() + 15.0;
         ui.scope(|ui| {
@@ -377,11 +383,15 @@ impl Receiver {
                 ui.painter().vline(rail_x, from..=mark.y - 10.0, line);
             }
             from = Some(mark.y + 10.0);
-            let strength = if device.stale { 0.4 } else { 0.85 };
-            ui.painter()
-                .circle_filled(mark, 3.5, look.tint(look.accent, strength));
+            let ink = if device.stale { look.muted } else { look.text };
+            device_icons::paint_system(ui, &device.system, mark, 13.0, ink);
             ui.push_id(&device.id, |ui| {
-                if device_row(ui, device, is_local, syncing, &mut pending) {
+                let key = if is_local {
+                    Key::THIS
+                } else {
+                    Key(hub, &device.id)
+                };
+                if device_row(ui, device, is_local, key, syncing, &mut pending) {
                     confirmed = pending.take().map(|(id, _)| id);
                 }
             });
@@ -411,6 +421,12 @@ impl Receiver {
     }
 
     /// What this computer sends to the saved Hub, and how often.
+    /// Whether the device list has a row for this computer.
+    pub(in crate::windows) fn lists_this_device(&self) -> bool {
+        let local = self.local_device();
+        local.is_some_and(|id| self.devices().iter().any(|device| device.id == id))
+    }
+
     pub(in crate::windows) fn this_device_ui(&mut self, ui: &mut Ui) {
         let Some(id) = self.active else {
             return;
@@ -688,6 +704,14 @@ fn upload_problem(status: &UploadStatus) -> Option<&'static str> {
     })
 }
 
+/// The icon of this computer.
+pub(in crate::windows) fn this_icon(ui: &mut Ui) {
+    let name = phrase(ui, "This device’s icon");
+    rows::row(ui, name, None, 160.0, |ui, _| {
+        device_icons::menu(ui, Key::THIS, device_kind::host(), name, true);
+    });
+}
+
 /// This device first, then online devices by most recent sync, then offline ones.
 fn sorted<'a>(devices: &'a [DeviceSummary], local: Option<&str>) -> Vec<&'a DeviceSummary> {
     let mut rows: Vec<_> = devices.iter().collect();
@@ -725,6 +749,7 @@ fn device_row(
     ui: &mut Ui,
     device: &DeviceSummary,
     local: bool,
+    key: Key<'_>,
     can_remove: bool,
     pending: &mut Option<(String, Instant)>,
 ) -> bool {
@@ -739,13 +764,25 @@ fn device_row(
                 || phrase(ui, "Today usage unavailable").to_owned(),
                 |total| format!("{} · {}", phrase(ui, "Today"), tokens_label(ui, total)),
             );
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 let color = if device.stale { look.muted } else { look.text };
                 ui.label(RichText::new(&device.name).color(color))
                     .on_hover_text(format!("{}\n{today}", device.id));
                 if local {
                     rows::pill(ui, phrase(ui, "This device"), look.accent, look.accent);
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let detected = if local {
+                        device_kind::host()
+                    } else {
+                        Kind::Computer
+                    };
+                    let label = format!("{} · {}", phrase(ui, "Device icon"), device.name);
+                    ui.spacing_mut().button_padding.y = 1.0;
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+                    device_icons::menu(ui, key, detected, &label, false);
+                });
             });
             if !device.system.is_empty() {
                 note(ui, &device.system);
@@ -1309,14 +1346,21 @@ mod tests {
         for (index, local, removable) in [(0, false, true), (0, true, false), (1, false, false)] {
             let mut pending = None;
             let labels = drawn(|ui| {
-                device_row(ui, &devices[index], local, true, &mut pending);
+                device_row(ui, &devices[index], local, Key::THIS, true, &mut pending);
             });
             assert_eq!(labels.contains_key("Remove"), removable);
             assert_eq!(labels.contains_key("This device"), local);
         }
         let mut pending = Some(("offline".to_owned(), Instant::now() + CONFIRM_FOR));
         let labels = drawn(|ui| {
-            device_row(ui, &devices[0], false, true, &mut pending);
+            device_row(
+                ui,
+                &devices[0],
+                false,
+                Key(None, "offline"),
+                true,
+                &mut pending,
+            );
         });
         assert!(labels.contains_key("Confirm removal"));
         assert!(labels.contains_key("Offline · Synced 3h ago"), "{labels:?}");

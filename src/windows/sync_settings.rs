@@ -1,7 +1,7 @@
 //! Settings → Multi-device Sync.
 
 use super::android_sync::AndroidSync;
-use super::hub_receiver::{Devices, online};
+use super::hub_receiver::{Devices, online, this_icon};
 use super::model_settings::Change;
 use super::{TrayApp, hub_receiver};
 use crate::calendar;
@@ -254,7 +254,11 @@ impl TrayApp {
         });
         let host_switches = host_switches.as_ref().map(<[bool; 4]>::as_slice);
         let mut change = Change::None;
+        let listed = self.hub.is_some() || (client && self.hub_receiver.lists_this_device());
         wide_frame(ui, |ui| {
+            if !listed {
+                this_icon(ui);
+            }
             if client {
                 self.hub_receiver.this_device_ui(ui);
             }

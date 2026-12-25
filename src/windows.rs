@@ -42,6 +42,7 @@ mod dashboard_window;
 mod dashboard_work;
 mod date_control;
 mod detail_tokens;
+mod device_icons;
 mod device_work;
 mod devices;
 mod edge_dock;
@@ -2392,6 +2393,7 @@ impl TrayApp {
         let advanced_settings =
             advanced_settings::Settings::new(options.config.scanner.clone(), state_root.clone());
         let appearance = appearance::Settings::open(&state_root, &ctx);
+        device_icons::open(&state_root, &ctx);
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root, options.new_profile)?;
         tray.sync_window_mode(chrome.window_mode());
