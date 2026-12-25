@@ -1,7 +1,7 @@
 //! The terminal itself: the keys it sends, its size, and how it gets back to normal.
 
 use std::io::{self, IsTerminal, Write};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, MutexGuard, Once};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,6 +78,10 @@ pub(super) fn interactive() -> bool {
 /// What to undo. It is kept here so that a panic on any thread can do it too.
 static OPEN: Mutex<Option<(system::Modes, bool)>> = Mutex::new(None);
 
+fn opened() -> MutexGuard<'static, Option<(system::Modes, bool)>> {
+    OPEN.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 // Lines never wrap, and nothing is left in the scrollback.
 const ENTER: &str = "\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[2J";
 const LEAVE: &str = "\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1049l";
@@ -94,6 +98,10 @@ impl Raw {
     /// The whole terminal, with what was in it before kept aside.
     pub(super) fn screen() -> io::Result<Self> {
         let raw = Self::enter(true)?;
+        // Only now is there something to leave. A console without escape sequences never gets one.
+        if let Some((_, screen)) = &mut *opened() {
+            *screen = true;
+        }
         print(ENTER)?;
         Ok(raw)
     }
@@ -109,7 +117,7 @@ impl Raw {
             }));
         });
         let modes = system::modes()?;
-        *OPEN.lock().unwrap_or_else(|poison| poison.into_inner()) = Some((modes, screen));
+        *opened() = Some((modes, false));
         let raw = Self;
         system::raw(screen)?;
         Ok(raw)
@@ -125,16 +133,11 @@ impl Drop for Raw {
 /// Whether the screen is still ours. A crash of a background task gives it back, and the rest of
 /// the program goes on.
 pub(super) fn open() -> bool {
-    OPEN.lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .is_some()
+    opened().is_some()
 }
 
 pub(super) fn leave() {
-    let open = OPEN
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .take();
+    let open = opened().take();
     if let Some((modes, screen)) = open {
         if screen {
             let _ = print(LEAVE);
@@ -323,8 +326,12 @@ mod system {
         }
         let input_mode = modes.input
             & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)
-            | ENABLE_VIRTUAL_TERMINAL_INPUT
-            | ENABLE_WINDOW_INPUT;
+            | if screen {
+                ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT
+            } else {
+                // A secret can be typed in an old console too, which refuses these.
+                0
+            };
         done(unsafe { SetConsoleMode(input(), input_mode) })
     }
 
