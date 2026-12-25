@@ -549,6 +549,19 @@ pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palett
     }
 }
 
+/// The arrow of a refresh button.
+pub(in crate::windows) fn refresh(size: i32, ink: Color32, palette: Palette) -> Rc<Picture> {
+    const ARROW: marks::Logo = (
+        "refresh",
+        r#"<svg viewBox="1 .9 22.14 22.14" fill="none" stroke="currentColor"><path stroke-width="3" d="M18.75 6.02A8.6 8.6 0 1 1 9.46 4.17"/><path stroke-width="2.6" d="M9.46 11.08V2.76H1"/></svg>"#,
+    );
+    let look = Look {
+        ink,
+        ..Look::on_card(palette)
+    };
+    shape(ARROW, size, look)
+}
+
 /// A logo, drawn once for each size and color.
 pub(super) fn shape(logo: marks::Logo, size: i32, look: Look) -> Rc<Picture> {
     const KEPT: usize = 64;

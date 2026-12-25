@@ -6,7 +6,7 @@ use super::appearance::Palette;
 use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
 use super::{limit_providers, limit_settings, tool_limits};
-use crate::desktop_locale::{Language, fill};
+use crate::desktop_locale::{Language, language};
 #[cfg(windows)]
 use crate::desktop_look::rows::{choices, menu};
 use crate::hub::shared_settings::has_address;
@@ -494,9 +494,9 @@ impl AccountChoice {
         if accounts.len() < 2 && *self == Self::Lowest {
             return;
         }
-        let one = match (*self, accounts.first()) {
-            (Self::One(id), _) => id,
-            (_, first) => first.map_or(0, |owner| owner.id),
+        let one = match *self {
+            Self::One(id) => id,
+            _ => accounts.first().map_or(0, |owner| owner.id),
         };
         let modes = [
             (Self::Lowest, "Lowest remaining"),
@@ -504,17 +504,35 @@ impl AccountChoice {
             (Self::One(one), "Specific account"),
         ];
         choices(ui, "Account", self, &modes);
-        let Self::One(id) = self else { return };
-        let name = |(index, owner): (usize, &&Owner)| match &owner.name {
-            Some(name) => limit_settings::account_label(ui.ctx(), name).into_owned(),
-            None => fill(ui, "Account {number}", &[("number", &(index + 1))]),
-        };
-        let names: Vec<_> = accounts.iter().enumerate().map(name).collect();
-        let shown = accounts.iter().position(|owner| owner.id == *id);
-        let shown = shown.map_or("No matching account", |index| &names[index]);
-        let names = names.iter().map(String::as_str);
-        if let Some(index) = menu(ui, "Choose account", shown, names) {
-            *id = accounts[index].id;
+        if let Self::One(id) = self {
+            account_menu(ui, id, &accounts);
+        }
+    }
+}
+
+/// Chooses one of a tool's accounts.
+pub(super) fn account_menu(ui: &mut Ui, id: &mut u64, accounts: &[&Owner]) {
+    let names = account_names(ui, accounts);
+    let shown = accounts.iter().position(|owner| owner.id == *id);
+    let shown = shown.map_or("No matching account", |index| &names[index]);
+    if let Some(index) = menu(ui, "Choose account", shown, names.iter()) {
+        *id = accounts[index].id;
+    }
+}
+
+pub(super) fn account_names(ui: &Ui, accounts: &[&Owner]) -> Vec<String> {
+    let (language, mask) = (language(ui), limit_settings::masks_emails(ui.ctx()));
+    let name = |(index, owner): (usize, &&Owner)| owner.label(language, index, mask);
+    accounts.iter().enumerate().map(name).collect()
+}
+
+impl Owner {
+    /// `index` is its place among the accounts of the tool.
+    pub(super) fn label(&self, language: Language, index: usize, mask: bool) -> String {
+        match &self.name {
+            Some(name) if mask => limit_settings::mask_emails(name),
+            Some(name) => name.clone(),
+            None => language.fill("Account {number}", &[("number", &(index + 1))]),
         }
     }
 }
@@ -826,9 +844,15 @@ pub(super) fn leading(quotas: &[Quota]) -> Vec<&Quota> {
     leading
 }
 
-/// The first account of a provider. Codex and Claude Code have one.
-pub(super) fn find(quotas: &[Quota], provider: Provider) -> Option<&Quota> {
-    quotas.iter().find(|quota| quota.provider == provider)
+/// The account a provider is signed in to, or else its first one.
+pub(super) fn find<'a>(
+    quotas: impl IntoIterator<Item = &'a Quota>,
+    provider: Provider,
+) -> Option<&'a Quota> {
+    let own = quotas
+        .into_iter()
+        .filter(|quota| quota.provider == provider);
+    own.min_by_key(|quota| quota.owner.away)
 }
 
 /// Codex and Claude Code, then every provider with a reading or already in use.

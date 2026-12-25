@@ -69,6 +69,10 @@ struct Layout {
     detail_size: Option<Size>,
     detail_custom_scale: u8,
     warn_colors: bool,
+    /// The ring of a tool at work turns.
+    running_mark: bool,
+    /// The accounts whose limits the dock leaves out.
+    hidden_accounts: Vec<u64>,
     #[serde(deserialize_with = "profile_json::read_known")]
     quota_history: QuotaHistory,
     /// The three rows of a dock from before new ones began with the limits. A file that says
@@ -208,6 +212,8 @@ impl Default for Layout {
             detail_size: None,
             detail_custom_scale: 100,
             warn_colors: false,
+            running_mark: true,
+            hidden_accounts: Vec::new(),
             quota_history: QuotaHistory::default(),
             order: None,
             items: None,
@@ -344,7 +350,7 @@ pub(super) struct Dock {
     /// Whether `windows` has the docks that the settings and displays need.
     placed: bool,
     sender: Sender<Action>,
-    last_style: Option<(Palette, Language, TextSize, currency::Display, bool)>,
+    last_style: Option<(Palette, Language, TextSize, currency::Display, bool, bool)>,
     last_forecast: Option<String>,
     expiry: Option<Instant>,
     dirty: bool,
@@ -537,7 +543,9 @@ impl Dock {
                 }
             });
             card(ui, "Items & indicators", |ui| {
-                if let Some(items) = items::editor(ui, &next.items(), next.is_new(), quotas) {
+                let (items, new) = (next.items(), next.is_new());
+                let hidden = &mut next.hidden_accounts;
+                if let Some(items) = items::editor(ui, &items, new, quotas, hidden) {
                     if items.is_none() {
                         next.order = None;
                     }
@@ -546,6 +554,7 @@ impl Dock {
                 let opens = &QuotaHistory::ALL;
                 pick(ui, "Quota history", &mut next.quota_history, opens);
                 switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
+                switch_row(ui, "Show running indicator", &mut next.running_mark);
             });
             card(ui, "Size & appearance", |ui| {
                 chosen |= choices(ui, "Size", &mut next.size, &Size::ALL);
@@ -643,7 +652,8 @@ impl Dock {
         let palette = Palette::active(ctx);
         let show_used = limit_settings::show_used(ctx);
         let language = language_of(ctx);
-        let style = (palette, language, text_size, currency, show_used);
+        let masked = limit_settings::masks_emails(ctx);
+        let style = (palette, language, text_size, currency, show_used, masked);
         let forecast = super::reset_forecast::line(ctx);
         if !self.dirty
             && self.last_style == Some(style)
@@ -665,6 +675,9 @@ impl Dock {
             automatic: self.saved.items.is_none() && self.saved.order.is_some(),
             history: self.saved.quota_history != QuotaHistory::Off,
             forecast,
+            running: self.saved.running_mark,
+            mask_emails: limit_settings::masks_emails(ctx),
+            hidden: self.saved.hidden_accounts.clone(),
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
         self.expiry = next;
@@ -703,10 +716,10 @@ impl Dock {
             }
             let (wake, sender) = (ctx.clone(), self.sender.clone());
             let open = move |item| {
-                let action = if matches!(item, Item::Sessions { .. }) {
-                    Action::Sessions
-                } else {
-                    Action::Show
+                let action = match item {
+                    Item::Sessions { .. } => Action::Sessions,
+                    Item::Refresh => Action::RefreshTray,
+                    _ => Action::Show,
                 };
                 dispatch(&sender, &wake, action);
             };
