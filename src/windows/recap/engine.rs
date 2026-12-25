@@ -699,6 +699,14 @@ impl Shared {
         }
     }
 
+    /// Nothing is drawn after an error, so nothing has to be kept for it either.
+    fn add(&mut self, orders: &mut Vec<Order>) {
+        self.orders.append(orders);
+        if self.error.is_some() {
+            self.orders.clear();
+        }
+    }
+
     fn follow(&mut self, gl: &Arc<glow::Context>) -> Result<(), String> {
         if self.engine.is_none() {
             self.engine = Some(Engine::new(Arc::clone(gl))?);
@@ -718,7 +726,7 @@ pub(super) struct Canvas(Arc<Mutex<Shared>>);
 
 impl Canvas {
     pub(super) fn paint(&self, rect: Rect, orders: &mut Vec<Order>, frame: Frame) -> Shape {
-        self.0.lock().orders.append(orders);
+        self.0.lock().add(orders);
         let shared = Arc::clone(&self.0);
         let draw = CallbackFn::new(move |info, painter| {
             let mut shared = shared.lock();
@@ -744,6 +752,7 @@ impl Canvas {
                 shared.refuse(error.clone());
                 shared.error = Some(error);
                 shared.engine = None;
+                shared.orders.clear();
             }
             // SAFETY: As above.
             unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, screen) };
@@ -783,5 +792,23 @@ impl Still {
         engine.follow(Order::Deal(self.seed))?;
         engine.follow(self.order)?;
         engine.still(&self.frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_piles_up_after_an_error() {
+        let mut shared = Shared::default();
+        let deal = || vec![Order::Deal(vec![[0.0; 4]; 3])];
+        shared.add(&mut deal());
+        shared.add(&mut deal());
+        assert_eq!(shared.orders.len(), 2);
+        shared.error = Some("lost".into());
+        let mut orders = deal();
+        shared.add(&mut orders);
+        assert!(shared.orders.is_empty() && orders.is_empty());
     }
 }
