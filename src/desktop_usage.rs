@@ -190,7 +190,7 @@ impl Latest {
 fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
     let path = |name| {
         let value = std::env::var_os(name).filter(|value| !value.is_empty());
-        value.map(std::path::absolute).transpose()
+        value.map(crate::platform::absolute).transpose()
     };
     let home = std::env::home_dir()
         .filter(|home| home.is_absolute())
@@ -203,7 +203,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
     let exports = tokscale.unwrap_or_else(|| Config::default_tokscale_config(&home));
     Ok(Config {
         scanner: program(scanner),
-        cache: std::path::absolute(profile)?.join("tokscale"),
+        cache: crate::platform::absolute(profile)?.join("tokscale"),
         codex_home: folder("CODEX_HOME", ".codex")?,
         claude_home: folder("CLAUDE_CONFIG_DIR", ".claude")?,
         scanner_home: home.clone(),
