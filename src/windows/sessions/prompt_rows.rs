@@ -408,6 +408,7 @@ mod tests {
             rows,
             groups,
             complete: true,
+            cut: false,
         }
     }
 
@@ -762,6 +763,7 @@ mod tests {
             rows,
             groups,
             complete: true,
+            cut: false,
         };
         let mut view = PromptRows::default();
         for (range, expected) in [

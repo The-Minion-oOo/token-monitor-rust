@@ -1,6 +1,6 @@
 use super::{
-    Backing, FILE_LIMIT, Operation, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns,
-    clean_title, finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview,
+    Backing, Operation, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
+    finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
@@ -267,15 +267,15 @@ pub(super) fn read_turns(
         .open()
         .and_then(reader)
         .map_err(|_| "DeepSeek Harness transcript is unavailable.")?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let room = Room::new();
     let mut entries = Vec::new();
     let mut session_id = None;
     let mut legacy_cut = None;
     let mut tagged_cut = None;
     let mut seeded = false;
     let mut valid = true;
-    let scan = for_reader(file.take(FILE_LIMIT + 1), 0, &cancelled, |line| {
-        if entries.len() >= TURN_LIMIT * 2 || std::time::Instant::now() >= deadline {
+    let scan = for_reader(file, 0, &cancelled, |line| {
+        if room.is_full(entries.len() / 2) {
             return false;
         }
         let Some(record) = parse_line(line) else {
@@ -297,7 +297,7 @@ pub(super) fn read_turns(
         true
     });
     let complete = match scan {
-        Ok(scan) => scan.complete && valid && scan.next < FILE_LIMIT,
+        Ok(scan) => scan.complete && valid,
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && !entries.is_empty() => false,
         Err(_) => return Err("Could not read the DeepSeek Harness transcript."),
     };
@@ -320,7 +320,9 @@ pub(super) fn read_turns(
             }
         }
     }
-    Ok(finish_turns(rows, parser.prompts, complete, false))
+    let mut turns = finish_turns(rows, parser.prompts, complete, false);
+    turns.cut = room.cut.get();
+    Ok(turns)
 }
 
 #[cfg(test)]

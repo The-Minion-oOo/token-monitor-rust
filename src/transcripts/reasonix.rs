@@ -1,7 +1,6 @@
 use super::{
-    Backing, FILE_LIMIT, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns, add_tool,
-    after_blocks, clean_title, finish_turns, for_reader, model_name, open_local, ordinary, preview,
-    timestamp,
+    Backing, Room, Sources, Transcript, Turn, TurnParser, Turns, add_tool, after_blocks,
+    clean_title, finish_turns, for_reader, model_name, open_local, ordinary, preview, timestamp,
 };
 use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Session, SessionCost, Tokens, Tool, reasonix_state};
@@ -224,7 +223,7 @@ pub(crate) fn append_sessions(
             let events = directory.join(format!("{stem}.events.jsonl"));
             let transcript = fs::symlink_metadata(&events)
                 .ok()
-                .filter(|meta| meta.is_file() && ordinary(meta) && meta.len() <= FILE_LIMIT)
+                .filter(|meta| meta.is_file() && ordinary(meta))
                 .map(|meta| Transcript {
                     tool: Tool::Reasonix,
                     path: events,
@@ -511,14 +510,14 @@ pub(super) fn read_turns(
     let file = source
         .open()
         .map_err(|_| "Reasonix session transcript is unavailable.")?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let room = Room::new();
     let mut format = None;
     let mut snapshot = Vec::new();
     let mut legacy = Legacy::default();
     let mut records = 0;
-    let scan = for_reader(file.take(FILE_LIMIT + 1), 0, &cancelled, |line| {
+    let scan = for_reader(file, 0, &cancelled, |line| {
         records += 1;
-        if records > TURN_LIMIT * 10 || std::time::Instant::now() >= deadline {
+        if room.is_full(records / 10) {
             return false;
         }
         let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
@@ -579,7 +578,7 @@ pub(super) fn read_turns(
             } else if record["message_index"].as_u64() != Some(snapshot.len() as u64) {
                 return false;
             }
-            if snapshot.len() + messages.len() > TURN_LIMIT {
+            if room.is_full((snapshot.len() + messages.len()).saturating_sub(1)) {
                 return false;
             }
             let time = (root_kind == "append").then(|| date(&[&record])).flatten();
@@ -589,7 +588,7 @@ pub(super) fn read_turns(
                     .map(|message| snapshot_message(message, time)),
             );
         } else {
-            if legacy.messages.len() >= TURN_LIMIT {
+            if room.is_full(legacy.messages.len()) {
                 return false;
             }
             legacy.push(kind, &record, payload);
@@ -611,12 +610,9 @@ pub(super) fn read_turns(
             Message::Ignored => (),
         }
     }
-    Ok(finish_turns(
-        rows,
-        parser.prompts,
-        scan.complete && scan.next < FILE_LIMIT,
-        true,
-    ))
+    let mut turns = finish_turns(rows, parser.prompts, scan.complete, true);
+    turns.cut = room.cut.get();
+    Ok(turns)
 }
 
 #[cfg(test)]
