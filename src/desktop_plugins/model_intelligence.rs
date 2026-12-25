@@ -391,11 +391,10 @@ impl Monitor {
     }
 
     /// Saves the scores of a package before it is installed.
-    pub(super) fn install(&mut self, source: Option<&str>) -> io::Result<()> {
-        let scores = source.and_then(Scores::packaged);
+    pub(super) fn install(&mut self, scores: Option<&Scores>) -> io::Result<()> {
         let scores = scores.ok_or(io::ErrorKind::InvalidData)?;
         self.close();
-        self.files.install(&scores)
+        self.files.install(scores)
     }
 
     pub(super) fn uninstall(&mut self, keep_data: bool) -> io::Result<()> {
@@ -564,8 +563,9 @@ pub(crate) mod tests {
         let read = |monitor: &mut Monitor| wait_for(|| monitor.open(false, &ctx));
         assert!(matches!(read(&mut monitor), Reading::Unreadable));
         assert!(monitor.install(None).is_err());
-        assert!(monitor.install(Some("export const models = []")).is_err());
-        monitor.install(Some(&source("2026-12-10"))).unwrap();
+        assert!(Scores::packaged("export const models = []").is_none());
+        let packaged = Scores::packaged(&source("2026-12-10"));
+        monitor.install(packaged.as_ref()).unwrap();
         let Reading::Ready(status) = read(&mut monitor) else {
             panic!("the scores can't be read")
         };

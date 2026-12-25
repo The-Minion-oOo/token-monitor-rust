@@ -859,7 +859,7 @@ mod tests {
     fn a_filter_hides_plugins_of_another_type() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         plugins.add(true);
         plugins.clear_preview();
         for (kind, [alerts, models]) in [
@@ -895,17 +895,65 @@ mod tests {
     }
 
     #[test]
+    fn a_package_file_is_ready_to_install_when_its_review_arrives() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("fixture.tmplugin");
+        let source = crate::desktop_plugins::model_intelligence::tests::source("2026-12-10");
+        let package = serde_json::json!({
+            "format": 2,
+            "manifest": {
+                "tmApi": 1, "id": "model-intelligence", "version": "0.1.0",
+                "name": {"en": "Fixture"}, "ui": "ui.mjs", "files": ["ui.mjs", "snapshot.mjs"],
+            },
+            "files": {"ui.mjs": "Ly8gZml4dHVyZQ==", "snapshot.mjs": STANDARD.encode(source)},
+        });
+        std::fs::write(&path, package.to_string()).unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        let ctx = Context::default();
+        plugins.review(path, &ctx);
+        wait_for(|| plugins.poll(&ctx).then_some(()));
+        // Only the scores themselves came back, not their text.
+        assert!(plugins.preview.as_ref().unwrap().model_scores.is_none());
+        assert_eq!(plugins.scores.as_ref().unwrap().models.len(), 7);
+        plugins.clear_preview();
+        assert!(plugins.scores.is_none());
+    }
+
+    #[test]
+    fn a_review_and_its_messages_follow_the_language() {
+        let words = [
+            "Adds to {targets}",
+            "Replaces {targets}",
+            "Changes the look of {targets}",
+            "Has its own settings",
+            "Has 1 Limits module",
+            "Has {count} Limits modules",
+            "Page",
+            "Notch",
+            "Dashboard card",
+            "Dashboard page",
+            "Codex session quota is low · {left}% left",
+            "Codex session quota recovered · {left}% left",
+            "Codex session quota is full",
+            "Dismiss",
+        ];
+        for word in words {
+            assert_ne!(Language::Korean.phrase(word), word);
+        }
+    }
+
+    #[test]
     fn model_scores_come_from_the_package_and_leave_with_the_plugin() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        let mut report = package("model-intelligence", MODEL_INTELLIGENCE[0].digest);
-        let scores = report.model_scores.take();
-        plugins.preview = Some(report);
+        let report = package("model-intelligence", MODEL_INTELLIGENCE[0].digest);
+        plugins.look_at(report.into());
+        let scores = plugins.scores.take();
         plugins.add(true);
         // Without its scores the plugin isn't installed.
         assert!(!plugins.has(Plugin::ModelIntelligence) && plugins.settings_error.is_some());
 
-        plugins.preview.as_mut().unwrap().model_scores = scores;
+        plugins.scores = scores;
         plugins.add(true);
         assert!(plugins.settings_error.is_none());
         let ctx = Context::default();
@@ -977,7 +1025,7 @@ mod tests {
             let updates = plugins.saved.model_updates;
             (plugins.running(Plugin::ModelIntelligence), updates)
         };
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         click(&mut plugins, "Install and enable");
         // Nothing happens before the answer, which names the whole address.
         assert!(!plugins.has(Plugin::ModelIntelligence));
@@ -1002,7 +1050,7 @@ mod tests {
 
         // After a new installation the question comes back.
         plugins.uninstall(Plugin::ModelIntelligence, true);
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         click(&mut plugins, "Install only");
         assert_eq!(running(&plugins), (false, false));
         click(&mut plugins, switch);
@@ -1039,7 +1087,7 @@ mod tests {
         let mut plugins = installed(profile.path());
         let alerts = plugins.saved.quota_revision;
         assert_eq!(plugins.dashboard_pages(), []);
-        plugins.preview = Some(package("model-intelligence", MODEL_INTELLIGENCE[0].digest));
+        plugins.look_at(package("model-intelligence", MODEL_INTELLIGENCE[0].digest).into());
         plugins.add(true);
         assert_eq!(plugins.summary(Language::English), "2 of 2 on");
         assert_eq!(
