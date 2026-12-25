@@ -567,7 +567,7 @@ fn button_frame(ui: &mut Ui, width: f32, name: &str, on: Option<bool>) -> Respon
     };
     let line = Stroke::new(1.0, look.line(if on { 0.22 } else { 0.13 }));
     let painter = ui.painter();
-    painter.rect(rect, 8, look.overlay(fill), line, StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, rect, 8, look.overlay(fill), line);
     focus_ring(ui, &response, rect, 8);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -601,7 +601,7 @@ fn toggle(ui: &mut Ui, label: &str, on: &mut bool) {
     };
     let line = Stroke::new(1.0, line);
     let painter = ui.painter();
-    painter.rect(rect, 8, look.overlay(fill), line, StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, rect, 8, look.overlay(fill), line);
     focus_ring(ui, &response, rect, 8);
     let at = rect.center() - text.size() / 2.0;
     ui.painter()
@@ -819,8 +819,7 @@ fn metric_tabs(ui: &mut Ui, page: &Page<'_>, press: &mut Option<Press>) {
         tab.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, name));
         if selected {
             let line = Stroke::new(1.0, look.line(0.13));
-            ui.painter()
-                .rect(place, 6, look.overlay(0.11), line, StrokeKind::Inside);
+            crate::desktop_look::bordered(ui.painter(), place, 6, look.overlay(0.11), line);
         }
         focus_ring(ui, &tab, place.shrink(2.0), 4);
         let color = match (selected, tab.hovered()) {
