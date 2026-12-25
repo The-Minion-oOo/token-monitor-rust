@@ -156,8 +156,9 @@ impl Report for Dashboard {
         true
     }
 
-    fn note(&self, note: Note) {
+    fn note(&self, note: Note) -> io::Result<()> {
         self.update(|board| board.note(note));
+        Ok(())
     }
 
     /// New usage does not wait for the whole interval, unless a longer one was chosen.

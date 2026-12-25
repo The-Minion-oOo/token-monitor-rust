@@ -6,6 +6,7 @@ mod hub_stream;
 mod hub_wire;
 mod js_json;
 mod language;
+mod output;
 pub mod plugin_package;
 mod profile_json;
 mod scanner_report;
@@ -137,10 +138,12 @@ pub fn run_desktop() -> eframe::Result {
     result
 }
 
+pub use output::warn;
+
 pub fn run_hub() -> std::io::Result<()> {
-    standalone::run()
+    output::finish(standalone::run())
 }
 
 pub fn run_agent() -> std::io::Result<()> {
-    agent::run()
+    output::finish(agent::run())
 }

@@ -14,6 +14,7 @@ mod words;
 use crate::hub::{self, DEFAULT_BIND, SECRET_ENV};
 use crate::hub_endpoint::{Endpoint, read_json};
 use crate::language::Language;
+use crate::output::{say, warn};
 use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
@@ -175,7 +176,7 @@ fn claim_usage(folder: Option<&Path>) -> io::Result<Option<File>> {
             "Token Monitor already sends the usage of this computer. Quit the app or the other agent first.",
         )),
         Err(_) => {
-            eprintln!("Could not check whether another program sends the usage of this computer.");
+            warn("Could not check whether another program sends the usage of this computer.");
             Ok(None)
         }
         claimed => claimed,
@@ -284,7 +285,9 @@ fn note_environment(saved: &Settings, role: Role, environment: Option<&str>) {
         &saved.secret
     };
     if environment.is_some() && own.is_some() {
-        eprintln!("The secret in {SECRET_ENV} is used instead of the saved one.");
+        warn(format_args!(
+            "The secret in {SECRET_ENV} is used instead of the saved one."
+        ));
     }
 }
 
@@ -317,7 +320,7 @@ fn set_up(folder: &Path) -> io::Result<bool> {
                 io::ErrorKind::Interrupted | io::ErrorKind::UnexpectedEof
             ) =>
         {
-            println!("Nothing was saved.");
+            say("Nothing was saved.")?;
             Ok(false)
         }
         result => result,
@@ -392,8 +395,9 @@ fn start_once(preview: bool) -> io::Result<()> {
 
 fn start_with(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let Some(options) = Options::parse(args)? else {
-        println!("{HELP}\nSet {SECRET_ENV} before uploading usage.");
-        return Ok(());
+        return say(format_args!(
+            "{HELP}\nSet {SECRET_ENV} before uploading usage."
+        ));
     };
     start(Some(options), None, None)
 }
@@ -430,7 +434,7 @@ fn start(
             None => (None, None),
         };
         if let (None, Some(address)) = (&dashboard, address) {
-            println!("Token Monitor Hub listening on {address}");
+            say(format_args!("Token Monitor Hub listening on {address}"))?;
         }
         let watch = server.as_ref().map(hub::Server::watch);
         let serve = async {
@@ -483,7 +487,8 @@ trait Report {
         false
     }
 
-    fn note(&self, note: Note);
+    /// An error means that nobody can see it any more, and ends the agent.
+    fn note(&self, note: Note) -> io::Result<()>;
 
     /// Waits for the next turn. `sent` says that the last one went well.
     async fn wait(&self, delay: Duration, _sent: bool) {
@@ -495,15 +500,16 @@ trait Report {
 struct Lines;
 
 impl Report for Lines {
-    fn note(&self, note: Note) {
+    fn note(&self, note: Note) -> io::Result<()> {
         match note {
             Note::Sending => (),
-            Note::Shared(body) => println!(
+            Note::Shared(body) => say(format_args!(
                 "Shared {} Today tokens.",
                 body["periods"]["today"]["totalTokens"]
-            ),
-            Note::Failed { error, .. } => eprintln!("{error} Retrying."),
+            ))?,
+            Note::Failed { error, .. } => warn(format_args!("{error} Retrying.")),
         }
+        Ok(())
     }
 }
 
@@ -594,8 +600,7 @@ impl Sender {
             Ok(body)
         };
         let Some(endpoint) = &self.endpoint else {
-            println!("{}", serde_json::to_string_pretty(&collect().await?)?);
-            return Ok(());
+            return say(serde_json::to_string_pretty(&collect().await?)?);
         };
         let client = client()?;
         share(
@@ -669,7 +674,8 @@ async fn share(
                     Scan { body, day, at }
                 }
             };
-            report.note(Note::Sending);
+            // Only a finished turn can end the agent.
+            let _ = report.note(Note::Sending);
             match send(&scan.body).await {
                 Ok(()) => Ok(scan),
                 Err(error) => {
@@ -682,7 +688,7 @@ async fn share(
         let sent = result.is_ok();
         let delay = match result {
             Ok(scan) => {
-                report.note(Note::Shared(&scan.body));
+                report.note(Note::Shared(&scan.body))?;
                 if once {
                     return Ok(());
                 }
@@ -696,7 +702,7 @@ async fn share(
                 report.note(Note::Failed {
                     error: &error,
                     scanned: waiting.is_some(),
-                });
+                })?;
                 let delay = retry;
                 retry = next_retry(retry, waiting.is_some(), interval);
                 delay.min(interval)

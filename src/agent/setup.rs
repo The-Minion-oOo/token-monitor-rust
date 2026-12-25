@@ -5,6 +5,7 @@ use super::{invalid, parse_clients, term, valid_name};
 use crate::hub::HubSettings;
 use crate::hub_endpoint::Endpoint;
 use crate::language::Language;
+use crate::output::say;
 use std::io::{self, BufRead};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -21,14 +22,15 @@ pub(super) struct Terminal;
 
 impl Ask for Terminal {
     fn say(&mut self, text: &str) {
-        println!("{}", term::printable(text));
+        // A reader that has gone answers no question either.
+        let _ = say(term::printable(text));
     }
 
     fn line(&mut self, question: &str) -> io::Result<String> {
         term::print(&term::printable(question))?;
         let mut answer = String::new();
         if io::stdin().lock().read_line(&mut answer)? == 0 {
-            println!();
+            say("")?;
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         Ok(answer)
@@ -37,7 +39,7 @@ impl Ask for Terminal {
     fn secret(&mut self, question: &str) -> io::Result<String> {
         term::print(&term::printable(question))?;
         let answer = term::hidden_line();
-        println!();
+        say("")?;
         answer
     }
 }

@@ -1,4 +1,5 @@
 use crate::hub::{DEFAULT_BIND, HubSettings, SECRET_ENV, Server};
+use crate::output::say;
 use crate::profile_json;
 use std::ffi::OsString;
 use std::fs::File;
@@ -70,8 +71,9 @@ fn usage_error(message: &str) -> io::Error {
 
 pub(crate) fn run() -> io::Result<()> {
     let Some(options) = Options::parse(std::env::args_os().skip(1))? else {
-        println!("{HELP}\nDefault bind {DEFAULT_BIND}. Set {SECRET_ENV} before starting.");
-        return Ok(());
+        return say(format_args!(
+            "{HELP}\nDefault bind {DEFAULT_BIND}. Set {SECRET_ENV} before starting."
+        ));
     };
     let secret = std::env::var(SECRET_ENV).unwrap_or_default();
     let settings = HubSettings::new(&options.bind, secret)?
@@ -88,7 +90,10 @@ pub(crate) fn run() -> io::Result<()> {
     runtime.block_on(async {
         let shutdown = Shutdown::new(false)?;
         let server = start.open()?;
-        println!("Token Monitor Hub listening on {}", server.address()?);
+        say(format_args!(
+            "Token Monitor Hub listening on {}",
+            server.address()?
+        ))?;
         server.serve(shutdown.requested()).await
     })
 }

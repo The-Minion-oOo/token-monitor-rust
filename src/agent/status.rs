@@ -5,6 +5,7 @@ use super::{Sender, client, invalid, term};
 use crate::hub::SECRET_ENV;
 use crate::hub_endpoint::{Endpoint, read_json};
 use crate::language::Language;
+use crate::output::say;
 use crate::scanner_report::ModelReport;
 use crate::this_computer;
 use reqwest::StatusCode;
@@ -32,7 +33,11 @@ pub(super) fn run(folder: &Path) -> io::Result<()> {
     let rows = runtime.block_on(rows(&settings, role, folder, environment.as_deref()));
     for row in &rows {
         let mark = if row.problem { '!' } else { ' ' };
-        println!("{mark} {:<10} {}", row.name, term::printable(&row.value));
+        say(format_args!(
+            "{mark} {:<10} {}",
+            row.name,
+            term::printable(&row.value)
+        ))?;
     }
     if rows.iter().any(|row| row.problem) {
         return Err(io::Error::other("Something needs attention."));
