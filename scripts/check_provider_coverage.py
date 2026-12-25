@@ -12,6 +12,8 @@ REFERENCE_COMMIT = "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4"
 ROOT = Path(__file__).resolve().parents[1]
 USAGE_STEPS = {"7.5", *(f"11.{index}" for index in range(2, 11))}
 QUOTA_STEPS = {"10.1", "10.2", "11.11", "11.12", "11.13"}
+# Tools a later release added. They leave this list when the reference moves to that release.
+LATER_USAGE = {"Raven": "raven", "Augment Code": "augment"}
 QUOTA_ALIASES = {
     "alibaba-token": "alibaba",
     "alibaba-token-cn": "alibaba",
@@ -167,6 +169,9 @@ def check_coverage(reference):
         usage_ids.extend(usage_names)
         limit_ids.extend(limit_names)
 
+    check_rust_catalog(usage_ids, limit_ids, limits_open)
+    documented = [row for row in documented if row[0] not in LATER_USAGE]
+    usage_ids = [usage for usage in usage_ids if usage not in LATER_USAGE.values()]
     if documented != published:
         different = set(documented).symmetric_difference(published)
         raise SystemExit(
@@ -181,7 +186,6 @@ def check_coverage(reference):
         catalog = re.findall(r"^\s*\{ id: '([^']+)'", reference_file(reference, path), re.M)
         if ids != catalog:
             raise SystemExit(f"IDs in {path} do not match the documented IDs in catalog order")
-    check_rust_catalog(usage_ids, limit_ids, limits_open)
 
     return {
         "reference_commit": commit,

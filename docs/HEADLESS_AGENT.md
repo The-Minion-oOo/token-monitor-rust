@@ -6,7 +6,7 @@ Run the agent on the machine that has the usage files. On WSL, run it inside the
 cargo build --release --locked --bin token-monitor-agent
 ```
 
-Install the pinned Tokscale build for your platform. Put it on your path or pass its location with `--scanner`. The agent scans local usage with Tokscale in offline mode. [Pinned scanner release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-f939029b)
+Install the pinned Tokscale build for your platform. Put it on your path or pass its location with `--scanner`. The agent scans local usage with Tokscale in offline mode. [Pinned scanner release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-8ec6738d)
 
 Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment, then use the address and port of your Hub.
 

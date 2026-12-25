@@ -24,6 +24,7 @@ import windows_ide_sources as ide
 import windows_regional_sources as regional
 from windows_cli_sources import amp_thread
 
+EARLIER = 'an_archive_of_the_earlier_scanner_counts_each_session_once'
 TESTS = ('copied_homes_match_the_pinned_scanner', 'a_windows_session_counts_once_after_opencode_claims_it')
 OPEN = []
 
@@ -181,6 +182,35 @@ def hermes_profile(home, mark):
             db.execute(f"UPDATE {table} SET {column} = 'hermes-profile', input_tokens = 70")
 
 
+def newer_sources(home, mark):
+    """Folders the scanner has read since 4.27.1."""
+    instant, gemini = ide.instant, home / '.gemini'
+    ide.write_antigravity_db(gemini / 'antigravity-insiders/conversations/c5d1a2e0-6b1c-4f4e-9f6a-0a5b8f1f2d11.db',
+                             [('ag-insiders-turn', (210, 6000, 20, 100))])
+    # This conversation has no database.
+    ide.write(gemini / 'antigravity-cli/brain/transcript-only/.system_generated/logs/transcript.jsonl', [
+        {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': instant(mark), 'model': 'gemini-4-neon',
+         'input_tokens': 1, 'cache_read_tokens': 200, 'output_tokens': 300, 'thinking_output_tokens': 120}], lines=True)
+    counts = {'inputTokens': 67761, 'outputTokens': 407, 'cachedReadTokens': 66560, 'cacheCreationTokens': 0,
+              'reasoningTokens': 272, 'totalTokens': 68168, 'modelCalls': 1}
+    session = counts | {'modelUsage': {'grok-4.7': counts}, 'turnCount': 1, 'primaryModelId': 'grok-4.7'}
+    ide.write(home / '.grok/agent-host/sessions/hosted/usage.json', {
+        'sessionId': 'hosted', 'updatedAt': instant(mark), 'session': session,
+        'turns': [session | {'turnNumber': 1, 'endedAt': instant(mark), 'turnId': 'turn'}]})
+    call = {'schema_version': 2, 'ts': instant(mark), 'model': 'claude-sonnet-4-5', 'session_key': 'cli:one',
+            'root_session_key': 'cli:one', 'finish_reason': 'stop', 'input_tokens': 100, 'output_tokens': 50,
+            'cache_read_tokens': 20, 'cache_write_tokens': 5, 'reasoning_tokens': 30, 'cost_usd': 0.01}
+    # Raven logs the call of a subagent a second time.
+    ide.write(home / f'.raven/telemetry/usage-{mark:%Y-%m-%d}.jsonl',
+              [call, call | {'session_key': 'cli:one:subagent:t', 'finish_reason': None}], lines=True)
+    ide.write(home / '.augment/sessions/one.json', {
+        'sessionId': 'one', 'agentState': {'modelId': 'claude-sonnet-4-5'}, 'chatHistory': [{
+            'completed': True, 'finishedAt': instant(mark), 'sequenceId': 1, 'exchange': {
+                'model_id': 'claude-sonnet-4-5', 'request_id': 'reply', 'response_nodes': [{'type': 10, 'token_usage': {
+                    'input_tokens': 1000, 'output_tokens': 50, 'cache_read_input_tokens': 200,
+                    'cache_creation_input_tokens': 7}}]}}]})
+
+
 def linux_home(home, today):
     prior = today - timedelta(days=1)
     data, code = home / '.local/share', home / '.config/Code/User'
@@ -207,6 +237,7 @@ def linux_home(home, today):
     openclaw(home, today)
     claude(home, today)
     claude_desktop_cache(home, today)
+    newer_sources(home, today)
     ide.write(home / '.config/tokscale/amp-cache/threads/T-both.json', amp_thread('T-both', today, 500))
     ide.write(data / 'amp/threads/T-both.json', amp_thread('T-both', today, 7))
     ide.write(data / 'amp/threads/T-local.json', amp_thread('T-local', today, 60))
@@ -224,10 +255,12 @@ def build_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scanner', type=Path, required=True)
+    parser.add_argument('--earlier-scanner', type=Path, help='Tokscale 4.24.0, to check an archive it wrote')
     args = parser.parse_args()
     scanner = args.scanner.resolve()
     if hashlib.sha256(scanner.read_bytes()).hexdigest() != databases.SCANNER_SHA256:
-        raise SystemExit('Use the scanner pinned by Token Monitor 0.108.0.')
+        raise SystemExit('Use the pinned Tokscale 4.27.1 scanner.')
+    tests = TESTS if args.earlier_scanner is None else (*TESTS, EARLIER)
     test = build_test()
     for module in (databases, desktop, ide, regional):
         module.open_db = open_wal
@@ -239,15 +272,17 @@ def main():
         # The scanner also looks in app-data folders and tool variables. Start from an empty
         # environment so it can only find the generated files.
         failed = False
-        for test_name in TESTS:
+        for test_name in tests:
             # A short name keeps the paths below it within SQLite's limit.
-            empty = Path(folder) / str(TESTS.index(test_name))
+            empty = Path(folder) / str(tests.index(test_name))
             empty.mkdir()
             env = {name: str(empty) for name in (
                 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP', 'TOKSCALE_CONFIG_DIR',
                 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME')}
             env |= {name: os.environ[name] for name in ('SystemRoot', 'ComSpec')}
             env |= {'TOKEN_MONITOR_TEST_SCANNER': str(scanner), 'TOKEN_MONITOR_TEST_WSL_MOUNT': str(mount)}
+            if test_name == EARLIER:
+                env['TOKEN_MONITOR_TEST_EARLIER_SCANNER'] = str(args.earlier_scanner.resolve())
             command = [test, f'usage::wsl::tests::{test_name}', '--exact', '--ignored', '--nocapture']
             failed |= subprocess.run(command, cwd=empty, env=env).returncode != 0
         for db in OPEN:

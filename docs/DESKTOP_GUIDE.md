@@ -58,7 +58,7 @@ In the current Windows build, open **Settings → General → Integrations**. Pr
 
 On Ubuntu 24.04 x64, install `binutils`, `desktop-file-utils`, `librsvg2-bin`, and `squashfs-tools`, then run `bash scripts/packaging/linux-appimage.sh`. The AppImage and SHA-256 file go into `dist`. Run `sha256sum --check *.AppImage.sha256` in that folder, make the AppImage executable with `chmod +x`, and open it. The AppImage uses its bundled Tokscale by default. On a system without FUSE, run it with `--appimage-extract-and-run` as the first argument. [AppImage launch options](https://docs.appimage.org/user-guide/run-appimages.html)
 
-On Linux x64, build the desktop app with `cargo build --release --locked --features linux-desktop --bin token-monitor-rust`. Make the pinned Linux Tokscale binary executable, then run `target/release/token-monitor-rust --scanner /path/to/tokscale`. With `tokscale` on `PATH`, you can omit `--scanner`. [Pinned Tokscale release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-f939029b)
+On Linux x64, build the desktop app with `cargo build --release --locked --features linux-desktop --bin token-monitor-rust`. Make the pinned Linux Tokscale binary executable, then run `target/release/token-monitor-rust --scanner /path/to/tokscale`. With `tokscale` on `PATH`, you can omit `--scanner`. [Pinned Tokscale release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-8ec6738d)
 
 The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from local Codex and Claude Code logs. The scanner cache lives under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](PARITY_CHECKLIST.md#15-linux-desktop)
 

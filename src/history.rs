@@ -226,6 +226,40 @@ struct Day {
     antigravity: BTreeMap<String, ToolDay>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     amp: BTreeMap<String, ToolDay>,
+    /// Tokscale up to 4.24.0 could count two copies of an Amp thread. Days without this mark may
+    /// hold both.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    amp_counted_once: bool,
+}
+
+/// These tools keep the whole usage of a session in one record. The scanner can move that record
+/// to another day, as when the session goes on or a new version dates it better.
+const ONE_RECORD: [Tool; 5] = [Tool::Zed, Tool::Amp, Tool::Mistral, Tool::Droid, Tool::Fx];
+
+type DaySessions = BTreeMap<(Tool, String), u64>;
+
+/// What a scan found on one day in the tools of `ONE_RECORD`.
+fn one_record_sessions(snapshot: &Snapshot) -> DaySessions {
+    snapshot
+        .sessions
+        .iter()
+        .filter(|row| ONE_RECORD.contains(&row.tool) && row.total() > 0)
+        .map(|row| ((row.tool, row.id.clone()), row.total()))
+        .collect()
+}
+
+#[derive(Default)]
+struct SavedDay {
+    sessions: DaySessions,
+    amp_counted_once: bool,
+}
+
+/// Today is saved more often than the days before it, so its last scan is kept for them.
+struct LatestDay {
+    day: NaiveDate,
+    scanned: DaySessions,
+    /// What was saved when moved sessions were last looked for, or before the first scan.
+    saved: SavedDay,
 }
 
 #[derive(Clone, Default)]
@@ -320,6 +354,33 @@ impl Day {
         })
     }
 
+    fn one_record(&self, sources: &Sources) -> SavedDay {
+        let sessions = self
+            .matching_tools(sources)
+            .filter(|(tool, _)| ONE_RECORD.contains(tool))
+            .flat_map(|(&tool, counts)| {
+                let rows = counts.sessions.iter().filter(|(_, tokens)| **tokens > 0);
+                rows.map(move |(id, &tokens)| ((tool, id.clone()), tokens))
+            })
+            .collect();
+        SavedDay {
+            sessions,
+            amp_counted_once: self.amp_counted_once,
+        }
+    }
+
+    fn remove(&mut self, tool: Tool, id: &str, sources: &Sources) {
+        let counts = match (tool, &sources.amp) {
+            (Tool::Amp, Some(source)) => self.amp.get_mut(source),
+            (Tool::Amp, None) => None,
+            _ => self.tools.get_mut(&tool),
+        };
+        if let Some(counts) = counts {
+            counts.sessions.remove(id);
+            counts.session_parts.remove(id);
+        }
+    }
+
     fn observe(&mut self, snapshot: &Snapshot, sources: &Sources) -> io::Result<bool> {
         let mut changed = false;
         let mut identified = BTreeMap::<Tool, (u64, Parts)>::new();
@@ -397,6 +458,10 @@ impl Day {
                 counts.unattributed = unattributed;
                 counts.unattributed_parts = parts;
             }
+        }
+        if !self.amp_counted_once && !self.amp.is_empty() {
+            self.amp_counted_once = true;
+            changed = true;
         }
         Ok(changed)
     }
@@ -604,6 +669,7 @@ pub struct Store {
     totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
     pruned: Option<NaiveDate>,
     live: Option<BTreeMap<NaiveDate, DailyTotal>>,
+    latest: Option<LatestDay>,
 }
 
 impl Store {
@@ -629,6 +695,7 @@ impl Store {
             totals: BTreeMap::new(),
             pruned: None,
             live: None,
+            latest: None,
         }
     }
 
@@ -661,6 +728,95 @@ impl Store {
         {
             let (bytes, _) = self.encode_day(&mut data, FILE_LIMIT)?;
             self.write(&self.day_path(snapshot.day), &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Drops the saved usage of a session on a day the scanner has moved it away from. `days` is
+    /// about to be recorded. Usage that is in no log any more stays.
+    pub(crate) fn drop_moved(&mut self, days: &[Snapshot]) -> io::Result<()> {
+        let mut scanned: BTreeMap<_, _> = days
+            .iter()
+            .map(|snapshot| (snapshot.day, one_record_sessions(snapshot)))
+            .collect();
+        if let Some(latest) = &self.latest {
+            let known = scanned.entry(latest.day);
+            known.or_insert_with(|| latest.scanned.clone());
+        }
+        let mut totals = DaySessions::new();
+        for (session, tokens) in scanned.values().flatten() {
+            let total = totals.entry(session.clone()).or_default();
+            *total = total.saturating_add(*tokens);
+        }
+        if totals.is_empty() || self.live.is_some() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        let mut saved = BTreeMap::new();
+        for &day in scanned.keys() {
+            if let Some(data) = self.recover_day(day)? {
+                saved.insert(day, data.one_record(&self.sources));
+            }
+        }
+        // The scans of today have already replaced what was saved for it.
+        if let Some(latest) = &mut self.latest
+            && let Some(today) = saved.get_mut(&latest.day)
+        {
+            let scanned = &scanned[&latest.day];
+            today.sessions.retain(|row, _| !scanned.contains_key(row));
+            let before = std::mem::take(&mut latest.saved);
+            today.sessions.extend(before.sessions);
+            today.amp_counted_once = before.amp_counted_once;
+        }
+
+        let mut moved = BTreeMap::<NaiveDate, Vec<(Tool, String)>>::new();
+        for (session, scanned_total) in totals {
+            let mut saved_total = 0_u64;
+            let mut two_copies = false;
+            let mut left = Vec::new();
+            for (&day, rows) in &saved {
+                let Some(&tokens) = rows.sessions.get(&session) else {
+                    continue;
+                };
+                saved_total = saved_total.saturating_add(tokens);
+                match scanned[&day].get(&session) {
+                    None => left.push((day, tokens)),
+                    Some(&now) => {
+                        two_copies |=
+                            session.0 == Tool::Amp && !rows.amp_counted_once && now < tokens;
+                    }
+                }
+            }
+            let known = if two_copies {
+                // The other copy can be longer than the one that still counts.
+                scanned_total.max(saved_total.saturating_sub(scanned_total))
+            } else {
+                scanned_total.max(saved_total)
+            };
+            let kept: u64 = left.iter().map(|(_, tokens)| tokens).sum();
+            let mut excess = scanned_total.saturating_add(kept).saturating_sub(known);
+            for (day, tokens) in left {
+                if let Some(rest) = excess.checked_sub(tokens) {
+                    excess = rest;
+                    moved.entry(day).or_default().push(session.clone());
+                }
+            }
+        }
+        for (day, sessions) in moved {
+            let Some(mut data) = self.recover_day(day)? else {
+                continue;
+            };
+            for (tool, id) in sessions {
+                data.remove(tool, &id, &self.sources);
+            }
+            let (bytes, _) = self.encode_day(&mut data, FILE_LIMIT)?;
+            self.write(&self.day_path(day), &bytes)?;
+        }
+        if let Some(day) = self.latest.as_ref().map(|latest| latest.day)
+            && let Some(data) = self.recover_day(day)?
+            && let Some(latest) = &mut self.latest
+        {
+            latest.saved = data.one_record(&self.sources);
         }
         Ok(())
     }
@@ -848,7 +1004,9 @@ impl Store {
             cursor: BTreeMap::new(),
             antigravity: BTreeMap::new(),
             amp: BTreeMap::new(),
+            amp_counted_once: false,
         });
+        self.note_latest(snapshot, &data);
         let changed = data.observe(snapshot, &self.sources)? | data.settle_all(snapshot, self);
         let mut total = data.total(&self.sources)?;
         let path = self.day_path(day);
@@ -866,6 +1024,21 @@ impl Store {
             self.totals.insert(day, (stamp, metadata.len(), total));
         }
         Ok(total)
+    }
+
+    fn note_latest(&mut self, snapshot: &Snapshot, saved: &Day) {
+        let scanned = one_record_sessions(snapshot);
+        match &mut self.latest {
+            Some(latest) if latest.day > snapshot.day => {}
+            Some(latest) if latest.day == snapshot.day => latest.scanned = scanned,
+            latest => {
+                *latest = Some(LatestDay {
+                    day: snapshot.day,
+                    scanned,
+                    saved: saved.one_record(&self.sources),
+                });
+            }
+        }
     }
 
     pub fn history(&mut self, through: NaiveDate) -> History {
@@ -1344,6 +1517,124 @@ mod tests {
         assert_eq!(retained.tokens, crate::usage::core_counts(36, 0));
         let last = temp.store().record(&snapshot(date, &[])).unwrap();
         assert_eq!(last.tokens, crate::usage::core_counts(34, 0));
+    }
+
+    /// Saves `before`, reads it again as after an update, and saves `after`. Each row holds the
+    /// day, the session and its tokens. Returns the totals of the three days.
+    fn rescanned(tool: Tool, before: &[(u32, u64)], after: &[(u32, u64)], new: bool) -> [u64; 3] {
+        let temp = Fixture::new();
+        let scan = |rows: &[(u32, u64)]| {
+            [1, 2, 3].map(|day| {
+                let rows: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.0 == day)
+                    .map(|row| (tool, Some("one"), row.1))
+                    .collect();
+                snapshot(&format!("2026-12-0{day}"), &rows)
+            })
+        };
+        let store = || {
+            temp.store().with_sources(Sources {
+                amp: Some("exports".into()),
+                ..Sources::default()
+            })
+        };
+        let mut first = store();
+        for day in scan(before) {
+            first.record(&day).unwrap();
+        }
+        if !new {
+            // As the version with the older scanner wrote it.
+            for day in ["2026-12-01", "2026-12-02", "2026-12-03"] {
+                let day = day.parse().unwrap();
+                let mut data = first.read_day(day).unwrap();
+                data.amp_counted_once = false;
+                let (bytes, _) = first.encode_day(&mut data, FILE_LIMIT).unwrap();
+                first.write(&first.day_path(day), &bytes).unwrap();
+            }
+        }
+        let mut store = store();
+        let scanned = scan(after);
+        let (days, today) = (&scanned[..2], &scanned[2]);
+        for _ in 0..2 {
+            // Today is scanned several times before the days before it.
+            store.record(today).unwrap();
+            store.record(today).unwrap();
+            store.drop_moved(days).unwrap();
+            for day in days {
+                store.record(day).unwrap();
+            }
+        }
+        let history = store.history(today.day);
+        [0, 1, 2].map(|day| history.days[day].tokens[tool.index()])
+    }
+
+    #[test]
+    fn a_moved_session_does_not_stay_on_its_old_day() {
+        // A Zed thread that went on, and whose dates the scanner then forgot.
+        let zed = |before, after| rescanned(Tool::Zed, before, after, true);
+        assert_eq!(zed(&[(1, 100), (2, 50)], &[(1, 150)]), [150, 0, 0]);
+        assert_eq!(zed(&[(1, 100), (3, 50)], &[(1, 150)]), [150, 0, 0]);
+        // One without a creation date moves to its last use.
+        assert_eq!(zed(&[(1, 100)], &[(3, 150)]), [0, 0, 150]);
+        // Mistral Vibe was dated by its end, and a large Droid log by its last change.
+        let old = |tool, before, after| rescanned(tool, before, after, false);
+        assert_eq!(old(Tool::Mistral, &[(3, 280)], &[(1, 280)]), [280, 0, 0]);
+        assert_eq!(
+            old(Tool::Droid, &[(3, 555)], &[(1, 270), (3, 285)]),
+            [270, 0, 285]
+        );
+        // The rest of a record that got shorter is in no log any more.
+        assert_eq!(zed(&[(1, 100), (2, 50)], &[(1, 100)]), [100, 50, 0]);
+        assert_eq!(zed(&[(1, 100), (2, 50)], &[]), [100, 50, 0]);
+        // Other tools can lose an old log and go on with the session.
+        assert_eq!(
+            rescanned(Tool::Claude, &[(1, 100)], &[(3, 150)], true),
+            [100, 0, 150]
+        );
+    }
+
+    #[test]
+    fn a_session_that_goes_on_while_the_app_runs_moves_with_it() {
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        let day = |day: u32, tokens: u64| {
+            let rows = [(Tool::Zed, Some("one"), tokens)];
+            snapshot(&format!("2026-12-0{day}"), &rows[..usize::from(tokens > 0)])
+        };
+        let pass = |store: &mut Store, today: (u32, u64)| {
+            store.record(&day(today.0, today.1)).unwrap();
+            let before = day(today.0 - 1, 0);
+            store.drop_moved(std::slice::from_ref(&before)).unwrap();
+            store.record(&before).unwrap();
+        };
+        pass(&mut store, (2, 100));
+        pass(&mut store, (3, 0));
+        // The next day, long after the first scans of that day.
+        pass(&mut store, (3, 150));
+        pass(&mut store, (3, 170));
+        let history = store.history("2026-12-03".parse().unwrap());
+        let tokens = |index: usize| history.days[index].tokens[Tool::Zed.index()];
+        assert_eq!((tokens(1), tokens(2)), (0, 170));
+    }
+
+    #[test]
+    fn copies_of_an_amp_thread_saved_by_an_older_version_count_once() {
+        let old = |before, after| rescanned(Tool::Amp, before, after, false);
+        // Tokscale 4.24.0 and 4.27.1 returned these numbers for the same two files.
+        assert_eq!(old(&[(1, 255), (3, 45)], &[(1, 150)]), [150, 0, 0]);
+        assert_eq!(
+            old(&[(1, 210), (3, 90)], &[(1, 105), (3, 45)]),
+            [105, 0, 45]
+        );
+        assert_eq!(old(&[(1, 285), (2, 45)], &[(1, 180)]), [180, 0, 0]);
+        // Now the shorter copy counts, so the saved reply is the only record of its usage.
+        assert_eq!(old(&[(1, 210), (3, 45)], &[(1, 105)]), [105, 0, 45]);
+        // No copy, but a reply was removed from the thread.
+        assert_eq!(old(&[(1, 105), (3, 45)], &[(1, 105)]), [105, 0, 45]);
+        let new = |before, after| rescanned(Tool::Amp, before, after, true);
+        assert_eq!(new(&[(1, 130), (3, 45)], &[(1, 100)]), [100, 0, 45]);
+        assert_eq!(new(&[(1, 105), (3, 45)], &[(1, 150)]), [150, 0, 0]);
     }
 
     #[test]

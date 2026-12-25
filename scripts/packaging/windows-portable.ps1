@@ -11,9 +11,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $destination = [IO.Path]::GetFullPath($OutputDirectory)
-$scannerCommit = 'f939029b4bc8f48412127890c1b9297b83024a26'
-$scannerTag = 'token-monitor-f939029b'
-$scannerHash = '050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37'
+$scannerCommit = '8ec6738d3badd303a8ec74c15a70ece08afcea45'
+$scannerTag = 'token-monitor-8ec6738d'
+$scannerHash = '063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd'
 
 if ($PSBoundParameters.ContainsKey('SigningThumbprint')) {
     if ([string]::IsNullOrWhiteSpace($SigningThumbprint)) { throw 'Supply the publisher certificate thumbprint.' }

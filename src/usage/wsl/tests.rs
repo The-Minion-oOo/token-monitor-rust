@@ -170,6 +170,13 @@ fn registers_unified_grok_without_a_legacy_directory() {
     fs::remove_file(&unified).unwrap();
     assert_eq!(file_roots(home), [(Tool::Grok, sessions)]);
 
+    let hosted = home.join(".grok/agent-host/sessions");
+    fs::remove_dir(home.join(".grok/sessions")).unwrap();
+    assert!(file_roots(home).is_empty());
+    fs::create_dir_all(&hosted).unwrap();
+    assert_eq!(file_roots(home), [roots[0].clone()]);
+    fs::create_dir(home.join(".grok/sessions")).unwrap();
+
     // A usable legacy directory must not authorize an unexpected sibling.
     fs::create_dir(&unified).unwrap();
     assert!(file_roots(home).is_empty());
@@ -1831,6 +1838,130 @@ fn a_windows_session_counts_once_after_opencode_claims_it() {
     assert_eq!(scan(), (125, vec![125]));
 }
 
+/// Tokscale 4.27.1 dates and pairs some sessions differently from 4.24.0.
+#[test]
+#[ignore = "needs both scanners and an empty environment"]
+fn an_archive_of_the_earlier_scanner_counts_each_session_once() {
+    let mut fixture = Fixture::new();
+    let config = &mut fixture.config;
+    config.scan_wsl = false;
+    config.cache = isolated("TOKSCALE_CONFIG_DIR").join("c");
+    config.amp_exports = config.cache.join("amp-cache/threads");
+    fs::create_dir_all(&config.cache).unwrap();
+    let calendar = Calendar::read().unwrap();
+    let noon = |age: u64| {
+        let noon = (calendar.day - chrono::Days::new(age)).and_hms_opt(12, 0, 0);
+        let noon = noon.unwrap().and_local_timezone(chrono::Local);
+        noon.unwrap().to_utc().to_rfc3339()
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let data = isolated("XDG_DATA_HOME");
+    let threads = Sqlite::wal(&data.join("zed/threads/threads.db"));
+    threads.run(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT, updated_at TEXT, data_type TEXT,
+        data BLOB, parent_id TEXT, folder_paths TEXT, folder_paths_order TEXT, created_at TEXT)",
+    );
+    let zed = |id: &str, provider: &str, created: Option<&str>, updated: &str, tokens: u64| {
+        let thread = json!({"version": "0.3.0", "title": id, "messages": [], "imported": false,
+            "updated_at": updated, "model": {"provider": provider, "model": "gpt-5.4"},
+            "request_token_usage": {"r": {"input_tokens": tokens, "output_tokens": 0}},
+            "cumulative_token_usage": {"input_tokens": tokens, "output_tokens": 0}});
+        let created = created.map_or("NULL".into(), |time| format!("'{time}'"));
+        threads.run(&format!(
+            "INSERT OR REPLACE INTO threads VALUES ('{id}', '{id}', '{updated}', 'json',
+            CAST('{thread}' AS BLOB), NULL, NULL, NULL, {created})"
+        ));
+    };
+    zed("plain", "zed.dev", Some(&noon(3)), &noon(1), 1_000);
+    zed("undated", "zed.dev", None, &noon(2), 150);
+    zed("plan", "openai-subscribed", Some(&noon(3)), &noon(1), 100);
+
+    // Amp's own file has no dates for its replies and is newer than the export.
+    let amp = |folder: PathBuf, dated: bool, age: u64| {
+        let replies = [(3, 100), (1, 40)].map(|(age, tokens)| {
+            let mut usage = json!({"model": "claude-sonnet-4-0", "inputTokens": tokens,
+                "outputTokens": 5, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0});
+            if dated {
+                usage["timestamp"] = noon(age).into();
+            }
+            json!({"role": "assistant", "messageId": age, "content": [], "usage": usage})
+        });
+        let created = chrono::DateTime::parse_from_rfc3339(&noon(3)).unwrap();
+        let thread = json!({"id": "T-1", "created": created.timestamp_millis(),
+            "messages": replies});
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("T-1.json");
+        fs::write(&path, thread.to_string()).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        let changed = std::time::SystemTime::now() - Duration::from_secs(age);
+        file.set_modified(changed).unwrap();
+    };
+    amp(config.amp_exports.clone(), true, 600);
+    amp(data.join("amp/threads"), false, 60);
+
+    let saved = Saved::new();
+    let store = || {
+        saved.store().with_sources(crate::history::Sources {
+            amp: Some("exports".into()),
+            ..Default::default()
+        })
+    };
+    let scan = |config: &Config, store: &mut Store| {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let today = scan_today(config, &calendar, &stop, false).unwrap();
+        store.record(&today.snapshot).unwrap();
+        let report = crate::usage::scan_activity(config, &calendar, store, || false).unwrap();
+        assert_eq!(report.warning, None);
+        let days = store.history(calendar.day).days;
+        [Tool::Zed, Tool::Amp].map(|tool| {
+            let recent = &days[days.len() - 4..];
+            [0, 1, 2, 3].map(|day| recent[day].tokens[tool.index()])
+        })
+    };
+    config.scanner = isolated("TOKEN_MONITOR_TEST_EARLIER_SCANNER");
+    let earlier = scan(config, &mut store());
+    // Both copies of the Amp thread counted.
+    assert_eq!(earlier, [[1_100, 150, 0, 0], [255, 0, 45, 0]]);
+    // The app that used that scanner didn't mark the days.
+    let mut unmarked = 0;
+    for (path, (_, bytes)) in tree(saved.root.path()) {
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let older = text.replace(r#","amp_counted_once":true"#, "");
+        unmarked += usize::from(older != text);
+        fs::write(path, older).unwrap();
+    }
+    assert_eq!(unmarked, 2);
+
+    config.scanner = isolated("TOKEN_MONITOR_TEST_SCANNER");
+    let mut updated = store();
+    let first = scan(config, &mut updated);
+    assert_eq!(first, [[1_100, 150, 0, 0], [150, 0, 0, 0]]);
+    // The next use of a thread without a creation date moves all of it to today. The plan's
+    // thread keeps its first day, and only the growth counts today.
+    zed("undated", "zed.dev", None, &now, 170);
+    zed("plan", "openai-subscribed", Some(&noon(3)), &now, 140);
+    let grown = [[1_100, 0, 0, 210], [150, 0, 0, 0]];
+    assert_eq!(scan(config, &mut updated), grown);
+    assert_eq!(scan(config, &mut store()), grown);
+
+    // Without its cache the scanner only knows the first day again.
+    let cache = isolated("TOKSCALE_CONFIG_DIR").join("d");
+    fs::create_dir_all(&cache).unwrap();
+    fs::rename(config.cache.join("amp-cache"), cache.join("amp-cache")).unwrap();
+    config.cache = cache;
+    config.amp_exports = config.cache.join("amp-cache/threads");
+    let forgotten = [[1_140, 0, 0, 170], [150, 0, 0, 0]];
+    assert_eq!(scan(config, &mut store()), forgotten);
+    // Deleted threads keep their history.
+    threads.run("DELETE FROM threads");
+    fs::remove_dir_all(data.join("amp")).unwrap();
+    fs::remove_dir_all(&config.amp_exports).unwrap();
+    assert_eq!(scan(config, &mut store()), forgotten);
+}
+
 /// `benchmarks/windows_wsl_sources.py` generates the home and supplies the scanner.
 #[test]
 #[ignore = "needs the pinned scanner and a generated home"]
@@ -1928,8 +2059,9 @@ fn copied_homes_match_the_pinned_scanner() {
     }
     let expected = [
         ("amp", 570),
-        ("antigravity-cli", 16_840),
-        ("antigravity-extension", 6_330),
+        ("antigravity-cli", 17_341),
+        ("antigravity-extension", 12_660),
+        ("augment", 1_257),
         ("claude", 90),
         ("cline", 196),
         ("codebuddy", 137),
@@ -1937,6 +2069,7 @@ fn copied_homes_match_the_pinned_scanner() {
         ("devin-cli", 86),
         ("devin-desktop", 68),
         ("goose", 1_700),
+        ("grok", 68_168),
         ("hermes", 2_370),
         ("kilo", 158),
         ("kilocode", 128),
@@ -1945,6 +2078,7 @@ fn copied_homes_match_the_pinned_scanner() {
         ("micode-desktop", 30),
         ("openclaw", 40),
         ("opencode", 401),
+        ("raven", 175),
         ("unsloth", 182),
         ("workbuddy", 68),
         ("zcode", 69),

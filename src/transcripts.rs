@@ -122,7 +122,8 @@ impl Transcript {
         now: DateTime<Utc>,
         previous: Option<&Reading>,
     ) -> io::Result<Reading> {
-        if self.tool == Tool::Codex && self.root.ends_with("archived_sessions") {
+        let archived = self.tool == Tool::Codex && self.root.ends_with("archived_sessions");
+        if archived || has_extension(&self.path, "zst") {
             return Err(io::ErrorKind::Unsupported.into());
         }
         crate::session_activity::read_live(self.open()?, self.tool, now, previous)
@@ -583,10 +584,8 @@ impl TitleCache {
                     if meta.is_dir() && (tool.uses_pi_transcript() || depth < 6) {
                         directories.push((path, depth + 1));
                     } else if meta.is_file()
-                        && path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
-                        && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                        && let Some(log) = log_name(tool, &path)
+                        && let Some(stem) = log.file_stem().and_then(|stem| stem.to_str())
                     {
                         let mut key = (tool, stem.to_owned());
                         if tool == Tool::Codex && !sources.contains_key(&key) {
@@ -1165,6 +1164,23 @@ struct LineScan {
     oversized: bool,
 }
 
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .is_some_and(|own| own.eq_ignore_ascii_case(extension))
+}
+
+/// The name of a log without its compression. Only Claude's are read compressed, and only when
+/// the log itself is gone.
+fn log_name(tool: Tool, path: &Path) -> Option<PathBuf> {
+    let compressed = tool == Tool::Claude && has_extension(path, "zst");
+    let log = if compressed {
+        path.with_extension("")
+    } else {
+        path.to_owned()
+    };
+    (has_extension(&log, "jsonl") && !(compressed && log.is_file())).then_some(log)
+}
+
 // Keep one bounded buffer even if a tool writes a large image record.
 fn for_lines(
     mut file: File,
@@ -1172,6 +1188,13 @@ fn for_lines(
     cancelled: impl Fn() -> bool,
     consume: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<LineScan> {
+    let mut start = [0; dsh::ZSTD.len()];
+    if file.read(&mut start)? == start.len() && start == dsh::ZSTD {
+        file.rewind()?;
+        let mut input = dsh::reader(file)?;
+        io::copy(&mut input.by_ref().take(next), &mut io::sink())?;
+        return for_reader(input.take(FILE_LIMIT - next), next, cancelled, consume);
+    }
     file.seek(SeekFrom::Start(next))?;
     for_reader(file.take(FILE_LIMIT - next), next, cancelled, consume)
 }
@@ -2274,6 +2297,67 @@ mod tests {
         assert_eq!(source.title.as_deref(), Some("Generated name"));
         assert_eq!(source.setup.model.as_deref(), Some("claude-opus-4-7"));
         assert_eq!(source.setup.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn a_compressed_claude_transcript_is_read_like_the_log_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.claude_home.join("projects").join("generated");
+        fs::create_dir_all(&folder).unwrap();
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let usage = json!({"input_tokens":7,"output_tokens":2});
+        let rows = [
+            json!({"type":"ai-title","aiTitle":"Generated name"}),
+            json!({"type":"assistant","requestId":"r1","message":{"id":"m1","role":"assistant",
+                   "model":"claude-opus-4-7","usage":usage}}),
+        ];
+        let text = rows.map(|row| row.to_string()).join(
+            "
+",
+        ) + "
+";
+        let log = folder.join(format!("{id}.jsonl"));
+        let archive = folder.join(format!("{id}.jsonl.zst"));
+        fs::write(
+            &archive,
+            zstd::stream::encode_all(text.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        fs::write(&log, &text).unwrap();
+        let key = (Tool::Claude, id.to_owned());
+        let mut cache = TitleCache::default();
+        let mut source = || {
+            let keys = [key.clone()].into_iter();
+            let mut catalog = cache.scan_home(&config, keys, &Default::default(), || false);
+            catalog.sources.remove(&key).unwrap()
+        };
+        let own = source();
+        assert!(
+            own.transcript
+                .as_ref()
+                .unwrap()
+                .path
+                .ends_with(log.file_name().unwrap())
+        );
+        fs::remove_file(&log).unwrap();
+        let compressed = source();
+        let transcript = compressed.transcript.as_ref().unwrap();
+        assert!(transcript.path.ends_with(archive.file_name().unwrap()));
+        assert_eq!(
+            (&compressed.title, &compressed.setup),
+            (&own.title, &own.setup)
+        );
+        assert_eq!(compressed.title.as_deref(), Some("Generated name"));
+        let turns = read_turns(transcript, || false).unwrap();
+        assert_eq!((turns.rows.len(), turns.rows[0].total()), (1, 9));
+        assert!(turns.complete);
+        // Nothing is added to it any more.
+        assert!(transcript.live(Utc::now(), None).is_err());
+        // One that was cut off is not shown as a whole session.
+        let whole = fs::read(&archive).unwrap();
+        fs::write(&archive, &whole[..whole.len() / 2]).unwrap();
+        assert!(read_turns(source().transcript.as_ref().unwrap(), || false).is_err());
     }
 
     #[test]

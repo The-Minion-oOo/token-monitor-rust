@@ -1,6 +1,17 @@
 # Additional CLI usage on Windows
 
-Windows usage includes MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie and OpenCodeReview. Mistral Vibe appears as one tool row from Tokscale's `vibe` source. Windows follows configured MiniMax, Vibe and Jcode storage and reads Prime Agent's session directory setting from files up to 128 KiB for live collection. [Coverage matrix](PROVIDER_COVERAGE.md)
+Windows usage includes MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, OpenCodeReview, Raven and Augment Code. Mistral Vibe appears as one tool row from Tokscale's `vibe` source. Windows follows configured MiniMax, Vibe and Jcode storage and reads Prime Agent's session directory setting from files up to 128 KiB for live collection. [Coverage matrix](PROVIDER_COVERAGE.md)
+
+## Raven and Augment Code
+
+Both came with Javis v0.113.0 and Tokscale 4.27.1. They are tracked by default, also inside WSL.
+
+| Tool | Generated records | Tokens |
+| --- | --- | ---: |
+| Raven | One call, and the copy Raven logs for its subagent | 175 |
+| Augment Code | One completed turn | 1,257 |
+
+Raven's copy of a subagent call doesn't count again, and its reasoning tokens count apart from the output. Only completed Augment Code turns count, and it records no reasoning tokens. Its cost is an estimate from the model's public price, not its credits. [Generated home](../benchmarks/windows_wsl_sources.py)
 
 ## Windows replay
 

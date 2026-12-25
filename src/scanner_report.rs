@@ -1,4 +1,5 @@
 use chrono::NaiveDate;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(any(
@@ -157,6 +158,8 @@ pub enum Tool {
     Jcode,
     Junie,
     OpenCodeReview,
+    Raven,
+    Augment,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -174,7 +177,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -220,6 +223,8 @@ impl Tool {
         Self::Jcode,
         Self::Junie,
         Self::OpenCodeReview,
+        Self::Raven,
+        Self::Augment,
     ];
 
     #[cfg(windows)]
@@ -279,6 +284,8 @@ impl Tool {
             Self::Jcode => "jcode",
             Self::Junie => "junie",
             Self::OpenCodeReview => "opencodereview",
+            Self::Raven => "raven",
+            Self::Augment => "augment",
         }
     }
 
@@ -343,6 +350,8 @@ impl Tool {
             Self::Jcode => "Jcode",
             Self::Junie => "Junie",
             Self::OpenCodeReview => "OpenCodeReview",
+            Self::Raven => "Raven",
+            Self::Augment => "Augment Code",
         }
     }
 
@@ -352,6 +361,7 @@ impl Tool {
             Self::Codex
                 | Self::OpenCode
                 | Self::Hermes
+                | Self::Copilot
                 | Self::Antigravity
                 | Self::Gemini
                 | Self::Droid
@@ -373,6 +383,7 @@ impl Tool {
                 | Self::Mistral
                 | Self::Jcode
                 | Self::Junie
+                | Self::Raven
         )
     }
 
@@ -405,6 +416,22 @@ impl Tool {
             label.to_owned()
         }
     }
+}
+
+/// Whether this is a complete usage report. The scanner can return one and still end with an
+/// error. An error it reports as JSON is not one.
+pub(crate) fn is_complete_report(json: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Parts {
+        entries: Option<IgnoredAny>,
+        windows: Option<IgnoredAny>,
+        contributions: Option<IgnoredAny>,
+        error: Option<IgnoredAny>,
+    }
+    serde_json::from_slice::<Parts>(json).is_ok_and(|parts| {
+        let usage = parts.entries.or(parts.windows).or(parts.contributions);
+        usage.is_some() && parts.error.is_none()
+    })
 }
 
 pub(crate) const SCANNER_ALIASES: [(&str, Tool); 8] = [

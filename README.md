@@ -51,7 +51,7 @@
 
 <p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show the current development build, which is newer than Preview 5.</sub></p>
 
-**Works with 44 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds read Codex and Claude Code for now. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
+**Works with 46 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds read Codex and Claude Code for now. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
 
 ## Small and quick
 

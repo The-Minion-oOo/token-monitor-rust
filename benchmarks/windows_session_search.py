@@ -19,7 +19,7 @@ from windows_baseline import (APP_PAGE, DevTools, RenderEvents, port_for_run, re
                               repeat_until, roots_and_settings, send_command, wait_total, write_fixture)
 
 
-SCANNER_SHA = '050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37'
+SCANNER_SHA = '063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd'
 MATCHES_PER_TOOL = 1580
 MISS = 'unmatched-session-74d3'
 QUERIES = [(MISS, 0), ('sonnet', MATCHES_PER_TOOL),

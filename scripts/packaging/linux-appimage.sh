@@ -29,9 +29,9 @@ fetch() {
   printf '%s  %s\n' "$digest" "$destination" | sha256sum --check
 }
 
-scanner_commit=f939029b4bc8f48412127890c1b9297b83024a26
-scanner_sha=b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147
-fetch https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/tokscale-linux-x64 \
+scanner_commit=8ec6738d3badd303a8ec74c15a70ece08afcea45
+scanner_sha=7ac738f38b6c53b9526d99cd44bde37e45e589d017cbb58d62b17205e933f6c0
+fetch https://github.com/Javis603/tokscale/releases/download/token-monitor-8ec6738d/tokscale-linux-x64 \
   "$bin/tokscale" "$scanner_sha"
 printf '%s  tokscale\n' "$scanner_sha" > "$docs/TOKSCALE.sha256"
 chmod 0755 "$bin/tokscale"

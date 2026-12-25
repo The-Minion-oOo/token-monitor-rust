@@ -6,7 +6,7 @@ pub(crate) use crate::scanner_report::{
 };
 use crate::scanner_report::{
     Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
-    WindowBatch, add_cost, read_matched_model_report, read_model_report,
+    WindowBatch, add_cost, is_complete_report, read_matched_model_report, read_model_report,
     read_model_report_with_coverage, retry_after, scanner_tool,
 };
 mod agent_sources;
@@ -81,6 +81,7 @@ const MODEL_SPACING: Duration = wait_millis(30_000);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVE_THREADS: usize = 4;
 const REPORT_LIMIT: u64 = if cfg!(test) {
     1024 * 1024
 } else {
@@ -1019,13 +1020,11 @@ fn scan_today(
     live_rate: bool,
 ) -> Result<TodayScan, &'static str> {
     let date = calendar.day.to_string();
-    let bytes = run_report(
-        config,
-        &calendar.zone,
-        SESSION_GROUP,
-        ["--since", &date, "--until", &date],
-        || stopping.load(Ordering::Relaxed),
-    )?;
+    let arguments = ["--since", &date, "--until", &date];
+    let mut command = report_command(config, &calendar.zone, SESSION_GROUP, arguments);
+    let processors = thread::available_parallelism().map_or(1, usize::from);
+    limit_threads(&mut command, processors, |name| std::env::var_os(name));
+    let bytes = scan_with_sources(config, command, || stopping.load(Ordering::Relaxed))?;
     parse_report(&bytes, calendar.day, live_rate)
 }
 
@@ -1478,7 +1477,7 @@ fn scan_with_sources(
         .map_err(|_| UNREADABLE_OUTPUT)
 }
 
-fn read_with_sources<T: Send + 'static>(
+fn read_with_sources<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
     limit: u64,
@@ -1583,8 +1582,39 @@ fn hide_stopped_folders(
     command.envs(stopped.into_iter().map(|(name, _)| (name, missing)));
 }
 
+/// What was read from the scanner.
+trait Output {
+    /// Whether the scanner finished it, even if it ended with an error afterwards.
+    fn is_complete(&self) -> bool;
+}
+
+impl Output for io::Result<Vec<u8>> {
+    fn is_complete(&self) -> bool {
+        self.as_ref().is_ok_and(|report| is_complete_report(report))
+    }
+}
+
+impl<T> Output for serde_json::Result<WindowBatch<T>> {
+    fn is_complete(&self) -> bool {
+        self.is_ok()
+    }
+}
+
+/// Live scans of today run often. With a thread for each processor they aren't faster and use
+/// more processor time.
+fn limit_threads(
+    command: &mut Command,
+    processors: usize,
+    chosen: impl Fn(&str) -> Option<OsString>,
+) {
+    let names = ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"];
+    if processors > LIVE_THREADS && names.iter().all(|name| chosen(name).is_none()) {
+        command.env(names[0], LIVE_THREADS.to_string());
+    }
+}
+
 /// Runs the scanner while `read` takes its output on another thread.
-fn read_scanner<T: Send + 'static>(
+fn read_scanner<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
     wsl: &wsl::Roots,
@@ -1633,8 +1663,7 @@ fn read_scanner<T: Send + 'static>(
             break Err("The scanner stopped before returning a report.");
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break Ok(()),
-            Ok(Some(_)) => break Err("The scanner could not finish this report."),
+            Ok(Some(status)) => break Ok(status.success()),
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(_) => {
                 let _ = child.kill();
@@ -1652,7 +1681,9 @@ fn read_scanner<T: Send + 'static>(
         // The scanner fails too once nothing reads the rest of its report.
         return Err("The scanner's report is too large to read.");
     }
-    result?;
+    if !result? && !value.is_complete() {
+        return Err("The scanner could not finish this report.");
+    }
     Ok(value)
 }
 
@@ -1764,8 +1795,8 @@ fn scan_activity(
     let warning = scan_history(config, calendar, first, &cancelled)
         .and_then(|days| {
             // Empty days need no new file. Saved session totals survive log removal.
-            let mut saved = true;
             claim_sessions(config, store);
+            let mut saved = store.drop_moved(&days).is_ok();
             for day in days {
                 if cancelled() {
                     break;
@@ -2812,7 +2843,7 @@ impl Collector {
                                 Ok(days) => {
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
-                                    let mut saved = true;
+                                    let mut saved = store.drop_moved(&days).is_ok();
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
@@ -3596,6 +3627,58 @@ mod tests {
         };
         assert_eq!(read(8), Some("The scanner's report is too large to read."));
         assert_eq!(read(64), Some("The scanner could not finish this report."));
+    }
+
+    #[test]
+    fn live_scans_use_few_threads_unless_the_user_chose_a_number() {
+        let threads = |processors, chosen: Option<&str>| {
+            let mut command = Command::new("scanner");
+            limit_threads(&mut command, processors, |name| {
+                (chosen == Some(name)).then(|| "9".into())
+            });
+            let mut set = command.get_envs();
+            set.next()
+                .and_then(|(_, value)| value?.to_str()?.parse().ok())
+        };
+        assert_eq!(threads(5, None), Some(4));
+        assert_eq!(threads(64, None), Some(4));
+        assert_eq!(threads(4, None), None::<u8>);
+        assert_eq!(threads(16, Some("RAYON_NUM_THREADS")), None);
+        assert_eq!(threads(16, Some("RAYON_RS_NUM_CPUS")), None);
+    }
+
+    #[test]
+    fn a_complete_report_counts_even_if_the_scanner_ends_with_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = root.path().join("scanner.cmd");
+        let script = "@type \"%~dp0report.json\"\r\n@exit /b 3\r\n";
+        std::fs::write(&config.scanner, script).unwrap();
+        let whole = json!({"groupBy": "client,model", "entries": []}).to_string();
+        let windows = json!({"schemaVersion": 1, "windows": {}}).to_string();
+        let error = json!({"error": "No prices", "entries": []}).to_string();
+        for (report, complete) in [
+            (whole.as_str(), true),
+            (&windows, true),
+            (&whole[..whole.len() - 1], false),
+            (&(whole.clone() + "{"), false),
+            (&error, false),
+            (r#"{"refreshed": 2}"#, false),
+            ("[]", false),
+            ("", false),
+        ] {
+            std::fs::write(root.path().join("report.json"), report).unwrap();
+            let none = wsl::Roots::default();
+            let result = run_scanner(&config, Command::new(&config.scanner), &none, || false);
+            let expected = complete
+                .then(|| report.as_bytes().to_vec())
+                .ok_or("The scanner could not finish this report.");
+            assert_eq!(result, expected, "{report}");
+        }
+        // Stopping it is still a stop.
+        std::fs::write(root.path().join("report.json"), &whole).unwrap();
+        let none = wsl::Roots::default();
+        assert!(run_scanner(&config, Command::new(&config.scanner), &none, || true).is_err());
     }
 
     #[test]

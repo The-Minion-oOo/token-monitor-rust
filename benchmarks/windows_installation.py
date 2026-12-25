@@ -19,7 +19,7 @@ FILES = {
     'RUST-LIBRARY-NOTICES.html', 'licenses/Tokscale-LICENSE.txt',
 }
 OPTIONAL = {'TOKSCALE-RUST-LIBRARY-NOTICES.html'}
-SCANNER_SHA256 = '050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37'
+SCANNER_SHA256 = '063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd'
 
 
 def digest(path):

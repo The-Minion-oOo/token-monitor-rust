@@ -59,16 +59,18 @@ I generated one Linux home with the tools above and kept each SQLite write in an
 | Source | Tokens | Source | Tokens |
 | --- | ---: | --- | ---: |
 | Amp | 570 | Kilo CLI | 158 |
-| Antigravity CLI | 16,840 | Kilo extension | 128 |
-| Antigravity extension | 6,330 | Kiro | 104 |
-| Claude, with Desktop | 90 | MiMo CLI | 87 |
-| Cline | 196 | MiMo desktop | 30 |
-| CodeBuddy | 137 | OpenClaw | 40 |
-| Copilot | 416 | OpenCode | 401 |
+| Antigravity CLI | 17,341 | Kilo extension | 128 |
+| Antigravity extension | 12,660 | Kiro | 104 |
+| Augment Code | 1,257 | MiMo CLI | 87 |
+| Claude, with Desktop | 90 | MiMo desktop | 30 |
+| Cline | 196 | OpenClaw | 40 |
+| CodeBuddy | 137 | OpenCode | 401 |
+| Copilot | 416 | Raven | 175 |
 | Devin CLI | 86 | Unsloth | 182 |
 | Devin desktop | 68 | WorkBuddy | 68 |
 | Goose | 1,700 | ZCode | 69 |
-| Hermes | 2,370 | Zed | 63 |
+| Grok Build agent host | 68,168 | Zed | 63 |
+| Hermes | 2,370 | | |
 
 A Claude Code session that OpenCode had run counted once, under OpenCode. For Amp's sync cache, the reference had a second copy under `AppData/Roaming`. On Windows the scanner looks there even for a Linux home, so it misses the cache at its Linux path.
 
@@ -79,6 +81,8 @@ Both checks use generated folders in place of a real home or network path. I hav
 ```powershell
 python benchmarks/windows_wsl_sources.py --scanner <path to the pinned tokscale.exe>
 ```
+
+With `--earlier-scanner` and Tokscale 4.24.0, the script also saves a Windows history with that version and continues it with the pinned one. Zed and Amp threads that the new version dates or pairs differently count once.
 
 The scanner also looks in app-data folders and tool variables, so the comparison runs in an environment built from empty, where every home, app-data and temporary folder is a generated one. The test refuses to run otherwise.
 

@@ -24,18 +24,18 @@ case "$arch" in
   arm64)
     target=aarch64-apple-darwin
     scanner=tokscale-darwin-arm64
-    pin=6e7d93ee932dc96426daebd2318ebd7fdfb9f095b7c1bb3ce91446375f361f1b
+    pin=3eb05195fe3cbc59fad02040e233e320f7f90491bbfb21bb2995400b36569a5c
     ;;
   x86_64)
     target=x86_64-apple-darwin
     scanner=tokscale-darwin-x64
-    pin=b19fc47861d9c3f8f5b75194ed7aa148dea32e30c5cfd6ec4d2959dde0f1980b
+    pin=2abb15c1f2a044fdef06c90cc360db41281df9baa5ce301ccaf9046dd31bc077
     ;;
   *) printf 'Unsupported macOS architecture %s\n' "$arch" >&2; exit 1 ;;
 esac
 test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
 
-pin_commit=f939029b4bc8f48412127890c1b9297b83024a26
+pin_commit=8ec6738d3badd303a8ec74c15a70ece08afcea45
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bundle="$work/Token Monitor Rust.app"
@@ -46,7 +46,7 @@ version=$(python3 -c 'import json, sys; print(next(p["version"] for p in json.lo
 target_dir=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_directory"])' "$metadata")
 resource="$bundle/Contents/Resources"
 curl --fail --location --silent --show-error \
-  "https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/$scanner" \
+  "https://github.com/Javis603/tokscale/releases/download/token-monitor-8ec6738d/$scanner" \
   --output "$resource/tokscale"
 (cd "$resource" && printf '%s  tokscale\n' "$pin" > TOKSCALE.sha256 && shasum -a 256 --check TOKSCALE.sha256)
 chmod 0755 "$resource/tokscale"

@@ -20,8 +20,8 @@ PLATFORMS = {
     LINUX: "Linux x64",
 }
 FALLBACK = ROOT / "scripts/packaging/licenses"
-SCANNER_COMMIT = "f939029b4bc8f48412127890c1b9297b83024a26"
-SCANNER_LOCK = "821c524177a71f0d4b658e976b61be8e2b44ab0cceb2ccdfa467b14e0ed764af"
+SCANNER_COMMIT = "8ec6738d3badd303a8ec74c15a70ece08afcea45"
+SCANNER_LOCK = "ba1a60c116d28aac549fa1d0d5c9412789a398dd5554eeb3f9d407dc5e382bee"
 SUPPLEMENTS = {
     "clipboard-win": "clipboard-win-BSL.txt",
     "number_prefix": "number-prefix-MIT.txt",

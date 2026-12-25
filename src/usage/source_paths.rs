@@ -43,15 +43,65 @@ fn opencode_override() -> Option<PathBuf> {
 }
 
 pub(super) fn opencode_databases(home: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
-    if let Some(path) = opencode_override() {
-        if !running.reaches(&path) {
-            return Vec::new();
+    let mut found = match opencode_override() {
+        Some(path) if !running.reaches(&path) => Vec::new(),
+        Some(path) if path.is_file() => vec![path],
+        _ => opencode_databases_in(&xdg_data(home).join("opencode"), running),
+    };
+    for orca in orca_folders(home) {
+        let accounts = orca.join(ORCA_OPENCODE);
+        if !running.reaches(&accounts) {
+            continue;
         }
-        if path.is_file() {
-            return vec![path];
+        let mut accounts: Vec<_> = accounts
+            .read_dir()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|account| account.path().join("data/opencode"))
+            .collect();
+        accounts.sort();
+        found.extend(
+            accounts
+                .iter()
+                .flat_map(|account| opencode_databases_in(account, running)),
+        );
+    }
+    found
+}
+
+/// Orca keeps the OpenCode accounts it manages here, each with its own data folder.
+const ORCA_OPENCODE: &str = "managed-data-accounts/opencode";
+
+/// Where Orca and T3 Code start Antigravity, with a folder for each agent.
+const ANTIGRAVITY_HOSTS: [&str; 3] = [
+    "agy-sessions",
+    "antigravity-chat",
+    "userdata/providers/antigravity",
+];
+
+fn orca_folders(home: &Path) -> Vec<PathBuf> {
+    let bases = ["AppData/Roaming", "Library/Application Support", ".config"];
+    let mut folders: Vec<_> = bases.map(|base| home.join(base).join("orca")).into();
+    let app_data = env_path("APPDATA").map(|base| base.join("orca"));
+    let own = [app_data, env_path("ORCA_USER_DATA_PATH")];
+    for folder in own.into_iter().flatten().filter(|path| path.is_absolute()) {
+        if !folders.iter().any(|known| same_folder(known, &folder)) {
+            folders.push(folder);
         }
     }
-    opencode_databases_in(&xdg_data(home).join("opencode"), running)
+    folders
+}
+
+fn t3_folder(home: &Path) -> PathBuf {
+    let set = env::var("T3CODE_HOME").unwrap_or_default();
+    let set = set.trim();
+    match set.strip_prefix("~/").or_else(|| set.strip_prefix("~\\")) {
+        _ if set.is_empty() => home.join(".t3"),
+        _ if set == "~" => home.to_owned(),
+        Some(below) => home.join(below),
+        None => set.into(),
+    }
 }
 
 fn opencode_databases_in(folder: &Path, running: &RunningDistributions) -> Vec<PathBuf> {
@@ -152,6 +202,13 @@ pub(super) fn changing_watch_roots(config: &Config) -> Vec<PathBuf> {
 fn tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     let xdg = xdg_data(home);
     let mut roots = vec![(Tool::OpenCode, xdg.join("opencode"))];
+    for orca in orca_folders(home) {
+        roots.push((Tool::OpenCode, orca.join(ORCA_OPENCODE)));
+        let agents = ANTIGRAVITY_HOSTS[..2].iter().map(|name| orca.join(name));
+        roots.extend(owned(Tool::Antigravity, agents));
+    }
+    let t3 = t3_folder(home).join(ANTIGRAVITY_HOSTS[2]);
+    roots.push((Tool::Antigravity, t3));
     if let Some(path) = opencode_override().and_then(|p| std::path::absolute(p).ok())
         && let Some(parent) = path.parent()
     {
@@ -366,11 +423,14 @@ fn extra_cli_tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
     let vibe = nonblank_path("VIBE_HOME").unwrap_or_else(|| home.join(".vibe"));
     let jcode = nonblank_path("JCODE_HOME").unwrap_or_else(|| home.join(".jcode"));
     let reviews = home.join(".opencodereview/sessions");
+    let raven = nonblank_path("RAVEN_HOME").unwrap_or_else(|| home.join(".raven"));
     let mut roots = vec![
         (Tool::Mistral, vibe.join("logs/session")),
         (Tool::Jcode, jcode.join("sessions")),
         (Tool::Junie, home.join(".junie/sessions")),
         (Tool::OpenCodeReview, reviews),
+        (Tool::Raven, raven.join("telemetry")),
+        (Tool::Augment, home.join(".augment/sessions")),
     ];
     let headless = env_path("TOKSCALE_HEADLESS_DIR").map_or_else(
         || {
@@ -497,7 +557,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The variables that say where a tool keeps its data.
-const DATA_VARIABLES: [&str; 40] = [
+const DATA_VARIABLES: [&str; 43] = [
     "APPDATA",
     "BB_DATA_DIR",
     "CLAUDE_CONFIG_DIR",
@@ -506,6 +566,7 @@ const DATA_VARIABLES: [&str; 40] = [
     "CLINE_SESSION_DATA_DIR",
     "CODEBUFF_DATA_DIR",
     "CODEX_HOME",
+    "COPILOT_HOME",
     "COPILOT_OTEL_FILE_EXPORTER_PATH",
     "DSH_HOME",
     "FREEBUFF_DATA_DIR",
@@ -523,6 +584,7 @@ const DATA_VARIABLES: [&str; 40] = [
     "MAVIS_DATA_DIR",
     "MINIMAX_DATA_DIR",
     "OPENCODE_DB",
+    "ORCA_USER_DATA_PATH",
     "PRIME_AGENT_CODING_AGENT_DIR",
     "PRIME_AGENT_SESSION_DIR",
     "QODERCN_CONFIG_DIR",
@@ -532,6 +594,7 @@ const DATA_VARIABLES: [&str; 40] = [
     "REASONIX_STATE_HOME",
     "SENPI_CODING_AGENT_DIR",
     "SENPI_CODING_AGENT_SESSION_DIR",
+    "T3CODE_HOME",
     "TOKSCALE_CONFIG_DIR",
     "TOKSCALE_HEADLESS_DIR",
     "UNSLOTH_STUDIO_HOME",
@@ -708,6 +771,7 @@ fn cli_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         (Tool::Qwen, home.join(".qwen/projects")),
         (Tool::Grok, grok.join("sessions")),
         (Tool::Grok, grok.join("logs/unified.jsonl")),
+        (Tool::Grok, grok.join("agent-host/sessions")),
         (Tool::Kimi, home.join(".kimi/sessions")),
         (Tool::Kimi, kimi.join("sessions")),
         (Tool::Kimi, desktop.join(WORK)),
@@ -745,14 +809,11 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         home.join(".config/Code/User"),
         home.join("Library/Application Support/Code/User"),
     ];
+    let copilot = nonblank_path("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot"));
     let mut roots = vec![
-        (Tool::Copilot, home.join(".copilot/otel")),
-        (Tool::Copilot, home.join(".copilot/session-state")),
+        (Tool::Copilot, copilot.join("otel")),
+        (Tool::Copilot, copilot.join("session-state")),
         (Tool::Kiro, home.join(".kiro/sessions")),
-        (
-            Tool::Antigravity,
-            home.join(".gemini/antigravity/conversations"),
-        ),
     ];
     for base in &vscode {
         let paths = ["workspaceStorage", "globalStorage/emptyWindowChatSessions"];
@@ -773,9 +834,20 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         .or_else(|| nonblank_path("CLINE_DIR").map(|path| path.join("data/sessions")))
         .unwrap_or_else(|| home.join(".cline/data/sessions"));
     roots.push((Tool::Cline, cline));
-    let antigravity_cli = nonblank_path("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini"));
-    let antigravity_cli = antigravity_cli.join("antigravity-cli/conversations");
-    roots.push((Tool::Antigravity, antigravity_cli));
+    let gemini = home.join(".gemini");
+    let own = nonblank_path("GEMINI_CLI_HOME").filter(|own| !same_folder(own, &gemini));
+    let command_line = own.as_ref().unwrap_or(&gemini);
+    let mut antigravity = ["antigravity-cli", "antigravity-acp"]
+        .map(|app| command_line.join(app))
+        .to_vec();
+    for gemini in std::iter::once(&gemini).chain(&own) {
+        let apps = ["antigravity", "antigravity-ide", "antigravity-insiders"];
+        antigravity.extend(apps.map(|app| gemini.join(app)));
+    }
+    for app in antigravity {
+        let paths = ["conversations", "brain"].map(|name| app.join(name));
+        roots.extend(owned(Tool::Antigravity, paths));
+    }
     let exporter = env::var("COPILOT_OTEL_FILE_EXPORTER_PATH")
         .ok()
         .map(|path| PathBuf::from(path.trim()))
@@ -788,8 +860,8 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         .map(|root| root.join("Zed/threads/threads.db"));
     let macos = home.join("Library/Application Support");
     for (tool, path) in [
-        (Tool::Copilot, home.join(".copilot/data.db")),
-        (Tool::Copilot, home.join(".copilot/session-store.db")),
+        (Tool::Copilot, copilot.join("data.db")),
+        (Tool::Copilot, copilot.join("session-store.db")),
         (Tool::Kilo, xdg.join("kilo/kilo.db")),
         (Tool::Zed, zed_xdg),
         (Tool::Zed, local.join("Zed/threads/threads.db")),
@@ -833,6 +905,18 @@ pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
+    if root.ends_with(ORCA_OPENCODE) {
+        let mut parts = relative.iter().skip(1);
+        return ["data", "opencode"]
+            .into_iter()
+            .all(|folder| parts.next().is_some_and(|part| part == folder));
+    }
+    // Antigravity keeps pictures and notes beside its transcripts.
+    let hosts_agents = ANTIGRAVITY_HOSTS.iter().any(|name| root.ends_with(name));
+    if hosts_agents || root.ends_with("brain") {
+        return relative.ends_with(".system_generated/logs/transcript.jsonl")
+            || hosts_agents && relative.iter().any(|part| part == "conversations");
+    }
     if root.ends_with(CODE_LOGS) || root.ends_with("CodeBuddy CN/logs") {
         return relative
             .extension()
@@ -971,6 +1055,67 @@ mod tests {
         ] {
             assert!(!own_data(&path), "{path:?}");
         }
+    }
+
+    #[test]
+    fn the_folders_of_agents_in_other_apps_are_watched() {
+        let home = Path::new("C:/generated");
+        let mut config = Config::fixture(home);
+        config.scanner_home = home.to_owned();
+        let mut roots = watch_roots(&config);
+        roots.extend(changing_watch_roots(&config));
+        let wakes = |path: &str| {
+            let path = home.join(path);
+            roots.iter().any(|root| relevant_change(root, &path))
+        };
+        const TRANSCRIPT: &str = ".system_generated/logs/transcript.jsonl";
+        for path in [
+            ".copilot/session-state/one/events.jsonl",
+            ".gemini/antigravity-insiders/conversations/one.db",
+            ".gemini/antigravity-ide/conversations/one.db-wal",
+            &format!(".gemini/antigravity/brain/one/{TRANSCRIPT}"),
+            ".gemini/antigravity-acp/conversations/one.db",
+            "AppData/Roaming/orca/agy-sessions/agent/conversations/one.db",
+            &format!("AppData/Roaming/orca/antigravity-chat/agent/brain/one/{TRANSCRIPT}"),
+            ".t3/userdata/providers/antigravity/one/antigravity-acp/conversations/one.db",
+            "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/opencode/opencode.db-wal",
+            ".grok/agent-host/sessions/one/usage.json",
+            ".raven/telemetry/usage-2026-12-01.jsonl",
+            ".augment/sessions/one.json",
+        ] {
+            assert!(wakes(path), "{path}");
+        }
+        for path in [
+            ".gemini/antigravity/brain/one/picture.png",
+            "AppData/Roaming/orca/agy-sessions/agent/brain/one/plan.md",
+            "AppData/Roaming/orca/managed-data-accounts/opencode/one/data/other/file",
+            "AppData/Roaming/orca/logs/main.log",
+        ] {
+            assert!(!wakes(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn opencode_accounts_in_orca_are_read_too() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join(".local/share/opencode");
+        let orca = home.path().join("AppData/Roaming/orca").join(ORCA_OPENCODE);
+        let accounts = ["one", "two"].map(|id| orca.join(id).join("data/opencode"));
+        for folder in accounts.iter().chain([&own]) {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("opencode.db"), "").unwrap();
+        }
+        let found = |running| opencode_databases(home.path(), &running);
+        let running = found(RunningDistributions::default());
+        assert!(
+            accounts
+                .iter()
+                .all(|folder| running.contains(&folder.join("opencode.db")))
+        );
+        assert_eq!(
+            found(RunningDistributions::without(home.path())),
+            [""; 0].map(PathBuf::from)
+        );
     }
 
     #[test]

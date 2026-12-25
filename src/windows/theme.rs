@@ -428,7 +428,7 @@ mod by_name {
     }
 }
 
-pub(super) const VENDOR_COUNT: usize = 71;
+pub(super) const VENDOR_COUNT: usize = 73;
 
 /// Id, label and brand colour in picker order. The last row colours every other tool. Moonshot
 /// is left out until Rust shows its limits. Its models use the Kimi row.
@@ -478,6 +478,8 @@ pub(super) const VENDORS: [(&str, &str, u32); VENDOR_COUNT] = [
     ("jcode", "Jcode", 0x000000),
     ("junie", "Junie", 0x47e054),
     ("opencodereview", "OpenCodeReview", 0x2bde5e),
+    ("raven", "Raven", 0xd99400),
+    ("augment", "Augment Code", 0x1aa049),
     ("openrouter", "OpenRouter", 0x6566f1),
     ("deepseek", "DeepSeek", 0x4d6bfe),
     ("ernie", "ERNIE", 0x167adf),

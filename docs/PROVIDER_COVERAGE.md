@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover all 44 usage rows, 10 session-detail rows and all 34 quota rows. These counts cover generated inputs, including a local TypeSafe billing import. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs, and also Raven and Augment Code from v0.113.0. The Windows fixtures cover all 44 usage rows, 10 session-detail rows and all 34 quota rows. These counts cover generated inputs, including a local TypeSafe billing import. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -14,19 +14,19 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `~/.claude/projects/` and `~/.claude/transcripts/` | `claude` | `claude` | Yes | 7.5, 10.2 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CLAUDE_LIMITS.md) |
 | Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/` | `codex` | `codex` | Yes | 7.5, 10.1 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CODEX_LIMITS.md) |
-| OpenCode | `~/.local/share/opencode/` SQLite and `storage/message/` | `opencode` | `opencode` | Yes | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Turns](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
+| OpenCode | `~/.local/share/opencode/` SQLite and `storage/message/`, and the accounts Orca keeps | `opencode` | `opencode` | Yes | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Turns](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Hermes Agent | `~/.hermes/state.db` | `hermes` | — | — | 11.2 | [Usage](WINDOWS_DATABASE_SOURCES.md) |
 | OpenClaw | `~/.openclaw/agents/` | `openclaw` | — | — | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) |
 | Cursor IDE / Cursor CLI / Grok Bot | Tokscale account exports under `~/.config/tokscale/cursor-cache/` | `cursor` | `cursor` | — | 11.3, 11.11 | [Usage](WINDOWS_CURSOR_EXPORTS.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
-| Antigravity | Antigravity, IDE, backup and CLI conversation directories under `~/.gemini/` | `antigravity` | `antigravity` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
+| Antigravity | Antigravity, IDE, Insiders, backup, ACP and CLI conversation directories under `~/.gemini/`, and those of Orca and T3 Code | `antigravity` | `antigravity` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Gemini CLI | `~/.gemini/tmp/` | `gemini` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
 | Cline | VS Code `saoudrizwan.claude-dev/tasks/` and `~/.cline/data/sessions/` | `cline` | `cline` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Amp | `~/.local/share/amp/threads/` | `amp` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
 | Factory Droid | `~/.factory/sessions/` | `droid` | `factory` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Kimi CLI / Kimi Code / Kimi Work | `~/.kimi/sessions/`, `~/.kimi-code/sessions/` and platform app data `kimi-desktop/` | `kimi` | `kimi` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Qwen CLI | `~/.qwen/projects/` | `qwen` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
-| Grok Build | `~/.grok/sessions/` and `~/.grok/logs/unified.jsonl` | `grok` | `grok` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
-| GitHub Copilot | VS Code `workspaceStorage/*/chatSessions/`, `~/.copilot/otel/`, `data.db` and `session-store.db` | `copilot` | `copilot` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
+| Grok Build | `~/.grok/sessions/`, `~/.grok/agent-host/sessions/` and `~/.grok/logs/unified.jsonl` | `grok` | `grok` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
+| GitHub Copilot | VS Code `workspaceStorage/*/chatSessions/`, and `otel/`, `session-state/`, `data.db` and `session-store.db` in `$COPILOT_HOME` or `~/.copilot/` | `copilot` | `copilot` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Pi | `~/.pi/agent/sessions/` | `pi` | — | Yes | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) · [Turns](WINDOWS_AGENT_SESSIONS.md) |
 | Oh My Pi | `~/.omp/agent/sessions/` | `omp` | — | Yes | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) · [Turns](WINDOWS_AGENT_SESSIONS.md) |
 | OmO Native | `~/.omo/agent/sessions/`, `~/.senpi/agent/sessions/` and user or project `.omo/senpi-task/children/` | `senpi` | — | Yes | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) · [Turns](WINDOWS_AGENT_SESSIONS.md) |
@@ -56,6 +56,8 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Jcode | `~/.jcode/sessions/` | `jcode` | — | — | 11.10 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) |
 | Junie | `~/.junie/sessions/**/events.jsonl` | `junie` | — | — | 11.10 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) |
 | OpenCodeReview | `~/.opencodereview/sessions/**/*.jsonl` | `opencodereview` | — | — | 11.10 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) |
+| Raven | `$RAVEN_HOME/telemetry/usage-*.jsonl` or `~/.raven/telemetry/usage-*.jsonl` | `raven` | — | — | 11.10 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) |
+| Augment Code | `~/.augment/sessions/*.json` | `augment` | — | — | 11.10 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) |
 
 ## Limits-only sources
 
