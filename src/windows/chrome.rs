@@ -364,7 +364,7 @@ impl Chrome {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
             let right = ui.next_widget_position().x + width - CONTROL_GAP;
-            let mark = self.mark(ui, width);
+            let mark = self.mark(ui, width, width);
             self.average_rate(ui, mark, right);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.window_buttons(ui, true, CONTROL);
@@ -407,12 +407,15 @@ impl Chrome {
         let mark_width = room - inline_width(size) + CAPTION_MARK_WIDTH;
         let title = title(ui, Palette::workspace(ui).text);
         let title = title.map(|title| title.size().x + DOT_WIDTH);
+        // The name can take the place of the buttons until the pointer brings them back.
+        let hidden = if show_buttons { 0.0 } else { 4.0 * size.x };
+        let name_room = mark_width + hidden;
         let mark_width = title
             .filter(|title| *title <= mark_width)
             .unwrap_or(CAPTION_MARK_WIDTH);
         let left = ui
             .horizontal(|ui| {
-                let mark = self.mark(ui, mark_width);
+                let mark = self.mark(ui, mark_width, name_room.max(mark_width));
                 let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
                 let left = ui.with_layout(right_to_left, |ui| {
                     ui.allocate_ui_with_layout(
@@ -432,10 +435,11 @@ impl Chrome {
 
     /// The title or its mark, with a dot that takes the accent color while the totals are
     /// live. Returns the place of the mark.
-    fn mark(&self, ui: &mut Ui, width: f32) -> Option<Rect> {
+    /// It takes up `width`, and its name can reach as far as `room`.
+    fn mark(&self, ui: &mut Ui, width: f32, room: f32) -> Option<Rect> {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL.y), Sense::hover());
         let palette = Palette::workspace(ui);
-        let title = title(ui, palette.text).filter(|title| title.size().x + DOT_WIDTH <= width);
+        let title = title(ui, palette.text).filter(|title| title.size().x + DOT_WIDTH <= room);
         let whole = title.is_some();
         let text = title.unwrap_or_else(|| title_text(ui, "Σ", palette.text));
         let size = text.size();
@@ -906,7 +910,7 @@ mod tests {
             let mut chrome = Chrome::default();
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 chrome.rate = Some("≈ 42 tok/s".into());
-                let mark = chrome.mark(ui, width);
+                let mark = chrome.mark(ui, width, width);
                 chrome.average_rate(ui, mark, width);
             });
             output.textures_delta.clear();
@@ -1107,7 +1111,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 // The date tabs are 30 points tall and start with the row.
                 middle = ui.cursor().top() + 15.0;
-                Chrome::default().mark(ui, CAPTION_MARK_WIDTH);
+                Chrome::default().mark(ui, CAPTION_MARK_WIDTH, CAPTION_MARK_WIDTH);
             });
             output.textures_delta.clear();
             let mut sigma = None;
