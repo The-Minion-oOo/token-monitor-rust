@@ -421,8 +421,10 @@ impl Board {
             return;
         };
         agent.uploading = matches!(note, Note::Sending);
+        agent.waiting = matches!(note, Note::Waiting);
         let news = match note {
-            Note::Sending => return,
+            Note::Sending | Note::Turn => return,
+            Note::Waiting => event("·", None, look.say(Word::SentElsewhere)),
             Note::Shared(_) => {
                 let news = event("✓", Some(MINT), look.say(Word::SyncedToHub));
                 agent.sync_failed = false;
@@ -567,6 +569,19 @@ mod tests {
         let mut hub = Board::new(LOOK, None, Some(hub));
         assert!(hub.press(Key::Tab));
         assert!(page(&hub).contains("Listening on"));
+    }
+
+    #[test]
+    fn an_agent_that_waits_for_its_turn_says_so() {
+        let mut board = both();
+        board.note(Note::Waiting);
+        let page = |board: &Board| text(&board.draw((104, 40)));
+        assert!(page(&board).contains("● Waiting"), "{}", page(&board));
+        board.press(Key::Tab);
+        assert!(page(&board).contains("Another program sends this usage"));
+        board.note(Note::Turn);
+        assert!(page(&board).contains("Reading local usage…"));
+        assert!(!page(&board).contains("Waiting"));
     }
 
     #[test]

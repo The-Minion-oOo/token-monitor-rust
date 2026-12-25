@@ -109,7 +109,7 @@ async fn rows(
         add(Text::Device, Ok(settings.name.clone()));
         let sender = settings.collector(folder).and_then(|mut options| {
             options.dry_run = true;
-            Sender::open(options)
+            Sender::open(options, false)
         });
         let scan = async {
             let sender = sender?;

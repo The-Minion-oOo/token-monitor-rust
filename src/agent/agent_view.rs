@@ -15,6 +15,8 @@ pub(super) struct AgentState {
     pub(super) scan_failed: bool,
     pub(super) sync_failed: bool,
     pub(super) uploading: bool,
+    /// Another program sends this usage, and this one starts after it.
+    pub(super) waiting: bool,
     /// The time of the last upload, as in 14:05:09.
     pub(super) synced: Option<String>,
     pub(super) device: String,
@@ -32,6 +34,9 @@ impl AgentState {
     }
 
     pub(super) fn working(&self, look: &Look) -> &'static str {
+        if self.waiting {
+            return look.say(Word::Waiting);
+        }
         look.say(match (self.uploading, &self.synced) {
             (true, _) => Word::Syncing,
             (false, Some(_)) => Word::Synced,
@@ -80,6 +85,7 @@ pub(super) fn draw(
     let width = (columns - if panels { 2 } else { 4 }).min(120);
     let wide = width >= 58;
     let empty = look.say(match (state.scan_failed, usage) {
+        _ if state.waiting => Word::SentElsewhere,
         (true, None) => Word::ScanFailed,
         (_, None) => Word::ReadingUsage,
         _ => Word::NoUsage,
@@ -609,6 +615,10 @@ pub(super) mod tests {
                 scan_failed: true,
                 sync_failed: true,
                 ..full.clone()
+            },
+            AgentState {
+                waiting: true,
+                ..AgentState::default()
             },
             full,
         ];

@@ -363,7 +363,11 @@ fn usage<A: Ask>(
     computer: &Computer<'_>,
 ) -> io::Result<()> {
     if computer.sent_elsewhere {
-        questions.say(Text::AgentWaits);
+        questions.say(if settings.role.is_some_and(Role::serves) {
+            Text::BothWaits
+        } else {
+            Text::AgentWaits
+        });
     }
     let name = Some(settings.name.clone())
         .filter(|name| !name.is_empty())

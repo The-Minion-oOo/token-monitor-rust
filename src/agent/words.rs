@@ -106,6 +106,9 @@ words! { Word;
     Peak => ["Peak {count}", "峰值 {count}", "峰值 {count}", "최고 {count}", "ピーク {count}", "Pico {count}", "Máximo {count}"],
     Activity => ["Activity", "活動", "活动", "활동", "アクティビティ", "Atividade", "Actividad"],
     Scanning => ["Scanning", "掃描中", "扫描中", "스캔 중", "スキャン中", "Verificando", "Escaneando"],
+    // While another program sends the usage of this computer.
+    Waiting => ["Waiting", "等待中", "等待中", "대기 중", "待機中", "Aguardando", "En espera"],
+    SentElsewhere => ["Another program sends this usage", "另一個程式正在傳送此用量", "另一个程序正在发送此用量", "다른 프로그램이 이 사용량을 보내는 중", "別のプログラムがこの使用量を送信中", "Outro programa envia este uso", "Otro programa envía este uso"],
     Syncing => ["Syncing", "同步中", "同步中", "동기화 중", "同期中", "Sincronizando", "Sincronizando"],
     Synced => ["Synced", "已同步", "已同步", "동기화됨", "同期済み", "Sincronizado", "Sincronizado"],
     LastTime => ["last {time}", "上次 {time}", "上次 {time}", "마지막 {time}", "前回 {time}", "último {time}", "último {time}"],

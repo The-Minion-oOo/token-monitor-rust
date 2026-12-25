@@ -424,7 +424,9 @@ fn start(
     dashboard: Option<Language>,
 ) -> io::Result<()> {
     let _hub_lock = server.as_ref().map(standalone::Start::lock).transpose()?;
-    let sender = sender.map(Sender::open).transpose()?;
+    let sender = sender
+        .map(|options| Sender::open(options, server.is_some()))
+        .transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -482,6 +484,10 @@ fn start(
 
 /// Something that happens while usage is sent.
 enum Note<'a> {
+    /// Another program sends the usage of this computer.
+    Waiting,
+    /// That program has stopped, and this one goes on in its place.
+    Turn,
     Sending,
     Shared(&'a Value),
     Failed {
@@ -517,6 +523,10 @@ struct Lines;
 impl Report for Lines {
     fn note(&self, note: Note) -> io::Result<()> {
         match note {
+            Note::Waiting => say(
+                "Another program sends the usage of this computer. This one waits until it stops.",
+            )?,
+            Note::Turn => say("The other program has stopped sending.")?,
             Note::Sending => (),
             Note::Shared(body) => say(format_args!(
                 "Shared {} Today tokens.",
@@ -528,19 +538,61 @@ impl Report for Lines {
     }
 }
 
-/// Reads the usage of this computer and holds the right to send it.
+/// How long the agent waits before it asks again whether another program still sends.
+const TURN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
+
+/// The right to send the usage of this computer.
+enum Turn {
+    Now {
+        _claim: Option<File>,
+    },
+    /// Another program has it, and this is the folder it is taken in.
+    Later(PathBuf),
+}
+
+impl Turn {
+    /// `waits` is for an agent that has something else to do in the meantime.
+    fn take(folder: Option<&Path>, waits: bool) -> io::Result<Self> {
+        match (claim_usage(folder), folder) {
+            (Err(error), Some(folder)) if waits && error.kind() == io::ErrorKind::WouldBlock => {
+                Ok(Self::Later(folder.to_owned()))
+            }
+            (claim, _) => Ok(Self::Now { _claim: claim? }),
+        }
+    }
+
+    /// Waits for it. The result keeps it.
+    async fn wait(&self, report: &impl Report) -> io::Result<Option<File>> {
+        let Self::Later(folder) = self else {
+            return Ok(None);
+        };
+        report.note(Note::Waiting)?;
+        loop {
+            tokio::time::sleep(TURN).await;
+            // The folder could be used before, so any other error passes too.
+            if let Ok(claim) = this_computer::claim(folder) {
+                report.note(Note::Turn)?;
+                return Ok(Some(claim));
+            }
+        }
+    }
+}
+
+/// Reads the usage of this computer and sends it when it is its turn.
 struct Sender {
     options: Options,
     /// Nothing is sent without one.
     endpoint: Option<Endpoint>,
     device: String,
     cache: PathBuf,
-    _locks: Option<(File, Option<File>)>,
+    _lock: Option<File>,
+    turn: Turn,
     _temporary: Option<tempfile::TempDir>,
 }
 
 impl Sender {
-    fn open(options: Options) -> io::Result<Self> {
+    /// `waits` lets the agent start while another program sends the usage of this computer.
+    fn open(options: Options, waits: bool) -> io::Result<Self> {
         let mut sender = if options.dry_run {
             let temporary = tempfile::tempdir()?;
             let cache = temporary.path().join("tokscale");
@@ -555,22 +607,22 @@ impl Sender {
                 endpoint: None,
                 device: "dry-run".to_owned(),
                 cache,
-                _locks: None,
+                _lock: None,
+                turn: Turn::Now { _claim: None },
                 _temporary: Some(temporary),
                 options,
             }
         } else {
             let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
             let folder = this_computer::folder();
-            let locks = (
-                profile_json::lock_directory(&options.state, ".agent.lock")?,
-                claim_usage(folder.as_deref())?,
-            );
+            let lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
+            let turn = Turn::take(folder.as_deref(), waits)?;
             Self {
                 endpoint: Some(endpoint),
                 device: Identity::open(&options.state, folder.as_deref())?,
                 cache: options.state.join("tokscale"),
-                _locks: Some(locks),
+                _lock: Some(lock),
+                turn,
                 _temporary: None,
                 options,
             }
@@ -618,6 +670,7 @@ impl Sender {
             return say(serde_json::to_string_pretty(&collect().await?)?);
         };
         let client = client()?;
+        let _claim = self.turn.wait(report).await?;
         share(
             collect,
             async |body| upload(&client, endpoint, &self.device, body).await,
@@ -785,6 +838,47 @@ mod tests {
         for named in [&["run"][..], &["run", "agent"], &["agent"], &["status"]] {
             assert!(!command(named).is_older_service(true, false), "{named:?}");
         }
+    }
+
+    #[test]
+    fn an_agent_with_a_hub_waits_until_the_other_program_stops() {
+        struct Told(std::cell::RefCell<Vec<&'static str>>);
+        impl Report for Told {
+            fn note(&self, note: Note) -> io::Result<()> {
+                self.0.borrow_mut().push(match note {
+                    Note::Waiting => "waiting",
+                    Note::Turn => "turn",
+                    _ => "other",
+                });
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let folder = Some(root.path());
+        let app = this_computer::claim(root.path()).unwrap();
+        assert!(Turn::take(folder, false).is_err());
+        let turn = Turn::take(folder, true).unwrap();
+        let told = Told(Default::default());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut wait = std::pin::pin!(turn.wait(&told));
+            let early = tokio::time::timeout(TURN * 5, &mut wait).await;
+            assert!(early.is_err());
+            assert_eq!(*told.0.borrow(), ["waiting"]);
+            drop(app);
+            let claim = wait.await.unwrap();
+            assert!(claim.is_some() && this_computer::claim(root.path()).is_err());
+            assert_eq!(*told.0.borrow(), ["waiting", "turn"]);
+            drop(claim);
+        });
+        // Nothing to wait for.
+        let turn = Turn::take(folder, true).unwrap();
+        assert!(matches!(turn, Turn::Now { _claim: Some(_) }));
+        assert!(runtime.block_on(turn.wait(&told)).unwrap().is_none());
+        assert_eq!(told.0.borrow().len(), 2);
     }
 
     #[test]
