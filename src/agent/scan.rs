@@ -532,6 +532,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tool_that_is_missing_after_midnight_is_noticed() {
+        let whole = WholeReports::default();
+        let scan = |ranges: [String; 2], tools: &[&str], ended| {
+            let outline = Outline {
+                error: false,
+                tools: Some(tools.iter().map(|&tool| tool.to_owned()).collect()),
+            };
+            whole.accept(ranges.map(OsString::from).into(), outline, ended)
+        };
+        let usage = |day: &str| [format!("today:{day}:{day}"), "allTime::".to_owned()];
+        assert!(scan(usage("2026-12-01"), &["claude", "codex"], true));
+        assert!(!scan(usage("2026-12-02"), &["codex"], false));
+        assert!(scan(usage("2026-12-02"), &["claude", "codex"], false));
+        // A new day can have fewer tools than the last one.
+        let today = |day: &str| ["--since".to_owned(), day.to_owned()];
+        assert!(scan(today("2026-12-01"), &["claude", "codex"], true));
+        assert!(!scan(today("2026-12-01"), &["codex"], false));
+        assert!(scan(today("2026-12-02"), &["codex"], false));
+    }
+
+    #[test]
     fn the_latest_sessions_keep_their_figures_and_nothing_private() {
         let row = |client: &str, id: Option<&str>, model: &str, input: u64, cost: f64| {
             json!({
