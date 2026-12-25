@@ -1,7 +1,7 @@
 use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows};
 use crate::scanner_report::{
-    Counters, Graph, ModelReport, ScannerClient, ScannerModelReport, ScannerModelRow, Tokens, Tool,
-    WindowBatch, is_complete_report, optional_counter, read_model_report,
+    Counters, Graph, ModelReport, Outline, ScannerClient, ScannerModelReport, ScannerModelRow,
+    Tokens, Tool, WholeReports, WindowBatch, optional_counter, read_model_report,
 };
 use chrono::{Datelike, Local, NaiveDate, SecondsFormat, Utc};
 use serde::Deserialize;
@@ -235,6 +235,7 @@ pub(crate) struct Scanner<'a> {
     client_argument: String,
     environment: Vec<(&'static str, OsString)>,
     cache: PathBuf,
+    whole: WholeReports,
 }
 
 impl<'a> Scanner<'a> {
@@ -272,6 +273,7 @@ impl<'a> Scanner<'a> {
             client_argument,
             environment,
             cache,
+            whole: WholeReports::default(),
         })
     }
 
@@ -311,11 +313,12 @@ impl<'a> Scanner<'a> {
         let day = Local::now().date_naive();
         let first = first_of_month(day);
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
+        let command = self.windows(&zone, day, "client,model");
         let WindowBatch {
             schema_version,
             mut windows,
-        } = read::<WindowBatch<ScannerModelReport>>(self.windows(&zone, day, "client,model"))
-            .await?;
+            ..
+        } = read::<WindowBatch<ScannerModelReport>>(command, &self.whole).await?;
         if schema_version != 1 || windows.len() != 3 {
             return Err(io::Error::other(
                 "Tokscale returned incomplete usage ranges.",
@@ -377,7 +380,9 @@ impl<'a> Scanner<'a> {
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
         let day = Local::now().date_naive();
         let command = self.windows(&zone, day, "client,session,model");
-        let mut batch = read::<WindowBatch<SessionReport>>(command).await.ok()?;
+        let mut batch = read::<WindowBatch<SessionReport>>(command, &self.whole)
+            .await
+            .ok()?;
         let mut latest = |key| Some(latest_sessions(batch.windows.remove(key)?));
         Some([latest("today")?, latest("month")?, latest("allTime")?])
     }
@@ -442,7 +447,7 @@ impl<'a> Scanner<'a> {
         let mut graph = self.program();
         graph.arg("graph");
         Self::common(&mut graph, zone, &self.client_argument);
-        read(graph).await.ok()
+        read(graph, &self.whole).await.ok()
     }
 
     fn program(&self) -> Command {
@@ -475,7 +480,8 @@ impl<'a> Scanner<'a> {
     }
 }
 
-async fn read<T: DeserializeOwned>(mut command: Command) -> io::Result<T> {
+async fn read<T: DeserializeOwned>(mut command: Command, whole: &WholeReports) -> io::Result<T> {
+    let arguments = command.as_std().get_args().map(OsStr::to_owned).collect();
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Could not start Tokscale."))?;
@@ -495,7 +501,8 @@ async fn read<T: DeserializeOwned>(mut command: Command) -> io::Result<T> {
         if bytes.len() as u64 > MAX_REPORT_BYTES {
             return Err(io::Error::other("Tokscale returned an oversized report."));
         }
-        if !child.wait().await?.success() && !is_complete_report(&bytes) {
+        let ended = child.wait().await?.success();
+        if !whole.accept(arguments, Outline::read(&bytes), ended) {
             return Err(io::Error::other(
                 "Tokscale could not finish collecting usage.",
             ));
@@ -561,6 +568,73 @@ mod tests {
         assert_eq!((first.tokens.total(), first.calls), (290, Some(4)));
         assert_eq!((first.cost, first.unpriced), (0.5, 190));
         assert_eq!(first.rate(), Some(100));
+    }
+
+    /// Each question of the terminal, about the usage, its days and the sessions, remembers its
+    /// own last whole report.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_report_with_an_error_or_without_a_tool_never_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("scanner.cmd");
+        let cache = root.path().join("cache");
+        let answers = |tools: &[&str], error: Option<&str>, code: u8| {
+            let rows: Vec<_> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "client": tool, "sessionId": "generated", "model": "gpt-5.4", "input": 10,
+                        "output": 1, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0,
+                        "messageCount": 1, "cost": 0.5,
+                    })
+                })
+                .collect();
+            let times: Vec<_> = tools
+                .iter()
+                .map(|tool| json!({"client": tool, "sessionId": "generated", "lastActiveMs": 5}))
+                .collect();
+            for (name, group) in [
+                ("usage", "client,model"),
+                ("sessions", "client,session,model"),
+            ] {
+                let report = json!({"groupBy": group, "entries": rows, "sessions": times});
+                let windows = json!({"today": report, "month": report, "allTime": report});
+                let mut batch = json!({"schemaVersion": 1, "windows": windows});
+                if let Some(error) = error {
+                    batch["error"] = json!(error);
+                }
+                let file = root.path().join(format!("{name}.json"));
+                fs::write(file, batch.to_string()).unwrap();
+            }
+            let script = format!(
+                "@if \"%1\"==\"graph\" exit /b 1\r\n\
+                 @echo %* | %SystemRoot%\\System32\\findstr.exe /c:\"session\" >nul\r\n\
+                 @if errorlevel 1 (type \"%~dp0usage.json\") else (type \"%~dp0sessions.json\")\r\n\
+                 @exit /b {code}\r\n"
+            );
+            fs::write(&program, script).unwrap();
+        };
+        let client = |id: &str| serde_json::from_value(json!(id)).unwrap();
+        let clients = vec![client("codex"), client("claude")];
+        let scanner = Scanner::new(&program, clients, cache).unwrap();
+        // The tools with usage today, and how many sessions there are.
+        let read = async || {
+            let overview = scanner.overview(true).await.ok()?;
+            let sessions = overview.sessions.map(|[today, ..]| today.len());
+            Some((overview.reports[0].tools.len(), sessions))
+        };
+        answers(&["codex", "claude"], Some("No access"), 0);
+        assert_eq!(read().await, None);
+        answers(&["codex", "claude"], None, 0);
+        assert_eq!(read().await, Some((2, Some(2))));
+        answers(&["codex"], None, 3);
+        assert_eq!(read().await, None);
+        assert_eq!(scanner.sessions().await, None);
+        answers(&["codex", "claude"], None, 3);
+        assert_eq!(read().await, Some((2, Some(2))));
+        // The scanner finished, so the usage is really gone.
+        answers(&["codex"], None, 0);
+        assert_eq!(read().await, Some((1, Some(1))));
     }
 
     #[test]
