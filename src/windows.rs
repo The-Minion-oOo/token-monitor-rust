@@ -96,6 +96,7 @@ mod tray;
 mod trends;
 mod usage_query;
 mod usage_rows;
+pub(crate) mod windows_user;
 mod workspace_views;
 mod wsl_panel;
 
