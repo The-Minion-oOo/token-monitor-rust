@@ -307,7 +307,7 @@ I replayed the Windows Appearance settings with generated Codex and Claude Code 
 
 ### Dashboard text size
 
-The Dashboard follows the text size too. I set it to Largest in both apps and captured the Overview at 1180 × 900 with the same generated usage. Javis ran v0.114.0. The large totals keep their size in both.
+The Dashboard follows the text size too. I set it to Largest in both apps and captured the Overview at 1180 × 900 with the same generated usage. Javis ran v0.114.0. The large totals keep their size in both. Rust shows a monitor for every device. Javis can also show a laptop, a mini PC or a server, which it finds out from Windows or takes from the settings.
 
 ![Rust and Javis v0.114.0 side by side: the Dashboard with the largest text size.](assets/windows-matched/dashboard-text-size.jpg)
 
@@ -1679,9 +1679,9 @@ I connected both apps to the same test Hub with two made-up devices and turned o
 
 Both apps count the two Codex accounts together, name the device behind each reading, and mute the old one. These parts are still different:
 
-- Javis marks the Codex account that is signed in on this PC with a check and can switch between accounts there. Rust has no account switching.
+- Javis can switch between Codex accounts there. Rust only marks the one that is signed in on this PC, with the same check.
 - Rust draws the Cursor bar in light gray. Javis draws it in Cursor's black, which hardly shows on the dark background.
-- The two apps read their own Codex account in different ways here. That is why the source and the plan of Account 1 differ.
+- Beside Account 1, Rust names the interface it read the account from, and Javis names the program.
 - Rust shows the computer name of a device. Javis shows its device ID.
 
 [How the limits of every device work](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
@@ -1714,10 +1714,13 @@ Open **Settings → Subscriptions**. I matched the section with the Javis v0.108
 | Javis control | Rust |
 | --- | --- |
 | Section summary | **None yet**, or the active count and monthly total |
-| Rows | Tool and account, then the plan, price, and renewal or end date |
-| Top-up rows | This month’s total and the last date. **Edit top-ups** opens the ledger |
-| Edit | Opens the form under its row and turns into **Cancel** |
-| Delete | Needs a second click within four seconds. A double-click does not delete |
+| Services | One card with a heading for each service: its logo, how many plans it has, and their monthly total |
+| **+** beside a service | Adds another account there. A service of your own keeps its name and color |
+| Rows | The account, then the plan and its renewal or end date, with the price at the right |
+| Top-up rows | This month’s total and the last date |
+| **Ended** | Shows the plans that have ended, dimmed. They are hidden at first |
+| Edit | A click on a row opens its form there, and another click closes it |
+| Delete | In the form. It needs a second click within four seconds, and a double-click does not delete |
 | Add subscription | Opens the form under the button with the same fields, notes, and messages |
 | No records | **No subscriptions yet**, with the total hidden |
 | Total | Active plans per month plus this month’s top-ups |
@@ -1727,10 +1730,10 @@ An edit or delete changes only its own plan, and drawing the section saves nothi
 These parts are still different:
 
 - Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
-- Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
-- Dates use YYYY-MM-DD in Rust, and plan prices include the currency code.
+- Dates in the form use YYYY-MM-DD in Rust.
+- Rust keeps the note above the list and the two buttons below it that open the full pages.
 
-- Javis v0.114.0 groups the plans by service, with its logo and its own total. Rust lists one card for each plan here and groups them on the Subscriptions page.
+![Rust and Javis v0.114.0 side by side: the subscriptions in Settings, grouped by service.](assets/windows-matched/subscriptions-settings.jpg)
 
 ### One list for two devices
 
@@ -1762,7 +1765,7 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 
 | Item | Rust | Javis v0.108.0 |
 | --- | --- | --- |
-| Install from file | Accepts the reviewed Quota alerts and Model Intelligence packages | Accepts any valid package after you trust it |
+| Install from file | Shows the icon, author, version, and purpose of any package. Installs the reviewed Quota alerts and Model Intelligence packages | Accepts any valid package after you trust it |
 | Package code | Never runs. Rust has its own Quota alerts and Model Intelligence | Runs in the app |
 | Quota alerts delivery | In Codex Limits, off until you turn it on | Desktop notifications, with a background switch |
 | Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
@@ -1775,14 +1778,14 @@ I installed the same package, Model Intelligence 0.1.0, in both apps from a file
 
 ![Rust and Javis v0.114.0 side by side: the question before Model Intelligence is enabled.](assets/windows-matched/model-intelligence-questions.jpg)
 
-I captured the page at 1180 × 1100 in Dark with the same generated usage, first with every model and then with **My models**. Neither app had a network connection, so both show the scores of the package. The ranking, the comparison, and the estimated cost have the same numbers.
+I captured the page at 1180 × 1100 in Dark with the same generated usage, first with every model and then with **My models**. Neither app had a network connection, so both show the scores of the package and say that no update is available. That note goes away with the next check that works. The ranking, the comparison, and the estimated cost have the same numbers.
 
 ![Rust and Javis v0.114.0 side by side: the Model Intelligence page with all models and with My models.](assets/windows-matched/model-intelligence.jpg)
 
 These parts are still different:
 
-- The package review in Rust names the plugin and its page. Javis also shows its logo, its author, and what it is for.
-- Rust says nothing about updates while they are off. Javis always looks for them and says here that none is available.
+- Rust looks for newer scores only after you allow it. Until then there is no check that could fail, and no note. Javis always looks for them.
+- After a failed check, Rust tries again within an hour and Javis within 15 minutes.
 - The columns of the table are up to ten pixels apart, because each app spreads the free width in its own way.
 
 ## Windows main window header and footer
