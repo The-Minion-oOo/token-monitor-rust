@@ -1,4 +1,7 @@
-use super::{detail_tokens, device_icons, motion, overflow_text, project_shares::Share};
+use super::{
+    detail_tokens, device_icons, display_options::Options, motion, overflow_text,
+    project_shares::Share,
+};
 use crate::desktop_look::{Look, icons, outlined, scaled};
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
@@ -103,6 +106,9 @@ impl Row<'_> {
             egui::Vec2::splat(12.0),
         );
         match self.system {
+            Some(_) if !Options::of(ui.ctx()).tool_icons => {
+                ui.painter().circle_filled(mark.center(), 4.0, look.accent);
+            }
             Some(system) => device_icons::paint_system(ui, system, mark.center(), 12.0, main),
             None => icons::paint(ui.painter(), icons::PROJECTS, mark, main),
         }

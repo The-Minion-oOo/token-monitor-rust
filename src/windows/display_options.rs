@@ -98,10 +98,20 @@ pub(super) fn list_mark(
     size: f32,
     [ink, color]: [Color32; 2],
 ) {
+    mark_or_dot(ui, mark, center, [size, 4.0], [ink, color]);
+}
+
+fn mark_or_dot(
+    ui: &Ui,
+    mark: Mark<'_>,
+    center: Pos2,
+    [size, dot]: [f32; 2],
+    [ink, color]: [Color32; 2],
+) {
     if Options::of(ui.ctx()).tool_icons {
         marks::paint(ui, mark, center, size, ink);
     } else {
-        ui.painter().circle_filled(center, 4.0, color);
+        ui.painter().circle_filled(center, dot, color);
     }
 }
 
@@ -112,7 +122,7 @@ pub(super) fn home_mark(ui: &Ui, mark: Mark<'_>, center: Pos2, ink: Color32, col
     } else {
         Look::of(ui).overlay(0.5)
     };
-    list_mark(ui, mark, center, 10.0, [ink, dot]);
+    mark_or_dot(ui, mark, center, [10.0, 3.0], [ink, dot]);
 }
 
 fn id() -> Id {
