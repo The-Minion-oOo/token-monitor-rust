@@ -1,6 +1,6 @@
 use crate::hub::{DEFAULT_BIND, HubSettings, SECRET_ENV, Server};
 use crate::hub_endpoint::is_short_secret;
-use crate::output::{say, warn};
+use crate::output::{log, say, warn};
 use crate::profile_json;
 use std::ffi::OsString;
 use std::fs::File;
@@ -92,10 +92,10 @@ pub(crate) fn run() -> io::Result<()> {
     runtime.block_on(async {
         let shutdown = Shutdown::new(false)?;
         let server = start.open()?;
-        say(format_args!(
+        log(format_args!(
             "Token Monitor Hub listening on {}",
             server.address()?
-        ))?;
+        ));
         if short {
             warn(format_args!(
                 "{SECRET_ENV} is short, so it can be guessed. Use at least 16 characters."
