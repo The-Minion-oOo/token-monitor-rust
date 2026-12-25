@@ -650,6 +650,7 @@ impl Billing {
             subtitle: &subtitle,
             tall: true,
             form: step == Step::Form,
+            sheet: true,
         };
         // Holding Escape asks and doesn't answer.
         let held_down = ui.input(|input| {

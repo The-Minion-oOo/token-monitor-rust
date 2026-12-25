@@ -153,7 +153,9 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
     painter.rect_filled(rect, radius, look.sunken.gamma_multiply(0.42));
     painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
     painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
-    let (logo, glyph) = (marks::Mark::Provider(id), size * 0.56);
+    // Gemini is billed for its command line here, not for its app.
+    let of = if id == "gemini" { "gemini-cli" } else { id };
+    let (logo, glyph) = (marks::Mark::Provider(of), size * 0.56);
     if index(id).is_some() && logo.logo().is_ok() {
         let ink = look.text.gamma_multiply(0.78);
         marks::paint(ui, logo, rect.center(), glyph, ink);
@@ -365,7 +367,7 @@ mod tests {
             (output.shapes.iter().any(|draw| logo(&draw.shape)), letter)
         };
         assert_eq!(tile("codex", "Codex"), (true, None));
-        assert_eq!(tile("factory", "Factory Droid"), (false, Some("F".into())));
+        assert_eq!(tile("factory", "Factory Droid"), (true, None));
         assert_eq!(tile(CUSTOM, "Harbor AI"), (false, Some("H".into())));
         // A logo of a tool that isn't a service in the list stays out.
         assert_eq!(tile("goose", "Goose"), (false, Some("G".into())));
