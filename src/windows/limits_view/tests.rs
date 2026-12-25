@@ -526,6 +526,62 @@ fn a_typed_key_is_never_shown_and_removing_an_account_asks_first() {
     }
 }
 
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn accounts_are_paused_and_moved() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["codex", "deepseek"]);
+    let slots = ["One", "Two"].map(|name| {
+        let key = tool_limits::Credential::new(format!("fixture-{name}"), String::new());
+        let slot = profile.credentials.save(None, "deepseek", &key).unwrap();
+        profile.credentials.rename(slot, name).unwrap();
+        slot
+    });
+    let paused = |profile: &Profile| slots.map(|slot| profile.providers.is_paused(slot));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.click("DeepSeek", |ui| profile.ui(ui, &[]));
+    screen.click("Account actions", |ui| profile.ui(ui, &[]));
+    screen.click("Pause account", |ui| profile.ui(ui, &[]));
+    assert_eq!(paused(&profile), [true, false]);
+    assert!(screen.text.contains("Account paused"));
+    screen.click("Account actions", |ui| profile.ui(ui, &[]));
+    screen.click("Resume account", |ui| profile.ui(ui, &[]));
+    assert_eq!(paused(&profile), [false, false]);
+    assert_eq!(profile.changes, 2);
+
+    let place = |profile: &Profile, slot| profile.providers.account_place(slot);
+    screen.type_in("Move One", "", |ui| profile.ui(ui, &[]));
+    screen.frame(vec![key(egui::Key::ArrowDown)], |ui| profile.ui(ui, &[]));
+    assert_eq!(slots.map(|slot| place(&profile, slot)), [Some(1), Some(0)]);
+    assert_eq!(profile.changes, 3);
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    let lines: Vec<_> = screen.text.lines().collect();
+    let line = |name| lines.iter().position(|line| *line == name).unwrap();
+    assert!(line("Two") < line("One"));
+
+    // Codex has a row for each profile that is shown.
+    let codex = [1, 3].map(|slot| State {
+        account: Some(slot),
+        ..state("codex", Status::Ready, vec![Window::timed(300, 10.0, None)])
+    });
+    let shown = accounts(codex.into(), |slot, _| {
+        (None, (slot == Some(3)).then(|| "Work".into()))
+    });
+    screen.click("Codex", |ui| profile.ui(ui, &shown));
+    screen.type_in("Move Work", "", |ui| profile.ui(ui, &shown));
+    screen.frame(vec![key(egui::Key::Home)], |ui| profile.ui(ui, &shown));
+    assert_eq!([3, 1].map(|slot| place(&profile, slot)), [Some(2), Some(3)]);
+}
+
 #[test]
 fn a_check_that_sends_every_cookie_says_so() {
     for (id, says) in [
@@ -582,13 +638,6 @@ fn providers_are_found_switched_and_moved() {
     };
     screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
     screen.type_in("DeepSeek", "", |ui| profile.ui(ui, &[]));
-    let key = |key| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
     let before = ids(&profile);
     let row = before.iter().position(|id| *id == "deepseek").unwrap();
     let arrow = [egui::Key::ArrowDown, egui::Key::ArrowUp][row];
@@ -704,7 +753,7 @@ fn accounts_follow_the_hub_and_checks_of_one_provider_have_names() {
     state.quota = Some(quota);
     let named = accounts(vec![state], |_, key| {
         let second = key.is_some_and(|key| key.key == "two");
-        (second.then_some(0), second.then(|| "Second".into()))
+        (second.then_some((0, 0)), second.then(|| "Second".into()))
     });
     let used = |account: &Account| account.quota.as_ref().unwrap().windows[0].used;
     assert_eq!(named[0].name.as_deref(), Some("Second"));

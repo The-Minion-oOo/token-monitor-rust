@@ -65,6 +65,8 @@ A profile from an earlier version keeps the tools it had on. It gets no backgrou
 
 After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. After six failures in a row it also waits for the chosen interval. **Refresh** skips that wait unless the service asked for fewer requests. When the answer says how long to wait, nothing is sent to that server until then, for up to an hour. Turning the tool off and on or changing its credential doesn’t end a wait. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart. The same goes for a saved credential the service refused, which includes a web session that is sent to a sign-in page. A refused sign-in from another app is sent again only after it changes or after **Refresh**.
 
+**Account actions** beside a saved account pauses it. A paused account isn’t checked, shown or shared, and keeps its credential and history until I resume it. When every account of a tool is paused, a sign-in on this computer doesn’t take their place. With several accounts, drag one by its grip or use the arrow keys to change their order. Unlike in Javis’s app, that order stays on this computer. It comes before the order of the paired Hub, and accounts of other computers follow.
+
 When a tool has several accounts, the tray, the bubble and the Edge Dock show the one with the least left, as in Javis’s app. The Edge Dock card says how many there are.
 
 The choices are saved in `limit-providers.json` in the app’s state folder. If that fails, the switch goes back and Settings says why.
