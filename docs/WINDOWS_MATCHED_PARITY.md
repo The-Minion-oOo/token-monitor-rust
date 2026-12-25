@@ -1805,6 +1805,22 @@ These parts are still different:
 
 For a capture with a generated profile, start the app with `--benchmark` and send `devices`, `trends` or `provider-status` on standard input.
 
+## First setup
+
+I compared the first setup with Javis v0.114.0. Both apps started with an empty profile and the same generated usage of six tools, in windows of 680 × 520 at 100% scaling. The picture has every step in Dark mode and the last one in Light mode. The window is see-through, so I drew both captures over the same color.
+
+![The four steps of the first setup in Dark mode and the last one in Light mode, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/first-setup.jpg)
+
+The steps, texts, choices, places and sizes are the same. These parts are still different:
+
+- The app icon and the small drawings of the desktop are my own. The drawings in Javis show more detail.
+- Factory Droid shows a letter instead of its logo.
+- The currency list has the codes alone, as in Settings. Javis adds the names.
+- **Launch at login** is gray in the picture, because a generated profile doesn’t touch Windows startup. An installed app can change it.
+- The blue preview of **Accent Blur** has no brighter corner.
+
+For a capture with a generated profile, start the app with `--benchmark` and send `replay-setup`, then `capture-setup` with a file path on standard input.
+
 ## Yearly recap
 
 I compared the recap with Javis v0.114.0. Both apps read the same generated year of 230 active days, with 1180 × 760 windows in Dark and Light, one run in Japanese and one at 720 × 640. I looked at every scene in pairs. The figures, scenes, order, texts and timing are the same, and the saved cards match in 4:5, 1:1 and 16:9. The names in the pictures are made up. [How the recap works](WINDOWS_RECAP.md)
