@@ -51,6 +51,41 @@ impl Link {
     }
 }
 
+/// A question about the list in a box of its own. Returns whether the second answer was chosen.
+fn decision(
+    ui: &mut Ui,
+    text: &str,
+    answers: [(icons::Icon, &str); 2],
+    ready: bool,
+) -> Option<bool> {
+    let amber = |strength| egui::Color32::from_rgb(255, 176, 46).gamma_multiply(strength);
+    ui.add_space(3.0);
+    let pressed = egui::Frame::new()
+        .fill(amber(0.08))
+        .stroke(egui::Stroke::new(1.0, amber(0.32)))
+        .corner_radius(6)
+        .inner_margin(7)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            note(ui, text);
+            ui.add_space(3.0);
+            ui.add_enabled_ui(ready, |ui| {
+                ui.spacing_mut().interact_size.y = 22.0;
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                ui.horizontal_wrapped(|ui| {
+                    let press = |(icon, label): (_, &str)| {
+                        rows::outlined_button(ui, icon, label, font.clone(), None).clicked()
+                    };
+                    answers.map(press)
+                })
+                .inner
+            })
+            .inner
+        });
+    ui.add_space(8.0);
+    pressed.inner.iter().position(|&hit| hit).map(|at| at == 1)
+}
+
 /// How a change was taken.
 #[derive(Debug, PartialEq)]
 pub(super) enum Saved {
@@ -459,7 +494,6 @@ impl Billing {
     }
 
     fn finished(&mut self, change: &Change) {
-        self.armed.0 = None;
         if change.editing && self.editor.as_ref().is_some_and(|editor| editor.busy) {
             self.close();
         }
@@ -484,21 +518,21 @@ impl Billing {
             return;
         }
         let text = "{count} record(s) on this device are missing from the shared list or differ from it. Adding the same plan on two devices would count it twice, so this is yours to decide.";
-        note(ui, fill(ui, text, &[("count", &count)]));
+        let text = fill(ui, text, &[("count", &count)]);
         let ready = self.shared.link.online && !self.saving();
-        ui.horizontal_wrapped(|ui| {
-            let mut pressed = |text| {
-                let button = egui::Button::new(phrase(ui, text));
-                ui.add_enabled(ready, button).clicked()
+        let choices = [
+            (icons::PLUS, "Add them to the shared list"),
+            (icons::REMOVE, "Discard"),
+        ];
+        if let Some(discard) = decision(ui, &text, choices, ready) {
+            let done = if discard {
+                self.discard()
+            } else {
+                self.adopt().map(|_| ())
             };
-            if pressed("Add them to the shared list") {
-                self.message = self.adopt().err();
-                repaint(ui.ctx());
-            } else if pressed("Discard") {
-                self.message = self.discard().err();
-                repaint(ui.ctx());
-            }
-        });
+            self.message = done.err();
+            repaint(ui.ctx());
+        }
     }
 
     pub(super) fn adopt(&mut self) -> Result<Saved, &'static str> {
@@ -523,15 +557,14 @@ impl Billing {
         let Some(hub) = self.unshared.as_ref().filter(|_| self.problem.is_none()) else {
             return;
         };
-        let refused = self.may_share(hub).is_some();
-        note(ui, if refused { KEPT } else { QUESTION });
-        let choices = [(SHARE, true), (KEEP, false)];
-        let pressed = ui.horizontal_wrapped(|ui| {
-            let shown = choices.into_iter().filter(|(_, share)| *share || !refused);
-            let pressed = shown.filter(|(text, _)| ui.button(phrase(ui, text)).clicked());
-            pressed.map(|(_, share)| share).last()
-        });
-        if let Some(share) = pressed.inner {
+        let share = if self.may_share(hub).is_some() {
+            note(ui, KEPT);
+            ui.button(phrase(ui, SHARE)).clicked().then_some(true)
+        } else {
+            let choices = [(icons::SYNC, SHARE), (icons::DEVICE, KEEP)];
+            decision(ui, phrase(ui, QUESTION), choices, true).map(|keep| !keep)
+        };
+        if let Some(share) = share {
             self.message = self.decide(share).err();
             repaint(ui.ctx());
         }

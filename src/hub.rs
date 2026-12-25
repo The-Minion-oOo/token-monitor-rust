@@ -4,7 +4,7 @@ use crate::hub_stream::StreamUpdate;
 #[cfg(windows)]
 use crate::hub_wire;
 #[cfg(windows)]
-use crate::usage::{ModelReport, RecentModelReports, Snapshot};
+use crate::usage::{ModelReport, RecentModelReports, Snapshot, YearDays};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -590,6 +590,7 @@ pub(crate) struct LocalUsage {
     history: Option<History>,
     lifetime: Option<ModelReport>,
     recent: Option<RecentModelReports>,
+    costs: Option<Arc<YearDays>>,
     computer: Arc<str>,
 }
 
@@ -597,13 +598,8 @@ pub(crate) struct LocalUsage {
 impl LocalUsage {
     /// Copies the totals per tool and model, not the sessions. `computer` is the device ID that an
     /// agent on this computer uses.
-    pub(crate) fn new(
-        computer: &str,
-        snapshot: &Snapshot,
-        history: Option<&History>,
-        lifetime: Option<&ModelReport>,
-        recent: Option<&RecentModelReports>,
-    ) -> Self {
+    pub(crate) fn new(computer: &str, usage: hub_wire::Usage<'_>) -> Self {
+        let snapshot = usage.snapshot;
         Self {
             snapshot: Snapshot {
                 day: snapshot.day,
@@ -611,16 +607,27 @@ impl LocalUsage {
                 tools: snapshot.tools.clone(),
                 sessions: Vec::new(),
             },
-            history: history.cloned(),
-            lifetime: lifetime.cloned(),
-            recent: recent.map(|recent| RecentModelReports {
+            history: usage.history.cloned(),
+            lifetime: usage.lifetime.cloned(),
+            recent: usage.recent.map(|recent| RecentModelReports {
                 today: recent.today.clone(),
                 month: recent.month.clone(),
                 overview: Default::default(),
                 ranges: Vec::new(),
                 graph_matched: recent.graph_matched,
             }),
+            costs: usage.costs.cloned(),
             computer: computer.into(),
+        }
+    }
+
+    fn usage(&self) -> hub_wire::Usage<'_> {
+        hub_wire::Usage {
+            snapshot: &self.snapshot,
+            history: self.history.as_ref(),
+            lifetime: self.lifetime.as_ref(),
+            recent: self.recent.as_ref(),
+            costs: self.costs.as_ref(),
         }
     }
 }
@@ -715,13 +722,7 @@ impl Hub {
                 at: observed,
                 stale,
                 max_age_ms,
-                published: Arc::new(hub_wire::snapshot(
-                    &usage.snapshot,
-                    usage.history.as_ref(),
-                    usage.lifetime.as_ref(),
-                    usage.recent.as_ref(),
-                    observed,
-                )),
+                published: Arc::new(hub_wire::snapshot(usage.usage(), observed)),
             };
             let now = Utc::now();
             observation.mark_stale(stale || observation.expired(now));
@@ -790,7 +791,7 @@ impl Hub {
         observed: DateTime<Utc>,
         stale: bool,
     ) {
-        let usage = LocalUsage::new("this-computer", snapshot, None, None, None);
+        let usage = LocalUsage::new("this-computer", hub_wire::Usage::of(snapshot));
         self.publish(usage, observed, stale);
         self.settle();
     }
@@ -1531,7 +1532,7 @@ mod tests {
                 tools: BTreeMap::from([(Tool::Codex, tokens)]),
                 sessions: vec![],
             };
-            LocalUsage::new("this-computer", &snapshot, None, None, None)
+            LocalUsage::new("this-computer", hub_wire::Usage::of(&snapshot))
         };
         let upload = hub.uploads.lock().unwrap();
         for input in 1..=20 {
@@ -1624,6 +1625,153 @@ mod tests {
         latest.refresh(day, Utc::now() + TimeDelta::minutes(12), &uploads);
         let stats = &latest.frame.as_ref().unwrap().published.stats;
         assert_eq!(stats["devices"][0]["deviceId"], "this-computer");
+    }
+
+    #[test]
+    fn the_history_of_this_computer_counts_once_whoever_sends_it() {
+        use crate::usage::core_counts;
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let day = Local::now().date_naive();
+        let before = day.pred_opt().unwrap();
+        let tokens = Tokens {
+            input: 17,
+            ..Tokens::default()
+        };
+        let usage = Snapshot {
+            day,
+            total: 17,
+            tools: BTreeMap::from([(Tool::Codex, tokens)]),
+            sessions: Vec::new(),
+        };
+        let known = History {
+            through: day,
+            days: [crate::history::DailyTotal::new(before, core_counts(5, 0))].into(),
+        };
+        let row = |date, tokens| json!({"date": date, "tokens": tokens, "perClient": {"codex": {"tokens": tokens}}});
+        let end = hub_wire::period_windows(day);
+        let agent = json!({
+            "deviceId": "this-computer", "today": {"totalTokens": 17, "clients": {"codex": 17}},
+            "periodWindows": end, "historyAvailable": true,
+            "history": {"daily": [row(before, 5), row(day, 17)], "monthly": []},
+        });
+        let usage = hub_wire::Usage {
+            history: Some(&known),
+            ..hub_wire::Usage::of(&usage)
+        };
+        let app = hub_wire::sender_device("this-computer", usage, Utc::now(), Duration::ZERO);
+        let days = |hub: &Hub| {
+            let history = json_reply(&response(hub, "GET", "/api/history", &auth)).1;
+            assert_eq!(history["coverage"]["missingDevices"], 0);
+            assert_eq!(history["coverage"]["through"], json!(day));
+            let rows = history["daily"].as_array().unwrap();
+            let tokens = rows.iter().map(|row| row["tokens"].as_u64().unwrap());
+            tokens.collect::<Vec<_>>()
+        };
+        // On another Hub, the app and the agent replace each other.
+        let settings = || HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let other = Hub::start(settings()).unwrap();
+        for body in [&agent, &app, &agent] {
+            assert!(send(&other, "POST", "/api/ingest", &auth, body).contains(" 200 "));
+            assert_eq!(days(&other), [5, 17]);
+        }
+        // On the app's own Hub, one of them is left out.
+        let own = Hub::start(settings()).unwrap();
+        let publish = || {
+            let usage = LocalUsage::new("this-computer", usage);
+            own.publish(usage, Utc::now(), false);
+            own.settle();
+        };
+        publish();
+        assert_eq!(days(&own), [5, 17]);
+        assert!(send(&own, "POST", "/api/ingest", &auth, &agent).contains(" 200 "));
+        assert_eq!(days(&own), [5, 17]);
+        own.leave_out_local();
+        own.settle();
+        assert_eq!(days(&own), [5, 17]);
+        own.remove_device("this-computer");
+        publish();
+        assert_eq!(days(&own), [5, 17]);
+    }
+
+    #[test]
+    fn the_days_of_a_tool_that_only_the_app_tracks_stay_while_the_agent_sends() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let today = Local::now().date_naive();
+        let [yesterday, tomorrow] = [today.pred_opt().unwrap(), today.succ_opt().unwrap()];
+        let row = |day: NaiveDate, codex: u64, cursor: u64| {
+            let mut row = json!({
+                "date": day, "tokens": codex + cursor, "unpricedTokens": codex, "cost": 0.5,
+                "perClient": {"codex": {"tokens": codex, "unpricedTokens": codex}},
+            });
+            if cursor > 0 {
+                row["perClient"]["cursor"] =
+                    json!({"tokens": cursor, "unpricedTokens": 0, "cost": 0.5});
+            } else {
+                row.as_object_mut().unwrap().remove("cost");
+            }
+            row
+        };
+        let body = |day: NaiveDate, tracked: &[&str], rows: &[Value]| {
+            let last = rows.last().unwrap();
+            let clients = last["perClient"].as_object().unwrap().iter();
+            let clients: Value = clients
+                .map(|(id, fields)| (id.clone(), fields["tokens"].clone()))
+                .collect();
+            json!({
+                "deviceId": "this-computer", "trackedClients": tracked, "historyAvailable": true,
+                "today": {"totalTokens": last["tokens"], "clients": clients},
+                "periodWindows": hub_wire::period_windows(day),
+                "history": {"daily": rows, "monthly": []},
+            })
+        };
+        let app = body(
+            today,
+            &["codex", "cursor"],
+            &[row(yesterday, 5, 100), row(today, 17, 200)],
+        );
+        let agent = body(
+            today,
+            &["codex"],
+            &[row(yesterday, 5, 0), row(today, 17, 0)],
+        );
+        let read = || json_reply(&response(&hub, "GET", "/api/history", &auth)).1;
+        let days = |history: &Value| {
+            let rows = history["daily"].as_array().unwrap().iter();
+            rows.map(|row| {
+                (
+                    row["tokens"].as_u64().unwrap(),
+                    row["unpricedTokens"].as_u64().unwrap(),
+                    row["cost"].as_f64(),
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        for sent in [&app, &agent, &agent, &app, &agent] {
+            assert!(send(&hub, "POST", "/api/ingest", &auth, sent).contains(" 200 "));
+            let history = read();
+            assert_eq!(days(&history), [(105, 5, Some(0.5)), (217, 17, Some(0.5))]);
+            assert_eq!(history["coverage"]["through"], json!(today));
+            let cursor = &history["daily"][0]["perClient"]["cursor"];
+            assert_eq!(
+                cursor,
+                &json!({"tokens": 100, "unpricedTokens": 0, "cost": 0.5})
+            );
+        }
+        // After midnight, the agent knows nothing of the other tool on the new day.
+        let rows = [row(yesterday, 5, 0), row(today, 17, 0), row(tomorrow, 3, 0)];
+        let next = body(tomorrow, &["codex"], &rows);
+        for _ in 0..2 {
+            assert!(send(&hub, "POST", "/api/ingest", &auth, &next).contains(" 200 "));
+            let devices = json_reply(&response(&hub, "GET", "/api/devices", &auth)).1;
+            let device = &devices["devices"][0];
+            assert_eq!(
+                days(&device["history"]),
+                [(105, 5, Some(0.5)), (217, 17, Some(0.5)), (3, 3, None)]
+            );
+            // Its own day has the same total in both places.
+            assert!(device["historyThrough"].is_null());
+        }
     }
 
     #[test]

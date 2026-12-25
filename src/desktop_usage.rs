@@ -1,7 +1,8 @@
 use crate::agent::scan::Scanner;
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::marks;
 use crate::desktop_look::marks::{Mark, mark};
-use crate::desktop_ui::{icon_pixels, token_total, usage_row};
+use crate::desktop_ui::{token_total, usage_row};
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
 use crate::source_stamp::{self, Sources};
 use eframe::egui::{self, Context, Ui};
@@ -52,14 +53,20 @@ impl LaunchArgs {
 }
 
 pub(crate) fn viewport() -> egui::ViewportBuilder {
+    // On macOS the Dock shows the icon of the app bundle.
+    let icon = if cfg!(target_os = "macos") {
+        egui::IconData::default()
+    } else {
+        egui::IconData {
+            rgba: marks::app_icon(48),
+            width: 48,
+            height: 48,
+        }
+    };
     egui::ViewportBuilder::default()
         .with_inner_size([420.0, 610.0])
         .with_min_inner_size([300.0, 380.0])
-        .with_icon(egui::IconData {
-            rgba: icon_pixels(),
-            width: 32,
-            height: 32,
-        })
+        .with_icon(icon)
 }
 
 pub(crate) type Reports = [ModelReport; 3];

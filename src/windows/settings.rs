@@ -6,7 +6,7 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
-use crate::desktop_look::{Look, bold, icons, scaled};
+use crate::desktop_look::{Look, bold, icons, marks, scaled};
 use crate::desktop_plugins;
 use crate::usage::{Tool, snapshot_totals};
 use chrono::Local;
@@ -441,10 +441,9 @@ impl TrayApp {
             Section::Sync => self.sync_ui(ui),
             Section::Subscriptions => {
                 let rates = self.currency.billing_rates();
-                let open_top_ups = self.billing.lock().expect("Billing").settings_ui(ui, rates);
-                if open_top_ups {
-                    self.set_page(Page::TopUps, ui.ctx());
-                }
+                let mut billing = self.billing.lock().expect("Billing");
+                billing.settings_ui(ui, rates);
+                drop(billing);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(phrase(ui, "Open subscriptions")).clicked() {
                         self.set_page(Page::Subscriptions, ui.ctx());
@@ -461,7 +460,7 @@ impl TrayApp {
     fn about_ui(&mut self, ui: &mut Ui, language: desktop_locale::Language) {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-            super::paint_app_icon(ui.painter(), rect.shrink(2.0));
+            marks::paint_app(ui, rect.shrink(2.0));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(bold(ui, "Token Monitor Rust").size(scaled(ui, 12.0)));

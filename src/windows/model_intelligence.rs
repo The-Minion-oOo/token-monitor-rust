@@ -10,7 +10,7 @@ use super::appearance::Palette;
 use super::usage_query::{Answer, Reply};
 use super::{Period, theme};
 use crate::desktop_locale::{self, Language, phrase};
-use crate::desktop_look::{self, Look, bold_font, font, marks, rows};
+use crate::desktop_look::{self, Look, bold_font, font, icons, marks, paint, rows};
 use crate::desktop_plugins::model_intelligence::{
     Metric, Model, Places, Profile, Ranked, Reading, Scores, Status, pair, rank,
 };
@@ -535,9 +535,24 @@ fn slot_badge(ui: &Ui, look: Look, center: Pos2, slot: &str, color: Color32) {
 
 /// A button in the style of the plugin controls. `on` is set for one that stays pressed.
 fn button(ui: &mut Ui, label: &str, name: &str, on: Option<bool>) -> Response {
+    let text = galley(ui, label, 12.0, false, Color32::WHITE, f32::INFINITY);
+    let response = button_frame(ui, text.size().x + 20.0, name, on);
     let look = Look::of(ui);
-    let text = galley(ui, label, 12.0, false, look.text, f32::INFINITY);
-    let size = vec2(text.size().x + 20.0, 28.0);
+    let color = if on == Some(true) {
+        look.accent
+    } else {
+        look.text
+    };
+    let at = response.rect.center() - text.size() / 2.0;
+    ui.painter()
+        .galley_with_override_text_color(at, text, color);
+    response
+}
+
+/// A button without its label.
+fn button_frame(ui: &mut Ui, width: f32, name: &str, on: Option<bool>) -> Response {
+    let look = Look::of(ui);
+    let size = vec2(width, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| match on {
@@ -554,10 +569,6 @@ fn button(ui: &mut Ui, label: &str, name: &str, on: Option<bool>) -> Response {
     let painter = ui.painter();
     painter.rect(rect, 8, look.overlay(fill), line, StrokeKind::Inside);
     focus_ring(ui, &response, rect, 8);
-    let color = if on { look.accent } else { look.text };
-    let at = rect.center() - text.size() / 2.0;
-    ui.painter()
-        .galley_with_override_text_color(at, text, color);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -598,6 +609,25 @@ fn toggle(ui: &mut Ui, label: &str, on: &mut bool) {
     response.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
 
+/// The line, the corners and the fill that the menu and the search field share.
+fn field_look(ui: &mut Ui) {
+    let look = Look::of(ui);
+    let visuals = ui.visuals_mut();
+    visuals.text_edit_bg_color = Some(look.overlay(0.05));
+    let widgets = &mut visuals.widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.weak_bg_fill = look.overlay(0.05);
+        state.bg_stroke = Stroke::new(1.0, look.line(0.13));
+        state.corner_radius = CornerRadius::same(8);
+        state.expansion = 0.0;
+    }
+}
+
 /// A menu of models or providers. Returns the option that was chosen.
 fn select(
     ui: &mut Ui,
@@ -607,6 +637,7 @@ fn select(
     options: impl Iterator<Item = (Option<String>, String)>,
 ) -> Option<Option<String>> {
     let mut chosen = None;
+    field_look(ui);
     ui.spacing_mut().interact_size.y = 28.0;
     let selected_text = RichText::new(selected).font(font(ui, 12.0));
     let menu = rows::combo(("model-intelligence", name), selected_text);
@@ -738,7 +769,7 @@ fn draw_page(ui: &mut Ui, status: &Status, answer: &Answer, view: &mut View) {
         ranking::draw(ui, &page, view, &mut press);
         from_table = press.is_some() && !before;
     });
-    let bottom = card.bottom - 7.0;
+    let bottom = card.bottom + 3.0;
     let rect = card.end(ui, &page, bottom);
     ui.allocate_rect(rect, Sense::hover());
     ui.add_space(14.0);
@@ -903,7 +934,7 @@ fn draw_figure(
     hairline(ui, look);
     ui.add_space(11.0);
     let date = medium_date(page.language, page.status.scores.date(page.metric));
-    let caption = format!("{date}  ·  {} {}", page.rows.len(), page.words.models);
+    let caption = format!("{date} · {} {}", page.rows.len(), page.words.models);
     ui.horizontal_wrapped(|ui| {
         text(ui, caption, 11.0, false, muted);
         let axis = galley(ui, page.words.axis, 11.0, false, muted, f32::INFINITY);
@@ -921,7 +952,10 @@ fn legend(ui: &mut Ui, page: &Page<'_>, vendor: &str, on: bool) -> Response {
     let muted = look.readable();
     let label = galley(ui, name, 11.5, false, muted, f32::INFINITY);
     let size = vec2(label.size().x + 28.0, label.size().y + 8.0);
-    let (rect, button) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, place) = ui.allocate_exact_size(size, Sense::hover());
+    // The dot of the first one is below the title.
+    let rect = rect.translate(vec2(-5.0, 0.0));
+    let button = ui.interact(rect, place.id.with("button"), Sense::click());
     button.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
     let color = vendor_color(page.palette, vendor);
     let lit = on || button.hovered();
@@ -960,7 +994,10 @@ fn draw_comparison(
                 *press = Some(Press::Reset);
             }
             ui.add_enabled_ui(page.reference.is_some(), |ui| {
-                let swap = button(ui, "⇅", words.swap, None).on_hover_text(words.swap);
+                let swap = button_frame(ui, 31.0, words.swap, None).on_hover_text(words.swap);
+                let icon = Rect::from_center_size(swap.rect.center(), vec2(15.0, 15.0));
+                let color = Look::of(ui).text;
+                paint(ui.painter(), icons::SORT, icon, color);
                 if swap.clicked()
                     && let Some(id) = page.id(page.reference)
                 {
@@ -1148,7 +1185,7 @@ fn cross(ui: &mut Ui, page: &Page<'_>, label: &str, values: [&str; 2], sense: Se
     let at = pos2(rect.left(), middle(&label));
     ui.painter().galley(at, label, color);
     for (column, value) in values.into_iter().enumerate() {
-        let value = galley(ui, value, 12.0, false, look.text, f32::INFINITY);
+        let value = galley(ui, value, 12.0, true, look.text, f32::INFINITY);
         let right = rect.right() - 64.0 * (1 - column) as f32;
         let at = pos2(right - value.size().x, middle(&value));
         ui.painter().galley(at, value, look.text);
@@ -1221,9 +1258,9 @@ fn notes(ui: &mut Ui, page: &Page<'_>) {
     let muted = page.look.readable();
     let status = page.status;
     let font = font(ui, 11.0);
+    // The title depends on it, so the header is told whether it is open.
     let id = ui.make_persistent_id("model-intelligence-notes");
-    let open =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let open = ui.data(|data| data.get_temp(id)).unwrap_or(false);
     let mut title = egui::text::LayoutJob::default();
     let summary = format!(
         "{} · Artificial Analysis / Design Arena · Models.dev",
@@ -1231,12 +1268,13 @@ fn notes(ui: &mut Ui, page: &Page<'_>) {
     );
     let plain = egui::TextFormat::simple(font.clone(), muted);
     title.append(&summary, 0.0, plain);
-    if status.failed && !status.checking && !open.is_open() {
+    if status.failed && !status.checking && !open {
         let warning = egui::TextFormat::simple(font, page.palette.warning);
         title.append(&format!(" · {}", words.offline), 0.0, warning);
     }
-    egui::CollapsingHeader::new(title)
+    let shown = egui::CollapsingHeader::new(title)
         .id_salt(id)
+        .open(Some(open))
         .show_unindented(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             sync_line(ui, page);
@@ -1271,6 +1309,10 @@ fn notes(ui: &mut Ui, page: &Page<'_>) {
                 text(ui, line, 11.0, false, muted);
             }
         });
+    if shown.header_response.clicked() {
+        ui.data_mut(|data| data.insert_temp(id, !open));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Where the scores come from and whether the last check worked.
@@ -1448,6 +1490,24 @@ mod tests {
             let found = names.find(|(name, at)| name.starts_with(&start) && at.top() > table);
             found.map(|(_, at)| *at)
         }
+    }
+
+    /// Javis shows it in the same cases: until a check works again, except during one.
+    #[test]
+    fn a_failed_check_is_told_beside_the_sources() {
+        let mut window = Window::new(1180.0);
+        let sources = "Sources & method · Artificial Analysis / Design Arena · Models.dev";
+        let failed = format!("{sources} · Update unavailable · showing saved data");
+        for (last, checking) in [(false, false), (true, false), (true, true)] {
+            (window.status.failed, window.status.checking) = (last, checking);
+            let names = window.read(Vec::new());
+            let told = last && !checking;
+            assert_eq!((names.has(&failed), names.has(sources)), (told, !told));
+        }
+        // Opened, the line below tells it.
+        window.status.checking = false;
+        let names = window.click(&failed);
+        assert!(!names.has(&failed) && names.has(sources));
     }
 
     #[test]
@@ -1709,15 +1769,15 @@ mod tests {
     fn the_shortlist_takes_five_models() {
         let mut window = Window::new(1180.0);
         window.set(Language::English, "dark");
-        window.click("Compare  2/5");
+        window.click("Compare 2/5");
         for (count, model) in [(3, "Open 1"), (4, "GPT-6.2 mini"), (5, "Claude Opus 7")] {
             window.click("Add a model");
             window.click(model);
             let names = window.read(Vec::new());
-            assert!(names.has(&format!("Compare  {count}/5")), "{names:#?}");
+            assert!(names.has(&format!("Compare {count}/5")), "{names:#?}");
         }
         let names = window.click("Remove · GPT-6.2 mini");
-        assert!(names.has("Compare  4/5") && !names.has("Remove · GPT-6.2 mini"));
+        assert!(names.has("Compare 4/5") && !names.has("Remove · GPT-6.2 mini"));
     }
 
     #[test]

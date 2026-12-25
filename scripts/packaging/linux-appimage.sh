@@ -25,7 +25,7 @@ mkdir -p "$bin" "$sources"
 
 fetch() {
   local url=$1 destination=$2 digest=$3
-  curl --fail --location --silent --show-error --retry 2 --max-time 90 "$url" --output "$destination"
+  curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-time 90 "$url" --output "$destination"
   printf '%s  %s\n' "$digest" "$destination" | sha256sum --check
 }
 
@@ -35,7 +35,7 @@ fetch https://github.com/Javis603/tokscale/releases/download/token-monitor-8ec67
   "$bin/tokscale" "$scanner_sha"
 printf '%s  tokscale\n' "$scanner_sha" > "$docs/TOKSCALE.sha256"
 chmod 0755 "$bin/tokscale"
-curl --fail --location --silent --show-error --retry 2 --max-time 90 \
+curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-time 90 \
   "https://codeload.github.com/Javis603/tokscale/tar.gz/$scanner_commit" --output "$work/tokscale-source.tar.gz"
 tar -xzf "$work/tokscale-source.tar.gz" -C "$work"
 cp LICENSE "$docs/"

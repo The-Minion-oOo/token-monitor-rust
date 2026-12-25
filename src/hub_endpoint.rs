@@ -1,3 +1,4 @@
+use crate::hub_wire::UploadLimit;
 use reqwest::{Url, header::HeaderValue};
 use serde::de::DeserializeOwned;
 #[cfg(windows)]
@@ -8,6 +9,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub(crate) struct Endpoint {
     pub(crate) stream: Url,
     pub(crate) authorization: HeaderValue,
+    pub(crate) upload_limit: UploadLimit,
 }
 
 impl Endpoint {
@@ -103,6 +105,7 @@ impl Endpoint {
         Ok(Self {
             stream,
             authorization,
+            upload_limit: UploadLimit::default(),
         })
     }
 }

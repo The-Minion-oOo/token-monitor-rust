@@ -5,10 +5,15 @@ use super::{PageAction, Plugin, Plugins, Preferences};
 use crate::desktop_locale::{Language, fill, phrase};
 use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
 use crate::desktop_look::{Look, icons, paint};
+use crate::plugin_package::Report;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui::{
-    self, Align, Button, Color32, Key, Layout, Rect, RichText, Role, Sense, Stroke, TextStyle, Ui,
-    WidgetInfo, vec2,
+    self, Align, Button, Color32, ColorImage, Key, Layout, Rect, RichText, Role, Sense, Stroke,
+    TextStyle, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
+use std::cell::OnceCell;
+use std::io::Cursor;
+use std::sync::Arc;
 
 const GUIDE: &str =
     "https://github.com/The-Minion-oOo/token-monitor-rust/blob/main/docs/PLUGIN_COMPATIBILITY.md";
@@ -66,6 +71,8 @@ pub(super) struct View {
     consent: Option<Consent>,
     /// The switch for the usage beside that question.
     usage: bool,
+    /// The picture of the package being looked at.
+    pub(super) icon: Option<PackagedIcon>,
 }
 
 /// Where Model Intelligence asks what it may do.
@@ -254,60 +261,59 @@ impl Plugins {
         ui.add_space(13.0);
     }
 
-    fn identity_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
+    /// The picture, name and author of the package being looked at, with what it is for.
+    pub(super) fn package_identity(&self, ui: &mut Ui, report: &Report) {
+        let plugin = Plugin::ALL
+            .into_iter()
+            .find(|plugin| plugin.id() == report.id);
         let look = Look::of(ui);
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 34.0;
-            ui.horizontal(|ui| {
-                let (art, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                paint_icon(ui, art, plugin);
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().interact_size.y = 16.0;
-                    let size = TextStyle::Body.resolve(ui.style()).size * 1.18;
-                    let name = phrase(ui, plugin.name());
-                    ui.label(rows::heading(ui, name).size(size));
-                    ui.horizontal(|ui| {
-                        note(ui, "Javis603");
-                        let line = look.line(0.18);
-                        rows::tag(
-                            ui,
-                            phrase(ui, "Local"),
-                            3,
-                            Color32::TRANSPARENT,
-                            line,
-                            look.muted,
-                        );
-                    });
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ready = self.saved.plugins_enabled && self.known(plugin);
-                    ui.add_enabled_ui(ready, |ui| {
-                        let mut enabled = self.enabled(plugin);
-                        let label = named(ui, "Enable {name}", plugin);
-                        if rows::switch(ui, &label, &mut enabled) {
-                            self.view.consent = None;
-                            if self.asks(plugin, enabled) {
-                                self.ask(Consent::Enable);
-                            } else {
-                                self.enable(plugin, enabled);
-                            }
-                        }
-                    });
-                });
+        let art = |ui: &Ui, plate: Rect| match (plugin, &self.view.icon) {
+            (Some(plugin), _) => paint_icon(ui, plate, plugin),
+            (None, icon) => {
+                ui.painter().rect_filled(plate, 8, look.overlay(0.06));
+                match icon {
+                    Some(icon) => icon.paint(ui, plate.shrink(3.0)),
+                    None => paint(ui.painter(), icons::PLUGINS, plate.shrink(6.0), look.text),
+                }
+            }
+        };
+        let name = plugin.map_or(report.name.as_str(), |plugin| phrase(ui, plugin.name()));
+        identity(ui, art, name, &report.author, |_| {});
+        let installed = plugin.filter(|plugin| self.has(*plugin) && self.known(*plugin));
+        let installed = installed.map(|plugin| self.installed_version(plugin));
+        let installed = installed.filter(|version| *version != report.version);
+        let version = match installed {
+            Some(installed) => format!("v{installed} → v{}", report.version),
+            None => format!("v{}", report.version),
+        };
+        let about = plugin.map_or(report.description.as_str(), |plugin| {
+            phrase(ui, plugin.about())
+        });
+        about_ui(ui, plugin, about, &version);
+    }
+
+    fn identity_ui(&mut self, ui: &mut Ui, plugin: Plugin) {
+        let name = phrase(ui, plugin.name());
+        let art = |ui: &Ui, plate: Rect| paint_icon(ui, plate, plugin);
+        identity(ui, art, name, "Javis603", |ui| {
+            let ready = self.saved.plugins_enabled && self.known(plugin);
+            ui.add_enabled_ui(ready, |ui| {
+                let mut enabled = self.enabled(plugin);
+                let label = named(ui, "Enable {name}", plugin);
+                if rows::switch(ui, &label, &mut enabled) {
+                    self.view.consent = None;
+                    if self.asks(plugin, enabled) {
+                        self.ask(Consent::Enable);
+                    } else {
+                        self.enable(plugin, enabled);
+                    }
+                }
             });
         });
-        ui.add_space(5.0);
-        ui.label(RichText::new(phrase(ui, plugin.about())).color(look.muted));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            if self.known(plugin) {
-                note(ui, format!("v{}", self.installed_version(plugin)));
-            }
-            let (kind, color) = plugin.kind(ui.visuals().dark_mode);
-            let kind = phrase(ui, TYPES[kind]);
-            ui.label(RichText::new(kind).small().color(color));
-        });
+        let known = self.known(plugin);
+        let version = known.then(|| format!("v{}", self.installed_version(plugin)));
+        let about = phrase(ui, plugin.about());
+        about_ui(ui, Some(plugin), about, &version.unwrap_or_default());
         if !self.known(plugin) {
             note(ui, "This version of the plugin isn't supported yet.");
         }
@@ -585,6 +591,104 @@ fn consent_ui(ui: &mut Ui, usage: &mut bool) -> Option<Answer> {
     answer
 }
 
+/// The picture, name and author of a plugin, with what `end` puts at the right.
+fn identity(
+    ui: &mut Ui,
+    art: impl FnOnce(&Ui, Rect),
+    name: &str,
+    author: &str,
+    end: impl FnOnce(&mut Ui),
+) {
+    let look = Look::of(ui);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 34.0;
+        ui.horizontal(|ui| {
+            let (plate, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+            art(ui, plate);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().interact_size.y = 16.0;
+                let size = TextStyle::Body.resolve(ui.style()).size * 1.18;
+                ui.label(rows::heading(ui, name).size(size));
+                ui.horizontal(|ui| {
+                    if !author.is_empty() {
+                        ui.label(RichText::new(author).small().color(look.muted));
+                    }
+                    let (local, line) = (phrase(ui, "Local"), look.line(0.18));
+                    rows::tag(ui, local, 3, Color32::TRANSPARENT, line, look.muted);
+                });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), end);
+        });
+    });
+    ui.add_space(5.0);
+}
+
+/// The version and type of a plugin, over what it is for.
+fn about_ui(ui: &mut Ui, plugin: Option<Plugin>, about: &str, version: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if !version.is_empty() {
+            note(ui, version);
+        }
+        if let Some(plugin) = plugin {
+            let (kind, color) = plugin.kind(ui.visuals().dark_mode);
+            let kind = phrase(ui, TYPES[kind]);
+            ui.label(RichText::new(kind).small().color(color));
+        }
+    });
+    if !about.is_empty() {
+        ui.label(RichText::new(about).color(Look::of(ui).muted));
+    }
+}
+
+/// The picture a package brings, which becomes a texture when it is first drawn.
+pub(super) struct PackagedIcon {
+    image: Arc<ColorImage>,
+    texture: OnceCell<TextureHandle>,
+}
+
+impl From<ColorImage> for PackagedIcon {
+    fn from(image: ColorImage) -> Self {
+        Self {
+            image: Arc::new(image),
+            texture: OnceCell::new(),
+        }
+    }
+}
+
+impl PackagedIcon {
+    fn paint(&self, ui: &Ui, area: Rect) {
+        let texture = self.texture.get_or_init(|| {
+            let (image, options) = (self.image.clone(), TextureOptions::LINEAR);
+            ui.ctx().load_texture("plugin-package-icon", image, options)
+        });
+        let area = Rect::from_center_size(area.center(), {
+            let size = texture.resolution_vec2();
+            size * (area.width() / size.max_elem())
+        });
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter()
+            .image(texture.id(), area, whole, Color32::WHITE);
+    }
+}
+
+/// Reads the picture of a package, with the limits Javis has. Any other kind is left out.
+pub(super) fn packaged_icon(url: &str) -> Option<ColorImage> {
+    const BYTES: usize = 64 * 1024;
+    let encoded = url.strip_prefix("data:image/png;base64,")?;
+    let encoded = Some(encoded).filter(|encoded| encoded.len() <= BYTES.div_ceil(3) * 4)?;
+    let bytes = Cursor::new(STANDARD.decode(encoded).ok()?);
+    let mut reader = image::ImageReader::with_format(bytes, image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(256), Some(256));
+    reader.limits(limits);
+    // Twice the size it is drawn in.
+    let small = reader.decode().ok()?.thumbnail(52, 52).into_rgba8();
+    let size = [small.width() as usize, small.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, small.as_raw()))
+}
+
 fn named(ui: &Ui, text: &str, plugin: Plugin) -> String {
     fill(ui, text, &[("name", &phrase(ui, plugin.name()))])
 }
@@ -630,9 +734,8 @@ mod tests {
     use super::*;
     use crate::desktop_look::rows::drawn;
     use crate::desktop_plugins::model_intelligence::{Reading, tests::wait_for};
-    use crate::desktop_plugins::{DashboardPage, load};
-    use crate::plugin_package::{MODEL_INTELLIGENCE, QUOTA_ALERTS, Report};
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use crate::desktop_plugins::{Checked, DashboardPage, load};
+    use crate::plugin_package::{MODEL_INTELLIGENCE, QUOTA_ALERTS};
     use eframe::egui::Context;
     use std::path::Path;
 
@@ -917,6 +1020,68 @@ mod tests {
         assert_eq!(plugins.scores.as_ref().unwrap().models.len(), 7);
         plugins.clear_preview();
         assert!(plugins.scores.is_none());
+    }
+
+    #[test]
+    fn a_review_shows_the_picture_author_and_purpose_and_names_a_plugin_once() {
+        let picture = |size| {
+            let mut bytes = Cursor::new(Vec::new());
+            let picture = image::RgbaImage::from_pixel(size, 40, image::Rgba([90, 20, 40, 255]));
+            picture
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            format!("data:image/png;base64,{}", STANDARD.encode(bytes.get_ref()))
+        };
+        let package = |id: &str, icon: &str| {
+            let package = serde_json::json!({
+                "format": 2,
+                "manifest": {
+                    "tmApi": 1, "id": id, "version": "0.2.0", "name": "Fixture",
+                    "author": "Some\u{202e}one", "description": {"en": "Counts sheep."},
+                    "identityIcon": icon, "ui": "ui.mjs", "files": ["ui.mjs"],
+                    "views": [{"id": "one", "surfaces": ["home"]}],
+                },
+                "files": {"ui.mjs": "Ly8gZml4dHVyZQ=="},
+            });
+            Checked::from(crate::plugin_package::inspect(package.to_string().as_bytes()).unwrap())
+        };
+        assert!(package("sheep", &picture(300)).icon.is_none());
+        assert!(package("sheep", "https://example.com/a.png").icon.is_none());
+        let profile = tempfile::tempdir().unwrap();
+        let texts = |id: &str| {
+            let mut plugins = Plugins::open(profile.path(), false);
+            let checked = package(id, &picture(80));
+            assert_eq!(checked.icon.as_ref().unwrap().resolution(), [52, 26]);
+            plugins.look_at(checked);
+            let ctx = Context::default();
+            ctx.enable_accesskit();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| plugins.preview_ui(ui));
+            output.textures_delta.clear();
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let texts = nodes.iter().filter_map(|(_, node)| {
+                let place = node.bounds()?;
+                Some((place.y0, place.x0, node.value()?.to_owned()))
+            });
+            let mut texts: Vec<_> = texts.collect();
+            texts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            let mut texts: Vec<_> = texts.into_iter().map(|(.., text)| text).collect();
+            // A label also has a node for its line of text.
+            texts.dedup();
+            (texts, plugins.view.icon.unwrap().texture.get().is_some())
+        };
+        let (shown, drawn) = texts("sheep");
+        let card = [
+            "Fixture",
+            "Local",
+            "Someone",
+            "v0.2.0",
+            "Counts sheep.",
+            "Home",
+        ];
+        assert_eq!((shown, drawn), (card.map(ToOwned::to_owned).to_vec(), true));
+        // A plugin the app draws itself keeps the picture, name and text it has in the list.
+        let (shown, drawn) = texts("model-intelligence");
+        assert!(shown[0] == "Model Intelligence" && !drawn, "{shown:?}");
     }
 
     #[test]

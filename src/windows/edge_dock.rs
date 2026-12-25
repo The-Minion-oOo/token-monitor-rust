@@ -71,15 +71,19 @@ struct Layout {
     warn_colors: bool,
     #[serde(deserialize_with = "profile_json::read_known")]
     quota_history: QuotaHistory,
-    /// The three rows of a dock whose items were never edited.
-    #[serde(deserialize_with = "read_order")]
-    order: [Card; 3],
-    /// `None` keeps the rows in `order`.
+    /// The three rows of a dock from before new ones began with the limits. A file that says
+    /// nothing about them is such a dock.
+    #[serde(default = "first_rows", deserialize_with = "read_order")]
+    order: Option<[Card; 3]>,
+    /// `None` keeps the rows in `order`, or shows the connected limits without them.
     #[serde(
         deserialize_with = "read_items",
         skip_serializing_if = "Option::is_none"
     )]
     items: Option<Vec<Item>>,
+    /// The providers with a reading, in the order of the limits.
+    #[serde(skip)]
+    connected: Vec<Provider>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -180,6 +184,8 @@ pub(super) enum Event {
     Displays,
 }
 
+/// A new dock shows no more than so many of the connected limits.
+const NEW_LIMITS: usize = 3;
 const SAVE_FAILED: &str = "Could not save Edge Dock settings.";
 const READ_FAILED: &str = "Could not read saved Edge Dock settings.";
 
@@ -203,8 +209,9 @@ impl Default for Layout {
             detail_custom_scale: 100,
             warn_colors: false,
             quota_history: QuotaHistory::default(),
-            order: Card::ALL,
+            order: None,
             items: None,
+            connected: Vec::new(),
         }
     }
 }
@@ -216,9 +223,19 @@ impl Layout {
             Card::Sessions => Item::RECENT,
             Card::Limits => Item::QUOTA,
         };
-        self.items
-            .clone()
-            .unwrap_or_else(|| self.order.map(first).to_vec())
+        match (&self.items, self.order) {
+            (Some(items), _) => items.clone(),
+            (None, Some(order)) => order.map(first).to_vec(),
+            (None, None) => {
+                let connected = self.connected.iter().take(NEW_LIMITS);
+                connected.copied().map(Item::limits).collect()
+            }
+        }
+    }
+
+    /// Whether it still has the rows a new dock begins with.
+    fn is_new(&self) -> bool {
+        self.items.is_none() && self.order.is_none()
     }
 
     /// Whether each cell of the rail has a ring.
@@ -276,11 +293,18 @@ fn read_items<'de, D: serde::Deserializer<'de>>(
     Ok(surface_facts::known_items(deserializer)?.map(items::normalized))
 }
 
-fn read_order<'de, D>(deserializer: D) -> Result<[Card; 3], D::Error>
+fn first_rows() -> Option<[Card; 3]> {
+    Some(Card::ALL)
+}
+
+fn read_order<'de, D>(deserializer: D) -> Result<Option<[Card; 3]>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
     let cards = value
         .as_array()
         .into_iter()
@@ -296,7 +320,7 @@ where
             seen += 1;
         }
     }
-    Ok(order)
+    Ok(Some(order))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -357,17 +381,33 @@ impl Dock {
 
     /// The Codex quota, the Claude quota and the live rate, when an item shows it.
     pub(super) fn wants(&self) -> [bool; 3] {
-        let items = if self.enabled() && !self.unavailable {
-            self.saved.items()
-        } else {
-            Vec::new()
-        };
+        if !self.enabled() || self.unavailable {
+            return [false; 3];
+        }
+        if self.saved.is_new() {
+            return [true, true, false];
+        }
+        let items = self.saved.items();
         let limits = |provider| items.iter().any(|item| item.is_limits(provider));
         [
             limits(Provider::CODEX),
             limits(Provider::CLAUDE),
             items.iter().any(|item| item.shows_rate()),
         ]
+    }
+
+    /// Tells which providers have a reading, even an old one.
+    pub(super) fn connect(&mut self, providers: impl Iterator<Item = Provider>) {
+        let mut connected = Vec::new();
+        for provider in providers {
+            if !connected.contains(&provider) {
+                connected.push(provider);
+            }
+        }
+        if connected != self.saved.connected {
+            self.saved.connected = connected;
+            self.invalidate();
+        }
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -438,7 +478,11 @@ impl Dock {
         };
         let written = loaded.is_none();
         self.message = message;
-        self.saved = loaded.unwrap_or(layout);
+        let connected = layout.connected.clone();
+        self.saved = Layout {
+            connected,
+            ..loaded.unwrap_or(layout)
+        };
         self.unavailable = false;
         written
     }
@@ -491,8 +535,10 @@ impl Dock {
                 }
             });
             card(ui, "Items & indicators", |ui| {
-                let automatic = next.items.is_none();
-                if let Some(items) = items::editor(ui, &next.items(), automatic, quotas) {
+                if let Some(items) = items::editor(ui, &next.items(), next.is_new(), quotas) {
+                    if items.is_none() {
+                        next.order = None;
+                    }
                     next.items = items;
                 }
                 let opens = &QuotaHistory::ALL;
@@ -611,7 +657,7 @@ impl Dock {
         let style = items::Style {
             currency,
             show_used,
-            automatic: self.saved.items.is_none(),
+            automatic: self.saved.items.is_none() && self.saved.order.is_some(),
             history: self.saved.quota_history != QuotaHistory::Off,
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
@@ -956,6 +1002,7 @@ mod tests {
         };
         let mut layout = Layout {
             size: Size::Large,
+            order: first_rows(),
             ..Layout::default()
         };
         let sizes = |layout: &Layout, dpi, work| {
@@ -1004,9 +1051,52 @@ mod tests {
             enabled: true,
             auto_hide: false,
             items: Some(vec![Item::CacheHit]),
+            order: first_rows(),
             ..Layout::default()
         };
         assert_eq!(layout, kept);
+    }
+
+    #[test]
+    fn a_new_dock_shows_the_connected_limits_and_a_saved_one_keeps_its_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        assert_eq!(dock.wants(), [false; 3]);
+        assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Ok(true));
+        assert_eq!(dock.wants(), [true, true, false]);
+        assert_eq!(dock.saved.items(), []);
+        let named = |name| Provider::find(name).unwrap();
+        let providers = ["claude", "claude", "codex", "deepseek", "openrouter"].map(named);
+        dock.connect(providers.into_iter());
+        let limits = ["claude", "codex", "deepseek"].map(|name| Item::limits(named(name)));
+        assert_eq!(dock.saved.items(), limits);
+        // It stays a new dock after another setting and a restart.
+        assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
+        assert_eq!(dock.saved.items(), limits);
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        dock.connect([Provider::CODEX].into_iter());
+        assert_eq!(dock.saved.items(), [Item::limits(Provider::CODEX)]);
+
+        // The rows of a dock from before stay, with and without its order in the file.
+        for (saved, first) in [
+            (json!({"enabled": true}), Item::TODAY),
+            (
+                json!({"enabled": true, "order": ["limits", "sessions", "usage"]}),
+                Item::QUOTA,
+            ),
+        ] {
+            std::fs::write(&dock.path, saved.to_string()).unwrap();
+            let mut dock = Dock::open(root.path(), sender.clone(), true);
+            dock.connect([Provider::CLAUDE].into_iter());
+            assert_eq!(
+                (dock.saved.items().len(), dock.saved.items()[0]),
+                (3, first)
+            );
+            dock.apply_shortcut(Shortcut::Side(Edge::Left)).unwrap();
+            let dock = Dock::open(root.path(), sender.clone(), true);
+            assert_eq!(dock.saved.items()[0], first);
+        }
     }
 
     #[test]
@@ -1019,8 +1109,8 @@ mod tests {
             "hideOnFullscreen": false
         });
         let legacy: Layout = serde_json::from_value(profile.clone()).unwrap();
-        assert_eq!(legacy.order, Card::ALL);
-        for value in [json!(false), json!(null), json!(["unknown", 4])] {
+        assert_eq!(legacy.order, Some(Card::ALL));
+        for value in [json!(false), json!(["unknown", 4])] {
             let mut raw = profile.clone();
             raw["order"] = value;
             assert_eq!(serde_json::from_value::<Layout>(raw).unwrap(), legacy);
@@ -1028,7 +1118,8 @@ mod tests {
         let mut raw = profile;
         raw["order"] = json!(["LIMITS", {"usage": null}, "unknown", "limits", "sessions"]);
         let reordered = serde_json::from_value::<Layout>(raw).unwrap();
-        assert_eq!(reordered.order, [Card::Limits, Card::Sessions, Card::Usage]);
+        let order = [Card::Limits, Card::Sessions, Card::Usage];
+        assert_eq!(reordered.order, Some(order));
         assert_eq!(
             reordered,
             Layout {

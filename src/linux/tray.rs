@@ -1,5 +1,5 @@
 use crate::desktop_locale::{Text, language_of};
-use crate::desktop_ui::icon_pixels;
+use crate::desktop_look::marks;
 use crate::desktop_usage::TITLE;
 use eframe::egui::Context;
 use ksni::{Icon, OfflineReason, Tray, TrayMethods, menu::StandardItem};
@@ -58,15 +58,19 @@ impl Tray for Item {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        let mut argb = icon_pixels();
-        for pixel in argb.chunks_exact_mut(4) {
-            pixel.rotate_right(1);
-        }
-        vec![Icon {
-            width: 32,
-            height: 32,
-            data: argb,
-        }]
+        let icon = |size: u16| {
+            let mut argb = marks::app_icon(size);
+            for pixel in argb.chunks_exact_mut(4) {
+                pixel.rotate_right(1);
+            }
+            Icon {
+                width: size.into(),
+                height: size.into(),
+                data: argb,
+            }
+        };
+        // The panel takes the one that fits its height and scale.
+        [16, 22, 24, 32, 44, 48].map(icon).into()
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {

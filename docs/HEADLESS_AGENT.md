@@ -18,6 +18,8 @@ Install the pinned Tokscale build for your platform. Put it on your path or pass
 
 Setup asks for the language first and goes on in it. Then it asks what this computer does, which Hub it uses, the name of the device, the tools to read and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
 
+I choose the role, who can connect and the secret with ↑ and ↓, or with the number of a choice, and then Enter. `setup --plain` asks for the numbers line by line instead. Setup does that by itself in a terminal that is too small or can’t draw the choices, and on Windows while a screen reader runs. On Linux and macOS, use `--plain` with a screen reader.
+
 | Role | What it does |
 | --- | --- |
 | Agent | Sends the usage of this computer to a Hub |
@@ -31,6 +33,7 @@ The Hub listens on this computer only, unless I choose a private or Tailscale ad
 | `token-monitor-agent` | Starts the saved role, or setup the first time, with the dashboard in a terminal and plain lines elsewhere |
 | `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
 | `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
+| `token-monitor-agent setup` | Changes the setup. `--plain` asks for numbers, for example for a screen reader. |
 | `token-monitor-agent status` | Checks the setup, Tokscale and the Hub |
 | `token-monitor-agent once` | Sends the usage one time, for the agent role |
 | `token-monitor-agent preview` | Prints what would be sent |
@@ -79,6 +82,10 @@ Closing the terminal ends the dashboard and a Hub that runs in it. Use `run` as 
 
 There is no dashboard when the output goes to a file or a pipe, in CI, or with `TERM=dumb`. Limits aren’t part of it, because the agent doesn’t collect any.
 
+## Prices
+
+The agent downloads no prices. If the desktop app is on this computer, it copies the price lists that **Refresh prices** saved there under **Settings → Collection → Models and pricing**, and the rates you entered yourself, whenever the app has newer ones. If your rates are gone from the app, the agent removes its copy too. A `custom-pricing.json` that you wrote or changed in `tokscale` in the agent’s folder stays as it is. Without the app or its prices, a cost is only known where the log of the tool or Tokscale itself has it, and the rest is counted as tokens without a price. The agent of Javis downloads the lists every hour.
+
 ## Without setup
 
 Options work without anything saved, and nothing saved changes them. Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment, then use the address and port of your Hub.
@@ -97,10 +104,10 @@ The app and the agent read the same logs, so only one of them sends the usage of
 
 If the agent reaches the app’s own Hub through another name, such as a proxy, neither can tell that it is the same Hub, and both send. The Hub still counts this computer once. It uses what the agent sends and leaves out the app’s usage. Once the agent has sent nothing for 10 minutes, or for twice its interval if that is longer, the app’s usage counts again.
 
-Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
+Both use one device ID, kept in the app’s folder for your user. The usage and the days of one replace those of the other on the Hub, also after you switch. If only one of them tracks a tool, the Rust Hub keeps the totals and the days of that tool while the other one sends. A Hub of the original app keeps the totals but not the days. The app can know more old days, because it keeps the totals of logs that a tool has deleted. An agent from before this keeps its ID, unless the app already has its own. In that case, it changes to the app’s ID and removes its old device from the Hub it sent to, after the next upload there.
 
 An agent inside WSL has its own user folder and can’t see the app. Leave out WSL sources in the app when that agent sends them.
 
 ## What is sent
 
-The agent sends Today, This Month and All Time usage, estimated cost where the scanner can verify it, and breakdowns by tool and model. Session titles, prompts, transcripts and file paths stay local. When a Hub is offline, the agent keeps its last scan and retries the upload. It scans again once the interval has passed or a new day starts. Days follow the system time zone. On Linux and macOS, `TZ` overrides it. [Standalone Hub](STANDALONE_HUB.md) · [Recovery check](../benchmarks/headless_agent.py)
+The agent sends Today, This Month and All Time usage, estimated cost where the scanner can verify it, and breakdowns by tool and model. It also sends the totals and costs of each day by tool, for up to 370 days, so a Hub has its charts when only agents report. The last 30 days are split into the kinds of tokens. If the scanner can’t read the days, the Hub keeps the ones it has. If a Hub refuses an update as too large, the agent sends it again with fewer days or none, and keeps to that size until it is restarted. The app does the same. The name of the device, its operating system with the version, its processor type and the version of the agent go along, and the dashboard shows them under the device. Session titles, prompts, transcripts and file paths stay local. When a Hub is offline, the agent keeps its last scan and retries the upload. It scans again once the interval has passed or a new day starts. Days follow the system time zone. On Linux and macOS, `TZ` overrides it. [Standalone Hub](STANDALONE_HUB.md) · [Recovery check](../benchmarks/headless_agent.py)

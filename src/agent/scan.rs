@@ -1,8 +1,9 @@
-use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows};
+use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows, scanned_history};
 use crate::scanner_report::{
     Counters, Graph, ModelReport, Outline, ScannerClient, ScannerModelReport, ScannerModelRow,
     Tokens, Tool, WholeReports, WindowBatch, optional_counter, read_model_report,
 };
+use crate::this_system::{os, platform};
 use chrono::{Datelike, Local, NaiveDate, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -391,6 +392,7 @@ impl<'a> Scanner<'a> {
     pub(super) fn update(
         &self,
         reports: &[ModelReport; 3],
+        graph: Option<&Graph>,
         device: &str,
         name: &str,
         interval: Duration,
@@ -409,15 +411,14 @@ impl<'a> Scanner<'a> {
                 })?;
             periods.insert(key.to_owned(), period);
         }
+        let (system, version) = os();
         let mut report = json!({
             "deviceId":device,
             "hostname":name,
             "deviceKind":"agent",
-            "platform": match std::env::consts::OS {
-                "windows" => "win32",
-                "macos" => "darwin",
-                platform => platform,
-            },
+            "platform":platform(),
+            "osName":system,
+            "osVersion":version,
             "agentVersion":env!("CARGO_PKG_VERSION"),
             "agentRuntime":"headless-agent",
             "syncUploadIntervalMs":match interval.as_secs() {
@@ -431,6 +432,11 @@ impl<'a> Scanner<'a> {
             "periods":periods,
             "periodWindows":period_windows(day),
         });
+        // A Hub keeps the last history when an update has none.
+        if let Some(history) = graph.and_then(|graph| scanned_history(graph, &reports[0])) {
+            report["history"] = history;
+            report["historyAvailable"] = true.into();
+        }
         name_tracked(&mut report, |tool| {
             self.clients.iter().any(|client| client.tool == tool)
         });
@@ -530,6 +536,7 @@ async fn read<T: DeserializeOwned>(mut command: Command, whole: &WholeReports) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scanner_report::ModelUsage;
 
     #[test]
     fn a_tool_that_is_missing_after_midnight_is_noticed() {
@@ -656,6 +663,106 @@ mod tests {
         // The scanner finished, so the usage is really gone.
         answers(&["codex"], None, 0);
         assert_eq!(read().await, Some((1, Some(1))));
+    }
+
+    #[test]
+    fn the_history_has_every_day_and_ends_with_the_period_of_today() {
+        let row = |client: &str, input: u64, kind: &str| {
+            json!({
+                "client": client, "modelId": "generated", "cost": 0.5, "messages": 1,
+                "tokens": {"input": input, "output": 1, "cacheRead": 2, "cacheWrite": 3, "reasoning": 4},
+                "costProvenance": {"kind": kind},
+            })
+        };
+        let day = Local::now().date_naive();
+        let ago = |days| day - chrono::Days::new(days);
+        let graph: Graph = serde_json::from_value(json!({"contributions": [
+            {"date": ago(400), "clients": [row("codex", 1_000, "estimated")]},
+            {"date": ago(60), "clients": [row("codex", 90, "estimated"), row("claude", 40, "unavailable")]},
+            {"date": ago(2), "clients": [row("codex", 90, "estimated")]},
+            // More was used between the two questions to the scanner.
+            {"date": day, "clients": [row("codex", 990, "estimated")]},
+        ]}))
+        .unwrap();
+        let tokens = Tokens {
+            input: 7,
+            ..Tokens::default()
+        };
+        let usage = ModelUsage {
+            tokens,
+            cost_usd: 0.25,
+            unpriced_tokens: 0,
+        };
+        let report = ModelReport {
+            day,
+            models: BTreeMap::new(),
+            tools: BTreeMap::from([(Tool::Codex, usage)]),
+            timing: None,
+        };
+        let client = serde_json::from_value(json!("codex")).unwrap();
+        let scanner = Scanner::new(Path::new("scanner"), vec![client], PathBuf::new()).unwrap();
+        let update = |graph| {
+            let reports = std::array::from_fn(|_| report.clone());
+            scanner
+                .update(&reports, graph, "generated", "Generated", Duration::ZERO)
+                .unwrap()
+        };
+        let body = update(Some(&graph));
+        assert_eq!(body["historyAvailable"], true);
+        let (system, version) = os();
+        assert_eq!(body["platform"], platform());
+        assert_eq!(
+            (&body["osName"], &body["osVersion"]),
+            (&json!(system), &json!(version))
+        );
+        let daily = body["history"]["daily"].as_array().unwrap();
+        // The days of the activity calendar, with or without usage.
+        assert_eq!(daily.len(), 370);
+        let on = |days| {
+            daily
+                .iter()
+                .find(|row| row["date"] == json!(ago(days)))
+                .unwrap()
+        };
+        assert_eq!(on(0)["tokens"], body["periods"]["today"]["totalTokens"]);
+        assert_eq!(
+            (&on(0)["tokens"], &on(0)["cost"]),
+            (&json!(7), &json!(0.25))
+        );
+        assert_eq!(on(1)["tokens"], 0);
+        assert_eq!(
+            (&on(2)["tokens"], &on(2)["outputTokens"]),
+            (&json!(100), &json!(5))
+        );
+        let old = on(60);
+        assert_eq!(
+            (&old["tokens"], &old["unpricedTokens"]),
+            (&json!(146), &json!(46))
+        );
+        assert_eq!(
+            (&old["cost"], &old["perClient"]["codex"]["cost"]),
+            (&json!(0.5), &json!(0.5))
+        );
+        assert_eq!(
+            old["perClient"]["claude"],
+            json!({"tokens": 46, "unpricedTokens": 46})
+        );
+        assert_eq!(old["unclassifiedTokens"], 146);
+        assert!(!body.to_string().contains("private"));
+        // The first month is whole, or its total would be missing.
+        let used = json!({"date": ago(40), "clients": [row("codex", 9, "estimated")]});
+        let short = serde_json::from_value(json!({"contributions": [used]})).unwrap();
+        let body = update(Some(&short));
+        let month = first_of_month(ago(40));
+        assert_eq!(body["history"]["daily"][0]["date"], json!(month));
+        let months = body["history"]["monthly"].as_array().unwrap();
+        assert_eq!(months[0]["month"], month.format("%Y-%m").to_string());
+        assert_eq!(
+            (&months[0]["tokens"], months.len() >= 2),
+            (&json!(19), true)
+        );
+        // Without the days of the scanner, the Hub keeps the history that it has.
+        assert!(update(None).get("history").is_none());
     }
 
     #[test]

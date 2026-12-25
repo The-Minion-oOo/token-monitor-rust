@@ -4,16 +4,17 @@ use super::{ACCENTS, Choices, Discovery, Event, Found, Scan, Service, Surface, s
 use crate::collection::Cadence;
 use crate::desktop_locale::{self, Language, Text, fill, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
-use crate::desktop_look::{self, Look, bold, icons, rows};
+use crate::desktop_look::{self, Look, bold, icons, rows, sans_style};
 use crate::windows::appearance::Palette;
 use crate::windows::dashboard_backdrop::Background;
 use crate::windows::theme::{Choice, hex, is_light};
-use crate::windows::{currency, detail_tokens, motion, paint_app_icon};
+use crate::windows::{currency, detail_tokens, motion};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Id, Key, Label, Layout, Popup, Rect, Response,
     RichText, Role, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2,
     ViewportCommand, WidgetInfo, WidgetText, pos2, vec2,
 };
+use std::sync::Arc;
 
 pub(super) const SIZE: Vec2 = vec2(680.0, 520.0);
 
@@ -82,7 +83,13 @@ impl View {
             return Some(Event::Skip);
         }
         let palette = Palette::workspace(ui);
-        egui::Frame::new()
+        // Lists and tooltips start from the style of the context.
+        let ctx = ui.ctx().clone();
+        let shared = ctx.global_style();
+        let sans = Arc::new(sans_style(&ctx, &shared));
+        ui.set_style(Arc::clone(&sans));
+        ctx.set_global_style(sans);
+        let event = egui::Frame::new()
             .fill(palette.panel_fill(self.alpha))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
@@ -97,7 +104,9 @@ impl View {
                     })
                     .inner
             })
-            .inner
+            .inner;
+        ctx.set_global_style(shared);
+        event
     }
 
     fn go(&mut self, step: usize) {
@@ -109,6 +118,8 @@ impl View {
 
     fn draw(&mut self, ui: &mut Ui, area: Rect, dark: bool) -> Option<Event> {
         let mut event = self.keys(ui);
+        // The design has a line around the page.
+        let area = area.shrink(1.0);
         let bar = area.with_max_y(area.top() + 44.0);
         let drag = ui.interact(bar, Id::unique("setup-drag"), Sense::drag());
         if drag.drag_started() {
@@ -202,7 +213,8 @@ impl View {
     fn language(&mut self, ui: &mut Ui, bar: Rect) -> bool {
         let before = self.now.language;
         let active = desktop_locale::language(ui);
-        let place = Rect::from_min_max(bar.min, bar.max - vec2(16.0, 0.0));
+        let look = Look::of(ui);
+        let place = Rect::from_min_max(bar.min + vec2(0.0, 12.0), bar.max - vec2(16.0, 0.0));
         let layout = Layout::right_to_left(Align::Center);
         ui.scope_builder(UiBuilder::new().max_rect(place).layout(layout), |ui| {
             let name = text(ui, Text::Language);
@@ -211,8 +223,11 @@ impl View {
             } else {
                 before
             };
-            let menu = rows::combo("setup-language", shown.label(active));
-            let menu = menu.width(150.0).show_ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            quiet(ui, look, vec2(6.0, 4.0), 24.0);
+            let shown = RichText::new(shown.label(active)).size(11.0);
+            let menu = rows::combo("setup-language", shown);
+            let menu = menu.width(0.0).show_ui(ui, |ui| {
                 for language in Language::CHOICES {
                     ui.selectable_value(&mut self.now.language, language, language.label(active));
                 }
@@ -220,7 +235,7 @@ impl View {
             let info = || WidgetInfo::labeled(Role::ComboBox, true, name);
             menu.response.widget_info(info);
             let (globe, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-            icons::paint(ui.painter(), icons::GLOBE, globe, Look::of(ui).muted);
+            icons::paint(ui.painter(), icons::GLOBE, globe, look.muted);
         });
         self.now.language != before
     }
@@ -229,7 +244,7 @@ impl View {
         let look = Look::of(ui);
         let line = Stroke::new(1.0, look.line(0.09));
         ui.painter().hline(area.x_range(), area.top(), line);
-        let area = area.shrink2(vec2(24.0, 0.0));
+        let area = area.with_min_y(area.top() + 1.0).shrink2(vec2(24.0, 0.0));
         let mut event = None;
 
         let (name, action) = match self.step {
@@ -242,14 +257,17 @@ impl View {
         let label = ui
             .painter()
             .layout_no_wrap(name.to_owned(), bold_font(ui, 12.5), ink);
-        let size = vec2(label.size().x + 30.0, 32.0);
+        let size = vec2(label.size().x + 48.0, 32.0);
         let place = Align2::RIGHT_CENTER.align_size_within_rect(size, area);
         let button = press(ui, place, action, name, Role::Button, None);
         let strength = if button.hovered() { 0.9 } else { 1.0 };
         let accent = look.accent.gamma_multiply(strength);
         ui.painter().rect_filled(place, 9.0, accent);
         focus(ui, &button, 9.0);
-        let at = place.center() - label.size() / 2.0;
+        let arrow =
+            Rect::from_center_size(place.right_center() - vec2(21.0, 0.0), Vec2::splat(12.0));
+        icons::paint(ui.painter(), icons::ONWARD, arrow, ink);
+        let at = pos2(place.left() + 15.0, place.center().y - label.size().y / 2.0);
         ui.painter().galley(at, label, ink);
         if button.clicked() {
             event = self.next();
@@ -296,14 +314,14 @@ impl View {
             let min = pos2(center - width / 2.0, area.top() + top);
             Rect::from_min_size(min, vec2(width, height))
         };
-        paint_app_icon(ui.painter(), row(54.0, 88.0, 88.0));
+        marks::paint_app(ui, row(83.5, 66.0, 66.0));
         let title = bold(ui, "Token Monitor").size(29.0).color(look.text);
-        centered(ui, row(152.0, 38.0, 600.0), title);
+        centered(ui, row(170.0, 38.0, 600.0), title);
         let tagline = "One live dashboard for every AI coding tool, synced across every machine.";
         let tagline = RichText::new(phrase(ui, tagline)).size(14.0);
-        centered(ui, row(196.0, 60.0, 400.0), tagline.color(look.muted));
+        centered(ui, row(216.0, 60.0, 404.0), tagline.color(look.muted));
 
-        let line = row(268.0, 24.0, 600.0);
+        let line = row(290.5, 24.0, 600.0);
         let tools = &self.found.tools;
         if tools.is_empty() {
             if self.found.scan != Scan::Done {
@@ -336,9 +354,20 @@ impl View {
             }
         }
         let privacy = "Local-first · Conversations stay on your device; credentials only go to services you connect";
-        let privacy = RichText::new(phrase(ui, privacy)).size(11.0);
-        let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - 32.0), area.max);
-        centered(ui, bottom, privacy.color(look.muted.gamma_multiply(0.8)));
+        let color = look.muted.gamma_multiply(0.64);
+        let privacy = RichText::new(phrase(ui, privacy)).font(font(ui, 11.0));
+        let privacy = WidgetText::from(privacy.color(color)).into_galley(
+            ui,
+            Some(TextWrapMode::Wrap),
+            area.width() - 18.0,
+            TextStyle::Body,
+        );
+        let left = center - (privacy.size().x + 18.0) / 2.0;
+        let middle = area.bottom() - 13.5;
+        let lock = Rect::from_center_size(pos2(left + 6.0, middle), Vec2::splat(12.0));
+        icons::paint(ui.painter(), icons::LOCK, lock, color);
+        let at = pos2(left + 18.0, middle - privacy.size().y / 2.0);
+        ui.painter().galley(at, privacy, color);
     }
 
     fn tools(&self, ui: &mut Ui, area: Rect, look: Look) {
@@ -353,11 +382,11 @@ impl View {
             let value = shortened(ui, &value, bold_font(ui, 13.5), look.text, 120.0);
             let unit = phrase(ui, unit);
             let unit = shortened(ui, unit, font(ui, 11.0), look.muted, 120.0);
-            let size = vec2(value.size().x + unit.size().x + 24.0, 28.0);
-            let place = Rect::from_min_size(pos2(right - size.x, area.top() + 6.0), size);
+            let size = vec2(value.size().x + unit.size().x + 26.0, 30.0);
+            let place = Rect::from_min_size(pos2(right - size.x, area.top() + 5.0), size);
             right = place.left() - 6.0;
             card(ui, place, 8.0, look);
-            let left = Align2::LEFT_CENTER.align_size_within_rect(value.size(), place.shrink(10.0));
+            let left = Align2::LEFT_CENTER.align_size_within_rect(value.size(), place.shrink(11.0));
             let after = left.right() + 4.0;
             ui.painter().galley(left.min, value, look.text);
             let at = pos2(after, place.center().y - unit.size().y / 2.0);
@@ -381,11 +410,11 @@ impl View {
         };
         let heading = area.with_max_x(right - 6.0);
         title(ui, heading, "Discover your AI tools", look);
-        let line = Rect::from_min_size(heading.min + vec2(0.0, 26.0), vec2(heading.width(), 32.0));
+        let line = Rect::from_min_size(heading.min + vec2(0.0, 24.5), vec2(heading.width(), 32.0));
         let subtitle = RichText::new(subtitle).size(12.0).color(look.muted);
         within(ui, line, Layout::top_down(Align::Min), subtitle);
 
-        let mut stage = Rect::from_min_max(area.min + vec2(0.0, 66.0), area.max);
+        let mut stage = Rect::from_min_max(area.min + vec2(0.0, 52.0), area.max);
         if let Some(scanned) = self.wsl {
             let label = if scanned {
                 "WSL tool scanning enabled"
@@ -431,7 +460,7 @@ impl View {
             let shown = if more { CARDS - 1 } else { tools.len() };
             let cards = shown + usize::from(more);
             let (columns, gap) = if cards <= 4 { (2, 11.0) } else { (3, 10.0) };
-            let mut places = grid(stage, cards, columns, 60.0, gap);
+            let mut places = grid(stage, cards, columns, 62.0, gap);
             for (found, place) in tools[..shown].iter().zip(&mut places) {
                 self.tool(ui, place, found, look);
             }
@@ -454,7 +483,7 @@ impl View {
 
     fn tool(&self, ui: &mut Ui, place: Rect, found: &Found, look: Look) {
         card(ui, place, 12.0, look);
-        let inside = place.shrink2(vec2(13.0, 11.0));
+        let inside = place.shrink2(vec2(14.0, 12.0));
         let first = inside.with_max_y(inside.top() + 16.0);
         let second = inside.with_min_y(inside.bottom() - 14.0);
         let quota = phrase(ui, "Quota");
@@ -527,7 +556,7 @@ impl View {
 
     fn presence(&mut self, ui: &mut Ui, area: Rect, look: Look, dark: bool) {
         title(ui, area, "Choose your desktop presence", look);
-        let stage = area.with_min_y(area.top() + 36.0);
+        let stage = area.with_min_y(area.top() + 34.5);
         let size = (stage.size() - Vec2::splat(12.0)) / 2.0;
         let places = [
             stage.min,
@@ -551,13 +580,15 @@ impl View {
                 look,
                 dark,
                 surface,
+                &bold_font(ui, 0.0).family,
             );
             let corners = CornerRadius {
                 sw: 13,
                 se: 13,
                 ..CornerRadius::ZERO
             };
-            ui.painter().rect_filled(foot, corners, look.panel);
+            ui.painter()
+                .rect_filled(foot, corners, look.panel.gamma_multiply(0.64));
             let line = match (on, button.hovered()) {
                 (true, _) => Stroke::new(2.0, look.accent.gamma_multiply(0.78)),
                 (_, true) => Stroke::new(1.0, look.line(0.26)),
@@ -590,13 +621,13 @@ impl View {
     fn look(&mut self, ui: &mut Ui, area: Rect, look: Look, dark: bool) -> bool {
         let before = (self.now.material, self.now.theme, self.now.accent);
         title(ui, area, "Look & preferences", look);
-        let mut top = area.top() + 36.0;
+        let mut top = area.top() + 34.5;
         let mut row = |height: f32, gap: f32| {
             let place = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), height));
             top += height + gap;
             place
         };
-        let pickers = row(126.0, 12.0);
+        let pickers = row(129.0, 12.0);
         let half = (area.width() - 12.0) / 2.0;
         let left = pickers.with_max_x(pickers.left() + half);
         let right = pickers.with_min_x(pickers.right() - half);
@@ -626,10 +657,10 @@ impl View {
             }
         }
 
-        let bar = row(46.0, 10.0);
+        let bar = row(48.0, 10.0);
         card(ui, bar, 13.0, look);
         let label = RichText::new(text(ui, Text::ColorAccent)).size(11.5);
-        let inside = bar.shrink2(vec2(14.0, 0.0));
+        let inside = bar.shrink2(vec2(15.0, 0.0));
         let line = Layout::left_to_right(Align::Center);
         within(
             ui,
@@ -675,7 +706,7 @@ impl View {
             ui,
             place,
             "setup-cadence",
-            name,
+            (icons::PULSE, name),
             cadence.label(),
             look,
             |ui| {
@@ -688,23 +719,32 @@ impl View {
         );
         let place = bar.with_min_x(split + 10.0);
         let name = phrase(ui, "Currency");
-        let shown = self.now.currency;
-        picker(ui, place, "setup-currency", name, shown, look, |ui| {
-            for code in currency::codes() {
-                ui.selectable_value(&mut self.now.currency, code, code);
-            }
-        });
+        let shown = phrase(ui, currency::label(self.now.currency));
+        picker(
+            ui,
+            place,
+            "setup-currency",
+            (icons::COIN, name),
+            shown,
+            look,
+            |ui| {
+                for code in currency::codes() {
+                    let label = phrase(ui, currency::label(code));
+                    ui.selectable_value(&mut self.now.currency, code, label);
+                }
+            },
+        );
 
         let bar = row(42.0, 0.0);
         card(ui, bar, 13.0, look);
-        let place = bar.shrink2(vec2(13.0, 0.0));
+        let place = tile(ui, bar.shrink2(vec2(14.0, 0.0)), icons::POWER, look);
         let line = Layout::left_to_right(Align::Center);
         ui.scope_builder(UiBuilder::new().max_rect(place).layout(line), |ui| {
             let mut on = self.now.login.unwrap_or_default();
             ui.add_enabled_ui(self.now.login.is_some(), |ui| {
                 let label = phrase(ui, "Launch at login");
                 ui.add(Label::new(RichText::new(label).size(12.5)).selectable(false));
-                rows::push_right(ui, 36.0);
+                rows::push_right(ui, 34.0);
                 if rows::switch(ui, label, &mut on) {
                     self.now.login = Some(on);
                 }
@@ -773,7 +813,7 @@ fn centered(ui: &mut Ui, place: Rect, text: RichText) {
 }
 
 fn title(ui: &mut Ui, area: Rect, name: &str, look: Look) {
-    let place = area.with_max_y(area.top() + 26.0);
+    let place = area.with_max_y(area.top() + 22.5);
     let name = bold(ui, phrase(ui, name)).size(18.0).color(look.text);
     within(ui, place, Layout::left_to_right(Align::Center), name);
 }
@@ -784,7 +824,7 @@ fn shortened(
     font: egui::FontId,
     color: Color32,
     width: f32,
-) -> std::sync::Arc<egui::Galley> {
+) -> Arc<egui::Galley> {
     let text = WidgetText::from(RichText::new(text).font(font).color(color));
     text.into_galley(ui, Some(TextWrapMode::Truncate), width, TextStyle::Body)
 }
@@ -840,7 +880,7 @@ fn ghost(ui: &mut Ui, look: Look, at: egui::Pos2, side: Align2, name: &str) -> b
 /// A card with a name and the places of its three choices.
 fn thumbs(ui: &mut Ui, place: Rect, name: &str, look: Look) -> [Rect; 3] {
     card(ui, place, 14.0, look);
-    let inside = place.shrink(12.0);
+    let inside = place.shrink(13.0);
     let label = RichText::new(phrase(ui, name)).size(11.5).color(look.muted);
     let line = Layout::left_to_right(Align::Center);
     within(ui, inside.with_max_y(inside.top() + 16.0), line, label);
@@ -848,7 +888,7 @@ fn thumbs(ui: &mut Ui, place: Rect, name: &str, look: Look) -> [Rect; 3] {
     std::array::from_fn(|index| {
         let left = inside.left() + index as f32 * (width + 8.0);
         Rect::from_min_max(
-            pos2(left, inside.top() + 25.0),
+            pos2(left, inside.top() + 24.0),
             pos2(left + width, inside.bottom()),
         )
     })
@@ -863,16 +903,15 @@ fn thumb(
     art: impl FnOnce(&egui::Painter, Rect),
 ) -> bool {
     let button = press(ui, place, ("look", name), name, Role::RadioButton, Some(on));
-    let picture = Rect::from_min_size(place.min + vec2(2.0, 2.0), vec2(place.width() - 4.0, 47.0));
+    let picture = Rect::from_min_size(place.min + vec2(2.0, 2.0), vec2(place.width() - 4.0, 54.0));
     art(ui.painter(), picture);
-    let line = if on {
-        Stroke::new(2.0, look.accent)
+    let (line, side) = if on {
+        (Stroke::new(2.0, look.accent), StrokeKind::Outside)
     } else {
-        Stroke::new(1.0, look.line(0.16))
+        (Stroke::new(1.0, look.line(0.16)), StrokeKind::Inside)
     };
-    ui.painter()
-        .rect_stroke(picture, 3.0, line, StrokeKind::Outside);
-    focus(ui, &button, 6.0);
+    ui.painter().rect_stroke(picture, 8.0, line, side);
+    focus(ui, &button, 10.0);
     let line = place.with_min_y(picture.bottom() + 4.0);
     let color = if on { look.text } else { look.muted };
     let label = |size, wrap| {
@@ -894,25 +933,75 @@ fn thumb(
     button.clicked()
 }
 
-/// A card with a name and a drop-down list.
+/// Drop-downs with small text and no frame until the pointer is over them.
+fn quiet(ui: &mut Ui, look: Look, padding: Vec2, height: f32) {
+    let style = ui.style_mut();
+    style.spacing.button_padding = padding;
+    style.spacing.interact_size.y = height;
+    style.spacing.icon_width = 12.0;
+    let visuals = &mut style.visuals;
+    visuals.override_text_color = None;
+    let widgets = &mut visuals.widgets;
+    let shown = (look.overlay(0.08), look.line(0.12), look.text);
+    let still = (Color32::TRANSPARENT, Color32::TRANSPARENT, look.muted);
+    for (state, (fill, line, text)) in [
+        (&mut widgets.inactive, still),
+        (&mut widgets.hovered, shown),
+        (&mut widgets.active, shown),
+        (&mut widgets.open, shown),
+    ] {
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, line);
+        state.fg_stroke.color = text;
+        state.corner_radius = CornerRadius::same(7);
+        state.expansion = 0.0;
+    }
+}
+
+/// An icon on a small square at the left. Returns the place right of it.
+fn tile(ui: &Ui, inside: Rect, icon: icons::Icon, look: Look) -> Rect {
+    let center = inside.left_center() + vec2(11.0, 0.0);
+    let square = Rect::from_center_size(center, Vec2::splat(22.0));
+    ui.painter().rect_filled(square, 6.0, look.overlay(0.07));
+    let icon_place = Rect::from_center_size(center, Vec2::splat(13.0));
+    icons::paint(ui.painter(), icon, icon_place, look.text);
+    inside.with_min_x(square.right() + 9.5)
+}
+
+/// A card with an icon, a name and a drop-down list.
 fn picker(
     ui: &mut Ui,
     place: Rect,
     id: &'static str,
-    name: &str,
+    (icon, name): (icons::Icon, &str),
     shown: &str,
     look: Look,
     list: impl FnOnce(&mut Ui),
 ) {
     card(ui, place, 13.0, look);
-    let inside = place.shrink2(vec2(12.0, 0.0));
-    let line = Layout::left_to_right(Align::Center);
+    let inside = tile(ui, place.shrink2(vec2(13.0, 0.0)), icon, look);
+    let line = Layout::right_to_left(Align::Center);
+    let title = ui.painter();
+    let title = title.layout_no_wrap(name.to_owned(), font(ui, 12.5), look.text);
+    // Without what the menu has around its text.
+    let room = inside.width() - title.size().x - 54.0;
     ui.scope_builder(UiBuilder::new().max_rect(inside).layout(line), |ui| {
-        let title = RichText::new(name).size(11.5).color(look.muted);
-        let title = ui.add(Label::new(title).selectable(false));
-        let shown = phrase(ui, shown);
-        let menu = rows::combo(id, shown).width(rows::menu_width(ui, shown));
-        let menu = menu.truncate().height(224.0).show_ui(ui, list);
-        menu.response.labelled_by(title.id);
+        let menu = ui.scope(|ui| {
+            quiet(ui, look, vec2(10.0, 4.0), 26.0);
+            let still = &mut ui.visuals_mut().widgets.inactive;
+            still.weak_bg_fill = look.overlay(0.05);
+            still.bg_stroke.color = look.line(0.14);
+            still.fg_stroke.color = look.text;
+            // A long choice is cut off, so that the name beside it is not.
+            let shown = phrase(ui, shown);
+            let shown = shortened(ui, shown, bold_font(ui, 11.5), look.text, room);
+            let menu = rows::combo(id, shown).width(0.0).height(224.0);
+            menu.show_ui(ui, list).response
+        });
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let name = RichText::new(name).size(12.5).color(look.text);
+            let name = ui.add(Label::new(name).selectable(false).truncate());
+            menu.inner.labelled_by(name.id);
+        });
     });
 }

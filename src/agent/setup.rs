@@ -4,7 +4,7 @@ use super::screen::cells;
 use super::settings::{Role, Secret, Settings, path};
 use super::texts::Text;
 use super::words::Word;
-use super::{parse_clients, term, valid_name};
+use super::{parse_clients, picker, term, valid_name};
 use crate::hub::HubSettings;
 use crate::hub_endpoint::{Endpoint, is_short_secret};
 use crate::language::Language;
@@ -19,9 +19,16 @@ pub(super) trait Ask {
     fn line(&mut self, question: &str) -> io::Result<String>;
     /// The answer isn't shown.
     fn secret(&mut self, question: &str) -> io::Result<String>;
+    /// Lets someone choose with the arrow keys. Without that, setup asks for a number.
+    fn pick(&mut self, _choices: &[&str], _current: usize) -> io::Result<Option<usize>> {
+        Ok(None)
+    }
 }
 
-pub(super) struct Terminal;
+pub(super) struct Terminal {
+    /// Only lines that come one after another, which a screen reader can read.
+    pub(super) plain: bool,
+}
 
 impl Ask for Terminal {
     fn say(&mut self, text: &str) {
@@ -44,6 +51,13 @@ impl Ask for Terminal {
         let answer = term::hidden_line();
         say("")?;
         answer
+    }
+
+    fn pick(&mut self, choices: &[&str], current: usize) -> io::Result<Option<usize>> {
+        if self.plain {
+            return Ok(None);
+        }
+        picker::pick(choices, current)
     }
 }
 
@@ -121,7 +135,12 @@ impl<A: Ask> Questions<'_, A> {
     }
 
     fn choice(&mut self, title: Text, choices: &[Text], current: usize) -> io::Result<usize> {
-        self.ask.say(&format!("\n{}", self.text(title)));
+        self.ask.say("");
+        self.say(title);
+        let names: Vec<_> = choices.iter().map(|choice| self.text(*choice)).collect();
+        if let Some(chosen) = self.ask.pick(&names, current)? {
+            return Ok(chosen);
+        }
         for (index, choice) in choices.iter().enumerate() {
             self.ask
                 .say(&format!("  {}  {}", index + 1, self.text(*choice)));

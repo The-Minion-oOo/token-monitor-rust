@@ -7,13 +7,13 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 | Package | Verified in Rust | Open work |
 | --- | --- | --- |
 | Quota alerts | Native Settings view on Windows, macOS, and Linux. Low, restored, and full Codex session alerts on Windows. | Background notifications and other verified quota sources. |
-| Model Intelligence 0.1.0 | Its Dashboard page on Windows, with the scores of the package, newer scores, score history, and **My models**. | A comparison with Javis on screen, and the **Refresh now** button. |
+| Model Intelligence 0.1.0 | Its Dashboard page on Windows, with the scores of the package, newer scores, score history, and **My models**. | The **Refresh now** button. |
 | OpenAI API Credit | The package review shows one Settings view, package settings, and one Limits module. It can't be installed, and the review says so. | The balance display settings, credentials, and balance retrieval. |
 | Placement fixture | The package review shows six declared surfaces and nine targets. | Mounting views, changing content slots, and registering tray actions. |
 
 Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts packages, 0.1.0 and 0.1.1, offer **Add to Settings**. An installed 0.1.0 keeps working. Reviewing 0.1.1 offers **Update**, which keeps the switch and the preferences. Its three preferences stay local and carry over if you remove and add the view again.
 
-On Windows, **Settings → Plugins** can also add the package with **Install from file**. Choose **Install and enable**, or **Install only** to leave it off. The switch on the card turns Quota alerts on or off, and **More plugin actions → Enable plugins** pauses every plugin without changing its own switch. Both choices are saved. **Settings** opens the preferences, where you can also restore the defaults or uninstall the plugin. **Keep saved plugin data** is on by default. Clear it to reset the preferences and delete the alert history as well.
+On Windows, **Settings → Plugins** can also add the package with **Install from file**. The review shows its icon, author, version and purpose. Choose **Install and enable**, or **Install only** to leave it off. The switch on the card turns Quota alerts on or off, and **More plugin actions → Enable plugins** pauses every plugin without changing its own switch. Both choices are saved. **Settings** opens the preferences, where you can also restore the defaults or uninstall the plugin. **Keep saved plugin data** is on by default. Clear it to reset the preferences and delete the alert history as well.
 
 On Windows, turn on **Show alerts in Codex Limits** and choose low quota, recovery, or both. Alerts appear in the Codex Limits page after a refresh with a verified account and a current session window while the plugin is enabled. Removing the plugin turns delivery off. The same low quota episode stays quiet after a restart. Background notifications and alerts from Claude Code, macOS, and Linux are pending.
 

@@ -193,6 +193,7 @@ fn state(id: &str, status: Status, windows: Vec<Window>) -> State {
         status,
         quota: (!quota.windows.is_empty()).then_some(quota),
         account: None,
+        signed_in: id == "codex",
     }
 }
 
@@ -282,6 +283,30 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     screen.click("Refresh Kimi", |ui| asked.extend(page(ui, &accounts)));
     assert_eq!(asked, ["kimi"]);
     assert!(screen.text.contains("w***k@example.com") && !screen.text.contains("work@"));
+}
+
+#[test]
+fn a_mark_shows_which_codex_account_is_signed_in_here() {
+    let here = state("codex", Status::Ready, vec![Window::timed(300, 1.0, None)]);
+    let other = State {
+        signed_in: false,
+        ..here.clone()
+    };
+    let mut screen = Screen::new(420.0);
+    let mut marks = |states: Vec<State>| {
+        let accounts = accounts(states, |_, _| (None, None));
+        screen.frame(vec![], |ui| _ = page(ui, &accounts));
+        let names = screen.nodes.iter().filter_map(|(_, node)| node.value());
+        let marks = names.filter(|name| name.ends_with(" · Local"));
+        marks.map(ToOwned::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        marks(vec![other.clone(), here.clone()]),
+        ["Account 2 · Local"]
+    );
+    // The only account needs no mark.
+    assert!(marks(vec![here]).is_empty());
+    assert!(marks(vec![other.clone(), other]).is_empty());
 }
 
 #[test]
@@ -635,7 +660,7 @@ fn a_reading_of_another_computer_says_where_it_comes_from() {
         Status::Ready,
         vec![Window::timed(300, 10.0, None)],
     );
-    let accounts = accounts(vec![here, own], |_, _| (None, None));
+    let mut accounts = accounts(vec![here, own], |_, _| (None, None));
     let mut screen = Screen::new(420.0);
     screen.frame(vec![], |ui| _ = page(ui, &accounts));
     assert!(
@@ -651,6 +676,11 @@ fn a_reading_of_another_computer_says_where_it_comes_from() {
     screen.frame(vec![], |ui| _ = page(ui, &accounts));
     assert!(screen.text.contains(" · Web\n"), "{}", screen.text);
     assert!(screen.text.contains(" · OAuth · Laptop"), "{}", screen.text);
+    // An old reading only names the computer.
+    accounts[1].status = Status::Unavailable;
+    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    assert!(!screen.text.contains("OAuth"), "{}", screen.text);
+    assert!(screen.text.contains(" · Laptop"), "{}", screen.text);
 }
 
 #[test]
@@ -696,6 +726,7 @@ fn a_meter_shows_its_history_under_the_pointer() {
         status: Status::Ready,
         quota: Some(quota),
         account: None,
+        signed_in: false,
     };
     let mut fresh = past.clone();
     fresh.quota.as_mut().unwrap().history = Default::default();

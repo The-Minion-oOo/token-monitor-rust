@@ -5,6 +5,7 @@ use super::places::{Home, Spot, nearest};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
+use crate::usage::Tool;
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -13,8 +14,8 @@ use crate::windows::{
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
     surface::{
-        Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen,
-        popup_message, px, rect, text,
+        Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, client_animations_enabled, cursor,
+        displays, fill, fullscreen, popup_message, px, rect, seen, text,
     },
 };
 use eframe::egui::Color32;
@@ -36,6 +37,10 @@ const CLASS: windows_sys::core::PCWSTR = w!("TokenMonitorRustEdgeDock");
 const TITLE: windows_sys::core::PCWSTR = w!("Token Monitor Edge Dock");
 const HOVER_TIMER: usize = 1;
 const RETRY_TIMER: usize = 2;
+const TURN_TIMER: usize = 3;
+/// The arc of a running tool turns in this many steps, so often.
+const TURN_STEPS: u8 = 14;
+const TURN_MS: u32 = 100;
 const PEEK_POLL_MS: u32 = 90;
 const OPEN_POLL_MS: u32 = 40;
 /// The wait before a dock that could not be drawn is tried again.
@@ -47,6 +52,7 @@ const DRAG_START: i32 = 4;
 
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
+    _seen: seen::Watch,
     popup: Popup<State>,
 }
 
@@ -126,6 +132,12 @@ struct State {
     dpi: u32,
     /// How often the timer tried in vain to draw the dock.
     retries: u32,
+    /// Whether the last try was in vain.
+    undrawn: bool,
+    unseen: seen::Unseen,
+    /// The step of the arcs, and whether they turn now.
+    turn: u8,
+    turning: bool,
     fullscreen: HWND,
     on_open: Box<dyn Fn(Item)>,
     tell: Box<dyn Fn(Event)>,
@@ -148,7 +160,11 @@ impl Window {
             let style = GetWindowLongPtrW(popup.window, GWL_EXSTYLE);
             SetWindowLongPtrW(popup.window, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
         }
-        Some(Self { watch: None, popup })
+        Some(Self {
+            watch: None,
+            _seen: seen::Watch::new(popup.window),
+            popup,
+        })
     }
 
     pub(super) fn update(&mut self, layout: &Layout, data: Readouts) {
@@ -216,6 +232,10 @@ impl State {
             tracking: false,
             dpi: 96,
             retries: 0,
+            undrawn: false,
+            unseen: Default::default(),
+            turn: 0,
+            turning: false,
             fullscreen: null_mut(),
             on_open,
             tell,
@@ -321,6 +341,7 @@ impl State {
     /// Draws the dock, or sets a time to try again.
     fn drawn(&mut self, window: HWND, geometry: Geometry) -> bool {
         let drawn = self.draw(window, geometry);
+        self.undrawn = !drawn;
         if drawn {
             self.retries = 0;
         } else {
@@ -394,6 +415,7 @@ impl State {
         let suppressed = self.suppressed();
         let visible = self.geometry.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
+        self.sync_turning(window);
         if self.benchmark
             && let Some(focus_preserved) = changed
         {
@@ -413,6 +435,31 @@ impl State {
             }
         }
         self.schedule_hover(window, Instant::now());
+    }
+
+    /// Whether the rail shows the arc of a running tool.
+    fn has_arc(&self) -> bool {
+        let rows = self.geometry.map_or(0, |geometry| geometry.rows);
+        let cells = self.data.iter().flat_map(|data| &data.cells);
+        let mut shown = cells.skip(self.first).take(rows);
+        self.hover.view != View::Peek && shown.any(|cell| cell.running)
+    }
+
+    /// Turns the arcs only while the dock can be drawn and seen.
+    fn sync_turning(&mut self, window: HWND) {
+        let shown = self.geometry.is_some() && !self.suppressed() && !self.undrawn;
+        let turning =
+            shown && !self.unseen.is_now() && self.has_arc() && client_animations_enabled();
+        if turning != self.turning {
+            self.turning = turning;
+            unsafe {
+                if turning {
+                    SetTimer(window, TURN_TIMER, TURN_MS, None);
+                } else {
+                    KillTimer(window, TURN_TIMER);
+                }
+            }
+        }
     }
 
     fn suppressed(&self) -> bool {
@@ -728,6 +775,18 @@ unsafe extern "system" fn window_proc(
                     state.reflow(window, true);
                 }
                 WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
+                WM_TIMER if wparam == TURN_TIMER => {
+                    state.turn = (state.turn + 1) % TURN_STEPS;
+                    if let Some(geometry) = state.geometry {
+                        state.drawn(window, geometry);
+                    }
+                    // A dock that can't be drawn waits for its next try.
+                    state.sync_turning(window);
+                }
+                WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
+                    state.unseen.read(message, wparam, lparam);
+                    state.sync_turning(window);
+                }
                 WM_LBUTTONDOWN => state.press(window),
                 WM_LBUTTONUP => state.click(window),
                 WM_CANCELMODE | WM_CAPTURECHANGED => state.cancel_drag(window),
@@ -749,7 +808,7 @@ fn quota_color(palette: Palette, left: Option<f64>) -> Option<Color32> {
 /// A quota bar in the provider's colour, or in a warning colour when it runs low.
 fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Palette, warn: bool) {
     let track = palette.secondary.gamma_multiply(0.3);
-    fill(dc, bounds, palette.card.blend(track));
+    fill(dc, bounds, palette.panel.blend(track));
     let width = bounds.right - bounds.left;
     let filled = (f64::from(width) * meter.shown / 100.0).round() as i32;
     let filled = filled.max(i32::from(meter.shown > 0.0));
@@ -767,7 +826,13 @@ fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Pal
 }
 
 /// The mark inside a ring of what is left, as wide as the picture.
-fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> Picture {
+fn ring(
+    side: i32,
+    left: Option<f64>,
+    turn: Option<u8>,
+    provider: Provider,
+    palette: Palette,
+) -> Picture {
     let mut picture = Picture::new(side, side);
     let scale = side as f32 / 42.0;
     let (center, color) = ([side as f32 / 2.0; 2], provider.color(palette));
@@ -777,6 +842,17 @@ fn ring(side: i32, left: Option<f64>, provider: Provider, palette: Palette) -> P
     arc(1.0, 0.2);
     if let Some(left) = left.filter(|left| *left > 0.0) {
         arc(left as f32 / 100.0, 1.0);
+    }
+    if let Some(turn) = turn {
+        let points = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|part| {
+            let share = f32::from(turn) / f32::from(TURN_STEPS) + part as f32 / 32.0;
+            let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
+            [
+                center[0] + 14.0 * scale * sin,
+                center[1] - 14.0 * scale * cos,
+            ]
+        });
+        picture.line(&points, 1.5 * scale, palette.text, 1.0);
     }
     let size = (17.0 * scale).round() as i32;
     let mark = logo(Mark::Provider(provider.entry().id), size, palette);
@@ -881,7 +957,41 @@ fn paint_history(
         let bounds = [left, floor - tall, wide, tall];
         picture.block(bounds, color, 0.6);
     }
-    picture.paint(dc, area.left, area.top + line, palette.card);
+    picture.paint(dc, area.left, area.top + line, palette.panel);
+}
+
+/// The logos of the tools at work in the middle of the rail, then how many more there are.
+fn paint_working(
+    dc: HDC,
+    (rail, middle): (Rect, i32),
+    tools: &[Tool],
+    font: &Font,
+    size: i32,
+    gap: i32,
+    palette: Palette,
+) {
+    const MOST: usize = 3;
+    let shown = tools.len().min(MOST);
+    let rest = tools.len() - shown;
+    let rest = (rest > 0).then(|| format!("+{rest}"));
+    let room = rest
+        .as_ref()
+        .map_or(0, |rest| gap + font.measure_width(rest).unwrap_or_default());
+    let mut left = rail.x + (rail.width - (size + gap) * shown as i32 + gap - room) / 2;
+    for &tool in &tools[..shown] {
+        let logo = logo(Mark::Tool(tool), size, palette);
+        logo.paint(dc, left, middle - size / 2, palette.panel);
+        left += size + gap;
+    }
+    if let Some(rest) = rest {
+        let bounds = RECT {
+            left,
+            top: middle - size,
+            right: rail.x + rail.width,
+            bottom: middle + size,
+        };
+        text(dc, font, bounds, &rest, palette.secondary, false);
+    }
 }
 
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
@@ -901,6 +1011,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let label = font(9.0, 600);
     let value = font(if compact { 11.0 } else { 12.0 }, 600);
     let detail = font(9.5, 400);
+    let more = font(if compact { 8.0 } else { 8.5 }, 600).1;
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
     }
@@ -910,7 +1021,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         y: 0,
         ..geometry.window
     };
-    fill(dc, rect(whole), palette.card);
+    fill(dc, rect(whole), palette.panel);
     // The height of each line and the text in it. Letters may reach past their line.
     let lines = |bounds: std::ops::Range<i32>, gap: i32, lines: &[(i32, &Font, &str, Color32)]| {
         let mut top = bounds.start;
@@ -928,7 +1039,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let shown = data.cells.iter().enumerate().skip(state.first);
     for (row_index, (index, cell)) in shown.take(geometry.rows).enumerate() {
         let row = geometry.rail_row(row_index);
-        let known = !matches!(cell.value.as_str(), "—" | "--");
+        let idle = cell.working.as_ref().is_some_and(Vec::is_empty);
+        let known = !idle && !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
         let ink = quota_color(palette, cell.left).filter(|_| warn && !cell.stale);
         let ink = ink.unwrap_or(match (known && !cell.stale, focused) {
@@ -942,8 +1054,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let side = scale(if compact { 34 } else { 42 });
             let gap = scale(if compact { 2 } else { 7 });
             let top = (row.start + row.end - side - gap - value.0) / 2;
-            let ring = ring(side, cell.left, provider, palette);
-            ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.card);
+            let turn = cell.running.then_some(state.turn);
+            let ring = ring(side, cell.left, turn, provider, palette);
+            ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(top + side + gap..row.end, 0, &[reading]);
         } else {
             let mut texts = vec![
@@ -953,9 +1066,16 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             if let Some(content) = &cell.detail {
                 texts.push((detail.0, &detail.1, content, palette.secondary));
             }
+            let working = cell.working.as_deref().filter(|tools| !tools.is_empty());
+            let below = working.map_or(0, |_| scale(if compact { 11 } else { 13 }) + gap);
             let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
-            let top = (row.start + row.end - height + gap) / 2;
+            let top = (row.start + row.end - height - below + gap) / 2;
             lines(top..row.end, gap, &texts);
+            if let Some(tools) = working {
+                let middle = top + height + (below - gap) / 2;
+                let size = scale(if compact { 9 } else { 11 });
+                paint_working(dc, (rail, middle), tools, &more, size, scale(3), palette);
+            }
         }
     }
     if data.cells.is_empty() {
@@ -1002,7 +1122,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         let marked = |mut bounds: RECT, mark, size| {
             let size = font_size(size);
             let middle = (bounds.top + bounds.bottom - size) / 2;
-            logo(mark, size, palette).paint(dc, bounds.left, middle, palette.card);
+            logo(mark, size, palette).paint(dc, bounds.left, middle, palette.panel);
             bounds.left += size + scale(6);
             bounds
         };
@@ -1289,6 +1409,83 @@ mod tests {
         assert_eq!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
     }
 
+    #[test]
+    fn the_arc_of_a_running_tool_turns_only_while_the_rail_shows_it() {
+        use super::super::items::{cells, tests::style};
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        use crate::windows::surface_facts::tests::with_facts;
+        use windows_sys::Win32::System::Power::POWERBROADCAST_SETTING;
+        let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        let mut state = dock.popup.state.borrow_mut();
+        state.displays = two_displays();
+        state.items = vec![Item::QUOTA];
+        state.layout.items = Some(state.items.clone());
+        let cells = with_facts(None, |facts| {
+            cells(&state.items, facts, &style(false, false)).cells
+        });
+        state.data = Some(Readouts {
+            cells,
+            language: Language::English,
+            palette: Palette::for_dark(true),
+            text_size: Default::default(),
+        });
+        state.reflow(window, false);
+        // Only the handle is on the screen.
+        assert!(!state.has_arc() && !state.turning);
+        state.hover.hold();
+        state.reflow(window, false);
+        assert!(state.has_arc());
+        assert_eq!(state.turning, client_animations_enabled());
+        let picture = |state: &State| {
+            let (geometry, data) = (state.geometry.unwrap(), state.data.as_ref().unwrap());
+            state.picture(geometry, data).unwrap().pixels().to_vec()
+        };
+        let first = picture(&state);
+        state.turn = 1;
+        assert_ne!(picture(&state), first);
+        for running in [false, true] {
+            state.data.as_mut().unwrap().cells[0].running = running;
+            state.reflow(window, false);
+            assert_eq!(state.has_arc(), running);
+            assert_eq!(state.turning, running && client_animations_enabled());
+        }
+        drop(state);
+
+        let turning = || dock.popup.state.borrow().turning;
+        let turns = turning();
+        let send = |message, wparam, lparam| {
+            unsafe { SendMessageW(window, message, wparam, lparam) };
+        };
+        // Nobody sees it while the computer is locked or the displays are off.
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0);
+        assert!(!turning());
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, 0);
+        assert_eq!(turning(), turns);
+        let mut display = POWERBROADCAST_SETTING::default();
+        for on in [false, true] {
+            display.Data = [on.into()];
+            let setting = (&raw const display) as isize;
+            send(WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE as usize, setting);
+            assert_eq!(turning(), turns && on);
+        }
+
+        // Without this style, Windows refuses the picture.
+        let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize)) };
+        send(WM_TIMER, TURN_TIMER, 0);
+        assert!(!turning());
+        // The next try waits.
+        assert_eq!(unsafe { KillTimer(window, TURN_TIMER) }, 0);
+        assert_ne!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
+    }
+
+    /// A dock from before new ones began with the limits.
+    fn three_rows() -> Layout {
+        serde_json::from_str("{}").unwrap()
+    }
+
     /// Draws the rail with the card of `active` open, and the history of its first row.
     fn dock(
         name: &str,
@@ -1468,12 +1665,12 @@ mod tests {
             items: Some(every_item()),
             ..Layout::default()
         };
-        dock("dock-first-rows", Layout::default(), 96, [2, 0], None);
+        dock("dock-first-rows", three_rows(), 96, [2, 0], None);
         for name in ["dock-history", "dock-history-light"] {
-            let open = dock(name, Layout::default(), 144, [2, 0], Some(true));
+            let open = dock(name, three_rows(), 144, [2, 0], Some(true));
             assert_ne!(
                 open,
-                dock("dock-shut", Layout::default(), 144, [2, 0], Some(false))
+                dock("dock-shut", three_rows(), 144, [2, 0], Some(false))
             );
         }
         for (dpi, percent) in [(96, 100), (144, 150), (192, 200), (288, 300)] {
@@ -1496,7 +1693,7 @@ mod tests {
             let named = |card: &str| format!("dock-{card}-{}", language.tag());
             assert_ne!(top, dock(&named("top"), custom(), 288, [1, 0], None));
             let open = Some(true);
-            dock(&named("history"), Layout::default(), 96, [2, 0], open);
+            dock(&named("history"), three_rows(), 96, [2, 0], open);
         }
         let before = handles();
         for _ in 0..100 {

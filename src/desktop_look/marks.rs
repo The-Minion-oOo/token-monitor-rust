@@ -124,12 +124,45 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, center: Pos2, size: f32, color: Col
             return;
         }
     };
+    paint_logo(ui, logo, center, pixels, false, color);
+}
+
+/// Paints the app icon, which has its own colors.
+pub(crate) fn paint_app(ui: &Ui, area: Rect) {
+    let pixels = (area.width() * ui.pixels_per_point()).round().max(1.0);
+    let white = Color32::WHITE;
+    paint_logo(ui, app(pixels), area.center(), pixels, true, white);
+}
+
+/// The app icon. A small one has a larger Σ and no border, which would only blur.
+pub(crate) fn app(pixels: f32) -> Logo {
+    if pixels < 64.0 {
+        ("app-small", include_str!("logos/app-small.svg"))
+    } else {
+        let svg = include_str!("../../scripts/packaging/token-monitor-rust.svg");
+        ("app", svg)
+    }
+}
+
+/// The app icon as rows of RGBA, for the system.
+pub(crate) fn app_icon(size: u16) -> Vec<u8> {
+    let mut icon = pixels(app(size.into()), size, Color32::WHITE, true);
+    for pixel in icon.as_chunks_mut().0 {
+        let [r, g, b, a] = *pixel;
+        *pixel = Color32::from_rgba_premultiplied(r, g, b, a).to_srgba_unmultiplied();
+    }
+    icon
+}
+
+/// Paints a logo as wide as this many pixels. Each size is loaded once.
+fn paint_logo(ui: &Ui, logo: Logo, center: Pos2, pixels: f32, own: bool, color: Color32) {
+    let scale = ui.pixels_per_point();
     let corner = center - Vec2::splat(pixels / scale / 2.0);
     let place = Rect::from_min_size(corner.round_to_pixels(scale), Vec2::splat(pixels / scale));
     let key = Id::unique("logo").with((logo.0, pixels as u16));
     let known = ui.data(|data| data.get_temp::<TextureHandle>(key));
     let texture = known.unwrap_or_else(|| {
-        let bytes = self::pixels(logo, pixels as u16, Color32::WHITE, false);
+        let bytes = self::pixels(logo, pixels as u16, Color32::WHITE, own);
         let image = ColorImage::from_rgba_premultiplied([pixels as usize; 2], &bytes);
         let texture = ui.ctx().load_texture(logo.0, image, TextureOptions::LINEAR);
         ui.data_mut(|data| data.insert_temp(key, texture.clone()));
@@ -360,5 +393,130 @@ mod tests {
         assert!(frame(1.0).is_empty());
         assert_eq!(frame(1.5), [[15, 15]; 2]);
         assert!(frame(1.5).is_empty());
+    }
+
+    #[test]
+    fn the_app_icon_has_the_same_logo_in_every_size() {
+        let [small, large] = [48.0, 256.0].map(app);
+        let shapes = |(_, svg): Logo| Vec::from_iter(svg.lines().rev().skip(1).take(3));
+        assert_ne!(small.0, large.0);
+        assert_eq!(shapes(small), shapes(large));
+        for size in [16, 20, 24, 32, 48, 256] {
+            let icon = app_icon(size);
+            let dots = icon.as_chunks::<4>().0;
+            assert_eq!(dots.len(), usize::from(size).pow(2));
+            // The tile reaches every side, and its corners are round.
+            let middle = usize::from(size / 2);
+            assert!(dots[middle][3] == 255 && dots[0][3] < 128, "{size}");
+            for color in [[255; 3], [0x58, 0xaa, 0xff], [0x1a, 0x6c, 0xf0]] {
+                assert!(dots.iter().any(|dot| dot[..3] == color), "{size} {color:?}");
+            }
+        }
+    }
+
+    /// Explorer reads the icon of Windows from the exe, and Finder that of macOS from the app.
+    #[cfg(windows)]
+    mod files {
+        use super::*;
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder, imageops};
+
+        const ICO: &str = "scripts/packaging/token-monitor-rust.ico";
+        const ICNS: &str = "scripts/packaging/token-monitor-rust.icns";
+        const WINDOWS: [u16; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
+        const MACOS: [(&str, u16); 8] = [
+            ("ic11", 32),
+            ("ic12", 64),
+            ("ic07", 128),
+            ("ic13", 256),
+            ("ic08", 256),
+            ("ic14", 512),
+            ("ic09", 512),
+            ("ic10", 1024),
+        ];
+
+        fn drawn(size: u16) -> image::RgbaImage {
+            image::RgbaImage::from_raw(size.into(), size.into(), app_icon(size)).unwrap()
+        }
+
+        /// Apple leaves a margin around the tile, which is 824 of 1024 pixels wide.
+        fn with_margin(size: u16) -> image::RgbaImage {
+            let tile = (f32::from(size) * 412.0 / 1024.0).round() as u16 * 2;
+            let mut icon = image::RgbaImage::new(size.into(), size.into());
+            let margin = i64::from((size - tile) / 2);
+            imageops::replace(&mut icon, &drawn(tile), margin, margin);
+            icon
+        }
+
+        fn png(icon: &image::RgbaImage) -> Vec<u8> {
+            let mut file = Vec::new();
+            let (width, height) = icon.dimensions();
+            let encoder = PngEncoder::new(&mut file);
+            let kind = ExtendedColorType::Rgba8;
+            encoder.write_image(icon, width, height, kind).unwrap();
+            file
+        }
+
+        #[test]
+        #[ignore = "Writes both files after a change of the drawing"]
+        fn write_the_icon_files() {
+            let pictures = WINDOWS.map(|size| png(&drawn(size)));
+            let mut file = [0, 1, WINDOWS.len() as u16].map(u16::to_le_bytes).concat();
+            let mut start = 6 + 16 * WINDOWS.len();
+            for (size, picture) in WINDOWS.into_iter().zip(&pictures) {
+                // A byte has no room for 256, which is written as 0.
+                file.extend([size as u8, size as u8, 0, 0, 1, 0, 32, 0]);
+                file.extend(
+                    [picture.len(), start]
+                        .map(|n| (n as u32).to_le_bytes())
+                        .concat(),
+                );
+                start += picture.len();
+            }
+            file.extend(pictures.concat());
+            std::fs::write(ICO, file).unwrap();
+
+            let mut file = Vec::new();
+            for (kind, size) in MACOS {
+                let picture = png(&with_margin(size));
+                file.extend(kind.bytes());
+                file.extend((picture.len() as u32 + 8).to_be_bytes());
+                file.extend(picture);
+            }
+            let mut whole = b"icns".to_vec();
+            whole.extend((file.len() as u32 + 8).to_be_bytes());
+            whole.extend(file);
+            std::fs::write(ICNS, whole).unwrap();
+        }
+
+        #[test]
+        fn the_icon_files_have_the_picture_the_app_draws() {
+            let same = |file: &[u8], drawn: image::RgbaImage| {
+                let read = image::load_from_memory(file).unwrap().into_rgba8();
+                assert_eq!(read.dimensions(), drawn.dimensions());
+                // Another processor may round differently.
+                let mut pairs = read.iter().zip(drawn.iter());
+                assert!(
+                    pairs.all(|(a, b)| a.abs_diff(*b) <= 3),
+                    "{:?}",
+                    drawn.width()
+                );
+            };
+            let file = std::fs::read(ICO).unwrap();
+            assert_eq!(usize::from(file[4]), WINDOWS.len());
+            for (entry, size) in file[6..].chunks(16).zip(WINDOWS) {
+                let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap());
+                let picture = &file[number(12) as usize..][..number(8) as usize];
+                assert_eq!(entry[0], size as u8);
+                same(picture, drawn(size));
+            }
+            let mut file = &std::fs::read(ICNS).unwrap()[8..];
+            for (kind, size) in MACOS {
+                let length = u32::from_be_bytes(file[4..8].try_into().unwrap()) as usize;
+                assert_eq!(&file[..4], kind.as_bytes());
+                same(&file[8..length], with_margin(size));
+                file = &file[length..];
+            }
+            assert!(file.is_empty());
+        }
     }
 }

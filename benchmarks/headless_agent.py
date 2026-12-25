@@ -74,6 +74,37 @@ def write_hermes(home, stamp):
     db.close()
 
 
+def write_app_prices(home):
+    """A price list in the folder of the app, from a refresh some time ago."""
+    if os.name == 'nt':
+        folder = home / 'AppData/Local/TokenMonitorRust'
+    elif sys.platform == 'darwin':
+        folder = home / 'Library/Application Support/Token Monitor Rust'
+    else:
+        folder = home / '.local/state/token-monitor-rust'
+    path = folder / 'tokscale/cache/pricing-litellm.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'timestamp': int(time.time()) - 40 * 86400, 'data': {
+        'gpt-5.4': {'input_cost_per_token': 1e-3, 'output_cost_per_token': 1e-2},
+    }}), encoding='utf-8')
+
+
+def check_days(port, secret, at, today):
+    """The days that the agent sent, with the prices of the app, and what it says about the computer."""
+    history = request(port, '/api/history', secret)[1]
+    rows = {row['date']: row for row in history['daily']}
+    before = rows[f'{at - timedelta(days=1):%Y-%m-%d}']
+    assert before['tokens'] == before['perClient']['codex']['tokens'] == 140
+    assert abs(before['cost'] - .5) < 1e-9 and before['unpricedTokens'] == 0
+    row = rows[f'{at:%Y-%m-%d}']
+    assert row['tokens'] == today and abs(row['perClient']['codex']['cost'] - 1.5) < 1e-9
+    assert history['coverage']['missingDevices'] == 0
+    assert history['coverage']['through'] == f'{at:%Y-%m-%d}'
+    device, = request(port, '/api/stats', secret)[1]['devices']
+    assert device['agentRuntime'] == 'headless-agent' and device['agentVersion']
+    assert device['osName'] and '-' in device['platform']
+
+
 def wait_for(process, read):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
@@ -113,6 +144,7 @@ def check(root, agent, hub, scanner, hermes):
     write_claude(home, at)
     if hermes:
         write_hermes(home, at)
+    write_app_prices(home)
     secret = secrets.token_urlsafe(24)
     state = root / 'agent'
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
@@ -161,6 +193,7 @@ def check(root, agent, hub, scanner, hermes):
         write_codex(home, at, 3, identity)
         with service(hub, root / 'hub', secret, port) as (host, _, _, _):
             assert wait_for(producer, lambda: check_tokens(3)) == device
+            check_days(port, secret, at, 630 + (1650 if hermes else 0))
             other = argv.copy()
             other[other.index('--state-dir') + 1] = str(root / 'second-agent')
             second = subprocess.run([*other, '--once'], env=env, capture_output=True, timeout=30)

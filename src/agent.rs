@@ -2,6 +2,8 @@ mod agent_view;
 mod dashboard;
 mod draw;
 mod hub_view;
+mod picker;
+mod prices;
 pub(crate) mod scan;
 mod screen;
 mod settings;
@@ -20,6 +22,7 @@ use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
 use crate::this_computer;
+use axum::body::Bytes;
 use chrono::{Local, NaiveDate};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
@@ -38,7 +41,8 @@ const HELP: &str = "Usage: token-monitor-agent [command]
 Without a command, the agent starts what setup saved. The first time, it opens setup in a terminal.
 Without a terminal and with the secret in the environment, it ignores what setup saved. Use run there.
 
-  setup                  Choose what this computer does: agent, Hub or both
+  setup [--plain]        Choose what this computer does: agent, Hub or both.
+                         With --plain it asks for numbers, for example for a screen reader.
   status                 Check the saved setup, the scanner and the Hub
   run                    Start with plain output, as for a service
   agent | hub | both     Start another role this time
@@ -243,7 +247,9 @@ enum Command {
         role: Option<Role>,
         plain: bool,
     },
-    Setup,
+    Setup {
+        plain: bool,
+    },
     Status,
     Once,
     Preview,
@@ -264,6 +270,9 @@ impl Command {
         if first.starts_with('-') {
             return Ok(Self::Options);
         }
+        if first == "setup" && args.len() == 2 && args[1] == "--plain" {
+            return Ok(Self::Setup { plain: true });
+        }
         let second = args.get(1).map(|role| {
             let role = role.to_str().and_then(Role::named);
             role.filter(|_| first == "run" && args.len() == 2)
@@ -275,7 +284,7 @@ impl Command {
                 role: second,
                 plain: true,
             },
-            "setup" => Self::Setup,
+            "setup" => Self::Setup { plain: false },
             "status" => Self::Status,
             "once" => Self::Once,
             "preview" => Self::Preview,
@@ -308,7 +317,7 @@ pub(crate) fn run() -> io::Result<()> {
     }
     let (role, plain) = match command {
         Command::Options => return start_with(args.into_iter()),
-        Command::Setup => return set_up(&settings::folder()?).map(|_| ()),
+        Command::Setup { plain } => return set_up(&settings::folder()?, plain).map(|_| ()),
         Command::Status => return status::run(&settings::folder()?),
         Command::Once => return start_once(false),
         Command::Preview => return start_once(true),
@@ -329,7 +338,7 @@ pub(crate) fn run() -> io::Result<()> {
                 "Choose a role first with token-monitor-agent setup, or use the options of --help.",
             ));
         }
-        if !set_up(&folder)? {
+        if !set_up(&folder, false)? {
             return Ok(());
         }
         saved = Settings::open(&folder)?;
@@ -362,7 +371,7 @@ fn note_environment(saved: &Settings, role: Role, environment: Option<&str>) {
     }
 }
 
-fn set_up(folder: &Path) -> io::Result<bool> {
+fn set_up(folder: &Path, plain: bool) -> io::Result<bool> {
     if !term::interactive() {
         let settings = Settings::default();
         return Err(settings.problem(Text::NeedsTerminal));
@@ -383,7 +392,8 @@ fn set_up(folder: &Path) -> io::Result<bool> {
         check: &check,
     };
     let _ending = restore_when_ended();
-    setup::run(&mut setup::Terminal, folder, &computer)
+    let plain = plain || term::is_read_aloud();
+    setup::run(&mut setup::Terminal { plain }, folder, &computer)
 }
 
 /// While a secret is typed the terminal shows nothing. Gives it back also when the system ends
@@ -622,6 +632,8 @@ struct Sender {
     device: String,
     identity: Identity,
     cache: PathBuf,
+    /// Where the app on this computer has its prices.
+    app_cache: Option<PathBuf>,
     _lock: Option<File>,
     turn: Turn,
     _temporary: Option<tempfile::TempDir>,
@@ -630,6 +642,8 @@ struct Sender {
 impl Sender {
     /// `waits` lets the agent start while another program sends the usage of this computer to its Hub.
     fn open(options: Options, waits: bool) -> io::Result<Self> {
+        let folder = this_computer::folder();
+        let app_cache = folder.as_deref().and_then(prices::app_cache);
         let mut sender = if options.dry_run {
             let temporary = tempfile::tempdir()?;
             let cache = temporary.path().join("tokscale");
@@ -645,6 +659,7 @@ impl Sender {
                 device: "dry-run".to_owned(),
                 identity: Identity::default(),
                 cache,
+                app_cache,
                 _lock: None,
                 turn: Turn::Now { _claim: None },
                 _temporary: Some(temporary),
@@ -652,7 +667,6 @@ impl Sender {
             }
         } else {
             let endpoint = Endpoint::new(&options.hub, &options.secret).map_err(invalid)?;
-            let folder = this_computer::folder();
             let lock = profile_json::lock_directory(&options.state, ".agent.lock")?;
             let hub = endpoint.hub_name();
             let turn = Turn::take(folder.as_deref(), &hub, waits)?;
@@ -662,6 +676,7 @@ impl Sender {
                 device: identity.id.unwrap_or_default().to_string(),
                 identity,
                 cache: options.state.join("tokscale"),
+                app_cache,
                 _lock: Some(lock),
                 turn,
                 _temporary: None,
@@ -702,8 +717,17 @@ impl Sender {
         let collect = async || {
             report.scan().await;
             let started = Instant::now();
+            if let Some(app) = &self.app_cache {
+                prices::update(app, &self.cache);
+            }
             let overview = scanner.overview(report.wants_sessions()).await?;
-            let body = scanner.update(&overview.reports, &self.device, name, *interval)?;
+            let body = scanner.update(
+                &overview.reports,
+                overview.graph.as_ref(),
+                &self.device,
+                name,
+                *interval,
+            )?;
             report.scanned(overview, started.elapsed());
             Ok(body)
         };
@@ -835,22 +859,32 @@ async fn upload(
     body: &Value,
 ) -> io::Result<()> {
     let rejected = || io::Error::other("The Hub did not accept the usage update.");
-    let bytes = serde_json::to_vec(body)?;
+    let mut bytes = endpoint.upload_limit.fit(serde_json::to_vec(body)?.into());
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(io::Error::other(
             "The usage update exceeds the Hub upload limit.",
         ));
     }
-    let mut response = client
-        .post(endpoint.resource(&["ingest"]))
-        .header(AUTHORIZATION, endpoint.authorization.clone())
-        .header(ACCEPT, "application/json")
-        .header(CONTENT_TYPE, "application/json")
-        .header("x-token-monitor-response", "minimal")
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|_| rejected())?;
+    let post = async |bytes| {
+        client
+            .post(endpoint.resource(&["ingest"]))
+            .header(AUTHORIZATION, endpoint.authorization.clone())
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-token-monitor-response", "minimal")
+            .body::<Bytes>(bytes)
+            .send()
+            .await
+            .map_err(|_| rejected())
+    };
+    let mut response = post(bytes.clone()).await?;
+    // Without days nothing can be left out, so this ends.
+    while response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE
+        && let Some(smaller) = endpoint.upload_limit.refused(&bytes)
+    {
+        bytes = smaller;
+        response = post(bytes.clone()).await?;
+    }
     match response.status() {
         reqwest::StatusCode::UNAUTHORIZED => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -966,7 +1000,8 @@ mod tests {
             (&["both"], start(Some(Role::Both), false)),
             (&["run"], start(None, true)),
             (&["run", "hub"], start(Some(Role::Hub), true)),
-            (&["setup"], Command::Setup),
+            (&["setup"], Command::Setup { plain: false }),
+            (&["setup", "--plain"], Command::Setup { plain: true }),
             (&["status"], Command::Status),
             (&["once"], Command::Once),
             (&["preview"], Command::Preview),
@@ -980,6 +1015,7 @@ mod tests {
             &["run", "setup"],
             &["run", "agent", "hub"],
             &["setup", "--hub"],
+            &["status", "--plain"],
             &["agent", "hub"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
@@ -1142,6 +1178,32 @@ mod tests {
             let result = upload(&client, &endpoint, "generated", &Value::Null).await;
             assert_eq!(result.unwrap_err().kind(), kind);
             server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_refuses_a_large_update_gets_fewer_days_from_then_on() {
+        let body = crate::hub_wire::large_update("generated");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // The second Hub has no room for any day.
+        for (limit, room) in [(1024 * 1024, true), (720 * 1024, false)] {
+            let (address, mut received) = crate::hub_wire::small_hub(limit).await;
+            let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let sent = upload(&client, &endpoint, "generated", &body).await;
+                sent.unwrap();
+            }
+            while let Ok(update) = received.try_recv() {
+                seen.push(update);
+            }
+            assert_eq!(seen[0].1, 366);
+            assert_eq!(
+                seen.iter().filter(|(size, _)| *size > limit).count(),
+                if room { 1 } else { 2 }
+            );
+            let (size, days) = *seen.last().unwrap();
+            assert!(size <= limit && (days > 30) == room, "{size} {days}");
         }
     }
 

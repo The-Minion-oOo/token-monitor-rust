@@ -92,7 +92,7 @@ fn on() -> bool {
 }
 
 impl Item {
-    /// The three rows of a dock whose items were never edited.
+    /// The three rows of a dock from before new ones began with the connected limits.
     pub(super) const TODAY: Self = Self::Usage {
         period: Period::Today,
         show_cost: false,
@@ -110,7 +110,7 @@ impl Item {
         show_sessions: false,
     };
 
-    fn limits(provider: Provider) -> Self {
+    pub(super) fn limits(provider: Provider) -> Self {
         Self::Limits {
             provider,
             window: Choice::Primary,
@@ -259,7 +259,7 @@ pub(super) fn normalized(items: Vec<Item>) -> Vec<Item> {
     kept
 }
 
-/// Returns the edited list, or `None` inside to go back to the first three rows.
+/// Returns the edited list, or `None` inside to go back to the rows of a new dock.
 pub(super) fn editor(
     ui: &mut Ui,
     items: &[Item],
@@ -367,10 +367,14 @@ pub(super) struct Cell {
     pub(super) caption: &'static str,
     pub(super) value: String,
     pub(super) detail: Option<String>,
+    /// The tools at work, whose logos are below the value. The first one was used last.
+    pub(super) working: Option<Vec<Tool>>,
     /// Whose quota it is. Its mark sits in a ring in place of the label.
     pub(super) provider: Option<Provider>,
     /// What remains of the quota on the rail.
     pub(super) left: Option<f64>,
+    /// A session of this provider's tool was used within the last ten minutes.
+    pub(super) running: bool,
     /// The quota is an old one of another computer, so it warns of nothing.
     pub(super) stale: bool,
     pub(super) title: String,
@@ -417,8 +421,10 @@ impl Item {
             },
             value: "—".into(),
             detail: None,
+            working: None,
             provider: None,
             left: None,
+            running: false,
             stale: false,
             title: language.phrase(self.name()).into(),
             hint: language.phrase("Click to open Home"),
@@ -488,16 +494,16 @@ impl Item {
                     running.len()
                 };
                 cell.value = counted.to_string();
-                cell.detail = match detail {
-                    Detail::None => None,
-                    Detail::Tools => Some(working_tools(language, &running)),
+                match detail {
+                    Detail::None => (),
+                    Detail::Tools => cell.working = Some(working_tools(&running)),
                     Detail::Rate => {
                         let rate = facts.rate.map(|reading| reading.expires);
                         expiry = [expiry, rate].into_iter().flatten().min();
                         let (value, unit) = facts.rate_text(false);
-                        Some(format!("{value} {unit}"))
+                        cell.detail = Some(format!("{value} {unit}"));
                     }
-                };
+                }
                 let limit = if style.automatic { 3 } else { 6 };
                 cell.rows = session_rows(language, shown, limit, by_tool);
                 if cell.rows.is_empty() {
@@ -591,6 +597,12 @@ impl Item {
                 let Some(tool) = provider.tool() else {
                     return (cell, expiry);
                 };
+                let sessions = snapshot.map_or(&[][..], |snapshot| &snapshot.sessions);
+                let running = running(sessions, now).filter(|(row, _)| row.tool == tool);
+                for (_, ends) in running {
+                    cell.running = true;
+                    expiry = [expiry, ends].into_iter().flatten().min();
+                }
                 if show_sessions && let Some(snapshot) = snapshot {
                     let own = snapshot.sessions.iter().filter(|row| row.tool == tool);
                     cell.rows
@@ -633,19 +645,14 @@ fn running(
     })
 }
 
-fn working_tools(language: Language, running: &[&Session]) -> String {
-    let mut tools: Vec<_> = running.iter().map(|session| session.tool).collect();
-    tools.sort_unstable();
-    tools.dedup();
-    match tools[..] {
-        [] => language.phrase("Idle").into(),
-        [tool] => short_name(tool).into(),
-        [first, ..] => format!("{} +{}", short_name(first), tools.len() - 1),
+fn working_tools(running: &[&Session]) -> Vec<Tool> {
+    let mut tools = Vec::new();
+    for session in running {
+        if !tools.contains(&session.tool) {
+            tools.push(session.tool);
+        }
     }
-}
-
-fn short_name(tool: Tool) -> &'static str {
-    tool.name().split(' ').next().unwrap_or_default()
+    tools
 }
 
 fn session_rows(
@@ -924,11 +931,13 @@ pub(super) mod tests {
         };
         let (running, expiry) = sessions(true, false, Detail::Tools);
         assert_eq!(running.value, "2");
-        assert_eq!(running.detail.as_deref(), Some("Codex +1"));
+        assert_eq!(running.working, Some(vec![Tool::Claude, Tool::Codex]));
         assert_eq!(running.rows.len(), 2);
         assert!(expiry.unwrap() <= Instant::now() + Duration::from_secs(361));
+        assert!(cell(Item::limits(Provider::CODEX)).running);
         let (grouped, _) = sessions(false, true, Detail::Rate);
         assert_eq!(grouped.detail.as_deref(), Some("— tok/s"));
+        assert_eq!(grouped.working, None);
         assert_eq!(grouped.rows.len(), 5);
         assert_eq!(texts(&grouped)[0], "Codex");
 

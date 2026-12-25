@@ -1,4 +1,5 @@
 use super::super::appearance::text_that_does_not_fit;
+use super::super::billing_editor::Armed;
 use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
 use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
@@ -428,10 +429,6 @@ fn an_unknown_currency_is_kept_and_leaves_totals_unavailable() {
         billing.settings_summary(rates, Language::English),
         "2 · Unavailable / mo"
     );
-    let (_, details) = draw(None, |ui| {
-        settings_text(ui, &billing.records()[0], day("2026-01-20"))
-    });
-    assert_eq!(details, "12.40 XYZ / mo · renews Feb 1");
 }
 
 #[test]
@@ -691,6 +688,9 @@ fn a_changed_form_waits_where_it_was_left() {
     assert_eq!(billing.records()[0].status(today), Status::Cancelling);
 }
 
+/// The row of the second record of [`editing`].
+const OTHER: &str = "Edit Claude · Unnamed plan Not bound renews Jan 1, 2027 $20 / mo";
+
 #[test]
 fn settings_ask_before_another_record_replaces_a_changed_form() {
     let root = tempfile::tempdir().unwrap();
@@ -702,8 +702,7 @@ fn settings_ask_before_another_record_replaces_a_changed_form() {
         let editor = billing.editor.as_ref()?;
         Some(editor.saved.as_ref()?.id.clone())
     };
-    // The row of the open record has Cancel, so Edit is the other one's.
-    for (way, opened) in [("Edit", Some("b")), ("Add subscription", None)] {
+    for (way, opened) in [(OTHER, Some("b")), ("Add subscription", None)] {
         let mut billing = editing(root.path(), Step::Form, false);
         click(&mut billing, way);
         assert!(billing.editor.is_some() && shown(&billing).as_deref() == opened);
@@ -763,7 +762,7 @@ fn settings_edit_one_plan_and_delete_on_the_second_click() {
         ]),
     );
     let rates = rates(root.path());
-    let mut billing = Billing::open(root.path());
+    let mut billing = open(root.path());
     let click = |billing: &mut Billing, name: &str| {
         draw(Some(name), |ui| billing.settings_ui(ui, rates));
     };
@@ -772,34 +771,24 @@ fn settings_edit_one_plan_and_delete_on_the_second_click() {
         let ids = records.records().iter().map(|record| record.id.clone());
         ids.collect::<Vec<_>>()
     };
-    click(&mut billing, "Edit");
+    let row = "Edit Codex · Unnamed plan Not bound renews Dec 31 $20 / mo";
+    click(&mut billing, row);
     assert!(billing.plan_form_open());
     click(&mut billing, "Update subscription");
     assert!(billing.editor.is_none() && billing.owner.is_none());
 
-    click(&mut billing, "Delete");
-    // The second half of a double-click does not delete, however slowly this test draws.
-    let armed = |billing: &mut Billing, since| {
-        billing.armed.0 = Some(("a".into(), since));
-    };
-    armed(
-        &mut billing,
-        Instant::now() + std::time::Duration::from_secs(5),
-    );
-    click(&mut billing, "Click again to delete");
-    assert_eq!(ids(&billing), ["a", "b"]);
-    let ago = |time| Instant::now().checked_sub(time).unwrap();
-    armed(
-        &mut billing,
-        ago(super::super::billing_editor::DELETE_CONFIRMATION),
-    );
+    // The open row closes its form again.
+    click(&mut billing, row);
+    click(&mut billing, row);
+    assert!(billing.editor.is_none() && billing.owner.is_none());
+
+    click(&mut billing, row);
     click(&mut billing, "Delete");
     assert_eq!(ids(&billing), ["a", "b"]);
-    armed(
-        &mut billing,
-        ago(super::super::billing_editor::DOUBLE_CLICK),
-    );
-    click(&mut billing, "Click again to delete");
+    let waited = Instant::now().checked_sub(super::super::billing_editor::DOUBLE_CLICK);
+    let armed = Armed(Some(("a".into(), waited.unwrap())));
+    billing.editor.as_mut().unwrap().armed = armed;
+    click(&mut billing, "Confirm deletion");
     assert_eq!(ids(&billing), ["b"]);
 }
 
@@ -813,7 +802,7 @@ fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
         billing.settings_summary(rates, Language::English),
         "None yet"
     );
-    assert!(!show(&mut billing));
+    show(&mut billing);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 
     let today = day(TODAY);
@@ -837,41 +826,8 @@ fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
         billing.settings_summary(rates, Language::English),
         "2 · $25.00 / mo"
     );
-    assert!(!show(&mut billing));
+    show(&mut billing);
     assert!(!root.path().join("billing.json").exists());
-    assert!(draw(Some("Edit top-ups"), |ui| billing.settings_ui(ui, rates)));
-}
-
-#[test]
-fn a_row_in_settings_shows_the_plan_price_and_next_date() {
-    let today = day("2026-02-10");
-    let mut value = plan("a", "codex", "2026-01-31", 2000);
-    value["customAccountName"] = json!("first.last@example.com");
-    let (title, details) = draw(None, |ui| settings_text(ui, &record(value.clone()), today));
-    assert_eq!(title, "Codex · first.last@example.com");
-    assert_eq!(details, "$20.00 USD / mo · renews Feb 28");
-    let terms = &mut value["periods"][0];
-    terms["planName"] = json!("Plus");
-    terms["intervalCount"] = json!(3);
-    terms["autoRenew"] = json!(false);
-    let (title, details) = draw(None, |ui| {
-        limit_settings::tests::mask(ui.ctx());
-        settings_text(ui, &record(value.clone()), today)
-    });
-    assert_eq!(title, "Codex · f***t@example.com");
-    assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends Apr 30");
-    let mut line = |renews: bool, start: &str, end: &str| {
-        let plan = &mut value["periods"][0];
-        plan["autoRenew"] = json!(renews);
-        plan["startDate"] = json!(start);
-        plan["endDate"] = json!(end);
-        let list = record(value.clone());
-        draw(None, |ui| settings_text(ui, &list, today)).1
-    };
-    // The end date counts, whether or not the plan was renewing.
-    assert!(line(true, "2025-12-31", "2026-03-20").ends_with(" · ends Mar 20"));
-    assert!(line(true, "2025-12-31", "2026-02-01").ends_with(" · Ended Feb 1"));
-    assert!(line(true, "2026-02-20", "2026-05-20").ends_with(" · Starts Feb 20"));
 }
 
 #[test]
@@ -910,8 +866,6 @@ fn entries_dated_ahead_count_in_their_month() {
     assert_eq!(list[0].monthly_usd(today, rates_now), 14.0);
     let reading = ledger.balance(today, rates(root.path())).unwrap();
     assert_eq!((reading.balance, reading.day), (300, day("2026-02-05")));
-    let (_, details) = draw(None, |ui| settings_text(ui, &ledger, today));
-    assert_eq!(details, "$14.00 USD this month · last Feb 20");
     // What another version wrote beside a balance stays.
     let saved = serde_json::to_value(&ledger).unwrap();
     assert_eq!(saved["balances"][0], value["balances"][0]);

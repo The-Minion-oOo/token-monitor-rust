@@ -305,6 +305,12 @@ Open **Settings → Appearance** to set zoom from 70% to 160%. Text size stays s
 
 I replayed the Windows Appearance settings with generated Codex and Claude Code usage. Javis v0.109.0 and Rust both reopened at 125% zoom with Largest text and 400 Today tokens. The Javis renderer reported a device scale of 1.25 at 100% Windows scaling. The Rust layout test checked the date controls at the logical width of a 340-pixel window with Largest text and 160% zoom. The zoom shortcuts leave the recorded key combination available while the shortcut recorder is open. Native drag, mixed-DPI interaction, and updated captures remain open. [Appearance replay](../benchmarks/windows_appearance.py) · [Profile import replay](../benchmarks/desktop_import_replay.py)
 
+### Dashboard text size
+
+The Dashboard follows the text size too. I set it to Largest in both apps and captured the Overview at 1180 × 900 with the same generated usage. Javis ran v0.114.0. The large totals keep their size in both. Rust shows a monitor for every device. Javis can also show a laptop, a mini PC or a server, which it finds out from Windows or takes from the settings.
+
+![Rust and Javis v0.114.0 side by side: the Dashboard with the largest text size.](assets/windows-matched/dashboard-text-size.jpg)
+
 ### Window level
 
 The Windows caption pin, the tray menu, and Settings → Window share the saved Floating, Normal, and Desktop Pinned selection. The tests reopened all three modes, checked an unreadable preference, and verified that a failed save keeps the existing selection.
@@ -1376,7 +1382,7 @@ I compared every control in the four tabs with the Javis v0.108.0 source. Change
 | Tab | Matches Javis | Still different in Rust |
 | --- | --- | --- |
 | Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. Keep above taskbar is open. Windows-key shortcuts and F12 aren't accepted |
-| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours | No **Show on all displays**, running indicator, or glass style. Low-limit colours apply to the Quota value |
+| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours, a dock on every display | No running indicator or glass style. Low-limit colours apply to the Quota value |
 | Floating bubble | Click or hover, icon, tokens, cost, limits, live rate, or a custom layout, hidden in tray-only and Desktop Pinned | A partial cost shows as **--** |
 | Tray | Show or hide the icon, the display choices, a custom icon, tray-only mode, Hide taskbar icon | No Token Monitor badge on provider icons. The rows of the tooltip and menu have their own choices |
 
@@ -1394,7 +1400,7 @@ I used the same generated usage and the same six items in both apps, in Dark at 
 
 These parts are still different:
 
-- Rust draws the app icon where Javis draws **Σ**.
+- **Token Monitor icon** is the Σ of each app. Mine is a folded one in white and blue on a dark tile, and Javis draws a plain one in a frame.
 - MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign always show one.
 - Kimi’s white K turns black on a light taskbar. The bubble’s logos have no glow around them.
 - Antigravity is one blue in the tray and the bubble, where Javis draws it in several colors.
@@ -1404,6 +1410,13 @@ These parts are still different:
 
 The tests cover defaults, reopening, older files, and which rows appear or are disabled. Native captures and pointer checks are still open.
 
+### Edge Dock on two displays
+
+I turned on **Show on all displays** in both apps, with two displays of 2560 × 1440 at 100% scaling and the same generated usage in Dark. Javis ran v0.114.0. Both docks have the same size and sit at the same height on both displays, and the rows show the same values.
+
+![The Edge Dock on two displays, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/edge-dock-displays.jpg)
+
+The Sessions row shows the logos of the working tools, and a thin arc turns inside the ring while a tool works. Rust moves the arc ten times a second and Javis thirty times. In a release build it took less than half a percent of one core, measured over 40 seconds with one dock. A new dock starts with the connected limits in both apps.
 
 ## Windows Main model ranking
 
@@ -1600,6 +1613,20 @@ I ran a full scan, deleted the generated Codex log, scanned again, and cleared t
 python benchmarks/windows_collection_controls.py --exe target/debug/token-monitor-rust.exe --scanner path/to/tokscale.exe
 ```
 
+### Codex Work
+
+The three Codex Work switches have the same names, order, and defaults as in Javis v0.114.0. I captured both at 460 × 1000 in Dark with the same generated usage. Both collecting switches were off, so neither app contacted OpenAI.
+
+![Rust and Javis v0.114.0 side by side: the Codex Work switches in the Collection settings.](assets/windows-matched/codex-work-settings.jpg)
+
+Javis has the switches inside the opened Codex row and explains them in a hint under the pointer. Rust has no page for a single tool, so they have a card of their own. It says before you turn a switch on what the app connects to, what it reads, and what it doesn't send. [Tasks from ChatGPT](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
+
+### Cursor usage
+
+I show only the Rust card, because the two apps sign in to Cursor in different ways. On the right is the sync with its switch turned on and no saved token, so the app contacted nobody. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md)
+
+![The Cursor usage card in Rust with account exports, and with the sync turned on.](assets/windows-matched/cursor-usage.jpg)
+
 For a capture with a generated profile, start the app with `--benchmark` and send `settings-collection` on standard input.
 
 ## Windows AI Tool Limits settings
@@ -1644,6 +1671,21 @@ These parts are still different:
 
 Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
 
+### Limits of other devices
+
+I connected both apps to the same test Hub with two made-up devices and turned on **Show Source**. One device had just reported a Claude and a second Codex account. The other had last reported a Cursor account three hours ago.
+
+![Rust and Javis v0.114.0 side by side: the Limits page with accounts of two other devices, one of them out of date.](assets/windows-matched/limits-other-devices.jpg)
+
+Both apps count the two Codex accounts together, name the device behind each reading, and mute the old one. These parts are still different:
+
+- Javis can switch between Codex accounts there. Rust only marks the one that is signed in on this PC, with the same check.
+- Rust draws the Cursor bar in light gray. Javis draws it in Cursor's black, which hardly shows on the dark background.
+- Beside Account 1, Rust names the interface it read the account from, and Javis names the program.
+- Rust shows the computer name of a device. Javis shows its device ID.
+
+[How the limits of every device work](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
+
 ## Windows Dashboard Subscriptions
 
 Subscriptions shows the monthly spend, its history, the billing calendar, and a card for every service. Records are edited in the drawer. [How Subscriptions works](WINDOWS_SUBSCRIPTIONS.md)
@@ -1672,10 +1714,13 @@ Open **Settings → Subscriptions**. I matched the section with the Javis v0.108
 | Javis control | Rust |
 | --- | --- |
 | Section summary | **None yet**, or the active count and monthly total |
-| Rows | Tool and account, then the plan, price, and renewal or end date |
-| Top-up rows | This month’s total and the last date. **Edit top-ups** opens the ledger |
-| Edit | Opens the form under its row and turns into **Cancel** |
-| Delete | Needs a second click within four seconds. A double-click does not delete |
+| Services | One card with a heading for each service: its logo, how many plans it has, and their monthly total |
+| **+** beside a service | Adds another account there. A service of your own keeps its name and color |
+| Rows | The account, then the plan and its renewal or end date, with the price at the right |
+| Top-up rows | This month’s total and the last date |
+| **Ended** | Shows the plans that have ended, dimmed. They are hidden at first |
+| Edit | A click on a row opens its form there, and another click closes it |
+| Delete | In the form. It needs a second click within four seconds, and a double-click does not delete |
 | Add subscription | Opens the form under the button with the same fields, notes, and messages |
 | No records | **No subscriptions yet**, with the total hidden |
 | Total | Active plans per month plus this month’s top-ups |
@@ -1685,9 +1730,16 @@ An edit or delete changes only its own plan, and drawing the section saves nothi
 These parts are still different:
 
 - Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
-- Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
-- Javis can keep the list on a Hub and compare it with other devices. Rust keeps it in the local profile.
-- Dates use YYYY-MM-DD in Rust, and plan prices include the currency code.
+- Dates in the form use YYYY-MM-DD in Rust.
+- Rust keeps the note above the list and the two buttons below it that open the full pages.
+
+![Rust and Javis v0.114.0 side by side: the subscriptions in Settings, grouped by service.](assets/windows-matched/subscriptions-settings.jpg)
+
+### One list for two devices
+
+I connected both apps to a Hub that already had two plans from another device. This profile had one of its own. Rust first asks whether to share the list, because every device with the secret can read and change it. Javis v0.114.0 shares it as soon as it connects. Then both ask what to do with the plan that is only on this device. [How the list is shared](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
+
+![Rust and Javis v0.114.0 side by side: the question whether to share the subscriptions, and what to do with a plan that only this device has.](assets/windows-matched/subscriptions-shared.jpg)
 
 **Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
 
@@ -1713,12 +1765,28 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 
 | Item | Rust | Javis v0.108.0 |
 | --- | --- | --- |
-| Install from file | Accepts the reviewed Quota alerts and Model Intelligence packages | Accepts any valid package after you trust it |
+| Install from file | Shows the icon, author, version, and purpose of any package. Installs the reviewed Quota alerts and Model Intelligence packages | Accepts any valid package after you trust it |
 | Package code | Never runs. Rust has its own Quota alerts and Model Intelligence | Runs in the app |
 | Quota alerts delivery | In Codex Limits, off until you turn it on | Desktop notifications, with a background switch |
 | Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
 
 The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
+
+### Model Intelligence
+
+I installed the same package, Model Intelligence 0.1.0, in both apps from a file. Javis ran v0.114.0. Its code runs inside the app, so Javis asks whether you trust it. Rust draws the page itself and asks what the page may do: look for newer scores online, and use your totals by model. Both stay off until you agree.
+
+![Rust and Javis v0.114.0 side by side: the question before Model Intelligence is enabled.](assets/windows-matched/model-intelligence-questions.jpg)
+
+I captured the page at 1180 × 1100 in Dark with the same generated usage, first with every model and then with **My models**. Neither app had a network connection, so both show the scores of the package and say that no update is available. That note goes away with the next check that works. The ranking, the comparison, and the estimated cost have the same numbers.
+
+![Rust and Javis v0.114.0 side by side: the Model Intelligence page with all models and with My models.](assets/windows-matched/model-intelligence.jpg)
+
+These parts are still different:
+
+- Rust looks for newer scores only after you allow it. Until then there is no check that could fail, and no note. Javis always looks for them.
+- After a failed check, Rust tries again within an hour and Javis within 15 minutes.
+- The columns of the table are up to ten pixels apart, because each app spreads the free width in its own way.
 
 ## Windows main window header and footer
 
@@ -1805,6 +1873,21 @@ These parts are still different:
 
 For a capture with a generated profile, start the app with `--benchmark` and send `devices`, `trends` or `provider-status` on standard input.
 
+## First setup
+
+I compared the first setup with Javis v0.114.0. Both apps started with an empty profile and the same generated usage of six tools, in windows of 680 × 520 at 100% scaling. The picture has every step in Dark mode and the last one in Light mode. The window is see-through, so I drew both captures over the same color.
+
+![The four steps of the first setup in Dark mode and the last one in Light mode, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/first-setup.jpg)
+
+The steps, texts, choices, places and sizes are the same. These parts are still different:
+
+- The app icon is my own.
+- Factory Droid shows a letter instead of its logo.
+- **Launch at login** is gray in the picture, because a generated profile doesn’t touch Windows startup. An installed app can change it.
+- In Light mode, the light behind the drawn main window and dock is white here and has a gray edge in Javis.
+
+For a capture with a generated profile, start the app with `--benchmark` and send `replay-setup`, then `capture-setup` with a file path on standard input.
+
 ## Yearly recap
 
 I compared the recap with Javis v0.114.0. Both apps read the same generated year of 230 active days, with 1180 × 760 windows in Dark and Light, one run in Japanese and one at 720 × 640. I looked at every scene in pairs. The figures, scenes, order, texts and timing are the same, and the saved cards match in 4:5, 1:1 and 16:9. The names in the pictures are made up. [How the recap works](WINDOWS_RECAP.md)
@@ -1830,6 +1913,22 @@ These parts are still different:
 - If the graphics card can’t draw the particles, Javis shows a plainer picture with fewer marks. The Rust page shows the words alone.
 - Sessions and projects come from this computer only, and the page says so. Javis also has them from other devices.
 - Hourly use, projects and sessions of this computer aren’t sent to a Hub, so a recap on another device doesn’t include them.
+
+## Terminal dashboard and setup
+
+I ran `token-monitor-agent` and the `tm` command of Javis v0.114.0 in a console of 104 columns, each as a Hub that also adds the usage of its own computer. Both read the same generated usage. The pictures are drawn from the characters and colors that each program wrote. [Headless agent](HEADLESS_AGENT.md)
+
+![Rust and Javis v0.114.0 side by side: the terminal dashboard of the Hub and of this device.](assets/windows-matched/terminal-dashboard.jpg)
+
+Since then, the agent sends the days to a Hub too, so its Hub has the 30-day chart when only agents report. The Hub also keeps the build, processor and app version of a device and counts all devices beside the ones that are live, and the average says whether it is of a day or a month, as in Javis. The pictures are from before that.
+
+Both setups ask for the role, who can connect, the port, the secret and the name of the device. I left both without saving.
+
+![Rust and Javis v0.114.0 side by side: the questions of the terminal setup.](assets/windows-matched/terminal-setup.jpg)
+
+- Both let you choose the role, who can connect and the secret with the arrow keys. In Rust a number works too, and `setup --plain` asks for numbers line by line, as in the picture. Yes, no and the language are typed, in the seven languages of the app. Javis also marks each step in color.
+- A Hub in Rust always has a secret. In Javis it is optional when only this computer can connect.
+- Rust asks for the Tokscale program and the time between updates. Javis brings its own scanner and has a choice for the default tools.
 
 ## Windows Settings look
 

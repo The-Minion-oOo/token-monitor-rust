@@ -401,10 +401,15 @@ impl Look {
         let average = values.iter().map(|&value| u128::from(value)).sum::<u128>()
             / values.len().max(1) as u128;
         let average = self.compact(u64::try_from(average).unwrap_or(u64::MAX));
+        let per = if months {
+            Word::AverageMonth
+        } else {
+            Word::AverageDay
+        };
         let peak = self.compact(values.iter().copied().max().unwrap_or(0));
         let hint = format!(
             "{}    {}",
-            Word::Average.with(self.language, &average),
+            per.with(self.language, &average),
             Word::Peak.with(self.language, &peak)
         );
         let title = self.say(if months {
@@ -425,7 +430,7 @@ impl Look {
                 }
                 (false, _) => {
                     let day = trend.end - chrono::Days::new(ago as u64);
-                    self.language.short_date(day)
+                    self.language.named_date(day, day)
                 }
             };
             self.muted(&text)
@@ -433,7 +438,7 @@ impl Look {
         let last = values.len().saturating_sub(1);
         let axis = |ticks: usize| {
             (0..ticks)
-                .map(|tick| label(last - last * tick / (ticks - 1)))
+                .map(|tick| label((last * (ticks - 1 - tick) * 2 + ticks - 1) / (2 * (ticks - 1))))
                 .collect::<Vec<_>>()
         };
         lines.push(spread(axis(if width >= 78 { 5 } else { 3 }), width));
@@ -557,7 +562,10 @@ impl Look {
 
     /// The state on the left and the keys on the right. `q` always has its room.
     pub(super) fn footer(&self, width: usize, left: Line, keys: &[(&str, &str)]) -> Line {
-        let hint = |key: &str, action: &str| plain(key).space(1).then(self.muted(action));
+        let hint = |key: &str, action: &str| {
+            let action = self.muted(&action.to_lowercase());
+            plain(key).space(1).then(action)
+        };
         let mut hints = hint("q", self.say(Word::Quit));
         for (key, action) in keys {
             let next = hint(key, action).space(3).then(hints.clone());

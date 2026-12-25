@@ -157,6 +157,22 @@ pub(crate) const REPLAY: Icon = Icon(
     1.4,
     "M12.5 8a4.5 4.5 0 1 1-1.6-3.4M11.2 2.2v2.6H8.6",
 );
+// The setup's icons.
+pub(crate) const ONWARD: Icon = Icon(0.0, 14.0, 1.5, "M3.2 7h7.6M7.6 3.8L10.8 7l-3.2 3.2");
+pub(crate) const LOCK: Icon = Icon(
+    0.0,
+    16.0,
+    1.35,
+    "M5.3 7.4h5.4a1.8 1.8 0 0 1 1.8 1.8v2.5a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V9.2a1.8 1.8 0 0 1 1.8-1.8zM5.6 7.4V5.5a2.4 2.4 0 0 1 4.8 0v1.9",
+);
+pub(crate) const PULSE: Icon = Icon(0.0, 16.0, 1.4, "M2.5 8.5h2.2l1.6-4.2 2.4 7.4 1.6-3.2h3.2");
+pub(crate) const COIN: Icon = Icon(
+    0.0,
+    16.0,
+    1.25,
+    "M2.4 8a5.6 5.6 0 1 0 11.2 0a5.6 5.6 0 1 0-11.2 0M8 4.4v7.2M9.8 6.2c0-.75-.8-1.25-1.8-1.25c-1 0-1.7.45-1.7 1.15c0 .8.85 1.1 1.75 1.35.9.25 1.8.55 1.8 1.4 0 .75-.8 1.25-1.85 1.25c-1.05 0-1.85-.45-1.85-1.25",
+);
+pub(crate) const POWER: Icon = Icon(0.0, 16.0, 1.45, "M8 2.5v5.5M5.2 4.3a5 5 0 1 0 5.6 0");
 /// The bell of the Quota alerts plugin.
 pub(crate) const BELL: Icon = Icon(
     0.0,
@@ -207,6 +223,9 @@ pub(crate) const DIAGNOSTICS: Icon = line(
     "M11 2v2M5 2v2M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1M8 15a6 6 0 0 0 12 0v-3M18 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
 );
 
+pub(crate) const ARCHIVE: Icon = line(
+    "M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4",
+);
 pub(crate) const PLUS: Icon = line("M5 12h14M12 5v14");
 pub(crate) const SWITCH: Icon = line("M8 3 4 7l4 4M4 7h16m-4 14 4-4-4-4M20 17H4");
 pub(crate) const HISTORY: Icon =
@@ -385,6 +404,7 @@ mod tests {
             SUBSCRIPTIONS,
             SYNC,
             PLUGINS,
+            ARCHIVE,
             STATUS,
             HOME,
             TOOLS,
@@ -421,6 +441,11 @@ mod tests {
             PREVIOUS,
             NEXT,
             RECAP_PLAY,
+            ONWARD,
+            LOCK,
+            PULSE,
+            COIN,
+            POWER,
             RECAP_PAUSE,
             REPLAY,
             CIRCLE,

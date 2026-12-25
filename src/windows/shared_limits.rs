@@ -361,6 +361,7 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
         },
         quota: Some(quota),
         account: None,
+        signed_in: false,
     })
 }
 
@@ -549,6 +550,7 @@ mod tests {
             status,
             quota: (!quota.windows.is_empty()).then_some(quota),
             account: None,
+            signed_in: false,
         }
     }
 

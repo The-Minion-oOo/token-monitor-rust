@@ -287,6 +287,8 @@ struct Checked {
     report: Report,
     #[cfg(windows)]
     scores: Option<model_intelligence::Scores>,
+    #[cfg(windows)]
+    icon: Option<eframe::egui::ColorImage>,
 }
 
 impl From<Report> for Checked {
@@ -294,7 +296,13 @@ impl From<Report> for Checked {
     fn from(mut report: Report) -> Self {
         let source = report.model_scores.take();
         let scores = source.and_then(|source| model_intelligence::Scores::packaged(&source));
-        Self { report, scores }
+        let icon = report.icon.take();
+        let icon = icon.and_then(|icon| windows_settings::packaged_icon(&icon));
+        Self {
+            report,
+            scores,
+            icon,
+        }
     }
 
     #[cfg(not(windows))]
@@ -460,6 +468,7 @@ impl Plugins {
         #[cfg(windows)]
         {
             self.scores = None;
+            self.view.icon = None;
             self.close_consent();
         }
         if let Some(pending) = &mut self.pending {
@@ -523,6 +532,7 @@ impl Plugins {
         #[cfg(windows)]
         {
             self.scores = checked.scores;
+            self.view.icon = checked.icon.map(Into::into);
         }
     }
 
@@ -939,7 +949,17 @@ impl Plugins {
         let Some(report) = &self.preview else {
             return;
         };
-        ui.label(egui::RichText::new(format!("{} {}", report.name, report.version)).strong());
+        #[cfg(windows)]
+        self.package_identity(ui, report);
+        #[cfg(not(windows))]
+        {
+            ui.label(egui::RichText::new(format!("{} {}", report.name, report.version)).strong());
+            for text in [&report.author, &report.description] {
+                if !text.is_empty() {
+                    ui.small(text);
+                }
+            }
+        }
         for view in &report.views {
             let surfaces = view
                 .surfaces
@@ -947,7 +967,12 @@ impl Plugins {
                 .map(|surface| surface_label(ui, *surface))
                 .collect::<Vec<_>>();
             if !surfaces.is_empty() {
-                ui.label(format!("{} · {}", view.title, surfaces.join(", ")));
+                let mut text = surfaces.join(", ");
+                // The name of the plugin already stands above.
+                if view.title != report.name {
+                    text = format!("{} · {text}", view.title);
+                }
+                ui.label(text);
             }
             if !view.targets.is_empty() {
                 let mode = match view.mode {
