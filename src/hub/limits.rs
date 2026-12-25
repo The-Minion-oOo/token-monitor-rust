@@ -820,7 +820,10 @@ fn account_of(row: &Value) -> String {
         "antigravity" => {
             let missing =
                 row["status"] == "notConfigured" && !keyed(row) && windows(row).is_empty();
-            let named = !text(row, "accountEmail").is_empty() && configured(row);
+            // The keys of other sources can stand for a plan when there is no address. This app
+            // leaves the address out, and its CLI reading has a key of the account or device.
+            let known = !text(row, "accountEmail").is_empty() || row["source"] == "cli";
+            let named = known && configured(row);
             if missing || named {
                 key
             } else {
@@ -1465,6 +1468,31 @@ mod tests {
         let desk = one(vec![reading("claude", &first, "11:50", 40)]);
         let rows = all(&[("desk", false, desk), ("laptop", true, laptop)]);
         assert_eq!(shown(&rows)[0], ("desk", 40, false));
+    }
+
+    #[test]
+    fn a_keyed_antigravity_account_is_one_on_every_device() {
+        let row = |at, used, source: &str, email: &str| {
+            let mut row = reading("antigravity", &key("a"), at, used);
+            row["source"] = source.into();
+            row["accountEmail"] = email.into();
+            one(vec![row])
+        };
+        let both = |desk, laptop| {
+            let rows = all(&[("desk", false, desk), ("laptop", false, laptop)]);
+            let used = rows
+                .iter()
+                .map(|row| row["windows"][0]["usedPercent"].as_i64());
+            used.flatten().collect::<Vec<_>>()
+        };
+        // This app leaves the address out, and the desktop app sends it.
+        let own = |at, used| row(at, used, "cli", "");
+        assert_eq!(both(own("11:57", 10), own("11:58", 20)), [20]);
+        let theirs = row("11:59", 30, "oauth", "ada@example.com");
+        assert_eq!(both(own("11:57", 10), theirs), [30]);
+        // Without an address the key of the desktop app's local reading is only that of a plan.
+        let plan = |at, used| row(at, used, "rpc", "");
+        assert_eq!(both(plan("11:57", 10), plan("11:58", 20)).len(), 2);
     }
 
     #[test]
