@@ -51,7 +51,7 @@ pub(super) fn draw(ui: &mut Ui, page: &Page<'_>, view: &mut View, press: &mut Op
         (Mode::Alternatives, words.alternatives.to_owned()),
         (
             Mode::Shortlist,
-            format!("{}  {}/{SHORTLIST}", words.shortlist, picked.len()),
+            format!("{} {}/{SHORTLIST}", words.shortlist, picked.len()),
         ),
         (Mode::History, words.history.to_owned()),
     ];
