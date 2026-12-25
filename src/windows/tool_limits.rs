@@ -387,7 +387,7 @@ const PROVIDERS: &[Provider] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Error {
+pub(super) enum Error {
     Unavailable,
     Invalid,
     MissingCli,

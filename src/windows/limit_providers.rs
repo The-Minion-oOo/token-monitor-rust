@@ -153,6 +153,9 @@ struct Saved {
     /// Ask Codex for its limits while the Limits page is closed. An older profile only has
     /// the readings from its local sessions then, until Codex is turned on again.
     codex_in_background: bool,
+    /// Ask Claude Code for its limits with its own command. An older profile only has the
+    /// readings of its status line, until this or Claude is turned on.
+    claude_command: bool,
     /// Home's own order and what it leaves out. Without an order the lowest comes first.
     home_order: Vec<String>,
     home_hidden: Vec<String>,
@@ -256,6 +259,7 @@ impl Providers {
         };
         let seeded = Saved {
             codex_in_background: true,
+            claude_command: true,
             ..Saved::new(found, &[])
         };
         self.change(seeded)
@@ -408,6 +412,16 @@ impl Providers {
         self.saved.value.codex_in_background && self.enabled(CODEX)
     }
 
+    pub(super) fn asks_claude(&self) -> bool {
+        self.saved.value.claude_command && self.enabled(CLAUDE)
+    }
+
+    pub(super) fn set_asks_claude(&mut self, on: bool) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.claude_command = on;
+        self.change(next)
+    }
+
     /// The background checks and the readers of Codex and Claude Code follow the list. Without `background`
     /// nothing is checked.
     pub(super) fn configure(
@@ -425,7 +439,7 @@ impl Providers {
         };
         checks.configure(wanted, saved);
         codex.configure(saved, background && self.codex_in_background());
-        claude.configure(saved, false);
+        claude.configure(saved, background && self.asks_claude());
     }
 
     fn change(&mut self, next: Saved) -> Result<(), &'static str> {
@@ -441,7 +455,7 @@ impl Providers {
         Err(message.unwrap_or("Could not save the settings."))
     }
 
-    /// Turning Codex on asks it for its limits in the background from then on.
+    /// Turning Codex or Claude on asks it for its limits in the background from then on.
     pub(super) fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
         if on == self.enabled(id) {
             return Ok(());
@@ -451,6 +465,7 @@ impl Providers {
         if on {
             next.enabled.push(id.into());
             next.codex_in_background |= id == CODEX;
+            next.claude_command |= id == CLAUDE;
         }
         self.change(next)
     }
@@ -686,6 +701,14 @@ mod tests {
         providers.set_enabled(CODEX, false).unwrap();
         providers.set_enabled(CODEX, true).unwrap();
         assert!(providers.codex_in_background());
+
+        // Claude Code is asked once Claude is turned on, until its own switch is off.
+        assert!(!providers.asks_claude());
+        providers.set_enabled(CLAUDE, false).unwrap();
+        providers.set_enabled(CLAUDE, true).unwrap();
+        assert!(open().asks_claude());
+        providers.set_asks_claude(false).unwrap();
+        assert!(!open().asks_claude());
     }
 
     #[test]

@@ -111,8 +111,12 @@ pub(super) fn read(
     let probes = [
         app_data.join("Token Monitor/claude-probe"),
         std::env::temp_dir().join("token-monitor-claude-probe"),
-    ]
-    .map(|path| path.to_string_lossy().replace('/', "\\"));
+    ];
+    let own = crate::this_computer::claude_probe();
+    let probes = probes.into_iter().chain(own);
+    let probes: Vec<_> = probes
+        .map(|path| path.to_string_lossy().replace('/', "\\"))
+        .collect();
     let domain = process_domain();
     let mut verified = BTreeMap::<String, (i64, State)>::new();
     let mut records = 0;
