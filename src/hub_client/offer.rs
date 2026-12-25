@@ -1,6 +1,6 @@
 use super::sender::{MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload};
-use crate::history::{SessionDay, SessionDayError};
-use crate::hub::fixed_ranges::outbound::{BuildError, SessionUploads};
+use crate::history::{SessionDay, SessionDayError, SharedDays};
+use crate::hub::fixed_ranges::outbound::{BuildError, Names, SessionUploads};
 use crate::transcripts::SharedCodexTitles;
 use axum::body::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 /// The sessions of the days before today.
-pub(crate) type PriorDays = Result<Arc<Vec<SessionDay>>, SessionDayError>;
+pub(crate) type PriorDays = Result<Arc<SharedDays>, SessionDayError>;
 
 /// A usage summary to send. Its session pages are built away from the window's thread.
 pub(crate) struct Offer {
@@ -33,10 +33,12 @@ pub(crate) enum Sessions {
 /// The sessions of the last days. The large parts are shared with the window.
 pub(crate) struct SessionSource {
     pub today: SessionDay,
-    pub prior: Arc<Vec<SessionDay>>,
+    pub days: Arc<SharedDays>,
     pub connection: uuid::Uuid,
     /// The owner of the shared titles, and the titles.
     pub titles: Option<(Arc<str>, Arc<SharedCodexTitles>)>,
+    /// Whether the names of the projects go along.
+    pub projects: bool,
 }
 
 impl Offer {
@@ -68,12 +70,13 @@ impl Offer {
     }
 
     /// What the person chose to share. Pages built for another choice are never sent.
-    fn choices(&self) -> (bool, Option<Arc<str>>) {
+    fn choices(&self) -> (bool, bool, Option<Arc<str>>) {
         let owner = match &self.sessions {
             Sessions::Ready(source) => source.titles.as_ref().map(|(owner, _)| owner.clone()),
             _ => None,
         };
-        (!matches!(self.sessions, Sessions::Disabled), owner)
+        let shares = !matches!(self.sessions, Sessions::Disabled);
+        (shares, self.summary["projectsEnabled"] == true, owner)
     }
 
     fn build(&self) -> Upload {
@@ -123,14 +126,17 @@ impl Offer {
 
 impl SessionSource {
     fn pages(&self, device: &str, observed_at: &Value) -> (SessionPages, Option<TitleOffer>) {
-        let prepare = |names| {
+        let prepare = |titles| {
             SessionUploads::prepare(
                 device,
                 observed_at.as_str().ok_or(BuildError::Unavailable)?,
                 &self.today,
-                &self.prior,
+                &self.days.prior,
                 self.connection,
-                names,
+                Names {
+                    titles,
+                    projects: self.projects,
+                },
             )
         };
         match prepare(None) {
@@ -232,6 +238,7 @@ mod tests {
                         identity,
                         codex_title_key: Some(identity),
                         tokens: 10,
+                        facts: Default::default(),
                     }
                 })
                 .collect(),
@@ -260,7 +267,11 @@ mod tests {
         let prior = (1..=30).rev().map(|back| day(date - Days::new(back), 1));
         Sessions::Ready(Box::new(SessionSource {
             today: day(date, count),
-            prior: Arc::new(prior.collect()),
+            days: Arc::new(SharedDays {
+                prior: prior.collect(),
+                ..SharedDays::default()
+            }),
+            projects: false,
             connection: uuid::Uuid::nil(),
             titles: Some((
                 "generated-owner".into(),

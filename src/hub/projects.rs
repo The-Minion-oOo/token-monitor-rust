@@ -116,7 +116,13 @@ pub(crate) struct Project {
     pub models: BTreeMap<String, u64>,
 }
 
-fn normalized_label(value: &str) -> Option<String> {
+/// A model as other devices see it. A name that looks like a path stays here.
+#[cfg(desktop)]
+pub(crate) fn shared_model(model: &str) -> String {
+    crate::scanner_report::shared_model_label(model).to_owned()
+}
+
+pub(crate) fn normalized_label(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty()
         || value.len() > 1024
@@ -224,8 +230,16 @@ impl Project {
         })
     }
 
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         self.label.to_lowercase().nfc().collect()
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn of(label: &str) -> Option<Self> {
+        Some(Self {
+            label: normalized_label(label)?,
+            ..Self::default()
+        })
     }
 
     fn merge(&mut self, other: Self) -> Option<()> {
@@ -289,7 +303,29 @@ pub(crate) struct ProjectReport {
 }
 
 impl ProjectReport {
-    fn add(&mut self, row: Project) {
+    /// The projects of this computer by name, without their folders.
+    #[cfg(desktop)]
+    pub(crate) fn of_computer(report: &crate::projects::ProjectReport) -> Self {
+        let mut projects = Self::default();
+        for source in report.rows.iter().filter(|row| row.key.is_some()) {
+            let Some(mut row) = Project::of(&source.name) else {
+                continue;
+            };
+            row.tokens = source.tokens.total();
+            row.cost_usd = source.cost.usd;
+            row.unpriced_tokens = source.cost.unpriced.min(row.tokens);
+            for (tool, tokens) in &source.tools {
+                row.clients.insert(tool.id().to_owned(), tokens.total());
+            }
+            for (model, tokens) in source.models.values().flatten() {
+                *row.models.entry(shared_model(model)).or_default() += tokens.total();
+            }
+            projects.add(row);
+        }
+        projects
+    }
+
+    pub(crate) fn add(&mut self, row: Project) {
         let key = row.key();
         match self.rows.entry(key) {
             std::collections::btree_map::Entry::Vacant(entry) => {

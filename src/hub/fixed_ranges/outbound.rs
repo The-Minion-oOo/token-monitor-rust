@@ -2,11 +2,12 @@ use super::{
     MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES,
     schema::{Index, Key, Kind, Range, RangeEntry, Row, day_keys},
 };
-use crate::history::SessionDay;
+use crate::history::{SessionDay, SessionFacts};
+use crate::hub::projects::{Project, ProjectReport, shared_model};
 use crate::transcripts::SharedCodexTitles;
-use crate::usage::{Tool, empty_tool_counts};
+use crate::usage::{ByTool, Tool, empty_tool_counts};
 use axum::body::Bytes;
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,19 @@ pub(crate) enum BuildError {
 
 type TitlesByIdentity<'a> = BTreeMap<[u8; 32], &'a str>;
 
+/// What the person chose to send with the usage of each session.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Names<'a> {
+    pub titles: Option<&'a SharedCodexTitles>,
+    pub projects: bool,
+}
+
+struct Encoder<'a> {
+    device: &'a str,
+    titles: TitlesByIdentity<'a>,
+    projects: bool,
+}
+
 impl SessionUploads {
     pub(crate) fn prepare(
         device: &str,
@@ -43,7 +57,7 @@ impl SessionUploads {
         today: &SessionDay,
         prior: &[SessionDay],
         connection: uuid::Uuid,
-        names: Option<&SharedCodexTitles>,
+        names: Names<'_>,
     ) -> Result<Self, BuildError> {
         let date = today.totals.day;
         let mut days = BTreeMap::new();
@@ -52,12 +66,18 @@ impl SessionUploads {
                 return Err(BuildError::Unavailable);
             }
         }
-        let titles = names
-            .map(|names| titles_for_sessions(names, days.values().copied()))
+        let titles = names.titles;
+        let titles = titles
+            .map(|titles| titles_for_sessions(titles, days.values().copied()))
             .unwrap_or_default();
-        if names.is_some() && titles.is_empty() {
+        if names.titles.is_some() && titles.is_empty() {
             return Err(BuildError::Unavailable);
         }
+        let encoder = Encoder {
+            device,
+            titles,
+            projects: names.projects,
+        };
         let named_windows = Range::ALL
             .into_iter()
             .map(|range| {
@@ -69,21 +89,21 @@ impl SessionUploads {
             .ok_or(BuildError::Unavailable)
             .and_then(|windows| {
                 RangeUpload::encode_windows(
-                    (device, observed_at, connection),
+                    &encoder,
+                    (observed_at, connection),
                     &days,
                     windows.into_iter(),
                     MAX_PAGES,
-                    &titles,
                 )
             });
         let daily =
             if day_keys(date).count() == 31 && day_keys(date).all(|day| days.contains_key(&day)) {
                 RangeUpload::encode_windows(
-                    (device, observed_at, connection),
+                    &encoder,
+                    (observed_at, connection),
                     &days,
                     day_keys(date).map(|day| (Key::Date(day), day, day)),
                     MAX_DAILY_PAGES,
-                    &titles,
                 )
             } else {
                 Err(BuildError::Unavailable)
@@ -136,11 +156,11 @@ impl SessionUploads {
 
 impl RangeUpload {
     fn encode_windows(
-        (device, observed_at, connection): (&str, &str, uuid::Uuid),
+        encoder: &Encoder<'_>,
+        (observed_at, connection): (&str, uuid::Uuid),
         all_days: &BTreeMap<NaiveDate, &SessionDay>,
         windows: impl Iterator<Item = (Key, NaiveDate, NaiveDate)>,
         page_limit: usize,
-        titles: &TitlesByIdentity<'_>,
     ) -> Result<Self, BuildError> {
         let mut index = Index::new();
         let mut pages = Vec::new();
@@ -151,8 +171,8 @@ impl RangeUpload {
             if days.clone().count() as i64 != expected_days {
                 return Err(BuildError::Unavailable);
             }
-            let (totals, rows) = encode(key, device, days, titles)?;
-            let count = rows.len();
+            let (totals, rows, projects) = encoder.encode(key, days)?;
+            let sessions = rows.len() - projects;
             pack(rows, &mut pages, page_limit)?;
             index.insert(
                 key,
@@ -160,8 +180,8 @@ impl RangeUpload {
                     start: start.to_string(),
                     end: end.to_string(),
                     totals,
-                    sessions: count,
-                    projects: 0,
+                    sessions,
+                    projects,
                     first_page,
                     page_count: pages.len() - first_page,
                 },
@@ -171,7 +191,7 @@ impl RangeUpload {
         let mut digest = Sha256::new();
         digest.update(b"token-monitor-rust/fixed-range-sender\0");
         digest.update(connection.as_bytes());
-        digest.update(device.as_bytes());
+        digest.update(encoder.device.as_bytes());
         digest.update(b"\0");
         digest.update(observed_at.as_bytes());
         let index_bytes = serde_json::to_vec(&index).map_err(|_| BuildError::Unavailable)?;
@@ -249,66 +269,166 @@ fn titles_for_sessions<'a, 'day>(
     matched.into_values().flatten().collect()
 }
 
-fn encode<'a>(
-    key: Key,
-    device: &str,
-    days: impl Iterator<Item = &'a SessionDay>,
-    titles: &TitlesByIdentity<'_>,
-) -> Result<(Value, Vec<Row>), BuildError> {
-    let mut clients = empty_tool_counts::<u64>();
-    let mut sessions = BTreeMap::new();
-    for day in days {
-        for (total, count) in clients.iter_mut().zip(day.totals.tokens) {
-            add(total, count)?;
-        }
-        for session in &day.sessions {
-            add(
-                sessions
-                    .entry((session.tool, session.identity))
-                    .or_default(),
-                session.tokens,
-            )?;
+/// One session over the days of a window.
+struct SessionTotal<'a> {
+    tokens: u64,
+    usd: f64,
+    unpriced: u64,
+    started_ms: Option<i64>,
+    last: &'a SessionFacts,
+    models: BTreeMap<String, u64>,
+    project: Option<&'a str>,
+}
+
+impl<'a> SessionTotal<'a> {
+    fn new(facts: &'a SessionFacts) -> Self {
+        Self {
+            tokens: 0,
+            usd: 0.0,
+            unpriced: 0,
+            started_ms: None,
+            last: facts,
+            models: BTreeMap::new(),
+            project: None,
         }
     }
 
-    let mut total = 0;
-    let mut accounted = empty_tool_counts::<u64>();
-    let mut client_counts = serde_json::Map::new();
-    for (tool, count) in Tool::ALL.into_iter().zip(clients) {
-        add(&mut total, count)?;
-        if count != 0 {
-            client_counts.insert(tool.id().to_owned(), count.into());
+    /// Adds a day. The days come in order.
+    fn add(&mut self, tokens: u64, facts: &'a SessionFacts) -> Result<(), BuildError> {
+        add(&mut self.tokens, tokens)?;
+        add(&mut self.unpriced, facts.unpriced.min(tokens))?;
+        self.usd += facts.usd;
+        self.started_ms = self.started_ms.into_iter().chain(facts.started_ms).min();
+        if facts.last_active_ms >= self.last.last_active_ms {
+            self.last = facts;
         }
+        self.project = facts.project.as_deref().or(self.project);
+        for (model, tokens) in &facts.models {
+            add(self.models.entry(shared_model(model)).or_default(), *tokens)?;
+        }
+        Ok(())
     }
-    let mut rows = Vec::with_capacity(sessions.len());
-    for ((tool, source_id), tokens) in sessions {
-        let count = &mut accounted[tool.index()];
-        add(count, tokens)?;
-        if *count > clients[tool.index()] {
-            return Err(BuildError::Unavailable);
-        }
+}
+
+impl Encoder<'_> {
+    /// An ID that says nothing about the session, and stays the same for this device.
+    fn session_id(&self, tool: Tool, identity: &[u8; 32]) -> String {
         let mut digest = Sha256::new();
         digest.update(b"token-monitor-rust/shared-session\0");
-        digest.update(device.as_bytes());
+        digest.update(self.device.as_bytes());
         digest.update(b"\0");
         digest.update(tool.id().as_bytes());
         digest.update(b"\0");
-        digest.update(source_id);
-        let id = format!("{:x}", digest.finalize());
-        let mut row =
-            json!({"client":tool.id(),"sessionId":id,"totalTokens":tokens,"unpricedTokens":tokens});
-        if tool == Tool::Codex
-            && let Some(&title) = titles.get(&source_id)
-        {
-            row["title"] = title.into();
-        }
-        rows.push(Row(key, Kind::Sessions, format!("{}:{id}", tool.id()), row));
+        digest.update(identity);
+        format!("{:x}", digest.finalize())
     }
-    let totals = json!({
-        "totalTokens":total,"unpricedTokens":total,
-        "clients":client_counts,"clientUnpricedTokens":client_counts,
-    });
-    Ok((totals, rows))
+
+    /// The totals of a window and its rows. The last of them are as many projects as returned.
+    fn encode<'a>(
+        &self,
+        key: Key,
+        days: impl Iterator<Item = &'a SessionDay>,
+    ) -> Result<(Value, Vec<Row>, usize), BuildError> {
+        let mut clients = empty_tool_counts::<u64>();
+        let mut sessions = BTreeMap::new();
+        for day in days {
+            for (total, count) in clients.iter_mut().zip(day.totals.tokens) {
+                add(total, count)?;
+            }
+            for session in &day.sessions {
+                sessions
+                    .entry((session.tool, session.identity))
+                    .or_insert_with(|| SessionTotal::new(&session.facts))
+                    .add(session.tokens, &session.facts)?;
+            }
+        }
+
+        let mut accounted = empty_tool_counts::<u64>();
+        let mut unpriced = clients;
+        let mut costs = empty_tool_counts::<f64>();
+        let mut models = BTreeMap::new();
+        let mut projects = ProjectReport::default();
+        let mut rows = Vec::with_capacity(sessions.len());
+        for ((tool, source_id), session) in sessions {
+            let index = tool.index();
+            let count = &mut accounted[index];
+            add(count, session.tokens)?;
+            if *count > clients[index] {
+                return Err(BuildError::Unavailable);
+            }
+            unpriced[index] -= session.tokens - session.unpriced;
+            costs[index] += session.usd;
+            for (model, tokens) in &session.models {
+                add(models.entry(model.clone()).or_default(), *tokens)?;
+            }
+            let id = self.session_id(tool, &source_id);
+            let mut row = json!({
+                "client": tool.id(), "sessionId": id, "totalTokens": session.tokens,
+                "costUsd": session.usd, "unpricedTokens": session.unpriced,
+                "models": session.models,
+            });
+            let time = |ms: Option<i64>| DateTime::from_timestamp_millis(ms?);
+            for (field, at) in [
+                ("startedAt", session.started_ms),
+                ("lastUsedAt", session.last.last_active_ms),
+            ] {
+                if let Some(at) = time(at) {
+                    row[field] = at.to_rfc3339_opts(SecondsFormat::Millis, true).into();
+                }
+            }
+            if let Some(parent) = &session.last.parent {
+                row["parentClient"] = tool.id().into();
+                row["parentSessionId"] = self.session_id(tool, parent).into();
+            }
+            if tool == Tool::Codex
+                && let Some(&title) = self.titles.get(&source_id)
+            {
+                row["title"] = title.into();
+            }
+            if self.projects
+                && let Some(mut project) = session.project.and_then(Project::of)
+            {
+                row["projectLabel"] = project.label.as_str().into();
+                project.tokens = session.tokens;
+                project.cost_usd = session.usd;
+                project.unpriced_tokens = session.unpriced;
+                project.clients.insert(tool.id().to_owned(), session.tokens);
+                project.models = session.models;
+                projects.add(project);
+            }
+            rows.push(Row(key, Kind::Sessions, format!("{}:{id}", tool.id()), row));
+        }
+        if projects.incomplete {
+            return Err(BuildError::TooLarge);
+        }
+        let count = projects.rows.len();
+        rows.extend(
+            (projects.rows.into_iter()).map(|(id, row)| Row(key, Kind::Projects, id, json!(row))),
+        );
+        let mut sums = [0; 2];
+        for (sum, counts) in sums.iter_mut().zip([&clients, &unpriced]) {
+            for tokens in counts {
+                add(sum, *tokens)?;
+            }
+        }
+        let used = |counts: &ByTool<u64>| -> serde_json::Map<String, Value> {
+            let counts = Tool::ALL.into_iter().zip(counts);
+            let counts = counts.filter(|(_, tokens)| **tokens > 0);
+            counts
+                .map(|(tool, &tokens)| (tool.id().to_owned(), tokens.into()))
+                .collect()
+        };
+        let priced: BTreeMap<_, _> = (Tool::ALL.into_iter().zip(costs))
+            .filter(|(_, usd)| *usd > 0.0)
+            .map(|(tool, usd)| (tool.id(), usd))
+            .collect();
+        let totals = json!({
+            "totalTokens": sums[0], "unpricedTokens": sums[1],
+            "clients": used(&clients), "clientUnpricedTokens": used(&unpriced),
+            "costUsd": costs.iter().sum::<f64>(), "clientCosts": priced, "models": models,
+        });
+        Ok((totals, rows, count))
+    }
 }
 
 fn add(total: &mut u64, value: u64) -> Result<(), BuildError> {
@@ -372,6 +492,10 @@ mod tests {
                     identity: [7; 32],
                     codex_title_key: None,
                     tokens,
+                    facts: SessionFacts {
+                        unpriced: tokens,
+                        ..SessionFacts::default()
+                    },
                 })
                 .into_iter()
                 .collect(),
@@ -393,14 +517,28 @@ mod tests {
             .collect::<Vec<_>>();
         let stamp = "2026-12-14T18:00:00.000Z";
         let connection = uuid::Uuid::nil();
-        let legacy =
-            SessionUploads::prepare("generated", stamp, &today, &prior, connection, None).unwrap();
+        let legacy = SessionUploads::prepare(
+            "generated",
+            stamp,
+            &today,
+            &prior,
+            connection,
+            Names::default(),
+        )
+        .unwrap();
         assert!(legacy.daily.is_none());
         let first = legacy.named.unwrap();
-        let repeat = SessionUploads::prepare("generated", stamp, &today, &prior, connection, None)
-            .unwrap()
-            .named
-            .unwrap();
+        let repeat = SessionUploads::prepare(
+            "generated",
+            stamp,
+            &today,
+            &prior,
+            connection,
+            Names::default(),
+        )
+        .unwrap()
+        .named
+        .unwrap();
         assert_eq!(first.revision, repeat.revision);
         assert!(first.bodies == repeat.bodies);
         let pages = first
@@ -419,7 +557,14 @@ mod tests {
                 .all(|page| page["rows"][0][3]["title"].is_null())
         );
         assert!(matches!(
-            SessionUploads::prepare("generated", stamp, &today, &prior[1..], connection, None),
+            SessionUploads::prepare(
+                "generated",
+                stamp,
+                &today,
+                &prior[1..],
+                connection,
+                Names::default()
+            ),
             Err(BuildError::Unavailable)
         ));
     }

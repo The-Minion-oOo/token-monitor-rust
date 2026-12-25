@@ -90,20 +90,114 @@ pub(crate) struct SessionDay {
     pub sessions: Vec<SessionCount>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SessionCount {
     pub tool: Tool,
     pub identity: [u8; 32],
     pub tokens: u64,
     pub codex_title_key: Option<[u8; 32]>,
+    pub facts: SessionFacts,
+}
+
+/// What another device may show about a session beside its tokens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SessionFacts {
+    pub started_ms: Option<i64>,
+    pub last_active_ms: Option<i64>,
+    /// The session that started this one.
+    pub parent: Option<[u8; 32]>,
+    pub usd: f64,
+    /// The tokens without a known price.
+    pub unpriced: u64,
+    pub models: BTreeMap<String, u64>,
+    pub project: Option<String>,
+}
+
+fn session_identity(id: &str) -> [u8; 32] {
+    Sha256::digest(id.as_bytes()).into()
+}
+
+impl SessionFacts {
+    fn read(session: &Session) -> Self {
+        let tokens = session.total();
+        let cost = &session.local_cost;
+        // A scan without folders has no prices either. LM Studio is free.
+        let known = cost.usd > 0.0 || cost.unpriced > 0 || session.tool == Tool::LmStudio;
+        let beyond = tokens.saturating_sub(session.tokens.total());
+        Self {
+            started_ms: session.metadata.started_ms,
+            last_active_ms: session.last_active_ms,
+            parent: session.metadata.parent.as_deref().map(session_identity),
+            usd: cost.usd,
+            unpriced: if known {
+                cost.unpriced.saturating_add(beyond).min(tokens)
+            } else {
+                tokens
+            },
+            models: (session.models.iter())
+                .map(|(model, tokens)| (model.clone(), tokens.total()))
+                .filter(|(_, tokens)| *tokens > 0)
+                .collect(),
+            project: session.projects.first().cloned(),
+        }
+    }
+}
+
+/// The sessions of the days before today, and what the same scan told about today and all time.
+#[derive(Default)]
+pub(crate) struct SharedDays {
+    pub prior: Vec<SessionDay>,
+    pub known: BTreeMap<(Tool, [u8; 32]), (u64, SessionFacts)>,
+    /// The projects of all time, when they are shared.
+    pub projects: Option<crate::hub::projects::ProjectReport>,
+}
+
+impl SharedDays {
+    pub(crate) fn new(
+        prior: Vec<SessionDay>,
+        today: &Snapshot,
+        projects: Option<crate::hub::projects::ProjectReport>,
+    ) -> Self {
+        let known = today.sessions.iter().map(|session| {
+            let key = (session.tool, session_identity(&session.id));
+            (key, (session.total(), SessionFacts::read(session)))
+        });
+        Self {
+            prior,
+            known: known.collect(),
+            projects,
+        }
+    }
+
+    /// Adds the price and the project that the last full scan knew to a session of today.
+    fn complete(&self, session: &mut SessionCount) {
+        let Some((tokens, known)) = self.known.get(&(session.tool, session.identity)) else {
+            return;
+        };
+        let facts = &mut session.facts;
+        facts.project.clone_from(&known.project);
+        if let Some(newer) = session.tokens.checked_sub(*tokens) {
+            facts.usd = known.usd;
+            facts.unpriced = known.unpriced + newer;
+        }
+    }
 }
 
 impl SessionDay {
-    pub(crate) fn today(snapshot: &Snapshot, room: &mut usize) -> Option<Self> {
+    pub(crate) fn today(
+        snapshot: &Snapshot,
+        shared: &SharedDays,
+        room: &mut usize,
+    ) -> Option<Self> {
         let totals = DailyTotal::new(
             snapshot.day,
             Tool::ALL.map(|tool| snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total())),
         );
-        Self::from_scan(snapshot, totals, room, |_| true)
+        let mut day = Self::from_scan(snapshot, totals, room, |_| true)?;
+        for session in &mut day.sessions {
+            shared.complete(session);
+        }
+        Some(day)
     }
 
     fn from_scan(
@@ -119,8 +213,9 @@ impl SessionDay {
                 *room = room.checked_sub(1)?;
                 sessions.push(SessionCount {
                     tool: session.tool,
-                    identity: Sha256::digest(session.id.as_bytes()).into(),
+                    identity: session_identity(&session.id),
                     tokens,
+                    facts: SessionFacts::read(session),
                     codex_title_key: (session.tool == Tool::Codex)
                         .then(|| crate::transcripts::codex_title_key(&session.id))
                         .flatten(),
@@ -1435,6 +1530,51 @@ impl Store {
 mod tests {
     use super::*;
     use crate::platform::testing::{link_folder, shut};
+
+    #[test]
+    fn a_shared_session_knows_its_price_and_project_from_the_last_full_scan() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let snapshot = |tokens: u64, scanned: bool| {
+            let mut session = Session {
+                tool: Tool::Codex,
+                id: "private-session".into(),
+                last_active_ms: Some(2_000),
+                tokens: Tokens {
+                    input: tokens,
+                    ..Tokens::default()
+                },
+                models: Default::default(),
+                projects: Default::default(),
+                local_cost: Default::default(),
+                native_total: None,
+                recorded_calls: None,
+                metadata: Default::default(),
+            };
+            if scanned {
+                session.projects.insert("Shop".into());
+                session.local_cost.usd = 0.5;
+                session.local_cost.unpriced = 10;
+            }
+            Snapshot {
+                day,
+                total: tokens,
+                tools: [(Tool::Codex, session.tokens)].into(),
+                sessions: vec![session],
+            }
+        };
+        let shared = SharedDays::new(Vec::new(), &snapshot(100, true), None);
+        let read = |shared: &SharedDays, tokens| {
+            let day = SessionDay::today(&snapshot(tokens, false), shared, &mut 5).unwrap();
+            let facts = day.sessions[0].facts.clone();
+            (facts.project, facts.usd, facts.unpriced)
+        };
+        // What came after the scan has no price yet.
+        assert_eq!(read(&shared, 130), (Some("Shop".into()), 0.5, 40));
+        assert_eq!(read(&shared, 100), (Some("Shop".into()), 0.5, 10));
+        // Fewer tokens are other usage, as after midnight.
+        assert_eq!(read(&shared, 60), (Some("Shop".into()), 0.0, 60));
+        assert_eq!(read(&SharedDays::default(), 130), (None, 0.0, 130));
+    }
     use crate::usage::Session;
     use std::sync::atomic::{AtomicU64, Ordering};
 

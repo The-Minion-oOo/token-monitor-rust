@@ -290,6 +290,18 @@ impl State {
         !matches!(self.scope, Scope::Peer(_))
     }
 
+    /// The same Hub with one other device chosen.
+    pub(in crate::windows) fn alone(&self, id: &str) -> Self {
+        Self {
+            scope: Scope::Peer(id.to_owned()),
+            ..self.clone()
+        }
+    }
+
+    pub(in crate::windows) fn source(&self) -> Option<Source> {
+        self.feed.as_ref().map(|feed| feed.source)
+    }
+
     pub(in crate::windows) fn uses_hosted_hub(&self) -> bool {
         self.feed
             .as_ref()
