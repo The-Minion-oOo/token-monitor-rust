@@ -1937,6 +1937,27 @@ fn spaced(last: Option<Instant>, due: Instant) -> Instant {
     last.map_or(due, |last| due.max(last + MODEL_SPACING))
 }
 
+/// New usage that Smart mode noted between two checks.
+#[derive(Default)]
+struct SmartActivity {
+    noted: Arc<AtomicBool>,
+    waiting: bool,
+}
+
+impl SmartActivity {
+    /// Takes in what was noted, before a scan reads the files. What arrives during that scan
+    /// stays for the next check.
+    fn check(&mut self, unsure: bool) -> bool {
+        self.waiting |= self.noted.swap(false, Ordering::Relaxed) || unsure;
+        self.waiting
+    }
+
+    /// A scan succeeded. Returns whether the check before it found something.
+    fn scanned(&mut self) -> bool {
+        std::mem::take(&mut self.waiting)
+    }
+}
+
 /// Tracks how long a due scan has been waiting for a pause in activity.
 fn overdue(due: Option<Instant>, waiting: &mut Option<Instant>, now: Instant) -> bool {
     due.is_some_and(|due| now >= due)
@@ -2151,8 +2172,8 @@ impl Collector {
                 wsl::clean_leftovers(&config.cache);
                 let interval = config.cadence.interval();
                 let smart = config.cadence == Cadence::Smart;
-                let activity = Arc::new(AtomicBool::new(false));
-                let activity_event = Arc::clone(&activity);
+                let mut activity = SmartActivity::default();
+                let activity_event = Arc::clone(&activity.noted);
                 let pending = Arc::new(AtomicBool::new(false));
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
@@ -2302,7 +2323,6 @@ impl Collector {
                 let mut refresh_prices = false;
                 let mut first_today = true;
                 let mut force_today = true;
-                let mut smart_dirty = false;
                 let mut event_limit = None;
                 let mut show_quota = false;
                 let mut read_quota = false;
@@ -2438,12 +2458,8 @@ impl Collector {
                                 reset.swap(false, Ordering::Relaxed),
                             ) && !moved
                         });
-                        if smart {
-                            smart_dirty |= activity.swap(false, Ordering::Relaxed)
-                                || !stable_watches
-                                || config.scan_wsl;
-                        }
-                        if smart && !force_today && !smart_dirty {
+                        let fresh = smart && activity.check(!stable_watches || config.scan_wsl);
+                        if smart && !force_today && !fresh {
                             send(Update::SourceIdle);
                             next_today = now + interval;
                             continue;
@@ -2508,7 +2524,7 @@ impl Collector {
                                     next_history =
                                         Some(next_history.map_or(retry, |due| due.min(retry)));
                                 }
-                                let source_changed = std::mem::take(&mut smart_dirty);
+                                let source_changed = activity.scanned();
                                 let after_today = finished + HISTORY_QUIET;
                                 // Totals and cost follow Today on their own. Message counts
                                 // and active time on the Dashboard need the full reports.
@@ -3973,6 +3989,27 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn activity_during_a_scan_waits_for_the_next_smart_check() {
+        let mut activity = SmartActivity::default();
+        let event = Arc::clone(&activity.noted);
+        assert!(!activity.check(false));
+        event.store(true, Ordering::Relaxed);
+        assert!(activity.check(false));
+        // More usage is written while the scan reads the files.
+        event.store(true, Ordering::Relaxed);
+        assert!(activity.scanned());
+        assert!(activity.check(false));
+        assert!(activity.scanned());
+        assert!(!activity.check(false));
+
+        // A scan that failed keeps its activity, and lost watches count as activity.
+        event.store(true, Ordering::Relaxed);
+        assert!(activity.check(false) && activity.check(false));
+        assert!(activity.scanned());
+        assert!(activity.check(true));
     }
 
     #[test]
