@@ -4,13 +4,18 @@
 use super::invite::Invite;
 use crate::desktop_locale::{Language, Text};
 use crate::hub::history::dashboard::DeviceHistories;
+use crate::hub_client::work::DeviceWork;
+use crate::projects::ProjectRange;
 use crate::recap::{History, Notes, Report, Session, YearValue, shared_notes};
+use crate::usage::DevicesWork;
 use crate::windows::billing::Billing;
 use crate::windows::currency;
 use crate::windows::dashboard_window::DeviceState;
 use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+type Works = Arc<Vec<Arc<DeviceWork>>>;
 
 /// The device of the year notes that this computer made.
 pub(in crate::windows) const HERE: &str = "here";
@@ -26,16 +31,19 @@ pub(super) struct Key {
     report: Arc<Report>,
     histories: Option<Arc<DeviceHistories>>,
     billing: Option<(u64, currency::BillingRates)>,
+    works: Option<Works>,
 }
 
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         let histories = |key: &Self| key.histories.as_ref().map(Arc::as_ptr);
+        let works = |key: &Self| key.works.as_ref().map(Arc::as_ptr);
         self.scope == other.scope
             && self.today == other.today
             && self.language == other.language
             && Arc::ptr_eq(&self.report, &other.report)
             && histories(self) == histories(other)
+            && works(self) == works(other)
             && self.billing == other.billing
     }
 }
@@ -44,8 +52,10 @@ pub(in crate::windows) struct Data {
     pub(super) key: Key,
     /// The history of other devices, alone or with this one's.
     others: Option<History>,
-    /// Whether this computer is one of the devices.
-    here: bool,
+    /// The sessions, unless this computer is the only device.
+    sessions: Option<Vec<Session>>,
+    /// Whether another device shares its sessions.
+    pub(super) shared: bool,
     pub(super) notes: Notes,
     /// What the subscriptions returned in each year, when every device is chosen.
     pub(super) values: BTreeMap<i32, YearValue>,
@@ -57,11 +67,7 @@ impl Data {
     }
 
     pub(super) fn sessions(&self) -> &[Session] {
-        if self.here {
-            &self.key.report.sessions
-        } else {
-            &[]
-        }
+        self.sessions.as_ref().unwrap_or(&self.key.report.sessions)
     }
 }
 
@@ -100,13 +106,16 @@ impl Desk {
     pub(in crate::windows) fn gather(
         &mut self,
         report: &Arc<Report>,
-        scope: Option<(&DeviceState, Arc<DeviceHistories>)>,
+        scope: Option<(&DeviceState, Arc<DeviceHistories>, Option<Works>)>,
         today: NaiveDate,
         language: Language,
         billing: Option<(&Billing, currency::BillingRates)>,
         invite: &Invite,
     ) -> Arc<Data> {
-        let (scope, histories) = scope.unzip();
+        let (scope, histories, works) = scope
+            .map_or((None, None, None), |(scope, histories, works)| {
+                (Some(scope), Some(histories), works)
+            });
         let here = scope.is_none_or(DeviceState::local_usage);
         let peers: Vec<_> = scope.into_iter().flat_map(DeviceState::peers).collect();
         let key = Key {
@@ -118,6 +127,7 @@ impl Desk {
             language,
             report: Arc::clone(report),
             histories,
+            works,
             billing: billing.map(|(billing, rates)| (billing.revision(), rates)),
         };
         if let Some(data) = self.0.as_ref().filter(|data| data.key == key) {
@@ -154,8 +164,18 @@ impl Desk {
                 }
             }
         }
+        // Another device tells which sessions it had this month, as far as it shares them.
+        let works = key.works.as_ref().map_or(&[][..], |works| works);
+        let shared = DevicesWork::new(None, works, ProjectRange::AllTime, today);
+        let peers = crate::recap::sessions(&shared.report);
+        let shared = !peers.is_empty();
+        let sessions = scope.map(|_| {
+            let own = here.then_some(&report.sessions).into_iter().flatten();
+            own.cloned().chain(peers).collect()
+        });
         let data = Arc::new(Data {
-            here,
+            shared,
+            sessions,
             others,
             notes,
             values,
@@ -302,7 +322,7 @@ mod tests {
         let today = day("2026-12-20");
         let mut desk = Desk::default();
         let mut gather_in = |state: &DeviceState, language| {
-            let scope = Some((state, Arc::clone(&histories)));
+            let scope = Some((state, Arc::clone(&histories), None));
             desk.gather(&report, scope, today, language, None, &invite)
         };
         let named = gather_in(&state, Language::Spanish);

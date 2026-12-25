@@ -16,7 +16,7 @@ pub(crate) mod outbound;
 #[cfg(desktop)]
 pub(crate) mod read;
 mod schema;
-use schema::{Index, Key, Kind, Page, Row};
+use schema::{Index, Key, Kind, Page, RangeEntry, Row};
 
 const MAX_PAGES: usize = 32;
 const MAX_DAILY_PAGES: usize = 64;
@@ -486,25 +486,29 @@ impl Snapshot {
     }
 
     fn check_details(&self) -> Result<(), Fault> {
-        for entry in self.index.values() {
-            let mut sessions = BTreeSet::new();
-            let mut projects = BTreeSet::new();
-            for Row(_, kind, key, _) in self.pages
-                [entry.first_page..entry.first_page + entry.page_count]
-                .iter()
-                .flat_map(|page| page.iter())
-            {
-                let keys = match kind {
-                    Kind::Sessions => &mut sessions,
-                    Kind::Projects => &mut projects,
-                };
-                if !keys.insert(key) {
-                    return Err(Fault::Malformed);
-                }
-            }
-            if sessions.len() != entry.sessions || projects.len() != entry.projects {
+        self.index
+            .values()
+            .try_for_each(|entry| self.check_entry(entry))
+    }
+
+    fn check_entry(&self, entry: &RangeEntry) -> Result<(), Fault> {
+        let mut sessions = BTreeSet::new();
+        let mut projects = BTreeSet::new();
+        for Row(_, kind, key, _) in self.pages
+            [entry.first_page..entry.first_page + entry.page_count]
+            .iter()
+            .flat_map(|page| page.iter())
+        {
+            let keys = match kind {
+                Kind::Sessions => &mut sessions,
+                Kind::Projects => &mut projects,
+            };
+            if !keys.insert(key) {
                 return Err(Fault::Malformed);
             }
+        }
+        if sessions.len() != entry.sessions || projects.len() != entry.projects {
+            return Err(Fault::Malformed);
         }
         Ok(())
     }

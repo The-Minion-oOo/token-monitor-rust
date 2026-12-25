@@ -507,6 +507,45 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
     device["trackedClients"] = tracked.into_iter().map(Tool::id).collect();
 }
 
+/// The names of projects have to fit beside the history, the limits and the totals.
+#[cfg(windows)]
+const MAX_PROJECT_BYTES: usize = 192 * 1024;
+
+/// Adds the projects of all time, with the most used first if not all of them fit. The Hub works
+/// out those of today and the month from the sessions.
+#[cfg(windows)]
+pub(crate) fn add_projects(
+    device: &mut Value,
+    projects: Option<&crate::hub::projects::ProjectReport>,
+) {
+    device["projectsEnabled"] = true.into();
+    let Some(period) = device["periods"]
+        .get_mut("allTime")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let mut incomplete = projects.is_none_or(|projects| projects.incomplete);
+    let mut rows: Vec<_> = projects.iter().flat_map(|all| &all.rows).collect();
+    rows.sort_by(|a, b| b.1.tokens.cmp(&a.1.tokens).then_with(|| a.0.cmp(b.0)));
+    let mut room = MAX_PROJECT_BYTES;
+    let mut sent = Map::new();
+    for (key, project) in rows {
+        let row = json!(project);
+        let left = room.checked_sub(row.to_string().len() + key.len() + 8);
+        let Some(left) = left else {
+            incomplete = true;
+            break;
+        };
+        room = left;
+        sent.insert(key.clone(), row);
+    }
+    period.insert("projects".into(), sent.into());
+    if incomplete {
+        device["allTimeProjectsIncomplete"] = true.into();
+    }
+}
+
 #[cfg(windows)]
 struct LocalReport {
     device: Value,
@@ -714,6 +753,32 @@ mod tests {
             ..Usage::of(&today)
         };
         snapshot(usage, "2026-12-03T22:10:00Z".parse().unwrap())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_most_used_projects_are_sent_when_not_all_of_them_fit() {
+        let mut all = crate::hub::projects::ProjectReport::default();
+        for index in 0..400_u64 {
+            let label = format!("Project {index} {}", "x".repeat(900));
+            let mut project = crate::hub::projects::Project::of(&label).unwrap();
+            project.tokens = index + 1;
+            all.add(project);
+        }
+        let mut device = json!({"projectsEnabled": false, "periods": {"allTime": {}}});
+        add_projects(&mut device, Some(&all));
+        let rows = device["periods"]["allTime"]["projects"]
+            .as_object()
+            .unwrap();
+        assert!(device.to_string().len() < MAX_PROJECT_BYTES + 1024);
+        assert!(rows.len() < 400);
+        assert_eq!(device["projectsEnabled"], true);
+        assert_eq!(device["allTimeProjectsIncomplete"], true);
+        let least = rows
+            .values()
+            .map(|row| row["tokens"].as_u64().unwrap())
+            .min();
+        assert_eq!(least, Some(401 - rows.len() as u64));
     }
 
     #[test]

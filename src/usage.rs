@@ -14,6 +14,7 @@ mod amp_cache;
 mod claude_activity;
 pub(crate) mod codex_work;
 mod dashboard_work;
+mod device_work;
 mod home_sessions;
 mod live_totals;
 mod project_roots;
@@ -21,6 +22,7 @@ pub use dashboard_work::WorkReport;
 #[cfg(test)]
 pub(crate) use dashboard_work::fixture as dashboard_work_fixture;
 pub(crate) use dashboard_work::{Entry as WorkEntry, Row as WorkSessionRow};
+pub(crate) use device_work::DevicesWork;
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
 mod source_paths;
@@ -113,7 +115,7 @@ fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
         .join(",")
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Session {
     pub tool: Tool,
     pub id: String,
@@ -133,7 +135,7 @@ pub struct Session {
 }
 
 /// What the scanner reports about a session beside its usage.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SessionMetadata {
     pub title: Option<String>,
     pub started_ms: Option<i64>,
@@ -179,7 +181,7 @@ impl Session {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SessionCost {
     pub usd: f64,
     pub unpriced: u64,
@@ -1269,17 +1271,27 @@ fn scan_history(
 ) -> Result<Vec<Snapshot>, &'static str> {
     let days = first.iter_days().take_while(|day| *day < calendar.day);
     let dates: Vec<_> = earlier.into_iter().chain(days).collect();
-    let arguments = dates
-        .iter()
-        .enumerate()
-        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
+    let arguments = day_windows(&dates);
     let bytes = run_report(config, &calendar.zone, SESSION_GROUP, arguments, cancelled)?;
     let mut batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned an unreadable history report.")?;
-    if batch.schema_version != 1 {
+    if batch.windows.len() != dates.len() {
         return Err("The scanner did not return all history dates.");
     }
-    if batch.windows.len() != dates.len() {
+    read_days(&mut batch, dates, None)
+}
+
+fn day_windows(dates: &[NaiveDate]) -> impl Iterator<Item = String> {
+    let windows = dates.iter().enumerate();
+    windows.flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")])
+}
+
+fn read_days(
+    batch: &mut WindowBatch<Report>,
+    dates: Vec<NaiveDate>,
+    projects: Option<&Projects>,
+) -> Result<Vec<Snapshot>, &'static str> {
+    if batch.schema_version != 1 {
         return Err("The scanner did not return all history dates.");
     }
     dates
@@ -1290,9 +1302,90 @@ fn scan_history(
                 .windows
                 .remove(&format!("d{i}"))
                 .ok_or("A history date is missing from the report.")?;
-            read_usage(report, day, None, None)
+            read_usage(report, day, projects, None)
         })
         .collect()
+}
+
+/// What a Hub is sent about sessions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum SessionSharing {
+    #[default]
+    Off,
+    Usage,
+    /// With the names of the projects.
+    Projects,
+}
+
+impl SessionSharing {
+    fn read(value: &AtomicU8) -> Self {
+        match value.load(Ordering::Relaxed) {
+            0 => Self::Off,
+            1 => Self::Usage,
+            _ => Self::Projects,
+        }
+    }
+}
+
+/// The days of [`scan_history`] with the prices and the projects of their sessions, then today
+/// and, with projects, the projects of all time.
+struct SharedScan {
+    days: Vec<Snapshot>,
+    today: Snapshot,
+    projects: Option<crate::hub::projects::ProjectReport>,
+}
+
+struct ProjectReader<'a> {
+    agents: &'a agent_sources::AgentRoots,
+    titles: &'a mut TitleCache,
+    roots: &'a mut ProjectRoots,
+}
+
+fn scan_shared_history(
+    config: &Config,
+    calendar: &Calendar,
+    earlier: Vec<NaiveDate>,
+    first: NaiveDate,
+    reader: Option<ProjectReader<'_>>,
+    cancelled: impl Fn() -> bool,
+) -> Result<SharedScan, &'static str> {
+    let days = first.iter_days().take_while(|day| *day <= calendar.day);
+    let dates: Vec<_> = earlier.into_iter().chain(days).collect();
+    let everything: &[&str] = match reader {
+        Some(_) => &["--window", "all::"],
+        None => &[],
+    };
+    let everything = everything.iter().map(|&word| word.to_owned());
+    let windows = day_windows(&dates).chain(everything);
+    let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, windows);
+    let read = |report: &mut dyn Read| serde_json::from_reader(BufReader::new(report));
+    let mut batch: WindowBatch<Report> =
+        read_with_sources(config, command, SESSION_REPORT_LIMIT, read, &cancelled)?
+            .map_err(|_| "The scanner returned an unreadable history report.")?;
+    let mut folders = Projects::default();
+    let mut projects = None;
+    if let Some(reader) = reader {
+        let report = batch
+            .windows
+            .remove("all")
+            .ok_or("The scanner did not return project usage.")?;
+        let ProjectReader {
+            agents,
+            titles,
+            roots,
+        } = reader;
+        folders = Projects::read(&report, config, agents, titles, roots, &cancelled);
+        let report = read_projects(&report, &folders, calendar.day, ProjectRange::AllTime)?;
+        projects = Some(crate::hub::projects::ProjectReport::of_computer(&report));
+    }
+    let mut days = read_days(&mut batch, dates, Some(&folders))?;
+    let today = days.pop().ok_or("The scanner did not return today.")?;
+    Ok(SharedScan {
+        days,
+        today,
+        projects,
+    })
 }
 
 fn run_report(
@@ -2112,7 +2205,7 @@ pub enum Update {
     Notice(Option<String>),
     HubSessionDays(
         NaiveDate,
-        Result<Vec<history::SessionDay>, history::SessionDayError>,
+        Result<history::SharedDays, history::SessionDayError>,
     ),
     HubTitles(u64, Option<crate::transcripts::SharedCodexTitles>),
     Detail {
@@ -2139,7 +2232,7 @@ pub struct Collector {
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicU8>,
     watching_counts: Arc<AtomicU8>,
-    sharing_session_days: Arc<AtomicBool>,
+    sharing_session_days: Arc<AtomicU8>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
@@ -2192,7 +2285,7 @@ impl Collector {
         let show_home = Arc::clone(&watching_home);
         let watching_counts = Arc::new(AtomicU8::new(ModelWatch::Off as u8));
         let show_counts = Arc::clone(&watching_counts);
-        let sharing_session_days = Arc::new(AtomicBool::new(false));
+        let sharing_session_days = Arc::new(AtomicU8::new(SessionSharing::Off as u8));
         let share_days = Arc::clone(&sharing_session_days);
         let hub_title_epoch = Arc::new(AtomicU64::new(0));
         let share_titles = Arc::clone(&hub_title_epoch);
@@ -2961,9 +3054,26 @@ impl Collector {
                     {
                         let cancelled = || background_cancelled(history_overdue);
                         let first = history::window_start(calendar.day);
-                        let collect_sessions = share_days.load(Ordering::Relaxed);
+                        let sharing = SessionSharing::read(&share_days);
                         let earlier = store.earlier_days(first);
-                        let history = scan_history(&config, calendar, earlier, first, cancelled);
+                        let mut beside = None;
+                        let history = if sharing == SessionSharing::Off {
+                            scan_history(&config, calendar, earlier, first, cancelled)
+                        } else {
+                            let reader =
+                                (sharing == SessionSharing::Projects).then_some(ProjectReader {
+                                    agents: &agents,
+                                    titles: &mut titles,
+                                    roots: &mut project_roots,
+                                });
+                            scan_shared_history(
+                                &config, calendar, earlier, first, reader, cancelled,
+                            )
+                            .map(|scan| {
+                                beside = Some((scan.today, scan.projects));
+                                scan.days
+                            })
+                        };
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -2983,7 +3093,7 @@ impl Collector {
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
                                     let mut retained_days = Vec::new();
-                                    let mut shared = collect_sessions.then(|| Ok(Vec::new()));
+                                    let mut shared = beside.is_some().then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
                                     claim_sessions(&config, store);
                                     for day in days {
@@ -3022,14 +3132,18 @@ impl Collector {
                                         reconciled: saved,
                                         retained_days,
                                     });
-                                    if share_days.load(Ordering::Relaxed) {
-                                        let rows = if saved {
-                                            shared.unwrap_or(Err(
-                                                history::SessionDayError::Unavailable,
-                                            ))
-                                        } else {
-                                            Err(history::SessionDayError::Unavailable)
-                                        };
+                                    // A scan for another choice is followed by one for this.
+                                    if sharing != SessionSharing::Off
+                                        && SessionSharing::read(&share_days) == sharing
+                                    {
+                                        let rows = shared.filter(|_| saved).zip(beside).map_or(
+                                            Err(history::SessionDayError::Unavailable),
+                                            |(rows, (today, projects))| {
+                                                Ok(history::SharedDays::new(
+                                                    rows?, &today, projects,
+                                                ))
+                                            },
+                                        );
                                         send(Update::HubSessionDays(calendar.day, rows));
                                     }
                                     if !saved {
@@ -3251,8 +3365,11 @@ impl Collector {
         let _ = self.requests.send(Request::ModelReadout(watch));
     }
 
-    pub(crate) fn watch_hub_session_days(&self, enabled: bool) {
-        if !self.sharing_session_days.swap(enabled, Ordering::Relaxed) && enabled {
+    pub(crate) fn watch_hub_session_days(&self, sharing: SessionSharing) {
+        let previous = self
+            .sharing_session_days
+            .swap(sharing as u8, Ordering::Relaxed);
+        if previous != sharing as u8 && sharing != SessionSharing::Off {
             let _ = self.requests.send(Request::HubSessionDays);
         }
     }

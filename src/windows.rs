@@ -41,6 +41,7 @@ mod dashboard_window;
 mod dashboard_work;
 mod date_control;
 mod detail_tokens;
+mod device_work;
 mod devices;
 mod edge_dock;
 mod export;
@@ -118,7 +119,7 @@ use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
     FullScan, HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch,
-    RecentModelReports, Snapshot, Tool, Update, snapshot_totals,
+    RecentModelReports, SessionSharing, Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, muted};
@@ -2275,6 +2276,7 @@ struct TrayApp {
     home_settings: home::Settings,
     recap_invite: recap::Invite,
     recap_desk: recap::Desk,
+    device_desk: device_work::Desk,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
@@ -2538,6 +2540,7 @@ impl TrayApp {
             home_settings,
             recap_invite: recap::Invite::open(&state_root),
             recap_desk: recap::Desk::default(),
+            device_desk: device_work::Desk::default(),
             session_settings,
             appearance,
             model_settings,
@@ -3343,6 +3346,11 @@ impl TrayApp {
         if !self.dashboard_window.showing_recap() && self.recap_desk.clear() {
             crate::desktop_look::draw_glyphs_anew(ctx);
         }
+        let lists = self.dashboard_window.overview_period().is_some()
+            || self.dashboard_window.showing_recap();
+        if !lists || self.dashboard_window.device_scope().is_none() {
+            self.device_desk = Default::default();
+        }
         let pages = self.plugins.dashboard_pages();
         self.dashboard_window.limit_models(
             pages.contains(&DashboardPage::ModelIntelligence),
@@ -3372,28 +3380,37 @@ impl TrayApp {
                 } else {
                     dashboard_window::DeviceUsage::default()
                 };
-                let usage = if let Some(range) = derived {
-                    histories
+                let now = Utc::now();
+                if let Some(wait) = derived
+                    .and(histories.as_deref())
+                    .and_then(|history| scope.next_history_day(history, now))
+                    .and_then(|end| (end - now).to_std().ok())
+                {
+                    ctx.request_repaint_after(wait);
+                }
+                let read = |scope: &dashboard_window::DeviceState, local| match derived {
+                    Some(range) => histories
                         .as_deref()
-                        .and_then(|history| {
-                            let now = Utc::now();
-                            if let Some(wait) = scope
-                                .next_history_day(history, now)
-                                .and_then(|end| (end - now).to_std().ok())
-                            {
-                                ctx.request_repaint_after(wait);
-                            }
-                            scope.retained_usage(range, history, local, now)
-                        })
-                        .unwrap_or_default()
-                } else {
-                    scope.usage(period, local, Utc::now())
+                        .and_then(|history| scope.retained_usage(range, history, local, now))
+                        .unwrap_or_default(),
+                    None => scope.usage(period, local, now),
                 };
+                let usage = read(&scope, local);
+                let own = scope.local_usage().then_some(device_work::Device {
+                    name: None,
+                    usage: local,
+                });
+                let peers = scope.peers().map(|peer| device_work::Device {
+                    name: Some((peer.id.clone(), peer.name.clone())),
+                    usage: read(&scope.alone(&peer.id), Default::default()),
+                });
+                let devices = own.into_iter().chain(peers).collect();
+                let work = self.device_work_frame(&scope, period, devices, ctx);
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
                     period,
-                    usage,
+                    (usage, Some(work)),
                     self.currency.display(),
                     self.benchmark,
                 );
@@ -3482,6 +3499,60 @@ impl TrayApp {
         }
     }
 
+    /// What the other devices share of their sessions and projects.
+    fn device_works(
+        &mut self,
+        scope: &dashboard_window::DeviceState,
+        range: crate::projects::ProjectRange,
+        ctx: &Context,
+    ) -> Option<Result<Arc<Vec<Arc<crate::hub_client::work::DeviceWork>>>, &'static str>> {
+        let (hub, receiver) = (&self.hub, &self.hub_receiver);
+        let endpoint = || {
+            if scope.uses_hosted_hub() {
+                hub.as_ref()?.endpoint()
+            } else {
+                receiver.endpoint()
+            }
+        };
+        let today = Local::now().date_naive();
+        self.device_desk.works(scope, range, today, endpoint, ctx)
+    }
+
+    fn device_work_frame(
+        &mut self,
+        scope: &dashboard_window::DeviceState,
+        period: Period,
+        devices: Vec<device_work::Device>,
+        ctx: &Context,
+    ) -> device_work::Frame {
+        let today = Local::now().date_naive();
+        let range = dashboard::work_range(period);
+        let works = self.device_works(scope, range, ctx);
+        let here = scope.local_usage();
+        let (local, failed) = self.dashboard_window.work();
+        let local = local.filter(|report| here && report.projects.day == today);
+        // The sessions of the other devices don't wait for a failed scan of this one.
+        let known = !here || local.is_some() || failed.is_some();
+        let error = matches!(works, Some(Err(_)));
+        let work = works.and_then(Result::ok).filter(|_| known);
+        let work = work.map(|works| {
+            self.device_desk
+                .together(&works, local.as_ref(), range, today)
+        });
+        device_work::Frame {
+            work,
+            error,
+            live: if here {
+                Arc::clone(&self.home_sessions)
+            } else {
+                Default::default()
+            },
+            current: !matches!(period, Period::Yesterday),
+            aliases: self.model_settings.aliases.clone(),
+            devices,
+        }
+    }
+
     /// The histories of the devices on a Hub. The recap keeps what it can only learn now.
     fn device_histories(
         &mut self,
@@ -3512,6 +3583,10 @@ impl TrayApp {
             Some(scope) => Some(self.device_histories(scope, true, ctx)?),
             None => None,
         };
+        let range = crate::projects::ProjectRange::AllTime;
+        let works = scope
+            .as_ref()
+            .and_then(|scope| self.device_works(scope, range, ctx)?.ok());
         let report = match self.dashboard_window.recap_report()? {
             Ok(report) => report,
             Err(error) => return Some(Err(error)),
@@ -3521,7 +3596,7 @@ impl TrayApp {
         let every = self.dashboard_window.every_device();
         let data = self.recap_desk.gather(
             report,
-            scope.as_ref().zip(histories),
+            (scope.as_ref().zip(histories)).map(|(scope, histories)| (scope, histories, works)),
             Local::now().date_naive(),
             desktop_locale::language_of(ctx),
             every.then_some((&*billing, rates)),
@@ -3619,8 +3694,13 @@ impl TrayApp {
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         self.follow_usage_sender(own_hub, ctx);
         let sends = !self.quitting && self.usage_senders[1].sends();
-        let sharing_sessions = sends && self.hub_receiver.shares_sessions(own_hub);
-        self.collector.watch_hub_session_days(sharing_sessions);
+        let sharing = if sends {
+            self.hub_receiver.session_sharing(own_hub)
+        } else {
+            SessionSharing::Off
+        };
+        self.collector.watch_hub_session_days(sharing);
+        let sharing_sessions = sharing != SessionSharing::Off;
         if !sharing_sessions {
             self.hub_session_days = None;
         }
@@ -3663,7 +3743,7 @@ impl TrayApp {
             observed.map(|_| self.hub_usage_version),
             summary,
             own_hub,
-            |id, share_sessions, connection| {
+            |id, sharing, connection| {
                 let (snapshot, stamp) = observed?;
                 if snapshot.day != Local::now().date_naive() {
                     return None;
@@ -3692,19 +3772,27 @@ impl TrayApp {
                     .hub_session_days
                     .as_ref()
                     .filter(|(day, _)| freshness.history && *day == snapshot.day);
+                let projects = sharing == SessionSharing::Projects;
+                if projects {
+                    let days = days.and_then(|(_, days)| days.as_ref().ok());
+                    let known = days.and_then(|days| days.projects.as_ref());
+                    crate::hub_wire::add_projects(&mut summary, known);
+                }
                 let sessions = match days {
-                    _ if !share_sessions => Sessions::Disabled,
-                    Some((_, Ok(prior))) => {
+                    _ if sharing == SessionSharing::Off => Sessions::Disabled,
+                    Some((_, Ok(days))) => {
                         let mut room = crate::history::MAX_SHARED_SESSIONS;
-                        SessionDay::today(snapshot, &mut room).map_or(Sessions::TooLarge, |today| {
+                        let today = SessionDay::today(snapshot, days, &mut room);
+                        today.map_or(Sessions::TooLarge, |today| {
                             Sessions::Ready(Box::new(SessionSource {
                                 today,
-                                prior: prior.clone(),
+                                days: days.clone(),
                                 connection,
                                 titles: self
                                     .hub_title_owner
                                     .clone()
                                     .zip(self.hub_title_names.clone()),
+                                projects,
                             }))
                         })
                     }
