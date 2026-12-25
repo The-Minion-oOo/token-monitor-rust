@@ -488,6 +488,7 @@ impl Settings {
         };
         let system = ctx.system_theme();
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        crate::desktop_look::follow_expand_requests(ctx);
         saved.apply(ctx, system);
         Self {
             path,
