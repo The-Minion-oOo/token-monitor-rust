@@ -533,6 +533,9 @@ impl TrayApp {
         self.price_message = None;
         self.reset_collection();
         self.collection_settings.restarted(clear_archive);
+        // The new settings choose the folders for the scanner, so no scan of the old ones may
+        // still begin.
+        self.collector.stop();
         self.collector.restart(
             self.collection_settings.collector_config(),
             self.live_rate_enabled,

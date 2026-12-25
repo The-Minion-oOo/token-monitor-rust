@@ -3141,7 +3141,8 @@ impl Collector {
         }
     }
 
-    fn stop(&self) {
+    /// Ends the scans that run and starts none.
+    pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);
         let _ = self.requests.send(Request::Stop);
     }
