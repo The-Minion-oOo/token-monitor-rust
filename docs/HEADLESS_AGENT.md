@@ -16,7 +16,7 @@ Install the pinned Tokscale build for your platform. Put it on your path or pass
 ./target/release/token-monitor-agent setup
 ```
 
-Setup asks what this computer does, which Hub it uses, the name of the device, the tools to read and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
+Setup asks for the language first and goes on in it. Then it asks what this computer does, which Hub it uses, the name of the device, the tools to read and where Tokscale is. Enter alone keeps the value in brackets, and nothing is saved until the last question.
 
 | Role | What it does |
 | --- | --- |
@@ -24,7 +24,7 @@ Setup asks what this computer does, which Hub it uses, the name of the device, t
 | Hub | Collects the usage of other computers |
 | Both | Runs the Hub and adds the usage of this computer to it |
 
-The Hub listens on this computer only, unless I choose a private or Tailscale address. It always needs a secret. Setup never shows a saved one. It says only that there is one, and asks for it again when the address of the Hub changes. If only this computer uses the Hub, Enter creates a secret. On Windows the saved secret is encrypted for the signed-in user. On Linux and macOS it is plain text in a file that only that user can read. `TOKEN_MONITOR_RUST_HUB_SECRET` replaces the saved secret while it is set.
+The Hub listens on this computer only, unless I choose a private or Tailscale address. It always needs a secret. Setup never shows a saved one. It says only that there is one, and asks for it again when the address of the Hub changes. For a Hub on this computer, Enter creates a secret. If other devices need it, setup shows the new one once, so I can copy it. I can also type my own, and one with fewer than 16 characters needs a second confirmation. On Windows the saved secret is encrypted for the signed-in user. On Linux and macOS it is plain text in a file that only that user can read. `TOKEN_MONITOR_RUST_HUB_SECRET` replaces the saved secret while it is set.
 
 | Command | What it does |
 | --- | --- |
@@ -41,6 +41,8 @@ The setup is in `agent.json`, in one of these folders:
 - Linux: `~/.local/state/token-monitor-rust/agent`
 - macOS: `~/Library/Application Support/Token Monitor Rust/agent`
 
+If that file is damaged or has a role from a newer version, the agent says so and starts nothing. Setup then starts from defaults and keeps the old file as `agent.unreadable-1.json`. That copy still has the old secret, so delete it when you don’t need it. A language from a newer version falls back to the one of the system.
+
 Nothing starts by itself when I sign in. To have that, I give `token-monitor-agent run` to the service manager of the system. On Linux, a user service in `~/.config/systemd/user/token-monitor-agent.service` can look like this. `systemctl --user enable --now token-monitor-agent` turns it on.
 
 ```ini
@@ -51,6 +53,8 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 ```
+
+A service from before setup, which starts `token-monitor-agent` without arguments and with the secret in its environment, works as it did and ignores the saved setup. Add `run` to use what setup saved.
 
 ## Dashboard in the terminal
 
@@ -65,11 +69,11 @@ The dashboard shows the usage of this computer, with its trend, tools, models an
 | c | Filled chart or a line |
 | q or Ctrl+C | Quit |
 
-It is available in the seven languages of the app. Names in Chinese, Japanese and Korean keep the columns straight. In a small terminal it shows fewer parts, and below 38 columns it asks for more room. `NO_COLOR=1` turns the colors off. A console on Windows that doesn’t say what it is gets simpler characters.
+It is available in the seven languages of the app. Names in Chinese, Japanese and Korean keep the columns straight. In a small terminal it shows fewer parts, and below 38 columns it asks for more room. `NO_COLOR=1` turns the colors off. On a light background the colors get darker, if the terminal says what its background is. A console on Windows that doesn’t say what it is gets simpler characters.
 
 New usage of Codex and Claude shows up within about 15 seconds, unless the interval is longer than five minutes. The screen is only drawn again when something on it changed. Names from logs and from a Hub are shown without their control characters. Session titles, folders and IDs are not shown at all.
 
-Closing the terminal ends the dashboard and a Hub that runs in it. Use `run` as a service for one that stays. After quitting, Ctrl+C or a crash, the terminal is as it was before. If the process is killed, type `reset` on Linux or macOS, or open a new tab on Windows.
+Closing the terminal ends the dashboard and a Hub that runs in it. Use `run` as a service for one that stays. After quitting, Ctrl+C, a crash, or when the system ends it, the terminal is as it was before. If the process is killed, type `reset` on Linux or macOS, or open a new tab on Windows.
 
 There is no dashboard when the output goes to a file or a pipe, in CI, or with `TERM=dumb`. Limits aren’t part of it, because the agent doesn’t collect any.
 
@@ -87,7 +91,7 @@ If you select Cursor, put its usage exports in `tokscale/cursor-cache` under the
 
 ## With the desktop app
 
-The app and the agent read the same logs, so only one of them sends the usage of a computer at a time. The agent stops with a message while the app shares its usage or runs a Hub, or while another agent is running. If the agent was first, the app still opens and shows its own usage. It says under **Settings → Multi-device Sync** that the agent is sending, and takes over within 15 seconds after the agent stops.
+The app and the agent read the same logs, so only one of them sends the usage of a computer at a time. The agent stops with a message while the app shares its usage or runs a Hub, or while another agent is running. With both roles the Hub starts anyway, and its agent waits and sends within 15 seconds after the other program stops. If the agent was first, the app still opens and shows its own usage. It says under **Settings → Multi-device Sync** that the agent is sending, and takes over within 15 seconds after the agent stops.
 
 Both use one device ID, kept in the app’s folder for your user. The usage of one replaces the usage of the other on the Hub, also after you switch. An agent from before this keeps its ID, unless the app already has its own. In that case, remove the old device once under **Settings → Multi-device Sync**.
 

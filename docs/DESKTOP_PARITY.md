@@ -35,11 +35,12 @@ My tests check that every step fits the window in every language, that a finishe
 `token-monitor-agent` does what the `tm` command of Javis v0.113.0 does: the setup for an agent, a Hub or both, and a dashboard with the same views, keys, colors and layout. These parts differ:
 
 - It is the agent that was already there, so there is no second program to install. Its options work as before.
-- The dashboard is in the seven languages of the app, and wide characters keep the columns straight.
+- Setup, `status` and the dashboard are in the seven languages of the app, and wide characters keep the columns straight.
 - `status` takes the place of `doctor`. To change a choice, I run `setup` again.
+- The colors get darker on a light background.
 - The secret is encrypted on Windows, and a Hub listens on one address that I choose instead of all of them.
 - It has no limits, no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
-- It counts a computer once. If the app or another agent already sends the usage of this computer, it says so and doesn’t start.
+- It counts a computer once. If the app or another agent already sends the usage of this computer, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
 My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md)
 
