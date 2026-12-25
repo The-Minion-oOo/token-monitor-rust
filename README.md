@@ -34,7 +34,7 @@
 <table>
   <tr>
     <td valign="top" width="33%"><b>Know today’s total</b><br>Tokens and estimated cost for today, this month and all time, by tool and by model.</td>
-    <td valign="top" width="33%"><b>See limits before you hit them</b><br>See what’s left and when it resets. Codex uses its own sign-in and Claude Code its status line. You can add other providers in Settings.</td>
+    <td valign="top" width="33%"><b>See limits before you hit them</b><br>See what’s left and when it resets. Codex and Claude Code use their own sign-ins. You can add other providers in Settings.</td>
     <td valign="top" width="33%"><b>Find what used the most</b><br>Search your sessions, then open one to see the tokens behind each reply.</td>
   </tr>
   <tr>

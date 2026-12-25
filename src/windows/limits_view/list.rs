@@ -317,10 +317,22 @@ impl List {
         if entry.id == CODEX {
             rows::frame(ui, &mut *codex);
         } else if entry.id == CLAUDE {
-            note(
-                ui,
-                "Set up the Claude Code status line, then refresh after a reply.",
-            );
+            rows::frame(ui, |ui| {
+                let mut asks = parts.providers.asks_claude();
+                if rows::switch_row(ui, "Ask Claude Code for its limits", &mut asks) {
+                    changed |= parts.providers.set_asks_claude(asks).is_ok();
+                }
+                note(
+                    ui,
+                    "Runs Claude Code’s own usage command at each refresh, without a conversation. Needs Claude Code 2.1.178 or later.",
+                );
+                if !asks {
+                    note(
+                        ui,
+                        "Set up the Claude Code status line, then refresh after a reply.",
+                    );
+                }
+            });
         } else if tool_limits::report(entry.id).is_some() {
             rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
         } else {

@@ -1,3 +1,5 @@
+pub(in crate::windows) mod command;
+
 use super::history::Account;
 use super::rpc::{Error, Snapshot, Window};
 use crate::windows::limit_readings::{self, Provider, Quota};
@@ -7,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 const INPUT_LIMIT: u64 = 256 * 1024;
 const SNAPSHOT_LIMIT: u64 = 4096;
@@ -131,7 +135,36 @@ pub(in crate::windows) fn record(
     Ok(())
 }
 
-pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
+/// The last reading of the status line. When that is older than `recent`, Claude Code is asked
+/// with `command`, whose reading is newer.
+pub(super) fn read(
+    home: &Path,
+    command: Option<&command::Command>,
+    recent: Duration,
+    cancel: &AtomicBool,
+) -> Result<Snapshot, Error> {
+    let saved = status_line(home);
+    let recent = |saved: &Snapshot| {
+        let age = (Utc::now() - saved.checked).to_std();
+        !saved.windows.is_empty() && age.is_ok_and(|age| age < recent)
+    };
+    let command = command.filter(|_| !saved.as_ref().is_ok_and(recent));
+    match command.map(|command| command.read(home, cancel)) {
+        // Without a Claude Code that knows the command, the status line is all there is.
+        None | Some(Err(Error::Missing)) => saved,
+        Some(windows) => Ok(Snapshot {
+            checked: Utc::now(),
+            windows: windows?,
+            quota_session: None,
+            account: None,
+            plan: None,
+            credits: None,
+            reset_credits: None,
+        }),
+    }
+}
+
+fn status_line(home: &Path) -> Result<Snapshot, Error> {
     let saved: Saved =
         profile_json::read_limited(&path(home), SNAPSHOT_LIMIT).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -157,7 +190,8 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Utc, dashboard_quota, path, profile_json, record};
+    use super::command::Command;
+    use super::{Error, Utc, dashboard_quota, path, profile_json, read, record};
     use chrono::{DateTime, TimeDelta};
     use serde_json::json;
 
@@ -194,6 +228,30 @@ mod tests {
             [10080]
         );
         assert_eq!(send("personal", json!({})).windows().count(), 0);
+    }
+
+    #[test]
+    fn claude_code_is_asked_once_the_status_line_is_old() {
+        let dir = tempfile::tempdir().unwrap();
+        // There is no such program, so asking it ends with an error of its own.
+        let folder = dir.path().join("claude-probe");
+        let command = Command::stand_in(folder.clone(), dir.path().join("missing"));
+        let read = |command| {
+            let recent = std::time::Duration::from_secs(60);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            read(dir.path(), command, recent, &cancel).map(|snapshot| snapshot.windows.len())
+        };
+        assert_eq!(read(None), Err(Error::Missing));
+        assert_eq!(read(Some(&command)), Err(Error::Unavailable));
+        let reset = (Utc::now() + TimeDelta::hours(2)).timestamp();
+        for (age, asked) in [(0, Ok(1)), (61, Err(Error::Unavailable))] {
+            let window = json!({ "used_percentage": 12.0, "resets_at": reset });
+            let checked = Utc::now() - TimeDelta::seconds(age);
+            let saved = json!({ "checked": checked, "five_hour": window });
+            profile_json::write(&path(dir.path()), &saved).unwrap();
+            assert_eq!(read(Some(&command)), asked);
+            assert_eq!(read(None), Ok(1));
+        }
     }
 
     #[test]
