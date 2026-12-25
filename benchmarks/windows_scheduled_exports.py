@@ -150,7 +150,29 @@ def rust_outcome(root, env, command, out, port, secret, prior, yesterday):
         return after
 
     after = run_app(root, env, command, second_run, True)
-    return {'initial': initial, 'afterNewTurn': after, 'manualBytesMatched': True,
+    schedule = root / 'usage/export-schedule.json'
+    saved = json.loads(schedule.read_text(encoding='utf-8'))
+    schedule.write_text(json.dumps({**saved, 'period': 'all'}), encoding='utf-8')
+
+    def third_run(process):
+        events = RenderEvents(process)
+        wait_event(process, events, 'updated')
+        together, files = exported(out, False)
+        metric(together, 660, 0.00476)
+        daily = read_csv(out / 'token-monitor-daily.csv')
+        models = read_csv(out / 'token-monitor-daily-models.csv')
+        assert sum(int(row['tokens']) for row in daily) == 920
+        assert sum(int(row['total_tokens']) for row in models) == 920
+        stamps = file_state(files)
+        wait_event(process, events, 'unchanged')
+        assert file_state(files) == stamps
+        send_command(process, 'quit')
+        process.wait(timeout=12)
+        return together
+
+    together = run_app(root, env, command, third_run, True)
+    return {'initial': initial, 'afterNewTurn': after, 'allRangesTogether': together,
+            'manualBytesMatched': True,
             'idleTickUnchangedWhileHidden': True, 'restartKeptFileStamps': True,
             'csvLockReported': True, 'jsonLockReported': True, 'failedWritesKeptBothFiles': True,
             'retrySucceededWhileHidden': True}
