@@ -1,15 +1,23 @@
+use crate::calendar::activity_start;
 #[cfg(windows)]
 use crate::history::{DailyTotal, History};
 #[cfg(windows)]
 use crate::hub::{LOCAL_DEVICE_ID, Published};
-use crate::scanner_report::{ByTool, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts};
+use crate::scanner_report::{
+    ByTool, Graph, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts,
+};
 #[cfg(windows)]
 use crate::usage::{RecentModelReports, Snapshot, month_start};
 #[cfg(windows)]
 use chrono::SecondsFormat;
-use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+/// Later days keep the kinds of tokens in an upload, as in Javis's app. Earlier ones have totals.
+const COMPONENT_DAYS: u64 = 30;
+/// The totals of the periods and the limits have to fit beside the history in an upload.
+const MAX_HISTORY_BYTES: usize = 768 * 1024;
 
 // The archive retains totals by tool. Only the live observation has component counts.
 struct Breakdown {
@@ -68,7 +76,6 @@ impl Breakdown {
         }))
     }
 
-    #[cfg(windows)]
     fn history_point(&self, date: NaiveDate) -> Option<Value> {
         let total = self.total()?;
         let mut point = json!({ "date": date, "tokens": total, "unpricedTokens": total });
@@ -101,6 +108,84 @@ impl Breakdown {
         point["tokenComponentsAvailable"] = self.components.is_some().into();
         Some(point)
     }
+
+    /// A day whose costs are known too.
+    fn priced_point(
+        date: NaiveDate,
+        usage: &ByTool<ModelUsage>,
+        components: bool,
+    ) -> Option<Value> {
+        let tokens = usage.map(|usage| usage.tokens);
+        let day = Self {
+            totals: tokens.map(Tokens::total),
+            components: components.then_some(tokens),
+        };
+        let mut point = day.history_point(date)?;
+        let mut sum = ModelUsage::default();
+        for (tool, usage) in Tool::ALL.into_iter().zip(usage) {
+            sum.add(*usage).ok()?;
+            if let Some(row) = point["perClient"].get_mut(tool.id()) {
+                add_price(row, usage);
+            }
+        }
+        add_price(&mut point, &sum);
+        Some(point)
+    }
+}
+
+fn add_price(row: &mut Value, usage: &ModelUsage) {
+    row["unpricedTokens"] = usage.unpriced_tokens.into();
+    if usage.unpriced_tokens < usage.tokens.total() || usage.cost_usd > 0.0 {
+        row["cost"] = json!(usage.cost_usd);
+    }
+}
+
+/// The daily history as a Hub reads it. A very large one starts later.
+fn upload_history(mut daily: Vec<Value>, today: NaiveDate) -> Option<Value> {
+    while !daily.is_empty() {
+        let mut history = crate::hub::history::local(&daily, today);
+        // The Hub finds the covered dates itself.
+        history.as_object_mut()?.remove("coverage");
+        if serde_json::to_vec(&history).ok()?.len() <= MAX_HISTORY_BYTES {
+            return Some(history);
+        }
+        daily.drain(..daily.len().div_ceil(2));
+    }
+    None
+}
+
+/// The history of a scan, with today as its period shows it, because a Hub compares the two.
+pub(crate) fn scanned_history(graph: &Graph, today: &ModelReport) -> Option<Value> {
+    let day = today.day;
+    // The scan covers the days without usage too, also those of the first month.
+    let earliest = graph.contributions.iter().map(|row| row.date).min();
+    let first = earliest
+        .map_or(day, |date| date.min(day))
+        .with_day(1)?
+        .max(activity_start(day));
+    let mut days: BTreeMap<_, _> = first
+        .iter_days()
+        .take_while(|date| *date <= day)
+        .map(|date| (date, empty_tool_counts::<ModelUsage>()))
+        .collect();
+    for row in graph.contributions.iter().filter(|row| row.date < day) {
+        if let Some(usage) = days.get_mut(&row.date) {
+            for client in &row.clients {
+                usage[client.client.tool.index()]
+                    .add(client.usage().ok()?)
+                    .ok()?;
+            }
+        }
+    }
+    for (tool, usage) in &today.tools {
+        days.get_mut(&day)?[tool.index()] = *usage;
+    }
+    let recent = day.checked_sub_days(Days::new(COMPONENT_DAYS - 1))?;
+    let daily = days
+        .iter()
+        .filter_map(|(&date, usage)| Breakdown::priced_point(date, usage, date >= recent))
+        .collect();
+    upload_history(daily, day)
 }
 
 #[derive(Default)]
@@ -208,11 +293,11 @@ pub fn snapshot(
         recent,
         observed,
     );
-    let daily = days
+    let daily: Vec<_> = days
         .iter()
         .filter_map(|(&day, d)| d.history_point(day))
         .collect();
-    let history = crate::hub::history::local(daily, snapshot.day);
+    let history = crate::hub::history::local(&daily, snapshot.day);
     device["receivedAt"] = device["updatedAt"].clone();
     device["historyAvailable"] = (!history["daily"].as_array().is_none_or(Vec::is_empty)).into();
     let mut stats = json!({

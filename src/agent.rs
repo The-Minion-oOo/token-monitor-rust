@@ -703,7 +703,13 @@ impl Sender {
             report.scan().await;
             let started = Instant::now();
             let overview = scanner.overview(report.wants_sessions()).await?;
-            let body = scanner.update(&overview.reports, &self.device, name, *interval)?;
+            let body = scanner.update(
+                &overview.reports,
+                overview.graph.as_ref(),
+                &self.device,
+                name,
+                *interval,
+            )?;
             report.scanned(overview, started.elapsed());
             Ok(body)
         };
