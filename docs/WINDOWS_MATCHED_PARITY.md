@@ -1805,6 +1805,32 @@ These parts are still different:
 
 For a capture with a generated profile, start the app with `--benchmark` and send `devices`, `trends` or `provider-status` on standard input.
 
+## Yearly recap
+
+I compared the recap with Javis v0.114.0. Both apps read the same generated year of 230 active days, with 1180 × 760 windows in Dark and Light, one run in Japanese and one at 720 × 640. I looked at every scene in pairs. The figures, scenes, order, texts and timing are the same, and the saved cards match in 4:5, 1:1 and 16:9. The names in the pictures are made up. [How the recap works](WINDOWS_RECAP.md)
+
+![Four dark scenes of the recap, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/dashboard-recap-scenes.jpg)
+
+![The last scene with the card in Dark and Light mode, Rust on the left and Javis v0.114.0 on the right](assets/windows-matched/dashboard-recap-card.jpg)
+
+| State, 1180 × 760 | Javis v0.114.0 | Rust release build |
+| --- | --- | --- |
+| Playing | 32% CPU, 9.4% GPU, 396 MiB | 6.5% CPU, 3.0% GPU, 150 MiB |
+| Paused | 18% CPU, 6.6% GPU, 358 MiB | 0.1% CPU, 0% GPU, 151 MiB |
+| Finished | 11% CPU, 1.1% GPU, 419 MiB | 0.1% CPU, 0% GPU, 165 MiB |
+| Dashboard closed | 12% CPU, 1.0% GPU, 332 MiB | 0.1% CPU, 0% GPU, 154 MiB |
+
+These are single runs of 30 to 50 seconds on my PC, with each app in a hidden desktop. CPU is a share of one core, GPU is the sum of the engines Windows reports, and memory is what only that app’s processes use. Before its first recap the Rust app used 114 MiB with the Dashboard closed. After a visit the app’s data and glyphs are gone again. The process still keeps about 15 to 35 MiB more than before: partly free space in its heap, and the rest outside the heap. The amount changes from visit to visit, but it didn’t keep growing over seven in a row. Javis’s other work, such as collecting usage, is in his figures too, so the rows show the whole app and not the recap alone.
+
+These parts are still different:
+
+- The longest single run appears in the active time chapter only here. In the Javis run it was missing, although his texts have it.
+- Words fade in without the short blur that Javis gives them.
+- Digits made of particles use Segoe UI Semibold, where Javis uses the bold face. Chinese, Japanese and Korean headings are in regular weight.
+- If the graphics card can’t draw the particles, Javis shows a plainer picture with fewer marks. The Rust page shows the words alone.
+- Sessions and projects come from this computer only, and the page says so. Javis also has them from other devices.
+- Hourly use, projects and sessions of this computer aren’t sent to a Hub, so a recap on another device doesn’t include them.
+
 ## Windows Settings look
 
 I compared Settings and the main window with the Javis v0.108.0 styles and with captures of Javis v0.109.0. Both apps used the same generated usage in isolated profiles, at 480 × 900 with the text at the same size. The Rust window had **Glass** at 100, so the background was opaque.
