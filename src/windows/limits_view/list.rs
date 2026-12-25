@@ -885,8 +885,6 @@ pub(in crate::windows) fn home_order(ui: &mut Ui, providers: &mut Providers) {
     if entries.is_empty() {
         return;
     }
-    ui.add_space(6.0);
-    ui.label(phrase(ui, "Home limit providers"));
     note(
         ui,
         "Choose which limit providers appear on Home. Default is least remaining first; drag here to use a custom order.",

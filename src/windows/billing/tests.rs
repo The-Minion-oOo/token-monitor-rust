@@ -1,9 +1,9 @@
 use super::super::appearance::text_that_does_not_fit;
 use super::super::billing_editor::Armed;
-use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
 use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
 use super::*;
+use crate::desktop_look::rows::clicked as draw;
 use crate::usage::{Tool, parse_lifetime};
 use serde_json::json;
 use std::fs;

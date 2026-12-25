@@ -500,6 +500,31 @@ pub(crate) fn row(
     row_as(ui, title, title, undo, width, control)
 }
 
+/// A [`row`] with a note right below its title, beside the control when there is room.
+pub(crate) fn note_row(
+    ui: &mut Ui,
+    title: &str,
+    text: &str,
+    width: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    let widest = text_width(ui, phrase(ui, title)).max(text_width(ui, phrase(ui, text)));
+    if widest + 32.0 + width > ui.available_width() {
+        row(ui, title, None, width, |ui, _| control(ui));
+        note(ui, text);
+        return;
+    }
+    divider(ui);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(phrase(ui, title));
+            note(ui, text);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+}
+
 /// A [`row`] whose title changes. `id` stays the same, so its control keeps the focus.
 fn row_as(
     ui: &mut Ui,
@@ -1128,7 +1153,8 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
             .inner;
         let track = ui
             .scope(|ui| {
-                ui.spacing_mut().slider_width = width;
+                // The handle stays inside the track.
+                ui.spacing_mut().slider_width = width + 11.0;
                 ui.spacing_mut().interact_size.y = 16.0;
                 let widgets = &mut ui.visuals_mut().widgets;
                 for state in [
@@ -1363,7 +1389,13 @@ pub(crate) fn fold_row(
 
 /// Draws one frame, or clicks the topmost control with that name and draws the next one.
 #[cfg(test)]
-pub(crate) fn clicked<T>(click: Option<&str>, mut add: impl FnMut(&mut Ui) -> T) -> T {
+pub(crate) fn clicked<T>(click: Option<&str>, add: impl FnMut(&mut Ui) -> T) -> T {
+    clicked_all(click.as_slice(), add)
+}
+
+/// Like [`clicked`] for several clicks in the same window.
+#[cfg(test)]
+pub(crate) fn clicked_all<T>(names: &[&str], mut add: impl FnMut(&mut Ui) -> T) -> T {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut draw = |events| {
@@ -1383,31 +1415,31 @@ pub(crate) fn clicked<T>(click: Option<&str>, mut add: impl FnMut(&mut Ui) -> T)
         let tree = output.platform_output.accesskit_update.unwrap();
         (result.unwrap(), tree)
     };
-    let (result, _) = draw(Vec::new());
-    let Some(name) = click else {
-        return result;
-    };
-    // A drawer is only measured in its first frame.
-    let (_, tree) = draw(Vec::new());
-    let (target, node) = tree
-        .nodes
-        .iter()
-        .filter(|(_, node)| {
-            node.label() == Some(name) && node.role() != egui::accesskit::Role::Label
-        })
-        .min_by(|(_, a), (_, b)| {
-            let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
-            top(a).total_cmp(&top(b))
-        })
-        .unwrap_or_else(|| panic!("no control named {name}"));
-    assert!(!node.is_disabled(), "{name} is disabled");
-    let click = egui::accesskit::ActionRequest {
-        action: egui::accesskit::Action::Click,
-        target_tree: egui::accesskit::TreeId::ROOT,
-        target_node: *target,
-        data: None,
-    };
-    draw(vec![egui::Event::AccessKitActionRequest(click)]).0
+    let (mut result, _) = draw(Vec::new());
+    for name in names {
+        // A drawer is only measured in its first frame.
+        let (_, tree) = draw(Vec::new());
+        let (target, node) = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label() == Some(*name) && node.role() != egui::accesskit::Role::Label
+            })
+            .min_by(|(_, a), (_, b)| {
+                let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
+                top(a).total_cmp(&top(b))
+            })
+            .unwrap_or_else(|| panic!("no control named {name}"));
+        assert!(!node.is_disabled(), "{name} is disabled");
+        let click = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *target,
+            data: None,
+        };
+        result = draw(vec![egui::Event::AccessKitActionRequest(click)]).0;
+    }
+    result
 }
 
 /// The labels drawn by a settings panel and whether each one is enabled.

@@ -1,6 +1,6 @@
 use super::appearance::Palette;
-use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::{Look, bold, icons, outlined, rows};
+use crate::desktop_locale::phrase;
+use crate::desktop_look::{Look, bold, outlined, rows};
 use eframe::egui::{
     self, Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Stroke, Ui,
     Vec2, vec2,
@@ -26,6 +26,31 @@ pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), description)
     });
     response.on_hover_cursor(egui::CursorIcon::Grab)
+}
+
+/// A [`grip`] at `place` that shows only while the pointer is on its row or it has the focus.
+pub(super) fn quiet_grip(ui: &mut Ui, row: Rect, place: Rect, description: &str) -> Response {
+    let id = ui.scope_id().with("grip");
+    let focused = ui.data(|data| data.get_temp(id)).unwrap_or(false);
+    let shown = focused || ui.rect_contains_pointer(row);
+    let place = egui::UiBuilder::new().scope_id(id).max_rect(place);
+    let handle = ui
+        .scope_builder(place, |ui| {
+            if !shown {
+                ui.set_opacity(0.0);
+            }
+            grip(ui, description)
+        })
+        .inner;
+    if handle.clicked() {
+        handle.request_focus();
+    }
+    let focus = handle.has_focus();
+    if focus != focused {
+        ui.data_mut(|data| data.insert_temp(id, focus));
+        ui.ctx().request_repaint();
+    }
+    handle
 }
 
 /// Where the arrow, Home and End keys move the row whose control has the focus.
@@ -79,50 +104,6 @@ pub(super) fn drop<T: Copy + PartialEq + Send + Sync + 'static>(
     let boundary = index + usize::from(after);
     row.dnd_release_payload::<T>()
         .map(|_| (dragged, boundary - usize::from(source < boundary)))
-}
-
-pub(super) fn edit<const N: usize>(
-    ui: &mut Ui,
-    labels: [&'static str; N],
-    mut hidden: Option<&mut [bool; N]>,
-) -> Option<(usize, usize)> {
-    let mut movement = None;
-    for (index, label) in labels.into_iter().enumerate() {
-        ui.push_id(label, |ui| {
-            let mut buttons = |ui: &mut Ui| {
-                for (icon, name, enabled, target) in [
-                    (icons::CHEVRON_DOWN, "Down", index + 1 < N, index + 1),
-                    (icons::CHEVRON_UP, "Up", index > 0, index.wrapping_sub(1)),
-                ] {
-                    let tooltip = if name == "Up" {
-                        "Move {name} up"
-                    } else {
-                        "Move {name} down"
-                    };
-                    let tooltip = fill(ui, tooltip, &[("name", &phrase(ui, label))]);
-                    let button = ui
-                        .add_enabled_ui(enabled, |ui| rows::named_icon_button(ui, icon, name))
-                        .inner
-                        .on_hover_text(tooltip);
-                    if button.clicked() {
-                        movement = Some((index, target));
-                    }
-                }
-            };
-            let width = 80.0;
-            if let Some(hidden) = &mut hidden {
-                let mut shown = !hidden[index];
-                rows::row(ui, label, None, width, |ui, _| {
-                    rows::switch(ui, label, &mut shown);
-                    buttons(ui);
-                });
-                hidden[index] = !shown;
-            } else {
-                rows::row(ui, label, None, width, |ui, _| buttons(ui));
-            }
-        });
-    }
-    movement
 }
 
 /// How an item looks in a composer.

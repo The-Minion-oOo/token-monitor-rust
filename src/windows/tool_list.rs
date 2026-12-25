@@ -758,8 +758,8 @@ fn glyph(ui: &mut Ui, icon: Icon, name: &str, tool: Tool, on: bool, shown: bool)
 
 #[cfg(test)]
 mod tests {
-    use super::super::collection_settings::tests::frame;
     use super::*;
+    use crate::desktop_look::rows::clicked as frame;
     use std::fs;
 
     const USED: Found = Found {

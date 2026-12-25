@@ -1,9 +1,9 @@
 use super::super::billing_services::Account;
 use super::super::billing_summary::{Frame, Overview, ServiceCosts};
-use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::Binding;
 use super::super::subscriptions::tests::{day, period, records, shared, top_ups};
 use super::*;
+use crate::desktop_look::rows::clicked as draw;
 use crate::desktop_look::rows::drawn;
 use serde_json::{Value, json};
 

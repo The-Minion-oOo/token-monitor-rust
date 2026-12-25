@@ -3916,6 +3916,63 @@ impl TrayApp {
         }
     }
 
+    /// What a page shows below its total.
+    fn page_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame, page: Page) {
+        match page {
+            Page::Settings => self.settings_ui(ui, frame),
+            Page::Sessions => {
+                self.session_history_ui(ui);
+            }
+            Page::Tools => {
+                self.tools_usage_ui(ui);
+            }
+            Page::Models => {
+                self.model_usage_ui(ui);
+            }
+            Page::Limits => {
+                self.limits_page(ui);
+            }
+            Page::ProviderStatus => {
+                self.provider_status.icons = display_options::Options::of(ui.ctx()).tool_icons;
+                self.provider_status.page(ui);
+            }
+            Page::Plugins => match self.plugins.page(ui) {
+                Some(PluginPageAction::Settings) => self.open_plugin_settings(ui.ctx()),
+                Some(PluginPageAction::Choose) => {
+                    if let Some(path) =
+                        desktop_plugins::choose_windows(frame_window(frame).unwrap_or_default())
+                    {
+                        self.plugins.review(path, ui.ctx());
+                    }
+                }
+                None => {}
+            },
+            Page::Devices => {
+                self.devices_ui(ui);
+            }
+            Page::Trends => {
+                self.trends_ui(ui);
+            }
+            Page::Dashboard => {
+                self.dashboard_ui(ui);
+            }
+            Page::Projects => {
+                self.projects_ui(ui);
+            }
+            Page::Subscriptions | Page::TopUps => {
+                let kind = if page == Page::TopUps {
+                    subscriptions::Kind::TopUp
+                } else {
+                    subscriptions::Kind::Subscription
+                };
+                let frame = self.billing_frame();
+                let mut billing = self.billing.lock().expect("Billing");
+                billing.page(ui, frame, kind);
+            }
+            Page::Usage => self.home_ui(ui),
+        }
+    }
+
     fn home_ui(&mut self, ui: &mut Ui) {
         if self.home_settings.shows(home::Section::Devices) {
             self.read_devices(ui.ctx());
@@ -5442,77 +5499,7 @@ impl eframe::App for TrayApp {
                         return;
                     }
                 }
-                match self.page {
-                    Page::Settings => {
-                        self.settings_ui(ui, frame);
-                        return;
-                    }
-                    Page::Sessions => {
-                        self.session_history_ui(ui);
-                        return;
-                    }
-                    Page::Tools => {
-                        self.tools_usage_ui(ui);
-                        return;
-                    }
-                    Page::Models => {
-                        self.model_usage_ui(ui);
-                        return;
-                    }
-                    Page::Limits => {
-                        self.limits_page(ui);
-                        return;
-                    }
-                    Page::ProviderStatus => {
-                        self.provider_status.icons =
-                            display_options::Options::of(ui.ctx()).tool_icons;
-                        self.provider_status.page(ui);
-                        return;
-                    }
-                    Page::Plugins => {
-                        match self.plugins.page(ui) {
-                            Some(PluginPageAction::Settings) => self.open_plugin_settings(ui.ctx()),
-                            Some(PluginPageAction::Choose) => {
-                                if let Some(path) = desktop_plugins::choose_windows(
-                                    frame_window(frame).unwrap_or_default(),
-                                ) {
-                                    self.plugins.review(path, ui.ctx());
-                                }
-                            }
-                            None => {}
-                        }
-                        return;
-                    }
-                    Page::Devices => {
-                        self.devices_ui(ui);
-                        return;
-                    }
-                    Page::Trends => {
-                        self.trends_ui(ui);
-                        return;
-                    }
-                    Page::Dashboard => {
-                        self.dashboard_ui(ui);
-                        return;
-                    }
-                    Page::Projects => {
-                        self.projects_ui(ui);
-                        return;
-                    }
-                    Page::Subscriptions | Page::TopUps => {
-                        let kind = if self.page == Page::TopUps {
-                            subscriptions::Kind::TopUp
-                        } else {
-                            subscriptions::Kind::Subscription
-                        };
-                        let frame = self.billing_frame();
-                        let mut billing = self.billing.lock().expect("Billing");
-                        billing.page(ui, frame, kind);
-                        return;
-                    }
-                    Page::Usage => (),
-                }
-                self.home_ui(ui);
+                self.page_ui(ui, frame, page);
             });
         detail_tokens::finish_frame(ui.ctx());
         if free_escape(ui.ctx()) && self.bubble.shown() && !self.shortcuts.is_recording() {

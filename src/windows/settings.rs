@@ -192,6 +192,7 @@ impl TrayApp {
                 "Token Monitor settings and usage",
             ),
         ];
+        ui.add_space(3.0);
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
             .auto_shrink([false, true])
@@ -268,7 +269,12 @@ impl TrayApp {
             });
         if ui.available_height() > 90.0 {
             ui.add_space(8.0);
-            self.headline_ui(ui, self.shown_view());
+            let view = self.shown_view();
+            self.headline_ui(ui, view);
+            // The page stays in sight below the sections, as far as there is room.
+            if ui.available_height() > 60.0 {
+                self.page_ui(ui, frame, view);
+            }
         }
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {
@@ -348,11 +354,8 @@ impl TrayApp {
                     } else if view == Page::Sessions {
                         titles_changed = self.session_settings.ui(ui);
                     } else {
-                        if let Some(range) = self.home_settings.ui(ui) {
-                            self.period = self.home_settings.visible_range(range);
-                        }
+                        self.home_settings.ui(ui, &mut self.limit_providers);
                         self.display.home_ui(ui);
-                        limits_view::list::home_order(ui, &mut self.limit_providers);
                     }
                 });
                 if titles_changed {
@@ -489,6 +492,7 @@ impl TrayApp {
             marks::paint_app(ui, rect.shrink(2.0));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(4.0);
                 ui.label(bold(ui, "Token Monitor Rust").size(scaled(ui, 12.0)));
                 let about = concat!(
                     "v",
@@ -575,11 +579,11 @@ impl TrayApp {
             Change::Restart => self.restart_collection(ctx, false),
             Change::FullScan => self.collector.full_scan(),
             Change::ClearArchive => self.restart_collection(ctx, true),
+            Change::SeparateQoder(separate) => self.display.separate_qoder(ctx, separate),
         }
     }
 
     pub(super) fn restart_collection(&mut self, ctx: &egui::Context, clear_archive: bool) {
-            Change::SeparateQoder(separate) => self.display.separate_qoder(ctx, separate),
         let wake = ctx.clone();
         self.refreshing_prices = false;
         self.price_message = None;
