@@ -1,8 +1,9 @@
 //! What `setup` saves, so that the agent starts without options.
 
+use super::texts::Text;
 use super::{Options, invalid, parse_clients};
 use crate::hub::{DEFAULT_BIND, HubSettings, SECRET_ENV};
-use crate::language::Language;
+use crate::language::{Language, preferred_languages};
 use crate::profile_json;
 use crate::standalone;
 use crate::this_computer;
@@ -58,17 +59,12 @@ impl Secret {
     }
 
     #[cfg(windows)]
-    pub(super) fn open(&self) -> io::Result<String> {
+    pub(super) fn open(&self) -> Option<String> {
         use base64::Engine;
-        let secret = base64::engine::general_purpose::STANDARD
+        let bytes = base64::engine::general_purpose::STANDARD
             .decode(&self.0)
-            .ok()
-            .and_then(|bytes| crate::dpapi::unprotect(&bytes, None).ok());
-        secret
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(|| {
-                invalid("This Windows user cannot read the saved secret. Run setup again.")
-            })
+            .ok()?;
+        String::from_utf8(crate::dpapi::unprotect(&bytes, None).ok()?).ok()
     }
 
     #[cfg(not(windows))]
@@ -77,8 +73,8 @@ impl Secret {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn open(&self) -> io::Result<String> {
-        Ok(self.0.clone())
+    pub(super) fn open(&self) -> Option<String> {
+        Some(self.0.clone())
     }
 }
 
@@ -158,22 +154,32 @@ impl Settings {
         profile_json::write(&path(folder), self)
     }
 
-    fn secret_of(saved: Option<&Secret>, environment: Option<&str>) -> io::Result<String> {
+    /// The language for the user, when the choice is the one of the system.
+    pub(super) fn shown_in(&self) -> Language {
+        match self.language {
+            Language::System => Language::from_preferences(preferred_languages()),
+            language => language,
+        }
+    }
+
+    pub(super) fn problem(&self, text: Text) -> io::Error {
+        invalid(text.of(self.shown_in()))
+    }
+
+    fn secret_of(&self, saved: Option<&Secret>, environment: Option<&str>) -> io::Result<String> {
         match (environment, saved) {
             (Some(secret), _) => Ok(secret.to_owned()),
-            (None, Some(saved)) => saved.open(),
-            (None, None) => Err(invalid(
-                "This role has no secret yet. Run token-monitor-agent setup.",
-            )),
+            (None, Some(saved)) => saved.open().ok_or_else(|| self.problem(Text::ClosedSecret)),
+            (None, None) => Err(self.problem(Text::NoSecret)),
         }
     }
 
     pub(super) fn hub_secret(&self, environment: Option<&str>) -> io::Result<String> {
-        Self::secret_of(self.secret.as_ref(), environment)
+        self.secret_of(self.secret.as_ref(), environment)
     }
 
     pub(super) fn own_secret(&self, environment: Option<&str>) -> io::Result<String> {
-        Self::secret_of(self.own_secret.as_ref(), environment)
+        self.secret_of(self.own_secret.as_ref(), environment)
     }
 
     /// The Hub on this computer.
@@ -217,12 +223,10 @@ impl Settings {
     /// What reads the usage of this computer. It has no secret.
     pub(super) fn collector(&self, folder: &Path) -> io::Result<Options> {
         if !(1..=1800).contains(&self.interval) {
-            return Err(invalid("Choose an interval from 1 to 1800 seconds."));
+            return Err(self.problem(Text::BadSeconds));
         }
         if self.scanner.as_os_str().is_empty() {
-            return Err(invalid(
-                "This role has not been set up yet. Run token-monitor-agent setup.",
-            ));
+            return Err(self.problem(Text::NotSetUp));
         }
         Ok(Options {
             hub: String::new(),

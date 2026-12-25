@@ -1,7 +1,10 @@
 //! `token-monitor-agent status`: what is set up and whether it works, without a secret.
 
 use super::settings::{Role, Settings, environment_secret, path};
-use super::{Sender, client, invalid, term};
+use super::setup::table;
+use super::texts::Text;
+use super::words::Word;
+use super::{Sender, client, term};
 use crate::hub::SECRET_ENV;
 use crate::hub_endpoint::{Endpoint, read_json};
 use crate::language::Language;
@@ -25,22 +28,22 @@ pub(super) fn run(folder: &Path) -> io::Result<()> {
     let settings = Settings::open(folder)?;
     let role = settings
         .role
-        .ok_or_else(|| invalid("Choose a role first with token-monitor-agent setup."))?;
+        .ok_or_else(|| settings.problem(Text::NoRole))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let environment = environment_secret();
     let rows = runtime.block_on(rows(&settings, role, folder, environment.as_deref()));
-    for row in &rows {
+    let lines: Vec<_> = rows
+        .iter()
+        .map(|row| (row.name, term::printable(&row.value)))
+        .collect();
+    for (row, line) in rows.iter().zip(table(&lines)) {
         let mark = if row.problem { '!' } else { ' ' };
-        say(format_args!(
-            "{mark} {:<10} {}",
-            row.name,
-            term::printable(&row.value)
-        ))?;
+        say(format_args!("{mark} {line}"))?;
     }
     if rows.iter().any(|row| row.problem) {
-        return Err(io::Error::other("Something needs attention."));
+        return Err(settings.problem(Text::NeedsAttention));
     }
     Ok(())
 }
@@ -51,22 +54,23 @@ async fn rows(
     folder: &Path,
     environment: Option<&str>,
 ) -> Vec<Row> {
+    let language = settings.shown_in();
     let mut rows = Vec::new();
-    let mut add = |name, value: Result<String, String>| {
+    let mut add = |name: Text, value: Result<String, String>| {
         let problem = value.is_err();
         let value = value.unwrap_or_else(|problem| problem);
         rows.push(Row {
-            name,
+            name: name.of(language),
             value,
             problem,
         });
     };
     let what = match role {
-        Role::Agent => "Agent, sends the usage of this computer to a Hub",
-        Role::Hub => "Hub, collects the usage of other computers",
-        Role::Both => "Hub and agent, collects usage and adds that of this computer",
+        Role::Agent => Text::RoleAgent,
+        Role::Hub => Text::RoleHub,
+        Role::Both => Text::RoleBoth,
     };
-    add("Role", Ok(what.to_owned()));
+    add(Text::Role, Ok(what.of(language).to_owned()));
     let (address, secret, saved) = if role.serves() {
         let secret = settings.server(folder, environment).map(|_| ());
         (
@@ -83,27 +87,28 @@ async fn rows(
     };
     let reached = match &secret {
         Ok(secret) => reach(&address, secret).await,
-        Err(_) => Err("not checked without a secret"),
+        Err(_) => Err(Text::HubUnchecked),
     };
+    let hub = |text: Text| format!("{address}, {}", text.of(language));
     add(
-        "Hub",
+        Text::HubAddress,
         match (role.serves(), reached) {
-            (_, Ok(())) => Ok(format!("{address}, answers and accepts the secret")),
-            (true, Err(NO_ANSWER)) => Ok(format!("{address}, not running now")),
-            (_, Err(problem)) => Err(format!("{address}, {problem}")),
+            (_, Ok(())) => Ok(hub(Text::HubWorks)),
+            (true, Err(Text::NoHub)) => Ok(hub(Text::HubStopped)),
+            (_, Err(problem)) => Err(hub(problem)),
         },
     );
     add(
-        "Secret",
+        Text::Secret,
         match (environment, saved, secret) {
-            (Some(_), true, Ok(_)) => Ok(format!("from {SECRET_ENV}, before the saved one")),
-            (Some(_), false, Ok(_)) => Ok(format!("from {SECRET_ENV}")),
-            (None, _, Ok(_)) => Ok("saved".to_owned()),
+            (Some(_), true, Ok(_)) => Ok(Text::BeforeSaved.with(language, SECRET_ENV)),
+            (Some(_), false, Ok(_)) => Ok(Text::FromEnvironment.with(language, SECRET_ENV)),
+            (None, _, Ok(_)) => Ok(Text::SecretSaved.of(language).to_owned()),
             (_, _, Err(error)) => Err(error.to_string()),
         },
     );
     if role.sends() {
-        add("Device", Ok(settings.name.clone()));
+        add(Text::Device, Ok(settings.name.clone()));
         let sender = settings.collector(folder).and_then(|mut options| {
             options.dry_run = true;
             Sender::open(options)
@@ -113,39 +118,36 @@ async fn rows(
             let scanner = sender.scanner()?;
             Ok::<_, io::Error>((scanner.version().await, scanner.reports().await))
         };
+        // The scanner's own problems are in English, as in its output.
+        let failed = |error: io::Error| format!("{}. {error}", Word::ScanFailed.of(language));
         match scan.await {
             Ok((version, reports)) => {
                 add(
-                    "Tokscale",
+                    Text::ScannerPath,
                     version.ok_or_else(|| {
-                        let scanner = settings.scanner.display();
-                        format!("{scanner} could not be started")
+                        let scanner = settings.scanner.display().to_string();
+                        Text::ScannerMissing.with(language, &scanner)
                     }),
                 );
                 add(
-                    "Usage",
+                    Text::Usage,
                     reports
-                        .map(|(reports, _)| found(&reports))
-                        .map_err(|error| error.to_string()),
+                        .map(|(reports, _)| found(&reports, language))
+                        .map_err(failed),
                 );
             }
-            Err(error) => add("Usage", Err(error.to_string())),
+            Err(error) => add(Text::Usage, Err(failed(error))),
         }
-        add(
-            "Counted",
-            Ok(if sent_now() {
-                "once. The app or an agent sends the usage of this computer now"
-            } else {
-                "once. No program sends the usage of this computer now"
-            }
-            .to_owned()),
-        );
+        let counted = if sent_now() {
+            Text::SentNow
+        } else {
+            Text::NotSentNow
+        };
+        add(Text::Counted, Ok(counted.of(language).to_owned()));
     }
-    add(
-        "At sign-in",
-        Ok("nothing starts unless you added it to your system".to_owned()),
-    );
-    add("Settings", Ok(path(folder).display().to_string()));
+    let added = Text::OnlyIfAdded.of(language);
+    add(Text::AtSignIn, Ok(added.to_owned()));
+    add(Text::Settings, Ok(path(folder).display().to_string()));
     rows
 }
 
@@ -158,55 +160,54 @@ pub(super) fn sent_now() -> bool {
     })
 }
 
-fn found(reports: &[ModelReport; 3]) -> String {
+fn found(reports: &[ModelReport; 3], language: Language) -> String {
     let [today, _, all] = reports;
     let tokens = |report: &ModelReport, tool| {
         let usage = report.tools.get(tool);
-        Language::English.count(usage.map_or(0, |usage| usage.tokens.total()))
+        language.count(usage.map_or(0, |usage| usage.tokens.total()))
     };
     let tools: Vec<_> = all
         .tools
         .iter()
         .filter(|(_, usage)| usage.tokens.total() > 0)
         .map(|(tool, _)| {
-            let (today, all) = (tokens(today, tool), tokens(all, tool));
-            format!("{} {today} today, {all} in total", tool.name())
+            let today = Text::CountToday.with(language, &tokens(today, tool));
+            let all = Text::CountTotal.with(language, &tokens(all, tool));
+            format!("{} {today}, {all}", tool.name())
         })
         .collect();
     if tools.is_empty() {
-        return "none found for the chosen tools".to_owned();
+        return Text::NoneFound.of(language).to_owned();
     }
     tools.join("; ")
 }
 
-const NO_ANSWER: &str = "no Hub answers at this address";
-
 /// Looks for a Hub first, so the secret goes to nothing else.
-pub(super) async fn reach(address: &str, secret: &str) -> Result<(), &'static str> {
-    let endpoint = Endpoint::new(address, secret)?;
-    let client = client().map_err(|_| "the Hub client could not start")?;
+pub(super) async fn reach(address: &str, secret: &str) -> Result<(), Text> {
+    let endpoint = Endpoint::new(address, secret).map_err(|_| Text::BadHubAddress)?;
+    let client = client().map_err(|_| Text::HubFailed)?;
     let mut health = client
         .get(endpoint.resource(&["health"]))
         .send()
         .await
-        .map_err(|_| NO_ANSWER)?;
+        .map_err(|_| Text::NoHub)?;
     let answer: Value = read_json(&mut health, 64 * 1024)
         .await
-        .map_err(|_| NO_ANSWER)?;
+        .map_err(|_| Text::NoHub)?;
     if !health.status().is_success() || answer["ok"] != true || answer["role"] != "hub" {
-        return Err(NO_ANSWER);
+        return Err(Text::NoHub);
     }
     let stats = client
         .get(endpoint.resource(&["stats"]))
         .header(AUTHORIZATION, endpoint.authorization.clone())
         .send()
         .await
-        .map_err(|_| "the Hub stopped answering")?;
+        .map_err(|_| Text::HubFailed)?;
     match stats.status() {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err("the Hub rejected the secret"),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Text::SecretRejected),
         // An app that still reads its own usage says so.
         StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE => Ok(()),
-        _ => Err("the Hub answered with an error"),
+        _ => Err(Text::HubFailed),
     }
 }
 
@@ -228,7 +229,7 @@ mod tests {
         assert_eq!(reach(&address, "generated-secret").await, Ok(()));
         assert_eq!(
             reach(&address, "generated-other").await,
-            Err("the Hub rejected the secret")
+            Err(Text::SecretRejected)
         );
         running.abort();
 
@@ -247,7 +248,7 @@ mod tests {
             .route("/api/health", get(answer.clone()))
             .route("/api/stats", get(answer));
         let other = tokio::spawn(async move { axum::serve(listener, router).await });
-        assert_eq!(reach(&address, "generated-secret").await, Err(NO_ANSWER));
+        assert_eq!(reach(&address, "generated-secret").await, Err(Text::NoHub));
         assert_eq!(secrets.load(Ordering::Relaxed), 0);
         other.abort();
     }
@@ -260,6 +261,7 @@ mod tests {
             own_secret: Some(Secret::new("generated-own").unwrap()),
             name: "Generated".into(),
             scanner: root.path().join("missing"),
+            language: Language::English,
             ..Settings::default()
         };
         let text = |rows: &[Row]| {
@@ -269,19 +271,28 @@ mod tests {
             });
             lines.collect::<String>()
         };
+        let rows_text = async |settings: &Settings, folder: &Path| {
+            text(&rows(settings, Role::Hub, folder, None).await)
+        };
         let hub = rows(&settings, Role::Hub, root.path(), None).await;
         assert!(hub.iter().all(|row| !row.problem), "{}", text(&hub));
-        assert!(text(&hub).contains("Hub http://127.0.0.1:1, not running now"));
+        assert!(text(&hub).contains("Hub address http://127.0.0.1:1, not running now"));
         assert!(text(&hub).contains("Secret saved"));
         let both = rows(&settings, Role::Both, root.path(), Some("generated-env")).await;
         assert!(text(&both).contains("before the saved one"));
         assert!(text(&both).contains("missing could not be started"));
-        assert!(text(&both).contains("! Usage Could not start Tokscale."));
+        assert!(text(&both).contains("! Usage Scan failed. Could not start Tokscale."));
         let agent = rows(&settings, Role::Agent, root.path(), None).await;
         assert!(text(&agent).contains("! Secret This role has no secret yet."));
         for rows in [hub, both, agent] {
             assert!(!text(&rows).contains("generated-"));
         }
+        let japanese = Settings {
+            language: Language::Japanese,
+            ..settings
+        };
+        let hub = rows_text(&japanese, root.path()).await;
+        assert!(hub.contains("現在は動作していません"), "{hub}");
         // Looking changes nothing.
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }

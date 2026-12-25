@@ -1,15 +1,13 @@
 //! The words of the terminal dashboard. They match those of the app where it has the same ones.
 
-use crate::language::Language;
-
 macro_rules! words {
-    ($($key:ident => [$($translation:literal),+ $(,)?]),+ $(,)?) => {
+    ($name:ident; $($key:ident => [$($translation:literal),+ $(,)?]),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub(super) enum Word {
+        pub(in crate::agent) enum $name {
             $($key),+
         }
 
-        impl Word {
+        impl $name {
             /// English, Traditional and Simplified Chinese, Korean, Japanese, Portuguese and
             /// Spanish, as in the app's own list.
             const fn translations(self) -> [&'static str; 7] {
@@ -17,14 +15,55 @@ macro_rules! words {
                     $(Self::$key => [$($translation),+]),+
                 }
             }
-        }
 
-        #[cfg(test)]
-        const ALL: &[Word] = &[$(Word::$key),+];
+            pub(in crate::agent) const fn of(
+                self,
+                language: $crate::language::Language,
+            ) -> &'static str {
+                self.translations()[language.column()]
+            }
+
+            /// With the value for its one gap.
+            pub(in crate::agent) fn with(
+                self,
+                language: $crate::language::Language,
+                value: &str,
+            ) -> String {
+                let text = self.of(language);
+                match text.split_once('{') {
+                    Some((start, rest)) => {
+                        let end = rest.split_once('}').map_or("", |(_, end)| end);
+                        format!("{start}{value}{end}")
+                    }
+                    None => text.to_owned(),
+                }
+            }
+
+            #[cfg(test)]
+            pub(in crate::agent) const ALL: &[Self] = &[$(Self::$key),+];
+
+            /// Every language says something and has the same gap.
+            #[cfg(test)]
+            pub(in crate::agent) fn check() {
+                let gap = |text: &str| {
+                    let rest = text.split_once('{')?.1;
+                    assert!(!rest.contains('{'), "{text}");
+                    rest.split_once('}').map(|(name, _)| name.to_owned())
+                };
+                for word in Self::ALL {
+                    let all = word.translations();
+                    for text in all {
+                        assert!(!text.is_empty());
+                        assert_eq!(gap(text), gap(all[0]), "{word:?}");
+                    }
+                }
+            }
+        }
     };
 }
+pub(super) use words;
 
-words! {
+words! { Word;
     Agent => ["Agent", "Agent", "Agent", "Agent", "Agent", "Agent", "Agent"],
     Hub => ["Hub", "Hub", "Hub", "Hub", "Hub", "Hub", "Hub"],
     ThisDevice => ["This device", "此裝置", "此设备", "이 기기", "このデバイス", "Este dispositivo", "Este dispositivo"],
@@ -106,42 +145,14 @@ words! {
     Resize => ["Resize to {size}", "請放大到 {size}", "请放大到 {size}", "{size}(으)로 키우세요", "{size} に広げてください", "Aumente para {size}", "Amplía a {size}"],
 }
 
-impl Word {
-    pub(super) const fn of(self, language: Language) -> &'static str {
-        self.translations()[language.column()]
-    }
-
-    /// With the value for its one gap.
-    pub(super) fn with(self, language: Language, value: &str) -> String {
-        let text = self.of(language);
-        match text.split_once('{') {
-            Some((start, rest)) => {
-                let end = rest.split_once('}').map_or("", |(_, end)| end);
-                format!("{start}{value}{end}")
-            }
-            None => text.to_owned(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::Language;
 
     #[test]
     fn every_language_keeps_the_gap_and_says_what_the_app_says() {
-        let gap = |text: &str| {
-            let rest = text.split_once('{')?.1;
-            assert!(!rest.contains('{'), "{text}");
-            rest.split_once('}').map(|(name, _)| name.to_owned())
-        };
-        for word in ALL {
-            let all = word.translations();
-            for text in all {
-                assert!(!text.is_empty());
-                assert_eq!(gap(text), gap(all[0]), "{word:?}");
-            }
-        }
+        Word::check();
         assert_eq!(
             Word::Joined.with(Language::Japanese, "生成"),
             "生成 が参加しました"
@@ -150,7 +161,7 @@ mod tests {
         #[cfg(windows)]
         {
             let mut same = 0;
-            for word in ALL {
+            for word in Word::ALL {
                 let all = word.translations();
                 let app = Language::CHOICES[1..]
                     .iter()

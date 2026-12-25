@@ -9,6 +9,7 @@ mod setup;
 mod status;
 mod summary;
 mod term;
+mod texts;
 mod words;
 
 use crate::hub::{self, DEFAULT_BIND, SECRET_ENV};
@@ -29,6 +30,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use texts::Text;
 use tokio::sync::oneshot;
 
 const HELP: &str = "Usage: token-monitor-agent [command]
@@ -293,16 +295,15 @@ fn note_environment(saved: &Settings, role: Role, environment: Option<&str>) {
 
 fn set_up(folder: &Path) -> io::Result<bool> {
     if !term::interactive() {
-        return Err(invalid(
-            "Setup asks questions and needs a terminal. Elsewhere, use the options of --help.",
-        ));
+        let settings = Settings::default();
+        return Err(settings.problem(Text::NeedsTerminal));
     }
     let check = |hub: &str, secret: &str| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
         runtime
-            .map_err(|_| "the Hub client could not start")?
+            .map_err(|_| Text::HubFailed)?
             .block_on(status::reach(hub, secret))
     };
     let computer = setup::Computer {
@@ -364,9 +365,7 @@ fn start_once(preview: bool) -> io::Result<()> {
     let saved = Settings::open(&folder)?;
     let options = match saved.role {
         None => {
-            return Err(invalid(
-                "Choose a role first with token-monitor-agent setup.",
-            ));
+            return Err(saved.problem(Text::NoRole));
         }
         Some(Role::Hub) => {
             return Err(invalid(

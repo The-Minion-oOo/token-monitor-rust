@@ -1,7 +1,10 @@
 //! The questions of `token-monitor-agent setup`.
 
+use super::screen::cells;
 use super::settings::{Role, Secret, Settings, path};
-use super::{invalid, parse_clients, term, valid_name};
+use super::texts::Text;
+use super::words::Word;
+use super::{parse_clients, term, valid_name};
 use crate::hub::HubSettings;
 use crate::hub_endpoint::Endpoint;
 use crate::language::Language;
@@ -53,7 +56,7 @@ pub(super) struct Computer<'a> {
     /// Whether the app or another agent sends the usage of this computer now.
     pub(super) sent_elsewhere: bool,
     /// Tries the address and the secret of a Hub.
-    pub(super) check: &'a dyn Fn(&str, &str) -> Result<(), &'static str>,
+    pub(super) check: &'a dyn Fn(&str, &str) -> Result<(), Text>,
 }
 
 /// The address that other devices reach this computer at. Choosing the way to an address sends
@@ -83,15 +86,24 @@ pub(super) fn computer_name() -> Option<String> {
 
 struct Questions<'a, A> {
     ask: &'a mut A,
+    language: Language,
 }
 
 impl<A: Ask> Questions<'_, A> {
+    fn text(&self, text: Text) -> &'static str {
+        text.of(self.language)
+    }
+
+    fn say(&mut self, text: Text) {
+        self.ask.say(text.of(self.language));
+    }
+
     /// Asks until `read` accepts the answer. Enter alone takes the value in brackets.
     fn value<T>(
         &mut self,
         question: &str,
         current: &str,
-        read: impl Fn(&str) -> io::Result<T>,
+        read: impl Fn(&str) -> Result<T, Text>,
     ) -> io::Result<T> {
         let question = if current.is_empty() {
             format!("{question}: ")
@@ -103,46 +115,51 @@ impl<A: Ask> Questions<'_, A> {
             let answer = answer.trim();
             match read(if answer.is_empty() { current } else { answer }) {
                 Ok(value) => return Ok(value),
-                Err(error) => self.ask.say(&error.to_string()),
+                Err(problem) => self.say(problem),
             }
         }
     }
 
-    fn choice(&mut self, title: &str, choices: &[&str], current: usize) -> io::Result<usize> {
-        self.ask.say(&format!("\n{title}"));
+    fn choice(&mut self, title: Text, choices: &[Text], current: usize) -> io::Result<usize> {
+        self.ask.say(&format!("\n{}", self.text(title)));
         for (index, choice) in choices.iter().enumerate() {
-            self.ask.say(&format!("  {}  {choice}", index + 1));
+            self.ask
+                .say(&format!("  {}  {}", index + 1, self.text(*choice)));
         }
-        self.value("Choice", &(current + 1).to_string(), |answer| {
-            answer
-                .parse::<usize>()
-                .ok()
-                .filter(|choice| (1..=choices.len()).contains(choice))
-                .map(|choice| choice - 1)
-                .ok_or_else(|| invalid("Enter the number of a choice."))
-        })
+        self.value(
+            self.text(Text::Choice),
+            &(current + 1).to_string(),
+            |answer| {
+                answer
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|choice| (1..=choices.len()).contains(choice))
+                    .map(|choice| choice - 1)
+                    .ok_or(Text::BadChoice)
+            },
+        )
     }
 
-    fn yes(&mut self, question: &str, current: bool) -> io::Result<bool> {
+    fn yes(&mut self, question: Text, current: bool) -> io::Result<bool> {
         let hint = if current { "Y/n" } else { "y/N" };
-        self.value(question, hint, |answer| match answer {
+        self.value(self.text(question), hint, |answer| match answer {
             "Y/n" => Ok(true),
             "y/N" => Ok(false),
             _ if answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes") => Ok(true),
             _ if answer.eq_ignore_ascii_case("n") || answer.eq_ignore_ascii_case("no") => Ok(false),
-            _ => Err(invalid("Answer y or n.")),
+            _ => Err(Text::YesOrNo),
         })
     }
 
     /// Asks for a secret. Enter alone keeps a saved one, which is never shown.
     fn secret(&mut self, saved: Option<&Secret>, optional: bool) -> io::Result<Option<Secret>> {
-        let question = match (saved, optional) {
-            (Some(_), _) => "Secret (hidden, Enter keeps the saved one): ",
-            (None, true) => "Secret (hidden, Enter creates one): ",
-            (None, false) => "Secret (hidden): ",
-        };
+        let question = self.text(match (saved, optional) {
+            (Some(_), _) => Text::HiddenSecretOrKeep,
+            (None, true) => Text::HiddenSecretOrCreate,
+            (None, false) => Text::HiddenSecret,
+        });
         loop {
-            let answer = self.ask.secret(question)?;
+            let answer = self.ask.secret(&format!("{question}: "))?;
             let answer = answer.trim();
             if answer.is_empty() && (saved.is_some() || optional) {
                 return Ok(saved.cloned());
@@ -150,7 +167,7 @@ impl<A: Ask> Questions<'_, A> {
             // Any address will do for a check of the secret alone.
             match Endpoint::new("http://127.0.0.1", answer) {
                 Ok(_) => return Secret::new(answer).map(Some),
-                Err(error) => self.ask.say(error),
+                Err(_) => self.say(Text::BadSecret),
             }
         }
     }
@@ -159,19 +176,23 @@ impl<A: Ask> Questions<'_, A> {
 /// Asks for everything the role needs and saves it. Returns whether anything was saved.
 pub(super) fn run(ask: &mut impl Ask, folder: &Path, computer: &Computer<'_>) -> io::Result<bool> {
     let mut settings = Settings::open(folder)?;
-    let mut questions = Questions { ask };
-    questions.ask.say(
-        "Token Monitor setup. Enter alone takes the value in brackets, and Ctrl+C leaves without saving.",
-    );
+    let mut questions = Questions {
+        ask,
+        language: settings.shown_in(),
+    };
+    questions.say(Text::Intro);
+    let tags = Language::CHOICES.map(Language::tag).join(", ");
+    settings.language = questions.value(
+        &Text::ChooseLanguage.with(questions.language, &tags),
+        settings.language.tag(),
+        |tag| Language::choice(tag).ok_or(Text::BadLanguage),
+    )?;
+    questions.language = settings.shown_in();
     let roles = [Role::Agent, Role::Hub, Role::Both];
     let current = roles.iter().position(|role| Some(*role) == settings.role);
     let role = roles[questions.choice(
-        "What should this computer do?",
-        &[
-            "Agent: send its usage to a Hub",
-            "Hub: collect the usage of other computers",
-            "Both: collect it and add its own usage",
-        ],
+        Text::WhatToDo,
+        &[Text::RoleAgent, Text::RoleHub, Text::RoleBoth],
         current.unwrap_or(0),
     )?];
     settings.role = Some(role);
@@ -183,31 +204,23 @@ pub(super) fn run(ask: &mut impl Ask, folder: &Path, computer: &Computer<'_>) ->
     if role.sends() {
         usage(&mut questions, &mut settings, computer)?;
     }
-    settings.language = questions.value(
-        "Language of the dashboard: auto, en, zh-TW, zh-CN, ko, ja, pt-BR or es",
-        settings.language.tag(),
-        |tag| Language::choice(tag).ok_or_else(|| invalid("Enter one of these languages.")),
-    )?;
 
     questions.ask.say("");
-    for (name, value) in review(&settings, role) {
-        questions.ask.say(&format!("{name:<10} {value}"));
+    for line in table(&review(&settings, role, questions.language)) {
+        questions.ask.say(&line);
     }
-    if !questions.yes("Save", true)? {
-        questions.ask.say("Nothing was saved.");
+    if !questions.yes(Text::Save, true)? {
+        questions.say(Text::NothingSaved);
         return Ok(false);
     }
     settings.save(folder)?;
-    let file = path(folder);
-    questions.ask.say(&format!("Saved in {}.", file.display()));
+    let file = path(folder).display().to_string();
+    let saved = Text::SavedIn.with(questions.language, &file);
+    questions.ask.say(&saved);
     if !cfg!(windows) {
-        questions
-            .ask
-            .say("The secret is in that file as plain text. Only your user can read the file.");
+        questions.say(Text::PlainSecret);
     }
-    questions.ask.say(
-        "Nothing starts by itself when you sign in. Start it with token-monitor-agent, or with token-monitor-agent run for a service.",
-    );
+    questions.say(Text::NothingStarts);
     Ok(true)
 }
 
@@ -220,11 +233,8 @@ fn own_hub<A: Ask>(
     let saved: Option<SocketAddrV4> = settings.bind.parse().ok();
     let open = saved.is_some_and(|bind| !bind.ip().is_loopback());
     let open = questions.choice(
-        "Who can reach the Hub?",
-        &[
-            "Only this computer",
-            "Other devices in a private network or over Tailscale",
-        ],
+        Text::WhoReaches,
+        &[Text::OnlyThis, Text::OtherDevices],
         usize::from(open),
     )? == 1;
     let ip = if open {
@@ -233,23 +243,23 @@ fn own_hub<A: Ask>(
             .filter(|ip| !ip.is_loopback())
             .or(computer.address);
         let current = current.map_or_else(String::new, |ip| ip.to_string());
-        questions.value("Address of this computer", &current, |answer| {
+        questions.value(questions.text(Text::OwnAddress), &current, |answer| {
             answer
                 .parse::<Ipv4Addr>()
                 .ok()
                 .filter(|ip| !ip.is_loopback() && crate::hub::allowed_bind(*ip))
-                .ok_or_else(|| invalid("Enter a private or Tailscale IPv4 address."))
+                .ok_or(Text::BadOwnAddress)
         })?
     } else {
         Ipv4Addr::LOCALHOST
     };
     let port = saved.map_or(17324, |bind| bind.port());
-    let port = questions.value("Port", &port.to_string(), |answer| {
+    let port = questions.value(questions.text(Text::Port), &port.to_string(), |answer| {
         answer
             .parse::<u16>()
             .ok()
             .filter(|port| *port > 0)
-            .ok_or_else(|| invalid("Enter a port from 1 to 65535."))
+            .ok_or(Text::BadPort)
     })?;
     // Nobody else has to know the secret of a Hub that only this agent uses.
     let private = role == Role::Both && !open;
@@ -263,10 +273,7 @@ fn own_hub<A: Ask>(
     });
     settings.bind = SocketAddrV4::new(ip, port).to_string();
     HubSettings::new(&settings.bind, "generated".to_owned())?;
-    settings.session_titles = questions.yes(
-        "Let devices share session titles through this Hub",
-        settings.session_titles,
-    )?;
+    settings.session_titles = questions.yes(Text::ShareTitles, settings.session_titles)?;
     Ok(())
 }
 
@@ -276,10 +283,10 @@ fn remote_hub<A: Ask>(
     computer: &Computer<'_>,
 ) -> io::Result<()> {
     loop {
-        let hub = questions.value("Hub address", &settings.hub, |answer| {
+        let hub = questions.value(questions.text(Text::HubAddress), &settings.hub, |answer| {
             Endpoint::address(answer)
                 .map(|_| answer.to_owned())
-                .map_err(invalid)
+                .map_err(|_| Text::BadHubAddress)
         })?;
         let same = |saved: &str| {
             let address = |text| Endpoint::address(text).ok();
@@ -291,20 +298,16 @@ fn remote_hub<A: Ask>(
             url.scheme() == "https" || matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
         });
         if !local {
-            questions.ask.say(
-                "HTTP shows the secret and the usage to others in that network. Use it over Tailscale or in a network you trust.",
-            );
+            questions.say(Text::HttpWarning);
         }
         settings.secret = questions.secret(saved, false)?;
         settings.hub = hub;
         let secret = settings.hub_secret(None)?;
         match (computer.check)(&settings.hub, &secret) {
-            Ok(()) => questions
-                .ask
-                .say("The Hub answered and accepts the secret."),
+            Ok(()) => questions.say(Text::HubAccepts),
             Err(problem) => {
-                questions.ask.say(problem);
-                if !questions.yes("Keep this Hub anyway", false)? {
+                questions.say(problem);
+                if !questions.yes(Text::KeepHub, false)? {
                     continue;
                 }
             }
@@ -319,19 +322,23 @@ fn usage<A: Ask>(
     computer: &Computer<'_>,
 ) -> io::Result<()> {
     if computer.sent_elsewhere {
-        questions.ask.say(
-            "Token Monitor sends the usage of this computer right now. It is counted once, so this agent can only start after the app or the other agent stops sending.",
-        );
+        questions.say(Text::AgentWaits);
     }
     let name = Some(settings.name.clone())
         .filter(|name| !name.is_empty())
         .or_else(|| computer.name.clone())
         .unwrap_or_else(|| "Token Monitor Agent".to_owned());
-    settings.name = questions.value("Name of this computer on the Hub", &name, valid_name)?;
+    settings.name = questions.value(questions.text(Text::OwnName), &name, |name| {
+        valid_name(name).map_err(|_| Text::BadName)
+    })?;
     settings.clients = questions.value(
-        "Tools to read, as Tokscale client IDs",
+        questions.text(Text::ToolsToRead),
         &settings.clients,
-        |answer| parse_clients(answer).map(|_| answer.to_owned()),
+        |answer| {
+            parse_clients(answer)
+                .map(|_| answer.to_owned())
+                .map_err(|_| Text::BadTools)
+        },
     )?;
     let scanner = if settings.scanner.as_os_str().is_empty() {
         &computer.scanner
@@ -339,46 +346,59 @@ fn usage<A: Ask>(
         &settings.scanner
     };
     settings.scanner = questions.value(
-        "Tokscale program",
+        questions.text(Text::ScannerPath),
         &scanner.display().to_string(),
         |answer| {
             if answer.is_empty() {
-                return Err(invalid("Enter the path of the Tokscale program."));
+                return Err(Text::BadScanner);
             }
             Ok(PathBuf::from(answer))
         },
     )?;
     settings.interval = questions.value(
-        "Seconds between updates",
+        questions.text(Text::Seconds),
         &settings.interval.to_string(),
         |answer| {
             answer
                 .parse()
                 .ok()
                 .filter(|seconds| (1..=1800).contains(seconds))
-                .ok_or_else(|| invalid("Choose an interval from 1 to 1800 seconds."))
+                .ok_or(Text::BadSeconds)
         },
     )?;
     Ok(())
 }
 
 /// The choices, without a secret.
-fn review(settings: &Settings, role: Role) -> Vec<(&'static str, String)> {
+fn review(settings: &Settings, role: Role, language: Language) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
-    if role.serves() {
-        rows.push(("Hub", format!("listens on {}", settings.bind)));
+    let mut add = |name: Text, value| rows.push((name.of(language), value));
+    let hub = if role.serves() {
+        Word::ListeningOn.with(language, &settings.bind)
     } else {
-        rows.push(("Hub", settings.hub.clone()));
-    }
-    rows.push(("Secret", "set".to_owned()));
+        settings.hub.clone()
+    };
+    add(Text::HubAddress, hub);
+    add(Text::Secret, Text::SecretSet.of(language).to_owned());
     if role.sends() {
-        rows.push(("Device", settings.name.clone()));
-        rows.push(("Tools", settings.clients.clone()));
-        rows.push(("Tokscale", settings.scanner.display().to_string()));
-        rows.push(("Updates", format!("every {} seconds", settings.interval)));
+        add(Text::Device, settings.name.clone());
+        add(Text::Tools, settings.clients.clone());
+        add(Text::ScannerPath, settings.scanner.display().to_string());
+        let interval = settings.interval.to_string();
+        add(Text::Updates, Text::EverySeconds.with(language, &interval));
     }
-    rows.push(("Language", settings.language.tag().to_owned()));
+    add(Text::Language, settings.language.tag().to_owned());
     rows
+}
+
+/// The names in a column that is as wide as the longest one looks.
+pub(super) fn table(rows: &[(&str, String)]) -> Vec<String> {
+    let width = rows.iter().map(|(name, _)| cells(name)).max().unwrap_or(0);
+    let line = |(name, value): &(&str, String)| {
+        let gap = " ".repeat(width - cells(name) + 2);
+        format!("{name}{gap}{value}")
+    };
+    rows.iter().map(line).collect()
 }
 
 #[cfg(test)]
@@ -421,7 +441,7 @@ mod tests {
     fn answer(
         folder: &Path,
         answers: &[&'static str],
-        check: &dyn Fn(&str, &str) -> Result<(), &'static str>,
+        check: &dyn Fn(&str, &str) -> Result<(), Text>,
     ) -> (io::Result<bool>, String) {
         let mut script = Script {
             answers: answers.to_vec(),
@@ -451,6 +471,7 @@ mod tests {
             Ok(())
         };
         let first = [
+            "ja",
             "1",
             "http://192.168.1.5:17324",
             "generated-first",
@@ -458,14 +479,14 @@ mod tests {
             "codex",
             "",
             "60",
-            "ja",
             "",
         ];
         let (saved, shown) = answer(&folder, &first, &check);
         assert!(saved.unwrap());
-        assert!(shown.contains("It is counted once"));
-        assert!(shown.contains("HTTP shows the secret"));
-        assert!(shown.contains("Nothing starts by itself"));
+        // Everything after the first question is in the chosen language.
+        assert!(shown.contains("集計は一度だけ"));
+        assert!(shown.contains("HTTP では"));
+        assert!(shown.contains("自動で始まるものはありません"));
         let settings = Settings::open(&folder).unwrap();
         assert_eq!(settings.role, Some(Role::Agent));
         assert_eq!(settings.name, "generated-pc");
@@ -476,17 +497,27 @@ mod tests {
         assert_eq!(settings.language, Language::Japanese);
 
         // The same address keeps the secret, however it is written.
-        let same = ["", "http://192.168.1.5:17324/", "", "", "", "", "", "", ""];
+        let same = [
+            "en",
+            "",
+            "http://192.168.1.5:17324/",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        ];
         let (saved, again) = answer(&folder, &same, &check);
         assert!(saved.unwrap());
         assert!(again.contains("Enter keeps the saved one"));
         // Another one needs its own.
         let other = [
             "",
+            "",
             "https://hub.example",
             "",
             "generated-second",
-            "",
             "",
             "",
             "",
@@ -510,8 +541,8 @@ mod tests {
     fn a_hub_is_closed_to_others_unless_an_address_and_a_secret_open_it() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("agent");
-        let never = |_: &str, _: &str| -> Result<(), &'static str> { panic!("no Hub to check") };
-        let both = ["3", "", "", "", "", "", "", "", "", "", ""];
+        let never = |_: &str, _: &str| -> Result<(), Text> { panic!("no Hub to check") };
+        let both = ["en", "3", "", "", "", "", "", "", "", "", ""];
         assert!(answer(&folder, &both, &never).0.unwrap());
         let settings = Settings::open(&folder).unwrap();
         assert_eq!(settings.role, Some(Role::Both));
@@ -523,6 +554,7 @@ mod tests {
         // Other devices have to know the secret, so nothing is made up for them.
         let folder = root.path().join("open");
         let open = [
+            "en",
             "2",
             "2",
             "0.0.0.0",
@@ -534,7 +566,6 @@ mod tests {
             "a b",
             "generated-own",
             "y",
-            "",
             "",
         ];
         let (saved, shown) = answer(&folder, &open, &never);
@@ -553,8 +584,9 @@ mod tests {
     fn leaving_early_or_declining_saves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("agent");
-        let refuse = |_: &str, _: &str| Err("The Hub rejected the secret.");
+        let refuse = |_: &str, _: &str| Err(Text::SecretRejected);
         let answers = [
+            "en",
             "1",
             "",
             "generated-one",
@@ -567,7 +599,6 @@ mod tests {
             "",
             "",
             "",
-            "",
             "n",
         ];
         for length in 0..answers.len() {
@@ -576,7 +607,7 @@ mod tests {
         }
         let (saved, shown) = answer(&folder, &answers, &refuse);
         assert!(!saved.unwrap());
-        assert!(shown.contains("The Hub rejected the secret."));
+        assert!(shown.contains("the Hub rejected the secret"));
         assert!(!folder.exists());
     }
 }
