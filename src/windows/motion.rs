@@ -27,7 +27,7 @@ pub(super) fn visible(ui: &Ui) -> bool {
 }
 
 /// The CSS curve `cubic-bezier(x1, y1, x2, y2)`.
-fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
+pub(super) fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
     let curve = |a: f64, b: f64, s: f64| {
         let r = 1.0 - s;
         3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s

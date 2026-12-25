@@ -4,10 +4,12 @@
 use super::particles::Picture;
 use crate::desktop_locale::phrase;
 use crate::desktop_look::{Look, bold_font, font, icons, outlined, paint, scaled};
+use crate::hub::history::dashboard::DeviceHistories;
 use crate::profile_json::{self, Stored};
-use crate::recap::MIN_ACTIVE_DAYS;
+use crate::recap::{MIN_ACTIVE_DAYS, Notes, YearNote};
 use crate::scanner_report::{ModelReport, Tool};
 use crate::windows::appearance::Palette;
+use crate::windows::dashboard_window::DeviceState;
 use crate::windows::footer::{menu_frame, shaded};
 use crate::windows::motion;
 use chrono::{Datelike, NaiveDate};
@@ -18,7 +20,9 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 /// Lets the window's own numbers arrive before anything covers them, in seconds.
@@ -51,16 +55,21 @@ pub(in crate::windows) fn season(today: NaiveDate) -> Option<i32> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Saved {
     /// The last year that was watched or turned down.
     seen_year: Option<i32>,
     later_year: Option<i32>,
+    /// What a year's recap can only learn during that year, by device.
+    years: BTreeMap<String, Notes>,
 }
 
 pub(in crate::windows) struct Invite {
     saved: Stored<Saved>,
+    /// The active days of the devices on a Hub, once the Dashboard has read them.
+    shared: BTreeSet<NaiveDate>,
+    noted: Weak<DeviceHistories>,
     /// The year on offer.
     year: Option<i32>,
     /// Since when nothing covers the window.
@@ -73,11 +82,53 @@ impl Invite {
     pub(in crate::windows) fn open(root: &Path) -> Self {
         Self {
             saved: Stored::open(root.join("recap.json"), profile_json::read),
+            shared: BTreeSet::new(),
+            noted: Weak::new(),
             year: None,
             clear_since: None,
             dialog: None,
             card: Picture::default(),
         }
+    }
+
+    /// Keeps what a year can only learn during it.
+    pub(in crate::windows) fn note(
+        &mut self,
+        notes: impl Iterator<Item = (String, (i32, YearNote))>,
+    ) {
+        let mut next = self.saved.value.clone();
+        for (device, (year, note)) in notes {
+            next.years.entry(device).or_default().insert(year, note);
+        }
+        if next != self.saved.value {
+            self.record(next);
+        }
+    }
+
+    /// The same for the devices on a Hub, whenever the Dashboard has read them anew.
+    pub(in crate::windows) fn note_devices(
+        &mut self,
+        devices: &DeviceState,
+        histories: &Arc<DeviceHistories>,
+    ) {
+        if std::ptr::eq(self.noted.as_ptr(), Arc::as_ptr(histories)) {
+            return;
+        }
+        self.noted = Arc::downgrade(histories);
+        let days = histories
+            .devices()
+            .flat_map(|(_, device)| &device.recap.days);
+        let used = days.filter(|day| day.tokens > 0.0);
+        self.shared = used.map(|day| day.date).collect();
+        let notes = histories.devices();
+        self.note(
+            notes.filter_map(|(id, device)| Some((devices.note_key(id), device.recap.note()?))),
+        );
+    }
+
+    pub(super) fn notes(&self, device: &str) -> Notes {
+        let notes = self.saved.value.years.get(device);
+        notes.cloned().unwrap_or_default()
     }
 
     /// Offers the season's year once it has enough of the `active` days.
@@ -86,10 +137,12 @@ impl Invite {
         let year = season(today).filter(|&year| self.saved.value.seen_year != Some(year));
         self.year = match (year, active) {
             (Some(year), Some(active)) => {
-                let days = active
+                let days: BTreeSet<_> = active
                     .iter()
-                    .filter(|day| day.year() == year && **day <= today);
-                (days.count() >= MIN_ACTIVE_DAYS).then_some(year)
+                    .chain(&self.shared)
+                    .filter(|day| day.year() == year && **day <= today)
+                    .collect();
+                (days.len() >= MIN_ACTIVE_DAYS).then_some(year)
             }
             (year, _) => year.filter(|_| self.year == year),
         };
@@ -99,9 +152,14 @@ impl Invite {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn offered(&self) -> Option<i32> {
+        self.year
+    }
+
     fn record(&mut self, next: Saved) {
         // A choice that can't be saved still holds until the app closes.
-        if !self.saved.save(next, profile_json::read) {
+        if !self.saved.save(next.clone(), profile_json::read) {
             self.saved.value = next;
         }
     }
@@ -113,7 +171,7 @@ impl Invite {
         };
         self.record(Saved {
             seen_year: Some(year),
-            ..self.saved.value
+            ..self.saved.value.clone()
         });
         self.consider(today, None);
     }
@@ -122,7 +180,7 @@ impl Invite {
         self.dialog = None;
         self.record(Saved {
             later_year: self.year,
-            ..self.saved.value
+            ..self.saved.value.clone()
         });
     }
 

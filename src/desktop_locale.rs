@@ -198,6 +198,24 @@ impl Language {
         }
     }
 
+    /// The name of a month alone, as in "December".
+    #[cfg(windows)]
+    pub(crate) fn month_name(self, date: NaiveDate) -> String {
+        match self {
+            Self::SimplifiedChinese => {
+                let names = "一 二 三 四 五 六 七 八 九 十 十一 十二";
+                let name = names.split(' ').nth(date.month0() as usize);
+                format!("{}月", name.unwrap_or_default())
+            }
+            Self::TraditionalChinese | Self::Japanese | Self::Korean => self.short_month(date),
+            Self::Portuguese | Self::Spanish => {
+                let date = self.month(date);
+                date.split(" de ").next().unwrap_or_default().to_owned()
+            }
+            _ => date.format("%B").to_string(),
+        }
+    }
+
     fn font(self) -> Option<&'static [u8]> {
         Some(match self {
             Self::TraditionalChinese => include_bytes!("desktop_locale/fonts/tc.otf"),
@@ -619,6 +637,14 @@ mod tests {
                     ui.fonts_mut(|fonts| fonts.has_glyphs(&mono, selected.text(Text::TotalTokens)))
                 );
                 assert!(ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &selected.date(date))));
+                #[cfg(windows)]
+                for month in (1..=12).filter_map(|month| date.with_month(month)) {
+                    let name = selected.month_name(month);
+                    assert!(
+                        ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &name)),
+                        "{name}"
+                    );
+                }
             });
             output.textures_delta.clear();
         }

@@ -204,6 +204,31 @@ impl Display {
         format!("{}{amount}", self.currency.symbol)
     }
 
+    /// A price in the words of the yearly recap: whole from a hundred on, and short as counts are.
+    pub(super) fn recap_cost(self, usd: f64, compact: Compact) -> String {
+        match compact.amount(usd * self.rate) {
+            Some(amount) => format!("{}{amount}", self.currency.symbol),
+            None => self.recap_cost_in_full(usd, usd),
+        }
+    }
+
+    /// A running price written out. It has cents if where it ends does, so its last digits
+    /// don't vanish on the way there.
+    pub(super) fn recap_cost_in_full(self, usd: f64, last: f64) -> String {
+        let whole = last * self.rate >= 100.0;
+        let digits = if whole { 0 } else { self.currency.digits };
+        self.amount(Language::English, usd, digits)
+    }
+
+    #[cfg(test)]
+    pub(super) fn usd() -> Self {
+        Self {
+            currency: Currency::find("USD"),
+            rate: 1.0,
+            source: Source::Usd,
+        }
+    }
+
     /// The amount behind a price that `dashboard_cost` rounds to zero, to two figures.
     pub(super) fn hidden_amount(self, language: Language, usd: f64) -> Option<String> {
         let amount = usd * self.rate;

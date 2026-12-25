@@ -1070,3 +1070,33 @@ fn home_shows_the_next_payments_and_merges_close_ones() {
     let shown = texts(&mut idle);
     assert_eq!(shown, ["SUBSCRIPTIONS", "$0 / mo", "No upcoming renewals"]);
 }
+
+#[test]
+fn a_year_of_the_recap_is_worth_what_its_days_cost_after_the_first_payment() {
+    let root = tempfile::tempdir().unwrap();
+    save_shared(root.path(), json!([plan("a", "codex", "2025-11-01", 2000)]));
+    let billing = Billing::open(root.path());
+    let days = |from: &str, cost: f64| {
+        let days: Vec<_> = (day(from).iter_days().take(10))
+            .map(|date| {
+                json!({"date": date, "tokens": 9, "cost": cost + 5.0, "perClient": {
+                    "codex": {"tokens": 5, "cost": cost}, "claude": {"tokens": 4, "cost": 5}}})
+            })
+            .collect();
+        crate::recap::History::read(&json!({"daily": days})).days
+    };
+    let value = |year: i32, days: &[crate::recap::Day]| {
+        billing.year_value(rates(root.path()), year, day("2026-02-10"), days)
+    };
+    // Two payments in 2025, and the days before the first don't count.
+    let past = value(2025, &days("2025-10-27", 8.0)).unwrap();
+    assert!((past.paid - 40.0).abs() < 1e-9 && (past.usage - 40.0).abs() < 1e-9);
+    assert!((past.multiple - 1.0).abs() < 1e-9);
+    // This year ends today.
+    let now = value(2026, &days("2026-02-05", 20.0)).unwrap();
+    assert!((now.paid - 40.0).abs() < 1e-9 && (now.usage - 120.0).abs() < 1e-9);
+    assert_eq!(
+        value(2024, &days("2024-02-05", 20.0)).map(|value| value.paid),
+        None
+    );
+}
