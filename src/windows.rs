@@ -73,6 +73,7 @@ mod project_shares;
 use crate::{atomic_file, profile_json};
 pub(crate) mod proxy;
 mod rate_chart;
+mod recap;
 mod release_check;
 mod search_field;
 mod secret_clipboard;
@@ -200,6 +201,8 @@ enum Action {
     Devices,
     Trends,
     OpenDashboardWindow,
+    /// Plays the yearly recap in the Dashboard window.
+    Recap,
     CloseDashboardWindow,
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
@@ -640,6 +643,7 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "devices" => Action::Devices,
                 "trends" => Action::Trends,
                 "dashboard-window" => Action::OpenDashboardWindow,
+                "recap" => Action::Recap,
                 "dashboard-window-close" => Action::CloseDashboardWindow,
                 "dashboard-window-velocity-on" => Action::DashboardVelocity(true),
                 "dashboard-window-velocity-off" => Action::DashboardVelocity(false),
@@ -2284,6 +2288,7 @@ struct TrayApp {
     /// Whether usage is shared with other devices, which decides when This Week starts.
     synced: bool,
     home_settings: home::Settings,
+    recap_invite: recap::Invite,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
@@ -2538,6 +2543,7 @@ impl TrayApp {
             hub_receiver,
             synced,
             home_settings,
+            recap_invite: recap::Invite::open(&state_root),
             session_settings,
             appearance,
             model_settings,
@@ -3118,6 +3124,22 @@ impl TrayApp {
         self.sync_dashboard_settings(ctx);
         self.dashboard_window.open(ctx);
         self.sync_detail_visibility(ctx);
+    }
+
+    fn open_recap(&mut self, ctx: &Context) {
+        self.open_dashboard_window(ctx);
+        self.recap_invite.settle(Local::now().date_naive());
+    }
+
+    /// Offers the recap of the year in its season.
+    fn invite_to_recap(&mut self, ui: &Ui) {
+        let active = self.lifetime_overview.as_deref();
+        let active = active.map(|report| &*report.active_dates);
+        self.recap_invite
+            .consider(Local::now().date_naive(), active);
+        if self.recap_invite.ask(ui, self.lifetime.as_ref()) {
+            self.open_recap(ui.ctx());
+        }
     }
 
     fn sync_detail_visibility(&mut self, ctx: &Context) {
@@ -3761,6 +3783,7 @@ impl TrayApp {
 
         let mut destination = None;
         let mut sessions_destination = None;
+        let mut recap = false;
         // The first section starts a little lower than the other views.
         ui.add_space(2.0);
         egui::ScrollArea::vertical()
@@ -3768,6 +3791,7 @@ impl TrayApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = home::usage_lines::LINE_GAP;
+                recap = self.recap_invite.card(ui, today, self.lifetime.as_ref());
                 let mut previous = None;
                 for section in self.home_settings.sections() {
                     if section == home::Section::Subscriptions && billing.is_none() {
@@ -3875,7 +3899,9 @@ impl TrayApp {
             self.drawn_total = Some(snapshot.total);
             ui.ctx().request_repaint();
         }
-        if let Some(target) = sessions_destination {
+        if recap {
+            self.open_recap(ui.ctx());
+        } else if let Some(target) = sessions_destination {
             let mut process = None;
             let chosen = match target {
                 home::session_rows::Open::List => None,
@@ -4741,6 +4767,7 @@ impl eframe::App for TrayApp {
                 Action::OpenDashboardWindow => {
                     self.open_dashboard_window(ctx);
                 }
+                Action::Recap => self.open_recap(ctx),
                 Action::CloseDashboardWindow => {
                     self.dashboard_window.close(ctx, self.benchmark);
                     self.sync_detail_visibility(ctx);
@@ -5113,6 +5140,10 @@ impl eframe::App for TrayApp {
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
+        if due {
+            self.tray
+                .sync_recap(recap::season(Local::now().date_naive()));
+        }
         if self.tray.update(ctx, currency, due, facts) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
@@ -5169,6 +5200,7 @@ impl eframe::App for TrayApp {
                     self.read_devices(ui.ctx());
                 }
                 if page != Page::Settings {
+                    self.invite_to_recap(ui);
                     self.headline_ui(ui, view);
                     if self.back_row(ui) {
                         return;

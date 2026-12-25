@@ -529,6 +529,8 @@ struct MenuCommands {
     labels: Vec<(MenuItemKind, Label)>,
     refresh: MenuItem,
     views: Submenu,
+    /// Shown for a season, with the year.
+    recap: (MenuItem, Option<i32>),
     display: Submenu,
     displays: Vec<CheckMenuItem>,
     window: Submenu,
@@ -572,6 +574,7 @@ impl MenuCommands {
         let refresh = item(Phrase("Refresh Now"), || Action::RefreshTray);
         let settings = item(Phrase("Settings…"), || Action::Settings);
         let quit = item(Phrase("Quit Token Monitor"), || Action::Quit);
+        let recap = item(Phrase("{year} Recap"), || Action::Recap);
         let pages = [
             item(Page(Text::Home), || Action::Show),
             item(Page(Text::Dashboard), || Action::Dashboard),
@@ -592,6 +595,7 @@ impl MenuCommands {
         let mut commands = Self {
             refresh,
             views: submenu(Phrase("Open View")),
+            recap: (recap, None),
             display: submenu(Phrase("Tray Display")),
             displays: Vec::new(),
             window: submenu(Phrase("Window Presentation")),
@@ -651,8 +655,9 @@ impl MenuCommands {
 
     /// Renames the entries in place, so an open menu keeps its commands and checks.
     fn translate(&self, language: Language, refreshing: bool) {
+        let year = self.recap.1.map_or_else(String::new, |year| year.to_string());
         for (item, label) in &self.labels {
-            let text = label.text(language);
+            let text = label.text(language).replace("{year}", &year);
             match item {
                 MenuItemKind::MenuItem(item) => item.set_text(text),
                 MenuItemKind::Submenu(menu) => menu.set_text(text),
@@ -688,6 +693,18 @@ impl MenuCommands {
                 item.set_checked(checked);
             }
         }
+    }
+
+    /// Puts the season's recap after the Dashboard. Returns whether it needs its text.
+    fn sync_recap(&mut self, year: Option<i32>) -> bool {
+        let (item, shown) = &mut self.recap;
+        let previous = std::mem::replace(shown, year);
+        match (previous, year) {
+            (None, Some(_)) => _ = self.views.insert(item, 2),
+            (Some(_), None) => _ = self.views.remove(item),
+            _ => (),
+        }
+        previous != year
     }
 
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
@@ -987,6 +1004,14 @@ impl Surface {
         }
     }
 
+    /// Offers the recap of this year, if any, in the menu.
+    pub(super) fn sync_recap(&mut self, year: Option<i32>) {
+        if self.commands.sync_recap(year) {
+            // The next update renames the entries.
+            self.last_style = None;
+        }
+    }
+
     pub(super) fn update<'a>(
         &mut self,
         ctx: &Context,
@@ -1213,7 +1238,7 @@ mod tests {
                 .map(|index| unsafe { GetMenuItemID(submenu, index) })
                 .collect::<Vec<_>>()
         };
-        let (commands, callbacks) = MenuCommands::new().unwrap();
+        let (mut commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
         let original_ids = view_ids(&initial, 8);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
@@ -1233,6 +1258,17 @@ mod tests {
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
         assert_eq!(view_ids(&collapsed, 8), original_ids);
+
+        assert!(commands.sync_recap(Some(2025)));
+        assert!(commands.sync_recap(Some(2026)));
+        assert!(!commands.sync_recap(Some(2026)));
+        commands.translate(Language::English, false);
+        let item = &commands.views.items()[2];
+        let text = item.as_menuitem().unwrap().text();
+        assert_eq!(text, "2026 Recap");
+        let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
+        assert!(matches!(action.action(), Action::Recap));
+        assert!(commands.sync_recap(None));
 
         let mut names = Vec::new();
         for item in commands.views.items() {
