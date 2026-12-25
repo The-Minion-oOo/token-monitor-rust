@@ -1,7 +1,7 @@
 use super::appearance::Palette;
 use super::detail_tokens;
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{self, bold, bold_font, icons};
+use crate::desktop_look::{self, bold, bold_font, icons, scaled};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, RichText, Ui};
 use serde::Deserialize;
@@ -208,9 +208,10 @@ impl Ribbon {
             return;
         };
         let units = detail_tokens::Mode::read(ui);
+        let points = scaled(ui, 11.0);
         let size = |text: RichText| {
             if self.standalone {
-                text.size(11.0)
+                text.size(points)
             } else {
                 text.small()
             }
@@ -372,7 +373,7 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
     let palette = Palette::workspace(ui);
     let total: u128 = parts.iter().sum();
     ui.add_space(19.0);
-    ui.label(bold(ui, language.text(Text::RibbonAnatomy)).size(12.0));
+    ui.label(bold(ui, language.text(Text::RibbonAnatomy)).size(scaled(ui, 12.0)));
     ui.add_space(12.0);
     let ribbon = Ribbon::new(Some(RibbonGrouping::Tokens), Some(parts), None);
     let (rect, _) =
@@ -392,7 +393,7 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
         if tokens == 0 {
             continue;
         }
-        let size = egui::vec2(ui.available_width(), 29.0);
+        let size = egui::vec2(ui.available_width(), scaled(ui, 29.0));
         let (row, response) = ui.allocate_exact_size(size, egui::Sense::hover());
         let label = language.text(part.label());
         let count = units.compact_count(tokens, language);
@@ -417,7 +418,7 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
                 palette.text,
             ),
             (
-                row.right() - 57.0,
+                row.right() - scaled(ui, 57.0),
                 egui::Align2::RIGHT_CENTER,
                 &count,
                 bold_font(ui, 12.0),

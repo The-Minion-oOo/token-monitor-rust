@@ -4,7 +4,7 @@ use super::appearance::Palette;
 use super::dashboard_drawer::{self as drawer, BarRow, Mark};
 use super::{currency, detail_tokens};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::bold;
+use crate::desktop_look::{bold, scaled};
 use crate::hub::history::dashboard::trends::TrendAmount;
 use chrono::NaiveDate;
 use eframe::egui::{Color32, Ui};
@@ -56,7 +56,7 @@ pub(super) fn contents(ui: &mut Ui, days: &[DayDetail], display: currency::Displ
             Text::DashboardByTool
         });
         ui.add_space(14.0);
-        let title = bold(ui, title.to_uppercase()).size(10.5);
+        let title = bold(ui, title.to_uppercase()).size(scaled(ui, 10.5));
         ui.label(title.color(Palette::workspace(ui).secondary));
         ui.add_space(6.0);
         for (label, color, amount) in &day.series {

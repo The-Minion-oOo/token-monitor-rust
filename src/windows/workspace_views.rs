@@ -1,6 +1,6 @@
 use super::{Page, model_settings};
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
-use crate::desktop_look::{Look, bold, icons, paint, rows};
+use crate::desktop_look::{Look, bold, icons, paint, rows, scaled};
 use crate::profile_json;
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
@@ -401,7 +401,7 @@ impl Settings {
                 let look = Look::of(ui);
                 ui.painter().rect_filled(rect, 7, look.overlay(0.09));
                 paint(ui.painter(), icon(view), rect.shrink(6.0), look.text);
-                ui.label(bold(ui, title).size(12.5));
+                ui.label(bold(ui, title).size(scaled(ui, 12.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let enabled = !visible || shown.len() > 1;
                     ui.add_enabled_ui(enabled, |ui| {

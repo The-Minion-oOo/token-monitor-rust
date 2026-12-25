@@ -162,7 +162,7 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
             rect.center(),
             egui::Align2::CENTER_CENTER,
             name.chars().next().unwrap_or('+').to_uppercase(),
-            bold_font(ui, size * 0.46),
+            egui::FontId::new(size * 0.46, bold_font(ui, 0.0).family),
             look.text,
         );
     }

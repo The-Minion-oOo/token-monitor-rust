@@ -5,7 +5,7 @@ use super::{
     slot_badge, text, toggle, vendor_name,
 };
 use crate::desktop_locale::Language;
-use crate::desktop_look::{Look, bold_font, font, rows};
+use crate::desktop_look::{Look, bold_font, font, rows, scaled};
 use crate::desktop_plugins::model_intelligence::{Metric, Ranked};
 use eframe::egui::{
     self, Color32, Galley, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -372,7 +372,7 @@ fn start(cell: Rect, column: Column, width: f32) -> f32 {
 fn header(ui: &mut Ui, page: &Page<'_>, view: &mut View, widths: &[f32; 8]) {
     let look = page.look;
     let width = widths.iter().sum::<f32>();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, scaled(ui, HEAD)), Sense::hover());
     let ranked = match view.sort {
         Column::Score(metric) => metric,
         _ => page.metric,
@@ -443,7 +443,7 @@ fn row(
     // Without the columns of the prices the tokens go below the name.
     let below = usage.is_some() && widths[5] == 0.0;
     let height = if below { ROW + 16.0 } else { ROW };
-    let size = vec2(widths.iter().sum::<f32>(), height);
+    let size = vec2(widths.iter().sum::<f32>(), scaled(ui, height));
     let (_, rect) = ui.allocate_space(size);
     let id = ui.make_persistent_id(("model-intelligence-row", &model.id));
     let button = ui.interact(rect, id, Sense::click());

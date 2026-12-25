@@ -8,7 +8,7 @@ use super::{
     BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark, limit_settings,
 };
 use crate::desktop_locale::{self, phrase};
-use crate::desktop_look::{Look, bold, font, icons, rows};
+use crate::desktop_look::{Look, bold, font, icons, rows, scaled};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde::Serialize;
@@ -83,14 +83,15 @@ impl Calendar {
         data_card(ui, |ui| {
             let language = desktop_locale::language(ui);
             let look = Look::of(ui);
-            let muted = |text: String| RichText::new(text).size(9.5).color(look.muted);
+            let points = scaled(ui, 9.5);
+            let muted = |text: String| RichText::new(text).size(points).color(look.muted);
             // The frame has a margin of 15 and an outline above and below.
             let bottom = height.map(|height| ui.cursor().top() + height - 32.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
                 ui.set_min_height(22.0);
                 let shown = self.start(today);
-                ui.label(bold(ui, language.month(shown)).size(13.0));
+                ui.label(bold(ui, language.month(shown)).size(scaled(ui, 13.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(month) = month_buttons(ui, shown) {
                         self.move_to(month);
@@ -124,10 +125,10 @@ impl Calendar {
             let upcoming = &data.overview.upcoming;
             ui.horizontal(|ui| match self.selected {
                 Some(day) => {
-                    ui.label(bold(ui, language.date(day)).size(11.0));
+                    ui.label(bold(ui, language.date(day)).size(scaled(ui, 11.0)));
                 }
                 None => {
-                    ui.label(bold(ui, phrase(ui, "Upcoming renewals")).size(11.0));
+                    ui.label(bold(ui, phrase(ui, "Upcoming renewals")).size(scaled(ui, 11.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let total = money(language, rates, total);
                         let total = language.fill("This month {total}", &[("total", &total)]);
@@ -136,10 +137,10 @@ impl Calendar {
                 }
             });
             ui.add_space(8.0);
-            let left = bottom.map_or(5.0 * ROW, |bottom| bottom - ui.cursor().top());
+            let left = bottom.map_or(5.0 * scaled(ui, ROW), |bottom| bottom - ui.cursor().top());
             let opened = egui::ScrollArea::vertical()
                 .id_salt("billing-calendar-entries")
-                .max_height(left.max(ROW))
+                .max_height(left.max(scaled(ui, ROW)))
                 .show(ui, |ui| {
                     if self.selected.is_none() && upcoming.is_empty() {
                         ui.label(muted(phrase(ui, "No upcoming renewals").into()));
@@ -314,7 +315,7 @@ pub(super) fn pick(
         ui.horizontal(|ui| {
             ui.set_min_height(24.0);
             ui.add_space(6.0);
-            ui.label(bold(ui, language.month(month)).size(12.0));
+            ui.label(bold(ui, language.month(month)).size(scaled(ui, 12.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(next) = month_buttons(ui, month) {
                     month = next;

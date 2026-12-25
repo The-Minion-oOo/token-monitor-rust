@@ -12,7 +12,7 @@ use super::{
     dashboard_work, data_card, model_chart, model_settings,
 };
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{bold, bold_font, display, icons, rows};
+use crate::desktop_look::{bold, bold_font, display, icons, rows, scaled};
 use crate::hub::history::dashboard::DerivedRange;
 use crate::live_rate::RateUnit;
 use crate::projects::{Project, ProjectReport};
@@ -109,7 +109,7 @@ impl Overview {
             let shown = stage.is_activity();
             if shown {
                 let title = language.text(Text::DashboardActivityTitle);
-                ui.label(bold(ui, title).size(12.0));
+                ui.label(bold(ui, title).size(scaled(ui, 12.0)));
                 width += rows::segments_width(ui, 10.0, metrics.map(|(_, name)| name))
                     + ui.spacing().item_spacing.x;
                 let room = ui.available_size_before_wrap().x - width;
@@ -117,7 +117,7 @@ impl Overview {
                     && rows::text_width(ui, &peak) < room
                 {
                     let color = Palette::workspace(ui).secondary;
-                    ui.label(RichText::new(peak).size(10.5).color(color));
+                    ui.label(RichText::new(peak).size(scaled(ui, 10.5)).color(color));
                 }
             }
             rows::push_right(ui, width);
@@ -152,7 +152,7 @@ pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
             ui.selectable_value(
                 tab,
                 value,
-                RichText::new(desktop_locale::text(ui, label)).size(11.0),
+                RichText::new(desktop_locale::text(ui, label)).size(scaled(ui, 11.0)),
             );
         }
     });
@@ -1085,7 +1085,11 @@ fn usage_card(
             ui.set_min_height(18.0);
             if total.is_some() {
                 let title = language.text(Text::TotalTokens).to_uppercase();
-                ui.label(bold(ui, title).size(11.0).color(palette.secondary));
+                ui.label(
+                    bold(ui, title)
+                        .size(scaled(ui, 11.0))
+                        .color(palette.secondary),
+                );
             }
             if running > 0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1109,7 +1113,9 @@ fn usage_card(
             if let Some(count) = total.filter(|value| *value >= 1000) {
                 let units = detail_tokens::Mode::read(ui);
                 let text = format!("≈ {}", units.compact_count(count, language));
-                let text = RichText::new(text).size(13.0).color(palette.secondary);
+                let text = RichText::new(text)
+                    .size(scaled(ui, 13.0))
+                    .color(palette.secondary);
                 let galley = egui::WidgetText::from(text).into_galley(
                     ui,
                     Some(egui::TextWrapMode::Extend),
@@ -1130,7 +1136,11 @@ fn usage_card(
             }
         });
         ui.add_space(5.0);
-        ui.label(RichText::new(cost).size(12.0).color(palette.secondary));
+        ui.label(
+            RichText::new(cost)
+                .size(scaled(ui, 12.0))
+                .color(palette.secondary),
+        );
     };
     let details = |ui: &mut Ui| {
         let active = metrics.active_ms.map_or_else(|| "—".into(), duration_label);
@@ -1173,7 +1183,7 @@ fn running_label(ui: &mut Ui, language: Language, running: usize) {
 /// From right to left.
 fn status_label(ui: &mut Ui, text: &str, color: egui::Color32, dot: egui::Color32) {
     ui.spacing_mut().item_spacing.x = 5.0;
-    ui.label(RichText::new(text).size(10.5).color(color));
+    ui.label(RichText::new(text).size(scaled(ui, 10.5)).color(color));
     let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(6.0), egui::Sense::hover());
     ui.painter().circle_filled(place.center(), 3.0, dot);
 }
@@ -1181,7 +1191,7 @@ fn status_label(ui: &mut Ui, text: &str, color: egui::Color32, dot: egui::Color3
 /// A value over its label with an icon.
 fn metric(ui: &mut Ui, icon: icons::Icon, label: Text, value: &str) {
     let color = Palette::workspace(ui).secondary;
-    let label = RichText::new(desktop_locale::text(ui, label)).size(11.0);
+    let label = RichText::new(desktop_locale::text(ui, label)).size(scaled(ui, 11.0));
     let label = egui::WidgetText::from(label.color(color)).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -1325,7 +1335,7 @@ impl Overview {
         egui::ScrollArea::vertical()
             .id_salt("overview-flow-tools")
             .max_height(185.0)
-            .show_rows(ui, 41.0, tools.len(), |ui, rows| {
+            .show_rows(ui, scaled(ui, 41.0), tools.len(), |ui, rows| {
                 for (Reverse(tokens), tool) in tools[rows].iter().copied() {
                     let selected = self.flow_tool == Some(tool);
                     if flow_row(
@@ -1353,7 +1363,7 @@ impl Overview {
         egui::ScrollArea::vertical()
             .id_salt("overview-flow-models")
             .max_height(185.0)
-            .show_rows(ui, 41.0, models.len(), |ui, rows| {
+            .show_rows(ui, scaled(ui, 41.0), models.len(), |ui, rows| {
                 for (Reverse(tokens), model) in models[rows].iter().copied() {
                     flow_row(ui, model, Some(&compact.count(tokens)), false, false);
                 }
@@ -1420,7 +1430,7 @@ impl Overview {
         egui::ScrollArea::vertical()
             .id_salt(id)
             .max_height(185.0)
-            .show_rows(ui, 41.0, projects.len(), |ui, rows| {
+            .show_rows(ui, scaled(ui, 41.0), projects.len(), |ui, rows| {
                 for project in &projects[rows] {
                     let key = project_key(project);
                     if flow_row(
@@ -1451,7 +1461,7 @@ fn show_sessions(ui: &mut Ui, project: &Project, names: &[HomeSession]) -> Optio
     egui::ScrollArea::vertical()
         .id_salt("overview-project-sessions")
         .max_height(185.0)
-        .show_rows(ui, 41.0, project.session_count(), |ui, rows| {
+        .show_rows(ui, scaled(ui, 41.0), project.session_count(), |ui, rows| {
             for (tool, id) in project.session_keys().skip(rows.start).take(rows.len()) {
                 let name = names
                     .iter()

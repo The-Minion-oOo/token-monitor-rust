@@ -523,6 +523,9 @@ impl Window {
             } else {
                 dashboard_display_mode::PointerFrame::default()
             };
+            if let Some(zoom) = super::appearance::dashboard_zoom(&ctx) {
+                send(Action::DashboardZoom(zoom));
+            }
             let mut pane = content.pane;
             let mut period = content.period;
             let query = content.trends.query();

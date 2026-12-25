@@ -6,7 +6,7 @@ use super::{
 };
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Text, fill, phrase};
-use crate::desktop_look::{self, Look, bold, icons};
+use crate::desktop_look::{self, Look, bold, icons, scaled};
 use crate::desktop_ui::Compact;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
@@ -95,9 +95,13 @@ impl HomeActivity {
                 };
                 open = ui
                     .add(
-                        egui::Button::new(RichText::new(label).size(10.0).color(palette.secondary))
-                            .frame(false)
-                            .small(),
+                        egui::Button::new(
+                            RichText::new(label)
+                                .size(scaled(ui, 10.0))
+                                .color(palette.secondary),
+                        )
+                        .frame(false)
+                        .small(),
                     )
                     .on_hover_text(phrase(ui, "Open activity calendar"))
                     .clicked();
@@ -167,7 +171,7 @@ impl HomeActivity {
 fn section_label(ui: &mut Ui, text: &str, color: Color32) {
     ui.label(
         bold(ui, phrase(ui, text).to_uppercase())
-            .size(11.0)
+            .size(scaled(ui, 11.0))
             .color(color),
     );
 }

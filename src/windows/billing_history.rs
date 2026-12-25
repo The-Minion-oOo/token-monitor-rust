@@ -6,7 +6,7 @@ use super::billing_summary::{Data, Key};
 use super::subscriptions::{EventKind, events};
 use super::{BenchmarkEvent, dashboard_drawer as drawer, emit_benchmark, limit_settings};
 use crate::desktop_locale::{self, fill, phrase};
-use crate::desktop_look::{Look, bold, font, rows};
+use crate::desktop_look::{Look, bold, font, rows, scaled};
 use chrono::{Datelike, Months, NaiveDate};
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
@@ -170,7 +170,7 @@ impl View {
         let empty = data.records.is_empty();
         rows::strip_row(ui, 11.0, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let title = RichText::new(phrase(ui, "Monthly spend history")).size(11.0);
+            let title = RichText::new(phrase(ui, "Monthly spend history")).size(scaled(ui, 11.0));
             ui.label(title.color(Look::of(ui).muted));
             if empty {
                 return;
@@ -446,7 +446,7 @@ fn draw_bars(
         )
         .on_hover_ui(|ui| {
             let (month_name, total) = (language.month(month.start), money(month.total(mode)));
-            ui.label(bold(ui, format!("{month_name} · {total}")).size(11.0));
+            ui.label(bold(ui, format!("{month_name} · {total}")).size(scaled(ui, 11.0)));
             if mode == Mode::Amortized {
                 for &(index, color) in stacked.iter().rev() {
                     if month.amortized[index] > 0.0 {
@@ -456,8 +456,10 @@ fn draw_bars(
                             ui.painter().circle_filled(dot.center(), 3.5, color);
                             let lead = &data.records[data.overview.groups[index].lead];
                             let name = services::shown(language, lead);
-                            ui.label(RichText::new(name).size(11.0).color(look.muted));
-                            ui.label(RichText::new(money(month.amortized[index])).size(11.0));
+                            ui.label(RichText::new(name).size(scaled(ui, 11.0)).color(look.muted));
+                            ui.label(
+                                RichText::new(money(month.amortized[index])).size(scaled(ui, 11.0)),
+                            );
                         });
                     }
                 }
@@ -465,7 +467,11 @@ fn draw_bars(
             for plan in &month.changes {
                 let plan = limit_settings::account_label(ui.ctx(), plan);
                 let change = fill(ui, "Plan change: {plan}", &[("plan", &plan)]);
-                ui.label(RichText::new(change).size(10.5).color(look.muted));
+                ui.label(
+                    RichText::new(change)
+                        .size(scaled(ui, 10.5))
+                        .color(look.muted),
+                );
             }
         });
     }

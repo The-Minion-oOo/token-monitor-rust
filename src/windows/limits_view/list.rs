@@ -4,7 +4,7 @@ use super::{Account, status_text};
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::rows::{self, Side, note};
-use crate::desktop_look::{Look, icons, outlined, paint};
+use crate::desktop_look::{Look, icons, outlined, paint, scaled};
 use crate::windows::hub_receiver::{AccountProvider, Receiver};
 use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Providers};
@@ -611,7 +611,11 @@ fn tag(account: &Account) -> ((&'static str, Level), Level) {
 
 fn heading(ui: &mut Ui, text: String) {
     let color = Look::of(ui).muted;
-    ui.label(crate::desktop_look::bold(ui, text).size(10.0).color(color));
+    ui.label(
+        crate::desktop_look::bold(ui, text)
+            .size(scaled(ui, 10.0))
+            .color(color),
+    );
 }
 
 /// Where the readings of a provider come from.

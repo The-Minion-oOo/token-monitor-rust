@@ -7,7 +7,7 @@ use super::dashboard_drawer as drawer;
 use super::subscriptions::{Interval, Record, Status, Terms};
 use super::{currency, data_card, data_card_frame, limit_settings, theme};
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
-use crate::desktop_look::{Look, bold, bold_font, font, icons, rows};
+use crate::desktop_look::{Look, bold, bold_font, font, icons, rows, scaled};
 use chrono::Datelike;
 use eframe::egui::{
     self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -175,7 +175,7 @@ pub(super) fn caption_in(
     let line = if detail.0.is_empty() {
         middle
     } else {
-        middle - 8.0
+        middle - scaled(ui, 8.0)
     };
     let (left, at) = (area.left(), Align2::LEFT_CENTER);
     let name = pos2(left, line);
@@ -193,7 +193,7 @@ pub(super) fn caption_in(
         start = rect.right() + 6.0;
     }
     let (detail, color) = detail;
-    let below = pos2(left, middle + 8.5);
+    let below = pos2(left, middle + scaled(ui, 8.5));
     let width = area.width();
     drawer::text(ui, below, at, detail, font(ui, sizes[1]), color, width);
 }
@@ -222,7 +222,7 @@ pub(super) fn reading(
     let (value_at, note_at) = if note.is_empty() {
         (0.0, 0.0)
     } else {
-        (8.0, 10.0)
+        (scaled(ui, 8.0), scaled(ui, 10.0))
     };
     let value_at = right - vec2(0.0, value_at);
     let left = ending(ui, value_at, value, bold_font(ui, size), look.text);
@@ -253,15 +253,17 @@ impl Figure {
         let window = ui.ctx().viewport_rect().width();
         let label = phrase(ui, self.label).to_uppercase();
         let (left, width, at) = (rect.left(), rect.width(), Align2::LEFT_CENTER);
+        // Like in Javis, only the text around these figures follows the text size.
+        let face = bold_font(ui, 0.0).family;
         let (font_, value_y, note_y) = if first {
             let size = (window * 0.026).clamp(26.0, 34.0);
-            (bold_font(ui, size), 34.0, 60.0)
+            (egui::FontId::new(size, face), 34.0, 60.0)
         } else {
             let size = (window * 0.0155).clamp(16.0, 22.0);
-            (bold_font(ui, size), 29.0, 50.0)
+            (egui::FontId::new(size, face), 29.0, 50.0)
         };
         let small = |ui: &Ui, y: f32, text: &str, size: f32| {
-            let place = pos2(left, rect.top() + y);
+            let place = pos2(left, rect.top() + scaled(ui, y));
             drawer::text(ui, place, at, text, font(ui, size), look.muted, width);
         };
         small(ui, 7.0, &label, 10.0);
@@ -271,7 +273,7 @@ impl Figure {
         } else {
             look.text
         };
-        let place = pos2(left, rect.top() + value_y);
+        let place = pos2(left, rect.top() + scaled(ui, value_y));
         let value = drawer::text(ui, place, at, &self.value, font_, color, width);
         let unit = value.right_bottom() + vec2(4.0, -value.height() * 0.16);
         let at = Align2::LEFT_BOTTOM;
@@ -366,7 +368,7 @@ pub(super) fn kpis(ui: &mut Ui, data: Data<'_>) -> Option<Press> {
     }
 
     let width = ui.available_width();
-    let (_, first) = ui.allocate_space(vec2(width, 67.0));
+    let (_, first) = ui.allocate_space(vec2(width, scaled(ui, 67.0)));
     let corner = egui::UiBuilder::new().max_rect(first);
     let corner = corner.layout(egui::Layout::right_to_left(egui::Align::Min));
     let mut corner = ui.new_child(corner);
@@ -377,7 +379,7 @@ pub(super) fn kpis(ui: &mut Ui, data: Data<'_>) -> Option<Press> {
     let columns = if width < 520.0 { 2 } else { 4 };
     for row in figures.chunks(columns) {
         ui.add_space(GAP);
-        let (_, area) = ui.allocate_space(vec2(width, 57.0));
+        let (_, area) = ui.allocate_space(vec2(width, scaled(ui, 57.0)));
         let share = width / columns as f32;
         for (index, figure) in row.iter().enumerate() {
             let left = area.left() + index as f32 * share;
@@ -448,12 +450,16 @@ pub(super) fn list(ui: &mut Ui, data: Data<'_>, view: &mut View) -> Option<Press
     let sorts = sorts.map(|(sort, name)| (sort, phrase(ui, name)));
     rows::strip_row(ui, 10.0, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        ui.label(bold(ui, phrase(ui, "Services")).size(13.0));
+        ui.label(bold(ui, phrase(ui, "Services")).size(scaled(ui, 13.0)));
         let live = groups.iter().filter(|group| !group.ended).count();
         let count = data.records.len();
         let gaps: [(&str, &dyn std::fmt::Display); 2] = [("services", &live), ("records", &count)];
         let meta = fill(ui, "{services} services · {records} records", &gaps);
-        ui.label(RichText::new(meta).size(11.0).color(Look::of(ui).muted));
+        ui.label(
+            RichText::new(meta)
+                .size(scaled(ui, 11.0))
+                .color(Look::of(ui).muted),
+        );
         let width =
             |ui: &Ui, names: &mut dyn Iterator<Item = &str>| rows::segments_width(ui, 10.0, names);
         let sizes = [
@@ -590,8 +596,8 @@ fn card(ui: &mut Ui, data: Data<'_>, group: &Group, view: &mut View) -> Option<P
             let open = unfolded(group, view);
             let id = ui.make_persistent_id("ended");
             let title = RichText::new(fill(ui, "{count} ended", &[("count", &folded)]));
-            let title = title.size(10.5).color(Look::of(ui).muted);
-            let toggle = rows::disclosure(ui, id, None, title, "", "", open, FOLD);
+            let title = title.size(scaled(ui, 10.5)).color(Look::of(ui).muted);
+            let toggle = rows::disclosure(ui, id, None, title, "", "", open, scaled(ui, FOLD));
             if toggle.clicked() && !view.unfolded.remove(&group.key) {
                 view.unfolded.insert(group.key.clone());
             }
@@ -615,10 +621,13 @@ fn card_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
     let language = desktop_locale::language(ui);
     let rates = data.key.frame.rates;
     let look = Look::of(ui);
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), HEAD));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, HEAD)));
     let lead = &data.records[group.lead];
     let name = services::shown(language, lead);
-    let tile = Rect::from_min_size(rect.min + vec2(0.0, 14.0), vec2(36.0, 36.0));
+    let tile = Rect::from_min_size(
+        rect.min + vec2(0.0, scaled(ui, HEAD) / 2.0 - 17.5),
+        vec2(36.0, 36.0),
+    );
     services::paint_tile(ui, tile, &lead.provider, name, color);
     let middle = tile.center().y;
     let mut facts = Vec::new();
@@ -652,7 +661,10 @@ fn card_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
     let left = tile.right() + 10.0;
     let width = start - 10.0 - left;
     let at = Align2::LEFT_CENTER;
-    let (above, below) = (pos2(left, middle - 7.5), pos2(left, middle + 9.0));
+    let (above, below) = (
+        pos2(left, middle - scaled(ui, 7.5)),
+        pos2(left, middle + scaled(ui, 9.0)),
+    );
     drawer::text(ui, above, at, name, bold_font(ui, 13.0), look.text, width);
     drawer::text(ui, below, at, &facts, font(ui, 10.5), look.muted, width);
     let text = format!("{name} {facts} {price} {unit}");
@@ -679,8 +691,8 @@ fn card_value(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
             language.fill("Pays {paid} · usage worth {usage}", &gaps)
         },
     );
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), VALUE));
-    let middle = rect.top() + 18.0;
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), scaled(ui, VALUE)));
+    let middle = rect.top() + scaled(ui, 18.0);
     let mut start = rect.right();
     let mut multiple = String::new();
     if let Some(value) = value {
@@ -844,7 +856,7 @@ fn record_row(
             ui.multiply_opacity(0.5);
         }
         let mut rect = row.rect.shrink2(drawer::INSET);
-        rect.set_height(ROW);
+        rect.set_height(scaled(ui, ROW));
         let middle = rect.right_center();
         let title = ring(
             ui,
