@@ -80,7 +80,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Hub totals.** Several uploads of one update are added up once.
 - [x] **Tray window at 125% and 150%.** Opening it only moves it, so its size can’t grow. A test opens it several times. I haven’t looked at it on a display with that scaling yet.
 - **Cursor sign-in in the browser.** Left out on purpose. It uses the client ID of Cursor’s own programs at an internal address. A pasted session token works instead. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md#sync-with-cursor)
-- [ ] **Muse limits from its website.** The app uses the Muse command instead. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
+- [x] **Muse limits from its website**, beside those of the Muse command. Checked with generated answers only. [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [ ] **Matched captures** of these screens.
 
 ## Built and verified
@@ -366,7 +366,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.10 Additional CLI usage sources.** Test MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, and OpenCodeReview. [Issue #102](https://github.com/The-Minion-oOo/token-monitor-rust/issues/102) · [PR #103](https://github.com/The-Minion-oOo/token-monitor-rust/pull/103) · [Results](WINDOWS_EXTRA_CLI_SOURCES.md)
 - [ ] **11.11 Tool quotas.** All 21 provider IDs have fixture results. Live accounts and alternate sign-in methods remain open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [PR #105](https://github.com/The-Minion-oOo/token-monitor-rust/pull/105) · [Results](WINDOWS_TOOL_QUOTAS.md)
   - [ ] **11.11a Live CLI and local account quotas.** Verify the available provider IDs against signed-in test accounts. Check allowance, reset, and expiry. Record per-provider evidence and leave unavailable accounts open.
-  - [ ] **11.11b Alternate quota sign-in routes.** Check the outstanding routes, including Qoder's saved dashboard sign-in and plan label, Grok Build compatibility, and the OpenCode Zen, regional MiniMax, and web Muse routes in the provider matrix. Use approved accounts and keep authentication data private.
+  - [ ] **11.11b Alternate quota sign-in routes.** Check the outstanding routes, including Qoder's saved dashboard sign-in and plan label, Grok Build compatibility, and the OpenCode Zen and regional MiniMax routes in the provider matrix. Use approved accounts and keep authentication data private.
 - [x] **11.12 API and cloud-provider quotas.** Add OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and configured third-party balances. Live account acceptance belongs to 11.15. [Issue #106](https://github.com/The-Minion-oOo/token-monitor-rust/issues/106) · [PR #107](https://github.com/The-Minion-oOo/token-monitor-rust/pull/107) · [Results](WINDOWS_CLOUD_QUOTAS.md)
 - [ ] **11.13 Web and desktop account quotas.** Nine providers have fixture results, including a local TypeSafe billing import. Live testing and remaining sign-in methods are open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [PR #109](https://github.com/The-Minion-oOo/token-monitor-rust/pull/109) · [Results](WINDOWS_WEB_QUOTAS.md)
   - [ ] **11.13a Web and desktop quota accounts.** Verify the remaining live web and desktop accounts and compare renewal, sign-out, and stale readings.

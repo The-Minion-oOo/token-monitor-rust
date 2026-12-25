@@ -77,7 +77,7 @@ pub(super) const CATALOG: [Entry; 37] = [
         "Xiaomi MiMo",
         &["mimo", "mimo-plan-cn", "mimo-console"],
     ),
-    cli("muse", "Muse", &["muse"]),
+    cli("muse", "Muse", &["muse", "muse-web"]),
     Entry {
         settings_label: "Z.ai / GLM",
         ..entry("zai", "GLM", &["zai", "zai-cn"])
@@ -394,18 +394,19 @@ impl Providers {
                 origin,
             };
             let mut saved = accounts(entry, credentials).peekable();
-            if saved.peek().is_some() {
-                // Paused accounts don't bring back the sign-in they took the place of.
-                let active = saved.filter(|record| !self.is_paused(record.id));
-                checks.extend(active.filter_map(|record| {
-                    let mut adapters = entry.adapters.iter();
-                    let check = adapters.find(|check| **check == record.check)?;
-                    Some(wanted(check, Origin::Saved(record.unnamed())))
-                }));
-                continue;
-            }
-            if entry.background {
+            let any = saved.peek().is_some();
+            // Muse Code and muse.ai have allowances of their own, so both are read.
+            if entry.background && (!any || entry.id == "muse") {
                 checks.push(wanted(entry.adapters[0], Origin::Cli));
+            }
+            // Paused accounts don't bring back the sign-in they took the place of.
+            let active = saved.filter(|record| !self.is_paused(record.id));
+            checks.extend(active.filter_map(|record| {
+                let mut adapters = entry.adapters.iter();
+                let check = adapters.find(|check| **check == record.check)?;
+                Some(wanted(check, Origin::Saved(record.unnamed())))
+            }));
+            if any || entry.background {
                 continue;
             }
             let local = entry.adapters.iter().copied();
@@ -422,7 +423,10 @@ impl Providers {
     /// Whether every saved account of a provider is paused, so nothing is shown of it.
     pub(super) fn rests(&self, entry: &Entry, credentials: &Credentials) -> bool {
         let mut saved = accounts(entry, credentials).peekable();
-        saved.peek().is_some() && saved.all(|record| self.is_paused(record.id))
+        // Muse Code goes on when its web session is paused.
+        entry.id != "muse"
+            && saved.peek().is_some()
+            && saved.all(|record| self.is_paused(record.id))
     }
 
     pub(super) fn set_paused(&mut self, account: u64, on: bool) -> Result<(), &'static str> {
@@ -834,6 +838,12 @@ mod tests {
         assert!(one < two && other < one);
         providers.set_enabled("deepseek", false).unwrap();
         credentials.remove(zai).unwrap();
+        let web = credentials.save(None, "muse-web", &key("hatch_sess=fixture"));
+        let web = web.unwrap();
+        // A saved session of muse.ai doesn't end the check of Muse Code.
+        let both = ["muse", &format!("muse-web#{web}")];
+        assert_eq!(checks(&providers, &credentials)[..2], both);
+        credentials.remove(web).unwrap();
         let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
         assert_eq!(checks(&providers, &credentials), expected);
     }
