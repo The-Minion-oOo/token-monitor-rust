@@ -391,20 +391,39 @@ pub(super) fn surface(
 
 /// A window of a material over a wallpaper.
 pub(super) fn material(painter: &Painter, area: Rect, material: Background) {
-    let (from, to, fill, line) = match material {
-        Background::Accent => (hex(0x1b2a44), hex(0x315b96), 78, 122),
-        Background::Mica => (hex(0x3e4754), hex(0x1f232b), 0, 46),
-        _ => (hex(0x4b5563), hex(0x181c24), 0, 56),
+    let (from, to, line) = match material {
+        Background::Accent => (hex(0x1b2a44), hex(0x315b96), 122),
+        Background::Mica => (hex(0x3e4754), hex(0x1f232b), 46),
+        _ => (hex(0x4b5563), hex(0x181c24), 56),
     };
-    gradient(painter, area, [8.0; 2], from, to);
-    let fill = match material {
-        Background::Accent => Color32::from_rgba_unmultiplied(140, 160, 190, fill),
+    if matches!(material, Background::Accent) {
+        let light = vec2(0.22, 0.84);
+        fill(painter, area, [8.0; 2], light, |at| {
+            let size = area.size() * vec2(0.57, 0.82);
+            let part = (at * size).dot(Vec2::splat(1.0)) / (size.x + size.y);
+            let wall = if part < 0.52 {
+                from.lerp_to_gamma(to, part / 0.52)
+            } else {
+                to.lerp_to_gamma(hex(0x141c2c), (part - 0.52) / 0.48)
+            };
+            wall.lerp_to_gamma(hex(0x60a5fa), 0.72 * glow(at, light, 0.576))
+        });
+    } else {
+        gradient(painter, area, [8.0; 2], from, to);
+    }
+    let shade = match material {
+        Background::Accent => Color32::TRANSPARENT,
         Background::Mica => Color32::from_rgba_unmultiplied(42, 46, 54, 209),
         _ => Color32::from_rgba_unmultiplied(28, 30, 35, 189),
     };
     let line = Stroke::new(1.0, Color32::from_white_alpha(line));
     let window = area.shrink2(vec2(9.0, 7.0));
-    painter.rect(window, 6.0, fill, line, StrokeKind::Inside);
+    if matches!(material, Background::Accent) {
+        let from = Color32::from_white_alpha(61);
+        let to = Color32::from_rgba_unmultiplied(20, 26, 38, 97);
+        gradient(painter, window, [6.0; 2], from, to);
+    }
+    painter.rect(window, 6.0, shade, line, StrokeKind::Inside);
 }
 
 /// A light window, a dark one or half of each.
