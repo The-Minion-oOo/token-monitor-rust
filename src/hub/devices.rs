@@ -3,7 +3,7 @@ use super::history::{self, HistoryDocument, HistoryUpdate, Source};
 use super::limits;
 use super::projects::{self, ProjectInfo, ProjectReport};
 use super::tracked;
-#[cfg(windows)]
+#[cfg(desktop)]
 use crate::usage::{ByTool, ModelTotal, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
@@ -472,7 +472,7 @@ pub(super) fn expired(
     })
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceSummary {
     pub id: String,
@@ -491,7 +491,7 @@ pub(crate) struct DeviceSummary {
 }
 
 /// What one tool used on a device, with its models. This app may not know the tool.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceTool {
     pub id: String,
@@ -499,7 +499,7 @@ pub(crate) struct DeviceTool {
     pub models: Vec<(String, u64)>,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl DeviceTool {
     fn read(period: &Value) -> Box<[Self]> {
         let counts = |value: &Value| -> Vec<(String, u64)> {
@@ -522,7 +522,7 @@ impl DeviceTool {
 }
 
 /// The models of a period, or nothing when they are missing or more than the period has.
-#[cfg(windows)]
+#[cfg(desktop)]
 fn model_totals(period: &Value) -> Option<Box<[ModelTotal]>> {
     let total = count(field(period, "totalTokens", "total_tokens"))?;
     let models = period["models"].as_object().into_iter().flatten();
@@ -540,7 +540,7 @@ fn model_totals(period: &Value) -> Option<Box<[ModelTotal]>> {
 }
 
 /// The tokens and the models of a day in a history, with the same rule.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(super) fn day_models(day: &Value) -> Option<(u64, Box<[ModelTotal]>)> {
     let total = count(&day["tokens"])?;
     let models = day["perModel"].as_object().into_iter().flatten();
@@ -557,7 +557,7 @@ pub(super) fn day_models(day: &Value) -> Option<(u64, Box<[ModelTotal]>)> {
 }
 
 /// Reads each model with its tokens, output, cache reads and writes, and unclassified tokens.
-#[cfg(windows)]
+#[cfg(desktop)]
 fn read_models<'a>(
     total: u64,
     models: impl Iterator<Item = (&'a String, &'a Value, [&'a Value; 4])>,
@@ -596,7 +596,7 @@ fn read_models<'a>(
     (sum <= total && (sum > 0 || total == 0)).then(|| rows.into())
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceAccounting {
     pub tokens: u64,
@@ -610,7 +610,7 @@ pub(crate) struct DeviceAccounting {
     pub clients: Option<Box<ByTool<u64>>>,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl DeviceAccounting {
     pub(crate) fn read(row: &Value) -> Option<Self> {
         let tokens = count(field(row, "totalTokens", "total_tokens"))?;
@@ -662,7 +662,7 @@ impl DeviceAccounting {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl DeviceSummary {
     pub(crate) fn raw_accounting(&self, period: &str) -> Option<&DeviceAccounting> {
         let index = PERIODS.iter().position(|&key| key == period)?;
@@ -793,7 +793,7 @@ impl DeviceSummary {
 }
 
 /// The operating system and app a device reports.
-#[cfg(windows)]
+#[cfg(desktop)]
 fn system(row: &Value) -> String {
     let text = |key, limit| display_text(&row[key], limit).unwrap_or_default();
     let platform = text("platform", 24);
@@ -824,7 +824,7 @@ fn system(row: &Value) -> String {
     join([os, join([runtime, version], " ")], " · ")
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) enum AggregatePeriod<'a> {
     Current(Option<&'a DeviceAccounting>),
     Excluded,
@@ -1162,7 +1162,7 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     #[test]
     fn dashboard_accounting_keeps_unknown_values_and_expires_a_quiet_device() {
         let now = instant("2026-12-16T00:05:00Z");
