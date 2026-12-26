@@ -1324,14 +1324,18 @@ impl Gained {
     }
 
     /// What is left of a deleted session and of the gains without the usage that both have. A
-    /// session that it is related to can have only the first part, any other one has all of it.
+    /// session that is related to it, or began at the same time in the same project, can have only
+    /// the first part. Any other one has to have all of it.
     fn without(&self, id: &str, deleted: &Kept) -> Option<(Vec<Row>, BTreeMap<Place, Tokens>)> {
         let related = self.parent.as_deref() == Some(id)
             || deleted.parent.as_ref() == Some(&self.id)
             || (deleted.parent.is_some() && deleted.parent == self.parent);
-        if !self.can_have(deleted) {
+        // A fork without the ID of its origin still begins with the same message.
+        let same_start = self.first_ms.is_some() && self.first_ms == deleted.first_ms;
+        if !same_start && !self.can_have(deleted) {
             return None;
         }
+        let partly = related || same_start;
         let mut more = self.more.clone();
         let mut rows = deleted.rows.clone();
         rows.sort_by_key(|row| (row.day.is_none(), row.day));
@@ -1347,7 +1351,7 @@ impl Gained {
                 }
             }
             if row.tokens.total() > 0 {
-                if !related {
+                if !partly {
                     return None;
                 }
                 last = Some(row.day);
@@ -2192,7 +2196,13 @@ mod tests {
         }
 
         fn logs(&self) -> Vec<Log> {
-            self.config.kept.logs.lock().unwrap().clone().unwrap()
+            self.config
+                .kept
+                .logs
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_default()
         }
 
         fn set(&self, logs: Vec<Log>) {
@@ -2437,7 +2447,7 @@ mod tests {
 
     #[test]
     fn a_fork_can_have_the_first_messages_of_a_deleted_session() {
-        for parent in [None, Some("both")] {
+        for (parent, first) in [(None, 600), (Some("both"), 600), (None, 590)] {
             let fixture = fixture();
             let mut logs = fixture.logs();
             logs.iter_mut().for_each(|log| log.at = Some(600));
@@ -2452,11 +2462,11 @@ mod tests {
             fixture.save();
             let before = fixture.all();
             fixture.without("both");
-            fixture.add(fork(1, 30, 600));
-            fixture.add(fork(0, 15, 600));
+            fixture.add(fork(1, 30, first));
+            fixture.add(fork(0, 15, first));
             fixture.save();
-            // Without a known parent, a part of the messages is no sign of a fork.
-            let twice = if parent.is_some() { 0 } else { 45 };
+            // Without its origin or the same beginning, a part of the messages is no sign.
+            let twice = if first == 600 { 0 } else { 45 };
             assert_eq!(fixture.all().0, before.0 + twice);
             fixture.save();
             assert_eq!(fixture.all().0, before.0 + twice);
@@ -2487,7 +2497,7 @@ mod tests {
         // Two sessions with half of its usage each aren't a copy, whenever they began.
         fixture.set(Vec::new());
         fixture.save();
-        fixture.add(log("one", 3, 500, 1));
+        fixture.add(log("one", 3, 500, 2));
         fixture.save();
         fixture.set(vec![log("two", 3, 300, 1), log("three", 3, 300, 1)]);
         assert_eq!(fixture.all().0, all + 500 + 600);
