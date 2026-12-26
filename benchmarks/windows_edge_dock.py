@@ -91,8 +91,8 @@ def check_rust(root, command, displays, secondary, check_order):
             placed, readings = initial['dockplacement'], initial['dockreadouts']
             verify_placement(placed, displays, edged, primary, auto_hide)
             cards = by_item(readings)[1]
-            assert cards[0] == ['400 tokens', 'Codex · 140 tokens', 'Claude · 260 tokens', '$0.00']
-            assert [row.split(' · resets ')[0] for row in cards[2]] == ['5h 65% left', '7d 80% left'] and len(cards[1]) == 2
+            assert cards[0] == ['400 tokens', '$0.00', 'Claude · 260 · 65%', 'Codex · 140 · 35%']
+            assert [row.split(' · resets ')[0] for row in cards[2][1:3]] == ['5h 65% left', '7d 80% left'] and len(cards[1]) == 4
             if check_order:
                 assert readings['order'] == order, readings
             mark = time.perf_counter()
@@ -102,7 +102,7 @@ def check_rust(root, command, displays, secondary, check_order):
 
             def refreshed(item):
                 rail, cards = by_item(item)
-                return rail == ['660', '2', '65%'] and cards[0][-1] == '$0.00'
+                return rail == ['660', '2', '65%'] and cards[0][1] == '$0.00'
 
             updated = wait_event(process, events, 'dockreadouts', refreshed)
             if check_order:

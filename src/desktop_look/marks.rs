@@ -15,7 +15,7 @@ use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 
 /// What a logo stands for. The same ID can have different logos, such as Gemini CLI and the
 /// Gemini models.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mark<'a> {
     Tool(Tool),
     /// A model's vendor. An unknown one shows the app's own Σ.

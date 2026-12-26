@@ -281,7 +281,10 @@ impl TrayApp {
         }
         match change {
             Change::None => {}
-            Change::Alias => self.session_view.filtered_day = None,
+            Change::Alias => {
+                self.session_view.filtered_day = None;
+                self.edge_dock.invalidate();
+            }
             Change::Price => self.refresh_model_costs(),
         }
     }

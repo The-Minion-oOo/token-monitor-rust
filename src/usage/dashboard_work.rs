@@ -65,6 +65,8 @@ impl WorkReport {
             .map(|mut session| {
                 let key = (session.tool, session.id.clone());
                 let source = sources.remove(&key).unwrap_or_default();
+                let parent = session.metadata.parent.take();
+                session.metadata.parent = parent.or(source.parent);
                 let title = source.title.or_else(|| session.metadata.title.take());
                 let title = title.unwrap_or_else(|| untitled(&session));
                 (Row { session, title }, (source.setup, source.review))

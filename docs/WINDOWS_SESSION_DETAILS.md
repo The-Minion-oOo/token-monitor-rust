@@ -12,6 +12,24 @@ A Claude Code prompt shows all the text I typed, without the reminders and open 
 
 CodeBuddy, WorkBuddy, and DeepSeek Harness sessions show the title that is saved in their log. In CodeBuddy and WorkBuddy, a name I chose comes before a generated one. A session of the CodeBuddy extension takes the name of its conversation, and its first prompt when the conversation has no name. Reasonix prompts are shown without the context that Reasonix puts around them.
 
+Some tools keep their titles outside of the logs, and the app reads them there:
+
+| Tool | Where the title comes from |
+| --- | --- |
+| Cursor | The list of conversations in the app’s own database |
+| Grok | `summary.json` in the folder of the session |
+| Kimi | `state.json` in the folder of the session, once Kimi or I gave it a name |
+| Factory Droid | The session index in `~/.factory` |
+| Devin | The database of its CLI |
+| ZCode | The database of its CLI, which also says which sessions are subagents |
+| T3 Code | Its database, for the Codex, Claude Code and Antigravity sessions it runs |
+
+A name from T3 Code comes before the one of Claude Code. For Codex it only replaces a title that is the first prompt. T3 Code also says which sessions are subagents, and these share a row with the session that started them when both use the same tool.
+
+These files are only read, and only for tools I track. The app looks up sessions that already have usage here, and T3 Code’s running sessions also before their first usage. It gives up on a file after a quarter of a second or when the tool is just writing, keeps the titles it had, and tries up to four times until the file changes. The app never writes to the data. For a database with a write-ahead log, SQLite itself marks in the `-shm` file beside it what is being read, and creates that file if it is missing. The tool can go on writing meanwhile. Cursor keeps its sign-in in the same database, in another table. The app opens the database so that SQLite refuses every table except the list of conversations, and takes only the name from it. Older Cursor versions have no such list, so their sessions show no title.
+
+The titles follow **Show session titles**. Sharing titles with a Hub still sends only the names in Codex’s own index. Databases inside WSL aren’t read for titles.
+
 Each reply keeps its token total and price on the right. OpenCode, Pi, OMP, and Senpi use the cost recorded with each reply. For other tools, and when Pi, OMP, or Senpi recorded none, each reply shows its share of the session’s estimated cost, by tokens. A Claude Code session’s total also covers the subagents it started. That part, and any reply the app can’t read, is on one line above the replies as **Subagents and other usage**, so the line and the replies add up to the session’s row for the selected range. A split price is marked **partial** when some of the session’s tokens have no price. Reasonix reports one cost for the whole session, so its replies show none. The tools a reply used have their own line, which also takes the price when the window is narrow. The session’s latest model and time are at the top, and pointing at a reply shows its own. [Matched reply captures](WINDOWS_MATCHED_PARITY.md#windows-session-reply-token-and-price-layout) · [Current Windows detail layout](WINDOWS_MATCHED_PARITY.md#windows-session-detail-spacing)
 
 Antigravity sessions open too when their conversation is stored on this computer, also those of its CLI, its IDE, Orca and T3 Code. I tested this with generated conversations. If the app can’t find one, the session still shows its totals. Each reply shows how its text starts next to its number, and pointing at it shows more.

@@ -223,6 +223,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         wsl_sources: Default::default(),
         extra_roots: Default::default(),
         hide_titles: Default::default(),
+        calm_sessions: Default::default(),
         cadence: Default::default(),
         trend_interval: Duration::from_secs(DEFAULT_TREND_MINUTES * 60),
         preserve_deleted: true,

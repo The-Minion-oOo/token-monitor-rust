@@ -141,6 +141,8 @@ pub(super) enum Choice {
     Weekly,
     Billing,
     Lowest,
+    /// One window by its ID.
+    Window(u32),
     #[default]
     #[serde(other)]
     Primary,
@@ -399,6 +401,15 @@ impl Window {
         let generic = short && Kind::from_name(&self.label) != Kind::Other;
         let name = if generic { period } else { &self.label };
         language.phrase(name).into()
+    }
+
+    /// The same after a restart, and for the same window of another account.
+    pub(super) fn id(&self) -> u32 {
+        use sha2::{Digest, Sha256};
+        let name = format!("{} {}", self.minutes, self.label);
+        let hash = Sha256::digest(name.as_bytes());
+        let (first, _) = hash.split_first_chunk().expect("a hash has 32 bytes");
+        u32::from_be_bytes(*first)
     }
 
     /// The reading without its label, such as `64%` or `$12.50`.
@@ -720,6 +731,7 @@ impl Quota {
             }
             Choice::Secondary => return windows.get(1).copied(),
             Choice::Lowest => return lowest(windows.into_iter()),
+            Choice::Window(id) => return self.windows.iter().find(|window| window.id() == id),
             Choice::Session => Kind::Session,
             Choice::Daily => Kind::Daily,
             Choice::Weekly => Kind::Weekly,

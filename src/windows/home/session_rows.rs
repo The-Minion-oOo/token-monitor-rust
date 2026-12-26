@@ -45,7 +45,7 @@ pub(in crate::windows) fn claude_process_title(
     }
 }
 
-enum PreviewRow<'a> {
+pub(in crate::windows) enum PreviewRow<'a> {
     Recorded(&'a HomeSession),
     BeforeUsage(&'a str, &'a ClaudeProcessSession),
 }
@@ -68,7 +68,7 @@ impl PreviewRow<'_> {
     }
 }
 
-fn preview_rows<'a>(
+pub(in crate::windows) fn preview_rows<'a>(
     rows: &'a [HomeSession],
     processes: &'a BTreeMap<String, ClaudeProcessSession>,
     now: DateTime<Utc>,
@@ -131,30 +131,10 @@ pub(in crate::windows) fn show(
         usage_lines::empty(ui, phrase(ui, "No sessions in this period"));
         return open;
     }
-    if let Some(expiry) = rows
-        .iter()
-        .filter_map(|row| {
-            // A quiet row shows no cache minutes.
-            if row.state(now) != State::Idle || row.finished(now) {
-                row.changes_after(now)
-            } else {
-                row.expires_after(now)
-            }
-        })
-        .chain(
-            processes
-                .values()
-                .filter_map(|process| process.expires_after(now_ms)),
-        )
-        .min()
-    {
-        ui.ctx().request_repaint_after(expiry);
-    }
-    if let Some(wait) = rows
-        .iter()
-        .filter_map(|row| next_age(row.last_active_ms?, now_ms))
-        .min()
-    {
+    let processes = processes.values();
+    let expiries = processes.filter_map(|process| process.expires_after(now_ms));
+    let changes = rows.iter().filter_map(|row| next_change(row, now));
+    if let Some(wait) = changes.chain(expiries).min() {
         ui.ctx().request_repaint_after(wait);
     }
     for (row, state) in &active {
@@ -281,7 +261,11 @@ pub(in crate::windows) fn state_name(state: State, finished: bool) -> Option<&'s
 }
 
 /// The latest model with the number of others, and the reasoning effort.
-fn model_line(language: Language, row: &HomeSession, aliases: &Aliases) -> String {
+pub(in crate::windows) fn model_line(
+    language: Language,
+    row: &HomeSession,
+    aliases: &Aliases,
+) -> String {
     let model = match (&row.model, &row.setup.model) {
         (Some(only), _) => model_label(aliases, only).to_owned(),
         (None, Some(latest)) if row.model_count > 1 => {
@@ -302,7 +286,7 @@ fn model_line(language: Language, row: &HomeSession, aliases: &Aliases) -> Strin
 }
 
 /// The title of a session, or its project, or the start of its ID.
-fn session_name(row: &HomeSession) -> String {
+pub(in crate::windows) fn session_name(row: &HomeSession) -> String {
     let named = row.title.as_ref().or(row.project.as_ref());
     named.cloned().unwrap_or_else(|| {
         let id = &row.key.1;
@@ -443,9 +427,9 @@ fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: boo
     ui.painter().add(egui::Shape::line(points, line));
 }
 
-const UNDER_A_MINUTE: &str = "<1m";
+pub(in crate::windows) const UNDER_A_MINUTE: &str = "<1m";
 
-fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
+pub(in crate::windows) fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     let Some(stamp) = value else {
         return String::new();
     };
@@ -461,6 +445,20 @@ fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     } else {
         format!("{}d", (hours + 12) / 24)
     }
+}
+
+/// When the state, the age or another reading of a row changes by itself.
+fn next_change(row: &HomeSession, now: DateTime<Utc>) -> Option<Duration> {
+    // A quiet row shows no cache minutes.
+    let reading = if row.state(now) != State::Idle || row.finished(now) {
+        row.changes_after(now)
+    } else {
+        row.expires_after(now)
+    };
+    let age = row
+        .last_active_ms
+        .and_then(|stamp| next_age(stamp, now.timestamp_millis()));
+    reading.into_iter().chain(age).min()
 }
 
 /// Time until `ago` shows something else.

@@ -345,6 +345,57 @@ fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
         .chain(super::agent_sources::fixed_roots(config))
 }
 
+/// Where some tools keep what they know about their sessions besides the usage, such as titles:
+/// a database, a file, or a folder with a folder for each session.
+pub(crate) fn session_stores(config: &Config) -> Vec<(Tool, PathBuf)> {
+    let home = &config.scanner_home;
+    let xdg = xdg_data(home);
+    // A test must not open the databases of this computer, which the environment leads to.
+    let own = |find: fn() -> Option<PathBuf>| (!cfg!(test)).then(find).flatten();
+    let known =
+        |path: &Path| !cfg!(test) || home.parent().is_some_and(|root| path.starts_with(root));
+    let factory = home.join(".factory");
+    let droid = ["cache/session-discovery-index.json", "sessions-index.json"];
+    let cursor = scanner_app_data(home).join("Cursor/User/globalStorage/state.vscdb");
+    let extra = config.extra_roots.iter().flat_map(|(&tool, paths)| {
+        paths.iter().map(move |path| {
+            let below = path.join("sessions");
+            (tool, if below.is_dir() { below } else { path.clone() })
+        })
+    });
+    let folders = cli_roots(home, &xdg)
+        .into_iter()
+        .chain(owned(Tool::Kimi, own(kimi_work_root)))
+        .filter(|(_, path)| path.ends_with("sessions") && !path.ends_with("agent-host/sessions"))
+        .chain(extra)
+        .filter(|(tool, _)| matches!(tool, Tool::Grok | Tool::Kimi));
+    let databases = cli_archive_roots(home, &xdg)
+        .into_iter()
+        .chain(regional_roots(home))
+        .filter(|(tool, path)| {
+            *tool == Tool::CatPaw
+                || ["sessions.db", "db.sqlite", "workbuddy.db"]
+                    .iter()
+                    .any(|name| path.ends_with(name))
+        });
+    folders
+        .chain(databases)
+        .chain(owned(Tool::Droid, droid.map(|name| factory.join(name))))
+        .chain([(Tool::Cursor, cursor)])
+        .filter(|(_, path)| known(path))
+        .collect()
+}
+
+/// The databases of T3 Code, the one of its newer versions first in each folder.
+pub(crate) fn t3_databases(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let t3 = t3_folder(home);
+    ["userdata", "dev/userdata", "dev"]
+        .into_iter()
+        .flat_map(move |folder| {
+            ["statev2.sqlite", "state.sqlite"].map(|name| t3.join(folder).join(name))
+        })
+}
+
 /// VS Code makes some of these folders for everyone, so they need a closer look.
 fn holds_sessions(path: &Path) -> bool {
     if path.ends_with("workspaceStorage") {

@@ -605,7 +605,7 @@ mod tests {
             let work = two_displays()[index].work;
             let at = Rect {
                 x: work.x + 40,
-                y: 40,
+                y: work.y + 40,
                 width: 48,
                 height: 48,
             };

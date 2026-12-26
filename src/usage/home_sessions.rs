@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::project_roots::Project;
@@ -8,8 +9,9 @@ use super::wsl::RunningDistributions;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::platform::local_directory;
 use crate::session_activity::{Context, Live, Reading, Setup, State, recent_rollouts};
+use crate::session_history::GroupKind;
 use crate::transcripts::{
-    ClaudeActivityCatalog, SessionSource, Sources, TitleCache, process_tool, transcript_id,
+    ClaudeActivityCatalog, SessionSource, Sources, TitleCache, process_tool, t3, transcript_id,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 
@@ -19,12 +21,15 @@ const ACTIVITY_MS: i64 = 10 * 60 * 1000;
 const MINUTE_MS: i64 = 60_000;
 /// Claude's prompt cache can outlast the activity by up to an hour.
 const READING_MS: i64 = 60 * MINUTE_MS;
+/// How soon a state is read again that ends after 30 seconds, while nothing else asks for it.
+const CALM_POLL: Duration = Duration::from_secs(20);
 const LOOKUP_RETRY: Duration = Duration::from_secs(15);
 const LOOKUP_BUDGET: Duration = budget(120);
 const ACTIVITY_BUDGET: Duration = budget(100);
 const LEASE_BUDGET: Duration = budget(50);
+/// The wait for another look, which doubles each time.
 const RETRY_DELAY: Duration = Duration::from_millis(750);
-const MAX_LOOKUP_RETRIES: u8 = 2;
+const MAX_LOOKUP_RETRIES: u8 = 3;
 
 /// The most time one update spends on a step. A test gets more, since a busy PC can take it all.
 const fn budget(millis: u64) -> Duration {
@@ -39,6 +44,14 @@ fn active_within(window_ms: i64, last_active_ms: Option<i64>, now_ms: i64) -> bo
 
 fn recently_active(last_active_ms: Option<i64>, now_ms: i64) -> bool {
     active_within(ACTIVITY_MS, last_active_ms, now_ms)
+}
+
+/// Whole minutes until a prompt cache runs out.
+pub(crate) fn minutes_left(ends_ms: i64, now: DateTime<Utc>) -> Option<i64> {
+    let left = ends_ms - now.timestamp_millis();
+    (1..=READING_MS)
+        .contains(&left)
+        .then(|| (left + MINUTE_MS - 1) / MINUTE_MS)
 }
 
 /// A session that works before its usage is recorded: a Claude process, or a log Codex just wrote.
@@ -68,6 +81,10 @@ impl ClaudeProcessSession {
     pub(crate) fn expires_after(&self, now_ms: i64) -> Option<Duration> {
         self.lease.expires_after(now_ms)
     }
+
+    fn active(&self, now_ms: i64) -> bool {
+        self.lease.active(now_ms)
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -86,9 +103,14 @@ pub(crate) struct HomeSession {
     pub title: Option<String>,
     /// The name of its project, read for a session without a title.
     pub project: Option<String>,
+    /// The session that started it as a subagent.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) parent: Option<String>,
     pub(crate) setup: Setup,
     live: Live,
     lease: Option<claude_activity::Lease>,
+    /// Only its last use says whether it runs.
+    by_use: bool,
 }
 
 impl SessionPreviews {
@@ -100,6 +122,11 @@ impl SessionPreviews {
             process.source.title = None;
         }
     }
+}
+
+/// Cursor's bots work elsewhere, and their usage can come long after they are done.
+fn cloud(session: &Session) -> bool {
+    session.provider_name() == GroupKind::GrokBot.name()
 }
 
 impl HomeSession {
@@ -116,9 +143,20 @@ impl HomeSession {
             model_count,
             title: session.metadata.title.clone(),
             project: None,
+            parent: session.metadata.parent.clone(),
             setup: Setup::default(),
             live: Live::default(),
             lease: None,
+            by_use: !session.tool.records_activity() && !cloud(session),
+        }
+    }
+
+    /// A session from its usage alone, without what its log says.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn from_usage(session: &Session) -> Self {
+        Self {
+            by_use: !cloud(session),
+            ..Self::new(session)
         }
     }
 
@@ -149,7 +187,8 @@ impl HomeSession {
                 state => state,
             };
         }
-        if self.subagent_works(now) {
+        let used = self.by_use && !self.live.finished && self.recently_active(now);
+        if used || self.subagent_works(now) {
             State::Running
         } else if self.recently_active(now) {
             self.live.state
@@ -185,16 +224,17 @@ impl HomeSession {
         self.live.context
     }
 
-    /// Whole minutes until Claude's prompt cache runs out.
-    pub(crate) fn cache_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
-        let left = self.live.cache_ends_ms? - now.timestamp_millis();
-        (1..=READING_MS)
-            .contains(&left)
-            .then(|| (left + MINUTE_MS - 1) / MINUTE_MS)
+    /// When Claude's prompt cache runs out.
+    pub(crate) fn cache_ends_ms(&self) -> Option<i64> {
+        self.live.cache_ends_ms
     }
 
-    /// When the state, the context or the cache minutes next change by themselves.
-    pub(crate) fn changes_after(&self, now: DateTime<Utc>) -> Option<Duration> {
+    pub(crate) fn cache_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
+        minutes_left(self.live.cache_ends_ms?, now)
+    }
+
+    /// When the state or the context next changes by itself.
+    pub(crate) fn settles_after(&self, now: DateTime<Utc>) -> Option<Duration> {
         let now_ms = now.timestamp_millis();
         let quiet = self
             .finished(now)
@@ -202,16 +242,20 @@ impl HomeSession {
                 self.last_active_ms
                     .map(|stamp| stamp + ACTIVITY_MS + 1 - now_ms)
             })
-            .flatten();
+            .flatten()
+            .map(|wait| Duration::from_millis(wait.max(1) as u64));
+        quiet.into_iter().chain(self.expires_after(now)).min()
+    }
+
+    /// The same with the cache minutes.
+    pub(crate) fn changes_after(&self, now: DateTime<Utc>) -> Option<Duration> {
         let minute = self.cache_minutes(now).and_then(|minutes| {
-            Some(self.live.cache_ends_ms? - now_ms - (minutes - 1) * MINUTE_MS)
+            let left = self.live.cache_ends_ms? - now.timestamp_millis();
+            Some(Duration::from_millis(
+                (left - (minutes - 1) * MINUTE_MS).max(1) as u64,
+            ))
         });
-        quiet
-            .into_iter()
-            .chain(minute)
-            .map(|wait| Duration::from_millis(wait.max(1) as u64))
-            .chain(self.expires_after(now))
-            .min()
+        minute.into_iter().chain(self.settles_after(now)).min()
     }
 
     pub(crate) fn expires_after(&self, now: DateTime<Utc>) -> Option<Duration> {
@@ -281,9 +325,8 @@ impl HomeSessions {
             .iter()
             .skip(usize::from(HOME_MAX_ROWS))
             .filter(|session| {
-                matches!(session.tool, Tool::Claude | Tool::Codex)
-                    || (session.tool.records_activity()
-                        && active_within(READING_MS, session.last_active_ms, now_ms))
+                matches!(session.tool, Tool::Claude | Tool::Codex | Tool::Antigravity)
+                    || active_within(READING_MS, session.last_active_ms, now_ms)
             })
             .map(HomeSession::new)
             .collect();
@@ -329,8 +372,10 @@ impl HomeSessions {
         cancelled: impl Fn() -> bool,
     ) -> Option<SessionPreviews> {
         let now_ms = now.timestamp_millis();
+        let calm = config.calm_sessions.load(Ordering::Relaxed);
         let mut claude = self.read_claude(config, now_ms, &cancelled);
-        let (mut rows, today_keys) = self.measured_candidates(&claude, now_ms, limit);
+        let t3 = self.read_t3(config, running, now, &mut claude, &cancelled);
+        let (mut rows, today_keys) = self.measured_candidates(&claude, &t3, now_ms, limit);
         let started = self.started_codex(config, now);
         if !started.is_empty() {
             self.lease_poll_at
@@ -340,8 +385,7 @@ impl HomeSessions {
             .iter()
             .enumerate()
             .filter(|(index, row)| {
-                (row.key.0.records_activity() || row.key.0 == Tool::Dsh)
-                    && (*index < limit || (today_keys.contains(&row.key) && row.readable(now)))
+                *index < limit || (today_keys.contains(&row.key) && row.readable(now))
             })
             .map(|(_, row)| row.key.clone())
             .chain(started.iter().cloned())
@@ -352,7 +396,9 @@ impl HomeSessions {
             self.retries = 0;
             self.retry_at = None;
         }
-        let due = keys_changed || self.next_lookup.is_none_or(|when| when <= Instant::now());
+        let looks = !calm || self.new_usage || self.retry_at.is_some();
+        let due =
+            keys_changed || (looks && self.next_lookup.is_none_or(|when| when <= Instant::now()));
         if keys.is_empty() {
             self.lookup_keys.clear();
             self.sources.clear();
@@ -360,7 +406,12 @@ impl HomeSessions {
             if due {
                 self.next_lookup = Some(Instant::now() + LOOKUP_RETRY);
             }
-        } else if due {
+        } else if !due {
+            if calm && self.new_usage {
+                // It came too soon after the last lookup.
+                self.retry_at = self.next_lookup;
+            }
+        } else {
             self.lookup_keys = keys;
             self.new_usage = false;
             let catalog =
@@ -380,16 +431,18 @@ impl HomeSessions {
                             source.transcript = old.transcript;
                         }
                         source.setup = std::mem::take(&mut source.setup).or(&old.setup);
+                        source.parent = source.parent.take().or(old.parent);
+                        source.context = source.context.or(old.context);
                     }
                 }
             }
             let finished = Instant::now();
-            self.retry_at = if catalog.more_titles && self.retries < MAX_LOOKUP_RETRIES {
-                self.retries += 1;
-                Some(finished + RETRY_DELAY)
-            } else {
-                None
-            };
+            if !catalog.more_titles {
+                self.retries = 0;
+            }
+            let again = catalog.more_titles && self.retries < MAX_LOOKUP_RETRIES;
+            self.retry_at = again.then(|| finished + RETRY_DELAY * (1 << self.retries));
+            self.retries += u8::from(again);
             self.next_lookup = Some(self.retry_at.unwrap_or(finished + LOOKUP_RETRY));
         }
         let activity_deadline = Instant::now() + ACTIVITY_BUDGET;
@@ -398,7 +451,9 @@ impl HomeSessions {
             if let Some(source) = self.sources.get(&row.key) {
                 row.title = source.title.clone().or(row.title.take());
                 row.setup.clone_from(&source.setup);
-                if today_keys.contains(&row.key)
+                row.parent = row.parent.take().or(source.parent.clone());
+                if row.key.0.records_activity()
+                    && today_keys.contains(&row.key)
                     && row.readable(now)
                     && let Some(transcript) = &source.transcript
                 {
@@ -428,6 +483,8 @@ impl HomeSessions {
                         self.readings.insert(row.key.clone(), reading);
                     }
                 }
+                row.live.context = row.live.context.or(source.context);
+                row.live.finished |= source.ended == Some(true);
             }
         }
         let mut codex = BTreeMap::new();
@@ -456,10 +513,28 @@ impl HomeSessions {
             }
             self.readings.insert(key, reading);
         }
-        for row in rows.iter_mut().filter(|row| row.key.0 == Tool::Codex) {
+        for (id, process) in &mut codex {
+            let seen = t3.get(&t3::native(&(Tool::Codex, id.clone())));
+            if let Some(seen) = seen.filter(|seen| seen.state != State::Idle) {
+                process.lease = claude_activity::Lease::new(seen.state, seen.at_ms);
+            }
+        }
+        for row in &mut rows {
             // It was resumed today and has no usage of today yet.
-            if let Some(process) = codex.get(&row.key.1) {
+            if row.key.0 == Tool::Codex
+                && let Some(process) = codex.get(&row.key.1)
+            {
                 row.lease = Some(process.lease);
+            }
+            let Some(seen) = t3.get(&t3::native(&row.key)) else {
+                continue;
+            };
+            if seen.state != State::Idle {
+                row.lease = Some(claude_activity::Lease::new(seen.state, seen.at_ms));
+            } else if row.last_active_ms.is_none_or(|used| used <= seen.at_ms) {
+                // It wasn't used elsewhere since T3 Code saw its last turn end.
+                row.live.state = State::Idle;
+                row.live.finished = true;
             }
         }
         let roots = config
@@ -470,9 +545,7 @@ impl HomeSessions {
             });
         let active_keys = claude
             .iter()
-            .filter(|(_, process)| {
-                matches!(process.state(now_ms), Some(State::Running | State::Waiting))
-            })
+            .filter(|(_, process)| process.active(now_ms))
             .map(|(id, _)| (Tool::Claude, id.clone()))
             .filter(|key| !today_keys.contains(key))
             .collect();
@@ -486,7 +559,25 @@ impl HomeSessions {
                 .unwrap_or_default();
             process.source_search_complete = complete;
         }
+        if !t3.is_empty() {
+            let started = claude.iter();
+            let mut started: Sources = started
+                .map(|(id, process)| ((Tool::Claude, id.clone()), process.source.clone()))
+                .collect();
+            self.titles
+                .add_t3(config, &mut started, running, &cancelled);
+            for ((_, id), source) in started {
+                claude
+                    .entry(id)
+                    .and_modify(|process| process.source = source);
+            }
+        }
         claude.append(&mut codex);
+        if calm {
+            let active = claude.values().any(|process| process.active(now_ms))
+                || t3.values().any(|seen| seen.state != State::Idle);
+            self.lease_poll_at = active.then(|| Instant::now() + CALM_POLL);
+        }
         if cancelled() {
             return None;
         }
@@ -554,6 +645,7 @@ impl HomeSessions {
     fn measured_candidates(
         &self,
         claude: &BTreeMap<String, ClaudeProcessSession>,
+        t3: &BTreeMap<Key, t3::Seen>,
         now_ms: i64,
         limit: usize,
     ) -> (Vec<HomeSession>, BTreeSet<Key>) {
@@ -563,12 +655,12 @@ impl HomeSessions {
             .skip(limit)
             .chain(&self.extra_live_today)
             .filter(|row| {
-                (row.key.0.records_activity()
-                    && active_within(READING_MS, row.last_active_ms, now_ms))
-                    || (row.key.0 == Tool::Claude
-                        && claude.get(&row.key.1).is_some_and(|process| {
-                            matches!(process.state(now_ms), Some(State::Running | State::Waiting))
-                        }))
+                let process = claude.get(&row.key.1).filter(|_| row.key.0 == Tool::Claude);
+                active_within(READING_MS, row.last_active_ms, now_ms)
+                    || process.is_some_and(|process| process.active(now_ms))
+                    || t3
+                        .get(&t3::native(&row.key))
+                        .is_some_and(|seen| seen.state != State::Idle)
             });
         let mut rows: Vec<_> = self
             .today
@@ -669,6 +761,43 @@ impl HomeSessions {
         claude
     }
 
+    /// What T3 Code says about the sessions it runs. Those of Claude join the ones that Claude
+    /// Code itself lists.
+    fn read_t3(
+        &mut self,
+        config: &Config,
+        running: &RunningDistributions,
+        now: DateTime<Utc>,
+        claude: &mut BTreeMap<String, ClaudeProcessSession>,
+        cancelled: impl Fn() -> bool,
+    ) -> BTreeMap<Key, t3::Seen> {
+        let deadline = Instant::now() + LEASE_BUDGET;
+        let Some(mut seen) = t3::activity(config, running, now, || {
+            cancelled() || Instant::now() >= deadline
+        }) else {
+            return BTreeMap::new();
+        };
+        self.lease_poll_at
+            .get_or_insert_with(|| Instant::now() + claude_activity::POLL_INTERVAL);
+        // The reference app leaves questions in Antigravity out as well.
+        seen.retain(|(tool, _), seen| *tool != Tool::Antigravity || seen.state != State::Waiting);
+        for ((tool, id), seen) in &seen {
+            if *tool != Tool::Claude || seen.state == State::Idle {
+                continue;
+            }
+            let since_ms = self.last_published.claude.get(id);
+            let since_ms = since_ms.filter(|process| process.lease.state != State::Idle);
+            let process = ClaudeProcessSession {
+                since_ms: since_ms.map_or(seen.at_ms, |process| process.since_ms),
+                lease: claude_activity::Lease::new(seen.state, seen.at_ms),
+                source: SessionSource::default(),
+                source_search_complete: false,
+            };
+            claude.insert(id.clone(), process);
+        }
+        seen
+    }
+
     pub(super) fn retry_at(&self) -> Option<Instant> {
         self.retry_at.into_iter().chain(self.lease_poll_at).min()
     }
@@ -695,12 +824,14 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Waiting,
                 ..Live::default()
             },
             lease: None,
+            by_use: false,
         };
         assert_eq!(row.state(now), State::Waiting);
         assert_eq!(row.expires_after(now), Some(Duration::from_millis(1)));
@@ -764,6 +895,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 finished: true,
@@ -771,6 +903,7 @@ mod tests {
                 ..Live::default()
             },
             lease: None,
+            by_use: false,
         };
         assert_eq!((row.state(now), row.finished(now)), (State::Running, false));
         // Claude itself is idle then, or waits for an answer.
@@ -794,6 +927,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 state: State::Running,
@@ -803,6 +937,7 @@ mod tests {
                 State::Idle,
                 now.timestamp_millis(),
             )),
+            by_use: false,
         };
         assert_eq!(row.state(now), State::Idle);
         assert_eq!(row.expires_after(now), Some(Duration::from_secs(30)));
@@ -832,6 +967,7 @@ mod tests {
             model_count: 0,
             title: None,
             project: None,
+            parent: None,
             setup: Setup::default(),
             live: Live {
                 finished: true,
@@ -840,6 +976,7 @@ mod tests {
                 ..Live::default()
             },
             lease: None,
+            by_use: false,
         };
         assert!(row.finished(now));
         assert_eq!(row.context(now), Some(context));
@@ -901,6 +1038,83 @@ mod tests {
         assert_eq!(running(&config), (1, true));
         config.untracked.insert(Tool::Claude);
         assert_eq!(running(&config), (0, false));
+    }
+
+    #[test]
+    fn a_calm_look_comes_back_only_while_a_session_works() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let registry = config.claude_home.join("sessions");
+        std::fs::create_dir_all(&registry).unwrap();
+        let pid = std::process::id();
+        let started = crate::platform::process_start(pid).unwrap();
+        let write = |status: &str| {
+            let record = serde_json::json!({
+                "pid": pid, "pidDomain": crate::platform::process_domain(), "sessionId": "fixture", "status": status,
+                "entrypoint": "cli", "procStart": crate::platform::testing::written_start(started),
+            });
+            std::fs::write(registry.join(format!("{pid}.json")), record.to_string()).unwrap();
+        };
+        let mut home = HomeSessions::default();
+        let mut next = |calm| {
+            config.calm_sessions.store(calm, Ordering::Relaxed);
+            let projects = |_, _| BTreeMap::new();
+            let now = Instant::now();
+            home.update(
+                &config,
+                Utc::now(),
+                50,
+                &Default::default(),
+                projects,
+                || false,
+            );
+            home.retry_at().map(|at| at - now)
+        };
+        write("busy");
+        // Before its state runs out, and not as often as for an open window.
+        let wait = next(true).unwrap();
+        assert!(wait > claude_activity::POLL_INTERVAL && wait < Duration::from_secs(30));
+        write("idle");
+        assert_eq!(next(true), None);
+        assert!(next(false).is_some());
+        std::fs::remove_file(registry.join(format!("{pid}.json"))).unwrap();
+        assert_eq!(next(true), None);
+    }
+
+    #[test]
+    fn a_title_that_could_not_be_read_is_looked_for_again_a_few_times() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        config.calm_sessions.store(true, Ordering::Relaxed);
+        let mut session = codex_session(&config, now, 1, 1, "task_complete");
+        (session.tool, session.id) = (Tool::Grok, "g1".into());
+        let summary = config.home.join(".grok/sessions/shop/g1/summary.json");
+        std::fs::create_dir_all(summary.parent().unwrap()).unwrap();
+        std::fs::write(&summary, "{").unwrap();
+        let mut home = HomeSessions::default();
+        home.today(&Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![session],
+        });
+        let update = |home: &mut HomeSessions| {
+            home.next_lookup = None;
+            let (running, projects) = (Default::default(), |_, _| BTreeMap::new());
+            let started = Instant::now();
+            let preview = home.update(&config, now, 5, &running, projects, || false);
+            let title = preview.and_then(|preview| preview.recorded[0].title.clone());
+            (title, home.retry_at.map(|at| at - started))
+        };
+        for doubled in [1, 2, 4] {
+            let wait = update(&mut home).1.unwrap();
+            assert!((RETRY_DELAY * doubled..RETRY_DELAY * (doubled + 2)).contains(&wait));
+        }
+        assert_eq!(update(&mut home), (None, None));
+
+        std::fs::write(&summary, r#"{"generated_title":"Sort labels"}"#).unwrap();
+        home.new_usage = true;
+        assert_eq!(update(&mut home), (Some("Sort labels".into()), None));
     }
 
     #[test]
@@ -1221,6 +1435,154 @@ mod tests {
     }
 
     #[test]
+    fn a_session_of_any_tool_runs_for_ten_minutes_after_its_last_use() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let used = |tool, minutes| Session {
+            tool,
+            ..codex_session(&config, now, 1, minutes, "task_started")
+        };
+        for tool in [Tool::OpenCode, Tool::Cursor, Tool::Dsh, Tool::Devin] {
+            let row = HomeSession::new(&used(tool, 4));
+            assert_eq!(row.state(now), State::Running);
+            let left = Duration::from_millis(6 * 60_000 + 1);
+            assert_eq!(row.settles_after(now), Some(left));
+            let row = HomeSession::new(&used(tool, 11));
+            assert_eq!(row.state(now), State::Idle);
+            assert_eq!(row.settles_after(now), None);
+        }
+        // The log of Codex would say it, so only the usage alone counts like this.
+        let codex = used(Tool::Codex, 4);
+        assert_eq!(HomeSession::new(&codex).state(now), State::Idle);
+        assert_eq!(HomeSession::from_usage(&codex).state(now), State::Running);
+        // A bot can be done long before its usage arrives.
+        let bot = Session {
+            id: "sand-subagent-1".into(),
+            ..used(Tool::Cursor, 4)
+        };
+        assert_eq!(HomeSession::new(&bot).state(now), State::Idle);
+        assert_eq!(HomeSession::from_usage(&bot).state(now), State::Idle);
+    }
+
+    fn snapshot(now: DateTime<Utc>, sessions: Vec<Session>) -> Snapshot {
+        Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions,
+        }
+    }
+
+    #[test]
+    fn the_log_of_dsh_ends_a_turn_and_has_its_context() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let session = Session {
+            tool: Tool::Dsh,
+            id: "count".into(),
+            ..codex_session(&config, now, 1, 1, "task_started")
+        };
+        let folder = config.home.join(".dsh/sessions/shop/a");
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("session.jsonl");
+        let mut lines = vec![
+            serde_json::json!({"type": "session", "id": "count"}),
+            serde_json::json!({"type": "turn/start"}),
+            serde_json::json!({"type": "request/context", "data": {"contextWindow": 1000}}),
+        ];
+        let usage = |input: u64| {
+            let usage = serde_json::json!({"inputTokens": input, "outputTokens": 50});
+            serde_json::json!({"data": {"chunk": {"type": "usage", "usage": usage}}})
+        };
+        let look = |lines: &[serde_json::Value]| {
+            let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(&log, lines).unwrap();
+            let mut home = HomeSessions::default();
+            home.today(&snapshot(now, vec![session.clone()]));
+            let none = |_, _| BTreeMap::new();
+            let shown = home.update(&config, now, 5, &Default::default(), none, || false);
+            let row = shown.unwrap().recorded.remove(0);
+            let context = row
+                .context(now)
+                .map(|context| (context.tokens, context.window));
+            (row.state(now), row.finished(now), context)
+        };
+        assert_eq!(look(&lines), (State::Running, false, None));
+        lines.extend([usage(200), usage(350)]);
+        assert_eq!(look(&lines), (State::Running, false, Some((400, 1000))));
+        lines.push(serde_json::json!({"type": "turn/end", "data": {"reason": "aborted"}}));
+        assert_eq!(look(&lines), (State::Idle, true, Some((400, 1000))));
+        // The size belongs to the model before.
+        let model = serde_json::json!({"type": "request/context", "data": {"contextWindow": 9000}});
+        lines.extend([serde_json::json!({"type": "turn/start"}), model]);
+        assert_eq!(look(&lines), (State::Running, false, None));
+    }
+
+    #[test]
+    fn t3_code_says_which_of_its_sessions_wait() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let mut server = t3::tests::Server::new();
+        let now = server.started + chrono::TimeDelta::seconds(10);
+        // It asked more than an hour ago, and is below the rows that are shown.
+        let mut sessions: Vec<_> = (1..=3)
+            .map(|number| codex_session(&config, now, number, 0, "task_started"))
+            .collect();
+        sessions.push(codex_session(&config, now, 4, 90, "task_started"));
+        let sky = |id: &str, minutes| Session {
+            tool: Tool::Antigravity,
+            id: id.into(),
+            ..codex_session(&config, now, 5, minutes, "task_started")
+        };
+        sessions.extend([sky("sky-done", 1), sky("sky-asks", 1)]);
+        let native = |session: &Session| transcript_id(Tool::Codex, &session.id).to_owned();
+        for (session, kind) in [(&sessions[0], "command"), (&sessions[3], "permission")] {
+            server.session("codex", &native(session), "running", None);
+            server.asks(&native(session), kind, "live", None);
+        }
+        server.session("claudeAgent", "asks", "running", None);
+        server.names("asks", "Which shelf");
+        server.asks("asks", "user_input", "live", None);
+        server.session("antigravity", "sky-done", "completed", Some(3));
+        server.session("antigravity", "sky-asks", "running", None);
+        server.asks("sky-asks", "command", "live", None);
+        let note = server.write(&config);
+        let mut home = HomeSessions::default();
+        home.today(&snapshot(now, sessions.clone()));
+        let mut look = |calm| {
+            config.calm_sessions.store(calm, Ordering::Relaxed);
+            let none = |_, _| BTreeMap::new();
+            let begun = Instant::now();
+            let shown = home.update(&config, now, 2, &Default::default(), none, || false);
+            (shown.unwrap(), home.retry_at().map(|at| at - begun))
+        };
+        let (shown, _) = look(false);
+        let state = |id: &str| {
+            let row = shown.recorded.iter().find(|row| row.key.1 == id);
+            row.map(|row| (row.state(now), row.finished(now)))
+        };
+        assert_eq!(state(&sessions[0].id), Some((State::Waiting, false)));
+        assert_eq!(state(&sessions[1].id), Some((State::Running, false)));
+        assert_eq!(state(&sessions[3].id), Some((State::Waiting, false)));
+        assert_eq!(state("sky-done"), Some((State::Idle, true)));
+        assert_eq!(state("sky-asks"), Some((State::Running, false)));
+        let asks = &shown.claude["asks"];
+        assert_eq!(asks.state(now.timestamp_millis()), Some(State::Waiting));
+        assert_eq!(asks.source.title.as_deref(), Some("Which shelf"));
+        // The mark would go out after half a minute, so a closed window looks again before.
+        let (_, wait) = look(true);
+        assert!(wait.is_some_and(
+            |wait| wait > claude_activity::POLL_INTERVAL && wait < Duration::from_secs(30)
+        ));
+        config.hide_titles.store(true, Ordering::Relaxed);
+        let (shown, _) = look(true);
+        assert_eq!(shown.claude["asks"].source.title, None);
+        std::fs::remove_file(note).unwrap();
+        let (shown, wait) = look(true);
+        assert_eq!((shown.claude.len(), wait), (0, None));
+    }
+
+    #[test]
     fn a_quiet_session_past_the_row_limit_keeps_what_was_read_from_its_transcript() {
         let root = tempfile::tempdir().unwrap();
         let (config, now) = (Config::fixture(root.path()), Utc::now());
@@ -1325,8 +1687,12 @@ mod tests {
                 ClaudeProcessSession::fixture(State::Running, now_ms),
             ),
         ]);
-        let (rows, today_keys) =
-            history.measured_candidates(&processes, now_ms, usize::from(HOME_DEFAULT_ROWS));
+        let (rows, today_keys) = history.measured_candidates(
+            &processes,
+            &BTreeMap::new(),
+            now_ms,
+            usize::from(HOME_DEFAULT_ROWS),
+        );
         let key = (Tool::Claude, "same".to_owned());
         let mut matching = rows.iter().filter(|row| row.key == key);
         let resumed = matching.next().unwrap();
@@ -1338,6 +1704,7 @@ mod tests {
         assert!(!rows.iter().any(|row| row.key.1 == "unmeasured"));
         let (rows, today_keys) = history.measured_candidates(
             &processes,
+            &BTreeMap::new(),
             now_ms + 31_000,
             usize::from(HOME_DEFAULT_ROWS),
         );
@@ -1356,9 +1723,18 @@ mod tests {
         assert_eq!(history.today.len(), usize::from(HOME_MAX_ROWS));
         assert_eq!(history.previous_recent.len(), usize::from(HOME_MAX_ROWS));
         let none = BTreeMap::new();
-        let (default, _) =
-            history.measured_candidates(&none, now_ms, usize::from(HOME_DEFAULT_ROWS));
-        let (expanded, _) = history.measured_candidates(&none, now_ms, usize::from(HOME_MAX_ROWS));
+        let (default, _) = history.measured_candidates(
+            &none,
+            &BTreeMap::new(),
+            now_ms,
+            usize::from(HOME_DEFAULT_ROWS),
+        );
+        let (expanded, _) = history.measured_candidates(
+            &none,
+            &BTreeMap::new(),
+            now_ms,
+            usize::from(HOME_MAX_ROWS),
+        );
         assert_eq!(default.len(), usize::from(HOME_DEFAULT_ROWS) * 2);
         assert_eq!(expanded.len(), usize::from(HOME_MAX_ROWS) * 2);
 
@@ -1366,10 +1742,12 @@ mod tests {
         sessions.insert(51, make(Tool::Codex, "active-beyond-cap", 10, now_ms));
         history.today(&day(2026, 12, 14, sessions));
         for limit in [5, 24, 50] {
-            let (_, candidates) = history.measured_candidates(&none, now_ms, limit);
+            let (_, candidates) =
+                history.measured_candidates(&none, &BTreeMap::new(), now_ms, limit);
             assert!(candidates.contains(&(Tool::Codex, "active-beyond-cap".into())));
         }
-        let (_, expired) = history.measured_candidates(&none, now_ms + READING_MS + 1, 5);
+        let (_, expired) =
+            history.measured_candidates(&none, &BTreeMap::new(), now_ms + READING_MS + 1, 5);
         assert!(!expired.contains(&(Tool::Codex, "active-beyond-cap".into())));
 
         history.today(&day(2027, 1, 1, Vec::new()));

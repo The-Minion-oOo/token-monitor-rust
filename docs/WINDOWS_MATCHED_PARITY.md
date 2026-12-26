@@ -1424,6 +1424,8 @@ I turned on **Show on all displays** in both apps, with two displays of 2560 × 
 
 The Sessions row shows the logos of the working tools, and a thin arc turns inside the ring while a tool works. Rust moves the arc ten times a second and Javis thirty times. In a release build it took less than half a percent of one core, measured over 40 seconds with one dock. A new dock starts with the connected limits in both apps.
 
+The cards show the same parts as in Javis v0.114.0: session rows with their state, model, age and context, tools and models with shares, the live rate with its curve, today's sessions in the cache card, and the plan and age of a limit. I compared them with its source and drew mine off screen. A side-by-side capture is still open. [What still differs](WINDOWS_EDGE_DOCK.md#compare-with-javis)
+
 ## Windows Main model ranking
 
 I chose **Cost** under **Settings → Main → Models** in Rust. Models put Daily Codex first, and Home kept Daily Claude first. Rust reopened with Cost saved. **Reset ranking** returned Today's Models to token order. The native Rust captures were 760 × 760 in Light.

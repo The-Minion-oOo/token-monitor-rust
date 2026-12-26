@@ -13,6 +13,8 @@ pub(super) const BASE: f32 = 59.0;
 /// The axis covers at least this long, so a few readings in a row stay close together.
 const SHORTEST: Duration = Duration::from_secs(60);
 const STEPS: u8 = 8;
+/// The box of the curve, with room for the line at its bottom.
+pub(super) const SIZE: [f32; 2] = [WIDTH, 64.0];
 /// How long the curve takes to make room for a new reading.
 const SLIDE: f64 = 0.5;
 /// How long the dot at its end swells for it.
@@ -61,6 +63,11 @@ pub(super) fn show(
     }
     ui.data_mut(|data| data.insert_temp(id, Arc::new(plot)));
     drawn
+}
+
+/// The curve of the readings without any motion.
+pub(super) fn still(readings: &[(Instant, f64)]) -> Vec<Pos2> {
+    flatten(&knots(readings, &points(readings)))
 }
 
 /// The size and the strength of the dot, `done` of the way through.
