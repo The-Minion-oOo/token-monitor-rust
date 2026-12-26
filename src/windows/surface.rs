@@ -689,12 +689,14 @@ pub(super) mod tests {
     }
 
     /// A second screen at 200 %, and a first one at 100 %.
+    /// They are far below the real screen, so that no app in full screen there covers them and the
+    /// real pointer is never on them.
     pub(in crate::windows) fn two_displays() -> Vec<Display> {
         [("DISPLAY1", 0, 96), ("DISPLAY2", 1920, 192)]
             .map(|(name, x, dpi)| {
                 let area = Rect {
                     x,
-                    y: 0,
+                    y: 20_000,
                     width: 1920,
                     height: 1040,
                 };

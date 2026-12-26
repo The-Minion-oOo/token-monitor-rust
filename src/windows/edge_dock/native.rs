@@ -1578,8 +1578,6 @@ mod tests {
             let mut state = dock.popup.state.borrow_mut();
             state.displays = two_displays();
             state.layout.all_displays = home.is_some();
-            // A window that fills the real screen would fold the dock.
-            state.layout.hide_on_fullscreen = false;
             state.hover.hold();
             state.reflow(window, false);
             let first = state.geometry.unwrap().window;
@@ -1625,7 +1623,6 @@ mod tests {
             };
             let mut saved = Layout {
                 all_displays: home.is_some(),
-                hide_on_fullscreen: false,
                 ..Layout::default()
             };
             saved.apply(moved);
@@ -1716,9 +1713,6 @@ mod tests {
     fn a_dock_that_could_not_be_drawn_is_tried_again() {
         let dock = Window::new(false, None, |_| {}, |_| {}).unwrap();
         let window = dock.popup.window;
-        // Windows draws no picture for a window without a screen, so this one is far from it.
-        let mut displays = crate::windows::surface::tests::two_displays();
-        displays[0].work.x = -30_000;
         // Without this style, Windows refuses the picture.
         let layered = |on: bool| unsafe {
             let style = GetWindowLongPtrW(window, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize);
@@ -1728,7 +1722,9 @@ mod tests {
         layered(false);
         {
             let mut state = dock.popup.state.borrow_mut();
-            state.displays = displays;
+            // Windows draws no picture for a window that is kept off the screen, but these displays
+            // are far from it too.
+            state.displays = crate::windows::surface::tests::two_displays();
             state.data = Some(Readouts {
                 cells: Vec::new(),
                 language: Language::English,
@@ -1907,7 +1903,6 @@ mod tests {
         keep_off_screen(window);
         let mut state = dock.popup.state.borrow_mut();
         state.displays = two_displays();
-        state.layout.hide_on_fullscreen = false;
         state.items = vec![Item::TODAY];
         state.layout.items = Some(state.items.clone());
         let mut cells = with_facts(None, |facts| {
@@ -1995,7 +1990,6 @@ mod tests {
         keep_off_screen(window);
         let mut state = dock.popup.state.borrow_mut();
         state.displays = two_displays();
-        state.layout.hide_on_fullscreen = false;
         state.items = vec![Item::RECENT];
         state.layout.items = Some(state.items.clone());
         let cells = with_facts(None, |facts| {
