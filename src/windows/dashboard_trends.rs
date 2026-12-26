@@ -121,6 +121,7 @@ mod tests {
         let today = day("2026-12-24");
         let row = |date, tokens| DailyTotal::new(day(date), crate::usage::core_counts(tokens, 0));
         let history = |days: Vec<DailyTotal>| History {
+            untracked: Default::default(),
             through: today,
             days: days.into(),
         };

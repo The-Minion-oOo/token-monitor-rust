@@ -1,6 +1,6 @@
-//! Scanner reports for copied WSL homes, kept until something they depend on changes.
+//! Scanner reports for single WSL homes, kept until something they depend on changes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use chrono::{Local, NaiveDate};
 use serde_json::Value;
 
 use super::snapshots::Snapshot;
-use super::{COPY_INTERVAL, Roots, merge::merge};
+use super::{COPY_INTERVAL, FILE_ROOTS, Roots, Tool, folder_client, merge::merge, safe_folder};
 use crate::usage::{Config, read_bytes, read_scanner};
 
 /// A failed scan that took this long isn't tried again until the next copy.
@@ -30,6 +30,44 @@ pub(super) struct Copy {
     pub checks: Arc<Reports>,
 }
 
+/// A home whose logs are read in place.
+#[derive(Clone)]
+pub(super) struct Logs {
+    pub home: PathBuf,
+    pub tools: BTreeSet<Tool>,
+    /// Its logs are read again when this changes.
+    pub pass: u64,
+    pub reports: Arc<Reports>,
+}
+
+impl Logs {
+    /// The scanner finds the folders itself, so a tool with a redirected one is left out.
+    fn clients(&self, config: &Config) -> String {
+        let redirected = |tool: Tool| {
+            let mut roots = FILE_ROOTS.iter().filter(|(owner, _)| *owner == tool);
+            roots.any(|(_, path)| {
+                fs::symlink_metadata(self.home.join(path)).is_ok()
+                    && safe_folder(&self.home, path).is_none()
+            })
+        };
+        let tools = self.tools.iter().filter(|tool| config.tracks(**tool));
+        let clients: Vec<_> = tools
+            .filter(|tool| !redirected(**tool))
+            .map(|tool| folder_client(*tool))
+            .collect();
+        clients.join(",")
+    }
+}
+
+/// What a scan of one home reads.
+struct Part<'a> {
+    home: &'a Path,
+    clients: String,
+    /// A saved report is used while this is the same.
+    revision: u64,
+    reports: &'a Reports,
+}
+
 #[derive(Default)]
 pub(super) struct Reports(Mutex<Saved>);
 
@@ -43,7 +81,7 @@ struct Saved {
 }
 
 struct Report {
-    snapshot: u64,
+    revision: u64,
     prices: Vec<PriceFile>,
     json: Vec<u8>,
 }
@@ -93,7 +131,7 @@ fn price_files(cache: &Path) -> Vec<PriceFile> {
     files
 }
 
-impl Copy {
+impl Part<'_> {
     /// The report for this home, or an earlier one from today if the scan fails.
     fn report(
         &self,
@@ -112,7 +150,7 @@ impl Copy {
                 saved.missing = None;
             }
             if let Some(report) = saved.reports.get(arguments)
-                && report.snapshot == self.snapshot.id
+                && report.revision == self.revision
                 && report.prices == prices
             {
                 return Ok(serde_json::from_slice(&report.json).ok());
@@ -124,8 +162,8 @@ impl Copy {
             let mut command = Command::new(&config.scanner);
             command
                 .args(arguments)
-                .args(["--client", &self.snapshot.clients(config), "--home"])
-                .arg(self.snapshot.path());
+                .args(["--client", &self.clients, "--home"])
+                .arg(self.home);
             let roots = Roots::default();
             let scanned = read_scanner(config, command, &roots, limit, read_bytes, cancelled);
             if cancelled() {
@@ -141,7 +179,7 @@ impl Copy {
                     saved.reports.clear();
                 }
                 let report = Report {
-                    snapshot: self.snapshot.id,
+                    revision: self.revision,
                     prices: prices.to_vec(),
                     json,
                 };
@@ -164,8 +202,9 @@ impl Copy {
     }
 }
 
-/// Adds each copied WSL home to a report that the scanner made with the same arguments.
-pub(in crate::usage) fn add_copies(
+/// Adds the WSL homes that the main scan left out to a report with the same arguments. Each
+/// scan has a time limit of its own.
+pub(in crate::usage) fn add_homes(
     config: &Config,
     arguments: &[OsString],
     wsl: &Roots,
@@ -173,16 +212,29 @@ pub(in crate::usage) fn add_copies(
     limit: u64,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
-    if wsl.copies.is_empty() {
+    let copies = wsl.copies.iter().map(|copy| Part {
+        home: copy.snapshot.path(),
+        clients: copy.snapshot.clients(config),
+        revision: copy.snapshot.id,
+        reports: &copy.reports,
+    });
+    let logs = wsl.homes.iter().filter(|_| wsl.apart).map(|logs| Part {
+        home: &logs.home,
+        clients: logs.clients(config),
+        revision: logs.pass,
+        reports: &logs.reports,
+    });
+    let parts: Vec<_> = copies
+        .chain(logs)
+        .filter(|part| !part.clients.is_empty())
+        .collect();
+    if parts.is_empty() {
         return Ok(report);
     }
     let prices = price_files(&config.cache);
     let mut merged = None;
-    for copy in &wsl.copies {
-        if copy.snapshot.clients(config).is_empty() {
-            continue;
-        }
-        let Some(copied) = copy.report(config, arguments, &prices, limit, cancelled)? else {
+    for part in parts {
+        let Some(copied) = part.report(config, arguments, &prices, limit, cancelled)? else {
             continue;
         };
         if merged.is_none() {

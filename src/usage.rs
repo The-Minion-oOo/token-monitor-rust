@@ -16,6 +16,7 @@ pub(crate) mod codex_work;
 mod dashboard_work;
 mod device_work;
 mod home_sessions;
+pub(crate) mod kept;
 mod live_totals;
 mod project_roots;
 pub use dashboard_work::WorkReport;
@@ -46,6 +47,7 @@ pub(crate) use home_sessions::{
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use project_roots::{ProjectRoots, Projects};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -87,6 +89,7 @@ const MODEL_SPACING: Duration = wait_millis(30_000);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const STOPPED: &str = "The scanner stopped before returning a report.";
 const LIVE_THREADS: usize = 4;
 const REPORT_LIMIT: u64 = if cfg!(test) {
     1024 * 1024
@@ -143,6 +146,8 @@ pub struct SessionMetadata {
     pub parent: Option<String>,
     /// The part of the usage that recorded how long it took.
     pub timed: Counters,
+    /// No log has the session any more, so this is what was saved of it.
+    pub kept: bool,
 }
 
 impl Session {
@@ -222,6 +227,7 @@ struct Report {
     sessions: Vec<SessionTime>,
     #[serde(default)]
     workspaces: Vec<Workspace>,
+    error: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +268,8 @@ struct SessionTime {
     last_active_ms: Option<i64>,
     title: Option<String>,
     parent_session_id: Option<String>,
+    #[serde(skip)]
+    kept: bool,
 }
 
 impl SessionTime {
@@ -277,6 +285,7 @@ impl SessionTime {
             started_ms: self.first_active_ms.filter(|&ms| ms > 0),
             parent: text(self.parent_session_id).filter(|id| *id != self.session_id),
             timed: Counters::default(),
+            kept: self.kept,
         }
     }
 }
@@ -304,9 +313,7 @@ struct TodayScan {
     counters: ModelCounters,
 }
 
-fn parse_report(bytes: &[u8], day: NaiveDate, live_rate: bool) -> Result<TodayScan, &'static str> {
-    let report: Report =
-        serde_json::from_slice(bytes).map_err(|_| "The scanner returned an unreadable report.")?;
+fn read_today(report: Report, day: NaiveDate, live_rate: bool) -> Result<TodayScan, &'static str> {
     let models = live_totals::live_models(&report, day).map(Box::new);
     let mut counters = ModelCounters::new();
     let snapshot = read_usage(report, day, None, live_rate.then_some(&mut counters))?;
@@ -891,6 +898,8 @@ pub struct Config {
     pub codex_work: codex_work::Choice,
     pub(crate) codex_work_walk: Arc<codex_work::Walk>,
     pub(crate) whole_reports: Arc<WholeReports>,
+    /// What was saved of the sessions that no log has any more.
+    pub(crate) kept: Arc<kept::Archive>,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -950,14 +959,17 @@ impl Config {
     }
 
     pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
-        self.default_roots()
-            .into_iter()
-            .chain(
-                self.extra_roots
-                    .iter()
-                    .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
-            )
-            .chain(self.codex_work_logs().map(|path| (Tool::Codex, path)))
+        let recorded = self.codex_work_logs().map(|path| (Tool::Codex, path));
+        self.source_roots().chain(recorded)
+    }
+
+    /// The folders of the tools themselves, without what this app recorded.
+    fn source_roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
+        self.default_roots().into_iter().chain(
+            self.extra_roots
+                .iter()
+                .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
+        )
     }
 
     /// The recorded tasks of ChatGPT, once there are any.
@@ -1010,6 +1022,32 @@ impl Config {
         value
     }
 
+    /// The folders that can come to hold the usage of another account.
+    fn history_sources(&self) -> history::Sources {
+        let cursor = self
+            .cursor_error
+            .is_none()
+            .then(|| self.cursor_cache.to_string_lossy().into_owned());
+        let antigravity = serde_json::to_string(&(
+            self.scanner_home.to_string_lossy(),
+            self.antigravity_cache_ready
+                .then(|| self.antigravity_cache.to_string_lossy()),
+        ))
+        .expect("source paths encode as strings");
+        let amp = serde_json::to_string(&(
+            source_paths::amp_legacy(&self.scanner_home).to_string_lossy(),
+            self.amp_exports.to_string_lossy(),
+        ))
+        .expect("source paths encode as strings");
+        history::Sources {
+            cursor,
+            antigravity: Some(antigravity),
+            amp: Some(amp),
+            untracked: self.untracked.clone(),
+            ..Default::default()
+        }
+    }
+
     fn source_key(&self) -> String {
         let paths: Vec<_> = self
             .default_roots()
@@ -1053,6 +1091,7 @@ impl Config {
             codex_work: Default::default(),
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
+            kept: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1092,8 +1131,10 @@ fn scan_today(
     let mut command = report_command(config, &calendar.zone, SESSION_GROUP, arguments);
     let processors = thread::available_parallelism().map_or(1, usize::from);
     limit_threads(&mut command, processors, |name| std::env::var_os(name));
-    let bytes = scan_with_sources(config, command, || stopping.load(Ordering::Relaxed))?;
-    parse_report(&bytes, calendar.day, live_rate)
+    let stopped = || stopping.load(Ordering::Relaxed);
+    let report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
+        .map_err(|_| "The scanner returned an unreadable report.")?;
+    read_today(report, calendar.day, live_rate)
 }
 
 fn scan_sessions(
@@ -1116,9 +1157,8 @@ fn scan_sessions(
         .chain(["all::".to_owned()])
         .flat_map(|window| ["--window".to_owned(), window]);
     let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, windows);
-    let read = |report: &mut dyn Read| serde_json::from_reader(BufReader::new(report));
     let batch: WindowBatch<Report> =
-        read_with_sources(config, command, SESSION_REPORT_LIMIT, read, &cancelled)?
+        read_with_sources(config, command, SESSION_REPORT_LIMIT, read_json, &cancelled)?
             .map_err(|_| "The scanner returned unreadable session history.")?;
     let mut windows = batch.windows;
     let report = windows
@@ -1132,7 +1172,10 @@ fn scan_sessions(
             let report = windows
                 .remove(name)
                 .ok_or("The scanner did not return every session range.")?;
-            let usage = read_usage(report, calendar.day, Some(&projects), None)?;
+            let mut usage = read_usage(report, calendar.day, Some(&projects), None)?;
+            if range.only_tracked() {
+                usage.sessions.retain(|row| config.tracks(row.tool));
+            }
             Ok((range, usage.sessions))
         })
         .collect::<Result<Vec<_>, &'static str>>()?;
@@ -1271,14 +1314,16 @@ fn project_entries(
             until.to_string(),
         ]
     });
-    let bytes = run_report(
-        config,
-        &calendar.zone,
-        SESSION_WORKSPACE_GROUP,
-        arguments.into_iter().flatten(),
-        cancelled,
-    )?;
-    serde_json::from_slice(&bytes).map_err(|_| "The scanner returned unreadable project usage.")
+    let arguments = arguments.into_iter().flatten();
+    let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, arguments);
+    let mut report: Report =
+        read_with_sources(config, command, REPORT_LIMIT, read_json, cancelled)?
+            .map_err(|_| "The scanner returned unreadable project usage.")?;
+    if range.only_tracked() {
+        report.entries.retain(|row| config.tracks(row.client));
+        report.sessions.retain(|row| config.tracks(row.client));
+    }
+    Ok(report)
 }
 
 /// Reads the days since `first`, after those `earlier` ones.
@@ -1292,9 +1337,10 @@ fn scan_history(
     let days = first.iter_days().take_while(|day| *day < calendar.day);
     let dates: Vec<_> = earlier.into_iter().chain(days).collect();
     let arguments = day_windows(&dates);
-    let bytes = run_report(config, &calendar.zone, SESSION_GROUP, arguments, cancelled)?;
-    let mut batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
-        .map_err(|_| "The scanner returned an unreadable history report.")?;
+    let command = report_command(config, &calendar.zone, SESSION_GROUP, arguments);
+    let mut batch: WindowBatch<Report> =
+        read_with_sources(config, command, REPORT_LIMIT, read_json, cancelled)?
+            .map_err(|_| "The scanner returned an unreadable history report.")?;
     if batch.windows.len() != dates.len() {
         return Err("The scanner did not return all history dates.");
     }
@@ -1379,9 +1425,8 @@ fn scan_shared_history(
     let everything = everything.iter().map(|&word| word.to_owned());
     let windows = day_windows(&dates).chain(everything);
     let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, windows);
-    let read = |report: &mut dyn Read| serde_json::from_reader(BufReader::new(report));
     let mut batch: WindowBatch<Report> =
-        read_with_sources(config, command, SESSION_REPORT_LIMIT, read, &cancelled)?
+        read_with_sources(config, command, SESSION_REPORT_LIMIT, read_json, &cancelled)?
             .map_err(|_| "The scanner returned an unreadable history report.")?;
     let mut folders = Projects::default();
     let mut projects = None;
@@ -1451,7 +1496,7 @@ fn scan_lifetime(
         std::iter::empty::<&str>(),
         &cancelled,
     )?;
-    let graph = scan_model_graph(config, graph_command(config, calendar), cancelled)?;
+    let graph = scan_model_graph(config, graph_command(config, &calendar.zone), cancelled)?;
     parse_lifetime(&report, graph.as_deref(), calendar.day)
 }
 
@@ -1481,7 +1526,7 @@ fn scan_recent_models(
         decode_recent_model_windows(&bytes)
     };
     let windows = read(true).or_else(|error| if cancelled() { Err(error) } else { read(false) })?;
-    let mut graph = graph_command(config, calendar);
+    let mut graph = graph_command(config, &calendar.zone);
     graph.args([
         "--since",
         &history::window_start(calendar.day).to_string(),
@@ -1489,7 +1534,12 @@ fn scan_recent_models(
         &calendar.day.to_string(),
     ]);
     let graph = scan_model_graph(config, graph, cancelled)?;
-    parse_recent_models(windows, graph.as_deref(), calendar.day)
+    let mut reports = parse_recent_models(windows, graph.as_deref(), calendar.day)?;
+    for (_, report) in &mut reports.ranges {
+        report.tools.retain(|&tool, _| config.tracks(tool));
+        report.models.retain(|&tool, _| config.tracks(tool));
+    }
+    Ok(reports)
 }
 
 fn scan_model_trends(
@@ -1499,7 +1549,7 @@ fn scan_model_trends(
     include_pricing: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<ModelTrends, &'static str> {
-    let mut graph = graph_command(config, calendar);
+    let mut graph = graph_command(config, &calendar.zone);
     graph.args([
         "--since",
         &first.to_string(),
@@ -1599,13 +1649,13 @@ fn parse_daily_model_prices(
         .collect()
 }
 
-fn graph_command(config: &Config, calendar: &Calendar) -> Command {
+fn graph_command(config: &Config, zone: &str) -> Command {
     let mut graph = Command::new(&config.scanner);
     graph.args([
         "graph",
         "--offline",
         "--bucket-timezone",
-        &calendar.zone,
+        zone,
         "--no-spinner",
     ]);
     graph
@@ -1636,7 +1686,19 @@ fn scan_with_sources(
         .map_err(|_| UNREADABLE_OUTPUT)
 }
 
-fn read_with_sources<T: Output + Send + 'static>(
+/// Reads a report and adds the usage that was saved of deleted sessions.
+fn read_with_sources<T: Output + kept::Completed + Send + 'static>(
+    config: &Config,
+    command: Command,
+    limit: u64,
+    read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
+    cancelled: impl Fn() -> bool,
+) -> Result<T, &'static str> {
+    kept::read_complete(config, command, limit, read, &cancelled)
+}
+
+/// Reads a report of what the logs have now.
+fn read_live<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
     limit: u64,
@@ -1645,11 +1707,15 @@ fn read_with_sources<T: Output + Send + 'static>(
 ) -> Result<T, &'static str> {
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+    #[cfg(test)]
+    if let Some(report) = config.kept.generated(config, &arguments) {
+        return Ok(read(&mut report.as_slice()));
+    }
     config.amp_mirror.prepare(config)?;
     codex_work::leave_out_logged(config, &wsl::RunningDistributions::default());
     let clients = scanner_clients(config, cursor);
     command.arg("--client").arg(&clients);
-    let wsl = if config.scan_wsl {
+    let mut wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
         wsl::Roots::default()
@@ -1664,7 +1730,7 @@ fn read_with_sources<T: Output + Send + 'static>(
     // The scanner refuses an empty list, as when Cursor is the only tracked tool and its
     // exports can't be read.
     let empty = clients.is_empty().then(|| empty_report(&arguments));
-    if !wsl.has_copies() {
+    if !wsl.has_homes() {
         let result = match empty {
             Some(report) => read(&mut report.as_slice()),
             None => read_scanner(config, command, &wsl, limit, read, &cancelled)?,
@@ -1672,15 +1738,35 @@ fn read_with_sources<T: Output + Send + 'static>(
         verify()?;
         return Ok(result);
     }
-    // Reports of copied homes can only be added to a complete report.
+    // Reports of single homes can only be added to a complete report.
     let report = match empty {
         Some(report) => report,
-        None => read_scanner(config, command, &wsl, limit, read_bytes, &cancelled)?
-            .map_err(|_| UNREADABLE_OUTPUT)?,
+        None => {
+            let again = same_command(&command);
+            let mut report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled);
+            if matches!(report, Err(STOPPED)) && wsl.joined() && !cancelled() {
+                // A slow distribution must not hold up the usage of Windows.
+                config.wsl_sources.separate(&mut wsl);
+                report = read_scanner(config, again, &wsl, limit, read_bytes, &cancelled);
+            }
+            report?.map_err(|_| UNREADABLE_OUTPUT)?
+        }
     };
     verify()?;
-    let report = wsl::add_copies(config, &arguments, &wsl, report, limit, &cancelled)?;
+    let report = wsl::add_homes(config, &arguments, &wsl, report, limit, &cancelled)?;
     Ok(read(&mut report.as_slice()))
+}
+
+fn same_command(command: &Command) -> Command {
+    let mut same = Command::new(command.get_program());
+    same.args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => same.env(name, value),
+            None => same.env_remove(name),
+        };
+    }
+    same
 }
 
 /// What the scanner returns for these arguments when it finds nothing.
@@ -1704,6 +1790,10 @@ fn empty_report(arguments: &[OsString]) -> Vec<u8> {
         serde_json::json!({"schemaVersion": 1, "windows": windows})
     };
     report.to_string().into_bytes()
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(report: &mut dyn Read) -> serde_json::Result<T> {
+    serde_json::from_reader(BufReader::new(report))
 }
 
 fn read_bytes(report: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -1803,6 +1893,19 @@ impl Output for io::Result<Vec<u8>> {
     }
 }
 
+impl Output for serde_json::Result<Report> {
+    fn outline(&self) -> Outline {
+        let Ok(report) = self else {
+            return Outline::default();
+        };
+        let tools: BTreeSet<_> = report.entries.iter().map(|entry| entry.client).collect();
+        Outline {
+            error: report.error.is_some(),
+            tools: Some(tools.iter().map(|tool| tool.id().to_owned()).collect()),
+        }
+    }
+}
+
 impl Output for serde_json::Result<WindowBatch<Report>> {
     fn outline(&self) -> Outline {
         let Ok(batch) = self else {
@@ -1840,7 +1943,7 @@ fn read_scanner<T: Output + Send + 'static>(
     cancelled: impl Fn() -> bool,
 ) -> Result<T, &'static str> {
     if cancelled() {
-        return Err("The scanner stopped before returning a report.");
+        return Err(STOPPED);
     }
     let extra = config.scan_path_env(wsl.scan_paths());
     command
@@ -1875,12 +1978,20 @@ fn read_scanner<T: Output + Send + 'static>(
         let value = read(&mut report);
         (value, report.limit() == 0)
     });
+    let time_limit = SCAN_TIMEOUT;
+    #[cfg(all(test, windows))]
+    let time_limit = config
+        .wsl_sources
+        .time_limit
+        .lock()
+        .unwrap()
+        .unwrap_or(time_limit);
     let start = Instant::now();
     let result = loop {
-        if cancelled() || start.elapsed() >= SCAN_TIMEOUT {
+        if cancelled() || start.elapsed() >= time_limit {
             let _ = child.kill();
             let _ = child.wait();
-            break Err("The scanner stopped before returning a report.");
+            break Err(STOPPED);
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.success()),
@@ -2073,7 +2184,7 @@ fn scan_recap(
     project_roots: &mut ProjectRoots,
     cancelled: impl Fn() -> bool,
 ) -> Result<recap::Report, &'static str> {
-    let graph = scan_model_graph(config, graph_command(config, calendar), &cancelled)?;
+    let graph = scan_model_graph(config, graph_command(config, &calendar.zone), &cancelled)?;
     let graph = graph.ok_or(UNREADABLE_OUTPUT)?;
     let graph: Graph = serde_json::from_slice(&graph).map_err(|_| UNREADABLE_OUTPUT)?;
     let history = recap::History::local(&graph)?;
@@ -2267,7 +2378,8 @@ pub enum Update {
     },
     HistoryError(&'static str),
     /// Usage that couldn't be collected although the scan finished.
-    Notice(Option<String>),
+    /// What the totals are missing from WSL, and of the saved usage.
+    Notice(Option<String>, Option<&'static str>),
     HubSessionDays(
         NaiveDate,
         Result<history::SharedDays, history::SessionDayError>,
@@ -2373,6 +2485,10 @@ impl Collector {
                     // A settings change must finish the old scans before loading the new scope.
                     worker.finish(STOP_WAIT);
                     let clear = clear_archive.then(|| config.state_root());
+                    if clear.is_some() {
+                        // An old look that still hangs can't bring anything back after this.
+                        config.kept.close();
+                    }
                     if let Some(cleared) = finish_clear(&updates, clear) {
                         let _ = publish.send(Update::ArchiveCleared(cleared));
                         wake();
@@ -2483,36 +2599,15 @@ impl Collector {
                 let mut watched = BTreeMap::new();
                 let source_key = config.source_key();
                 let _amp_cleanup = amp_cache::Cleanup::new(&config, left_behind);
-                let cursor_source = config
-                    .cursor_error
-                    .is_none()
-                    .then(|| config.cursor_cache.to_string_lossy().into_owned());
-                let antigravity_source = serde_json::to_string(&(
-                    config.scanner_home.to_string_lossy(),
-                    config
-                        .antigravity_cache_ready
-                        .then(|| config.antigravity_cache.to_string_lossy()),
-                ))
-                .expect("source paths encode as strings");
-                let amp_source = serde_json::to_string(&(
-                    source_paths::amp_legacy(&config.scanner_home).to_string_lossy(),
-                    config.amp_exports.to_string_lossy(),
-                ))
-                .expect("source paths encode as strings");
-                let sources = history::Sources {
-                    cursor: cursor_source,
-                    antigravity: Some(antigravity_source),
-                    amp: Some(amp_source),
-                    untracked: config.untracked.clone(),
-                    ..Default::default()
-                };
+                let sources = config.history_sources();
+                config.kept.open(&config);
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
                 let mut next_history = Some(next_today);
                 let mut history_scanned: Option<Instant> = None;
                 let mut full_scan = FullScanProgress::default();
-                let mut notice = None;
+                let mut notice = (None, None);
                 let mut history_waiting: Option<Instant> = None;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
@@ -2526,6 +2621,9 @@ impl Collector {
                 let mut today_failures = 0;
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
+                let mut next_kept = config.preserve_deleted.then_some(next_today);
+                let mut kept_failures = 0;
+                let mut kept_waiting: Option<Instant> = None;
                 let mut next_shared_titles = None;
                 let mut titles = TitleCache::default();
                 let mut project_roots = ProjectRoots::new(&config);
@@ -2544,10 +2642,18 @@ impl Collector {
                     }
                 };
                 while !stop_worker.load(Ordering::Relaxed) {
-                    let latest = config.wsl_sources.notice();
+                    let latest = (config.wsl_sources.notice(), config.kept.notice());
                     if notice != latest {
+                        if notice.1.is_some() && latest.1.is_none() {
+                            // The saved usage counts again, so every report changes.
+                            next_today = Instant::now();
+                            force_today = true;
+                            next_history = Some(next_today);
+                            next_lifetime = Some(next_today);
+                            next_recent = next_lifetime;
+                        }
                         notice.clone_from(&latest);
-                        send(Update::Notice(latest));
+                        send(Update::Notice(latest.0, latest.1));
                     }
                     let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
@@ -2730,6 +2836,9 @@ impl Collector {
                                         Some(next_history.map_or(retry, |due| due.min(retry)));
                                 }
                                 let source_changed = activity.scanned();
+                                if config.preserve_deleted {
+                                    next_kept.get_or_insert(finished + kept::INTERVAL);
+                                }
                                 let after_today = finished + HISTORY_QUIET;
                                 // Totals and cost follow Today on their own. Message counts
                                 // and active time on the Dashboard need the full reports.
@@ -3223,6 +3332,33 @@ impl Collector {
                         }
                         continue;
                     }
+                    let kept_overdue = overdue(next_kept, &mut kept_waiting, now);
+                    if !first_today
+                        && event_limit.is_none()
+                        && next_kept.is_some_and(|due| now >= due)
+                        && !background_cancelled(kept_overdue)
+                    {
+                        let cancelled = || background_cancelled(kept_overdue);
+                        let waiting =
+                            || pending.load(Ordering::Relaxed) || Instant::now() >= next_today;
+                        let saved =
+                            (config.kept).update(&config, &calendar.zone, cancelled, waiting);
+                        if saved == Err(kept::SAVE_ERROR) {
+                            send(Update::HistoryError(
+                                "Could not save usage to the local history.",
+                            ));
+                        }
+                        next_kept = if saved.is_ok() {
+                            (kept_failures, kept_waiting) = (0, None);
+                            None
+                        } else if cancelled() || saved == Err(kept::PAUSED) {
+                            Some(Instant::now() + HISTORY_QUIET)
+                        } else {
+                            kept_failures += 1;
+                            Some(Instant::now() + retry_after(HISTORY_RETRY, kept_failures))
+                        };
+                        continue;
+                    }
                     let wake_at = if first_today || event_limit.is_some() {
                         next_today
                     } else {
@@ -3234,6 +3370,7 @@ impl Collector {
                                 show_home.load(Ordering::Relaxed) > 0 && !background_interrupted()
                             }),
                             next_shared_titles,
+                            next_kept,
                         ]
                         .into_iter()
                         .flatten()
@@ -3655,6 +3792,14 @@ mod tests {
         assert_eq!(changed.len(), 2);
         assert_eq!(changed[std::ffi::OsStr::new("HERMES_HOME")], missing);
         assert_eq!(changed[std::ffi::OsStr::new("CODEX_HOME")], missing);
+    }
+
+    fn parse_report(
+        bytes: &[u8],
+        day: NaiveDate,
+        live_rate: bool,
+    ) -> Result<TodayScan, &'static str> {
+        read_today(serde_json::from_slice(bytes).unwrap(), day, live_rate)
     }
 
     #[test]
@@ -4107,6 +4252,8 @@ esac
 exec cat "${0%/*}/$kind.json""#;
             let mut config = Config::fixture(root);
             config.scanner = scanner(root, &command_file.join("\r\n"), script);
+            // Kept usage asks for the models by session, which these files don't have.
+            config.preserve_deleted = false;
             test(root, config);
         });
     }

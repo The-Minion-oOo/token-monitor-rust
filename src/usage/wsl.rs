@@ -27,12 +27,14 @@ mod snapshots;
 mod sources;
 #[cfg(test)]
 pub(super) mod tests;
-pub(super) use reports::add_copies;
+pub(super) use reports::add_homes;
 pub(super) use sources::folder_client;
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(30);
 /// How often databases are copied again. Javis reads WSL at the same interval.
 const COPY_INTERVAL: Duration = Duration::from_secs(300);
+/// How long homes are scanned on their own after one of them held up all usage.
+const APART: Duration = Duration::from_secs(3600);
 const STAGING: &str = "wsl-staging";
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_LIMIT: u64 = 16_384;
@@ -130,6 +132,9 @@ pub(crate) struct Sources {
     /// How often WSL was asked for them.
     #[cfg(test)]
     listings: std::sync::atomic::AtomicUsize,
+    /// A shorter time limit of every scan.
+    #[cfg(test)]
+    pub(super) time_limit: Mutex<Option<Duration>>,
 }
 
 /// WSL failed or took too long to list its distributions.
@@ -152,6 +157,9 @@ struct State {
     homes: Vec<Home>,
     roots: Roots,
     no_answer: bool,
+    apart_since: Option<Instant>,
+    /// Counts the passes that read the homes again.
+    pass: u64,
 }
 
 #[derive(Clone, Default)]
@@ -161,12 +169,22 @@ pub(super) struct Roots {
     /// Original folders of copied sessions.
     titles: Vec<(Tool, PathBuf)>,
     copies: Vec<reports::Copy>,
+    /// The homes of the folders in place.
+    homes: Vec<reports::Logs>,
+    /// Whether the homes are scanned one by one instead of with the main scan.
+    apart: bool,
     minimax: Option<Arc<minimax::Projection>>,
 }
 
 impl Roots {
-    pub(super) fn has_copies(&self) -> bool {
-        !self.copies.is_empty()
+    /// Whether more than one scan makes the report, or could have to.
+    pub(super) fn has_homes(&self) -> bool {
+        !self.copies.is_empty() || !self.homes.is_empty()
+    }
+
+    /// Whether the main scan reads folders of a home that could hold it up.
+    pub(super) fn joined(&self) -> bool {
+        !self.apart && !self.homes.is_empty()
     }
 
     pub(super) fn scan_paths(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
@@ -174,7 +192,8 @@ impl Roots {
             .minimax
             .iter()
             .map(|stage| (Tool::Mcode, stage.path().to_owned()));
-        self.in_place.iter().cloned().chain(minimax)
+        let in_place = self.in_place.iter().filter(|_| !self.apart);
+        in_place.cloned().chain(minimax)
     }
 
     pub(super) fn title_roots(self) -> impl Iterator<Item = (Tool, PathBuf)> {
@@ -203,7 +222,18 @@ impl Sources {
 
     pub(super) fn read(&self, cache: &Path, cancelled: &impl Fn() -> bool) -> Roots {
         let mut state = self.lock();
-        let state = &mut *state;
+        let mut roots = self.read_homes(&mut state, cache, cancelled);
+        roots.apart = (state.apart_since).is_some_and(|at| at.elapsed() < APART);
+        roots
+    }
+
+    /// Scans the homes on their own from now on, because one of them can be too slow.
+    pub(super) fn separate(&self, roots: &mut Roots) {
+        self.lock().apart_since = Some(Instant::now());
+        roots.apart = true;
+    }
+
+    fn read_homes(&self, state: &mut State, cache: &Path, cancelled: &impl Fn() -> bool) -> Roots {
         // Recheck the running set before reusing any UNC path. A cached path
         // can outlive its distribution even within the discovery interval.
         let listed = Instant::now();
@@ -226,6 +256,12 @@ impl Sources {
             return roots;
         }
         let copy = !same || state.read_at.is_none() || !recent(state.copied_at, COPY_INTERVAL);
+        if copy {
+            state.pass += 1;
+        }
+        if !same {
+            state.apart_since = None;
+        }
         let mut previous = std::mem::take(&mut state.homes);
         let mut roots = Roots::default();
         let mut profiles = Vec::new();
@@ -256,9 +292,18 @@ impl Sources {
                     let home = &state.homes[state.homes.len() - 1];
                     let (titles, in_place) = file_roots(&home.path, FILE_ROOTS)
                         .partition(|&(tool, _)| tool == Tool::Claude && home.copies(tool));
-                    found.in_place.extend::<Vec<_>>(in_place);
+                    let mut in_place: Vec<_> = in_place;
+                    in_place.extend(senpi_project_children(&home.path));
+                    if !in_place.is_empty() {
+                        found.homes.push(reports::Logs {
+                            home: home.path.clone(),
+                            tools: in_place.iter().map(|(tool, _)| *tool).collect(),
+                            pass: state.pass,
+                            reports: home.logs.clone(),
+                        });
+                    }
+                    found.in_place.extend(in_place);
                     found.titles.extend::<Vec<_>>(titles);
-                    found.in_place.extend(senpi_project_children(&home.path));
                     found.titles.extend(file_roots(&home.path, COPIED_ROOTS));
                     sessions.extend(minimax::profiles(&home.path, &|| guard.tick().is_err()));
                     if let Some(snapshot) = &home.current {
@@ -289,6 +334,7 @@ impl Sources {
             roots.in_place.extend(found.in_place);
             roots.titles.extend(found.titles);
             roots.copies.extend(found.copies);
+            roots.homes.extend(found.homes);
             profiles.extend(sessions);
             read.push(mount.clone());
         }
@@ -330,6 +376,7 @@ impl Sources {
         for home in &state.homes {
             home.reports.retry();
             home.checks.retry();
+            home.logs.retry();
         }
     }
 
@@ -341,6 +388,13 @@ impl Sources {
         Some((state.mounts.clone(), homes, state.roots.clone()))
     }
 
+    /// The names of the distributions that were running at the last read.
+    pub(super) fn mounted(&self) -> BTreeSet<String> {
+        let state = self.lock();
+        let names = state.mounts.iter().map(|mount| mount.name.clone());
+        names.collect()
+    }
+
     /// Claude Code sessions that OpenCode ran, for homes that were counted.
     pub(super) fn claims(&self) -> Vec<Claim> {
         let state = self.lock();
@@ -350,7 +404,7 @@ impl Sources {
         state
             .homes
             .iter()
-            .filter(|home| !home.reports.missing())
+            .filter(|home| !home.missing())
             .flat_map(|home| {
                 let by_opencode = home.copies(Tool::OpenCode);
                 home.claude_sessions().map(move |session| Claim {
@@ -374,7 +428,7 @@ impl Sources {
         let messages = [
             state
                 .no_answer
-                .then(|| "WSL didn't answer, so its usage isn't counted now.".to_owned()),
+                .then(|| "WSL didn't answer, so totals may be low.".to_owned()),
             list(
                 "Too large to copy from WSL, so not counted",
                 large.collect(),
@@ -385,7 +439,7 @@ impl Sources {
             ),
             homes
                 .iter()
-                .any(|home| home.reports.missing())
+                .any(Home::missing)
                 .then(|| "Could not read some WSL usage, so totals may be low.".to_owned()),
         ];
         let messages: Vec<_> = messages.into_iter().flatten().collect();

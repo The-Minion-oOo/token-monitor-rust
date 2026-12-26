@@ -486,6 +486,8 @@ pub(super) struct Home {
     pub current: Option<Arc<Snapshot>>,
     pub reports: Arc<Reports>,
     pub checks: Arc<Reports>,
+    /// Reports of the logs that are read in place, when the home is scanned on its own.
+    pub logs: Arc<Reports>,
     /// Usage with too much data to copy.
     pub left_out: Vec<&'static str>,
     /// Tools with files that couldn't be copied.
@@ -502,12 +504,18 @@ impl Home {
             current: None,
             reports: Arc::default(),
             checks: Arc::default(),
+            logs: Arc::default(),
             left_out: Vec::new(),
             unread: BTreeSet::new(),
             previous: None,
             spare: None,
             claims: BTreeMap::new(),
         }
+    }
+
+    /// Whether usage of this home was left out of the last reports.
+    pub(super) fn missing(&self) -> bool {
+        self.reports.missing() || self.logs.missing()
     }
 
     pub(super) fn copies(&self, tool: Tool) -> bool {

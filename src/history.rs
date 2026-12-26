@@ -1,9 +1,10 @@
 pub(crate) use crate::calendar::activity_start;
-use crate::profile_json;
+use crate::profile_json::{self, DirectoryLock};
 use crate::transcripts::ClaudeSession;
 use crate::usage::opencode_claims::OpenCodeClaims;
 use crate::usage::{
     ByTool, Session, Snapshot, Tokens, Tool, codex_work, dashboard_token_parts, empty_tool_counts,
+    kept,
 };
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
@@ -61,6 +62,8 @@ impl DailyTotal {
 pub struct History {
     pub through: NaiveDate,
     pub days: Arc<[DailyTotal]>,
+    /// The tools that are switched off. Their days stay, but ranges of days leave them out.
+    pub untracked: BTreeSet<Tool>,
 }
 
 pub(crate) struct ActivityArchive {
@@ -187,25 +190,30 @@ impl SessionDay {
     pub(crate) fn today(
         snapshot: &Snapshot,
         shared: &SharedDays,
+        tracks: impl Fn(Tool) -> bool,
         room: &mut usize,
     ) -> Option<Self> {
         let totals = DailyTotal::new(
             snapshot.day,
             Tool::ALL.map(|tool| snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total())),
         );
-        let mut day = Self::from_scan(snapshot, totals, room, |_| true)?;
+        let mut day = Self::from_scan(snapshot, totals, room, tracks)?;
         for session in &mut day.sessions {
             shared.complete(session);
         }
         Some(day)
     }
 
+    /// A day of the ranges that a Hub gets. Those leave out the tools that are switched off.
     fn from_scan(
         snapshot: &Snapshot,
-        totals: DailyTotal,
+        mut totals: DailyTotal,
         room: &mut usize,
         tracks: impl Fn(Tool) -> bool,
     ) -> Option<Self> {
+        for tool in Tool::ALL.into_iter().filter(|&tool| !tracks(tool)) {
+            totals.tokens[tool.index()] = 0;
+        }
         let mut sessions = Vec::new();
         for session in snapshot.sessions.iter().filter(|row| tracks(row.tool)) {
             let tokens = session.total();
@@ -689,7 +697,7 @@ pub(crate) struct RetainedSessions {
     pub limited: bool,
 }
 
-fn lock(dir: &Path) -> io::Result<File> {
+pub(crate) fn lock(dir: &Path) -> io::Result<DirectoryLock> {
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -706,18 +714,23 @@ fn lock(dir: &Path) -> io::Result<File> {
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(lock)
+    Ok(DirectoryLock(lock))
 }
 
-/// Deletes the saved days of every source set and time zone under `root`, and every copy of the
-/// project links. Copies of damaged days and files this app did not write stay. The caller stops its own writer first.
+/// Deletes the saved days of every source set and time zone under `root`, the saved sessions, and
+/// every copy of the project links. Copies of damaged days and files this app did not write stay. The caller stops its own writer first.
 /// Returns the first error after trying every file.
 pub fn clear(root: &Path) -> io::Result<()> {
     if !root.try_exists()? {
         return Ok(());
     }
+    // Another running app must not write its sessions back in between.
+    let _lock = (root.join(kept::FILE).try_exists()?)
+        .then(|| lock(root))
+        .transpose()?;
     for_each_entry(root, |folder| {
-        if is_project_roots(&folder.file_name()) && folder.file_type()?.is_file() {
+        let name = folder.file_name();
+        if (is_project_roots(&name) || name == kept::FILE) && folder.file_type()?.is_file() {
             return fs::remove_file(folder.path());
         }
         if !is_archive(&folder.file_name()) || !folder.file_type()?.is_dir() {
@@ -1125,7 +1138,7 @@ impl Store {
             .collect()
     }
 
-    fn lock(&self) -> io::Result<File> {
+    fn lock(&self) -> io::Result<DirectoryLock> {
         fs::create_dir_all(&self.dir)?;
         lock(&self.dir)
     }
@@ -1438,6 +1451,7 @@ impl Store {
                         .range(start..=through)
                         .map(|(_, total)| *total)
                         .collect(),
+                    untracked: self.sources.untracked.clone(),
                 },
                 None,
             );
@@ -1447,6 +1461,7 @@ impl Store {
                 History {
                     through,
                     days: Arc::from([]),
+                    untracked: self.sources.untracked.clone(),
                 },
                 (error.kind() != io::ErrorKind::NotFound).then_some(through),
             );
@@ -1496,6 +1511,7 @@ impl Store {
             History {
                 through,
                 days: days.into(),
+                untracked: self.sources.untracked.clone(),
             },
             unreadable,
         )
@@ -1564,7 +1580,8 @@ mod tests {
         };
         let shared = SharedDays::new(Vec::new(), &snapshot(100, true), None);
         let read = |shared: &SharedDays, tokens| {
-            let day = SessionDay::today(&snapshot(tokens, false), shared, &mut 5).unwrap();
+            let day =
+                SessionDay::today(&snapshot(tokens, false), shared, |_| true, &mut 5).unwrap();
             let facts = day.sessions[0].facts.clone();
             (facts.project, facts.usd, facts.unpriced)
         };
@@ -1574,6 +1591,10 @@ mod tests {
         // Fewer tokens are other usage, as after midnight.
         assert_eq!(read(&shared, 60), (Some("Shop".into()), 0.0, 60));
         assert_eq!(read(&SharedDays::default(), 130), (None, 0.0, 130));
+        // The ranges of a Hub leave out a tool that is switched off, as this computer does.
+        let today = SessionDay::today(&snapshot(100, false), &shared, |_| false, &mut 5).unwrap();
+        assert_eq!(today.totals.tokens, [0; Tool::ALL.len()]);
+        assert!(today.sessions.is_empty());
     }
     use crate::usage::Session;
     use std::sync::atomic::{AtomicU64, Ordering};

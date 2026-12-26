@@ -8,6 +8,7 @@ use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -26,7 +27,30 @@ pub(super) struct Upload {
     pub expires: DateTime<Utc>,
     pub session_pages: SessionPages,
     pub titles: Option<TitleOffer>,
+    pub arrived: Arrived,
 }
+
+/// Whether the Hub has taken the summary. It says nothing about what is in it.
+#[derive(Clone, Default)]
+pub(super) struct Arrived(Arc<AtomicBool>);
+
+impl Arrived {
+    pub(super) fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for Arrived {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Arrived {}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct TitleOffer {
@@ -156,6 +180,7 @@ pub(super) async fn run(
         let result = match ingest {
             Err(error) => error,
             Ok(ack) => {
+                sent.arrived.set();
                 supports_daily = ack["dailySessionRanges"] == 1;
                 match &sent.session_pages {
                     SessionPages::Disabled => UploadStatus::Shared,
@@ -239,7 +264,10 @@ pub(super) async fn run(
             });
             continue;
         }
-        if latest.as_ref() == Some(&sent) {
+        if let Some(same) = latest.as_ref().filter(|upload| **upload == sent) {
+            if sent.arrived.get() {
+                same.arrived.set();
+            }
             if requests.changed().await.is_err() {
                 return;
             }
@@ -369,9 +397,13 @@ pub(super) async fn deliver(
             .header("x-token-monitor-response", "minimal")
             .timeout(SEND_TIMEOUT)
             .body(bytes);
-        if upload.session_pages != SessionPages::Disabled {
-            request = request.header("x-token-monitor-fixed-ranges", "1");
-        }
+        // Without the header a Hub keeps the pages, because Javis's app leaves it out until it
+        // knows them.
+        let pages = upload.session_pages != SessionPages::Disabled;
+        request = request.header(
+            "x-token-monitor-fixed-ranges",
+            if pages { "1" } else { "0" },
+        );
         request.send()
     };
     let mut bytes = endpoint.upload_limit.fit(bytes.clone());
@@ -630,6 +662,7 @@ mod tests {
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Disabled,
             titles: None,
+            arrived: Default::default(),
         }))
     }
 
@@ -717,7 +750,9 @@ mod tests {
         };
         let router = Router::new().route("/api/ingest", post(ingest));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let (_send, requests) = watch::channel(upload(1));
+        let first = upload(1);
+        let arrived = first.as_ref().unwrap().arrived.clone();
+        let (_send, requests) = watch::channel(first);
         let (report, mut status) = watch::channel(UploadStatus::Idle);
         let worker = tokio::spawn(async move {
             let client = Client::builder().no_proxy().build().unwrap();
@@ -725,7 +760,9 @@ mod tests {
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             for expected in [UploadStatus::Rejected, UploadStatus::Shared] {
+                let taken = expected == UploadStatus::Shared;
                 status.wait_for(|status| *status == expected).await.unwrap();
+                assert_eq!(arrived.get(), taken);
             }
         })
         .await
@@ -797,6 +834,7 @@ mod tests {
                 owner: "generated-owner".into(),
                 plans: plans("titled"),
             }),
+            arrived: Default::default(),
         })));
         let (report, mut status) = watch::channel(UploadStatus::Idle);
         let worker = tokio::spawn(async move {
@@ -947,6 +985,7 @@ mod tests {
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Preparing,
             titles: None,
+            arrived: Default::default(),
         };
         let mut completed = None;
         let first = publish_ranges(
@@ -1026,6 +1065,7 @@ mod tests {
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Preparing,
             titles: None,
+            arrived: Default::default(),
         };
         let mut completed = None;
         let result = publish_ranges(

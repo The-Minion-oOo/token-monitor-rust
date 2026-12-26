@@ -4,6 +4,7 @@
 use super::{Config, Tool};
 use crate::history::Claim;
 use crate::platform::local_directory;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,13 @@ impl Sources {
         Roots {}
     }
 
+    pub(super) fn separate(&self, _roots: &mut Roots) {}
+
     pub(super) fn invalidate(&self) {}
+
+    pub(super) fn mounted(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
 
     pub(super) fn claims(&self) -> Vec<Claim> {
         Vec::new()
@@ -30,7 +37,11 @@ impl Sources {
 pub(super) struct Roots {}
 
 impl Roots {
-    pub(super) fn has_copies(&self) -> bool {
+    pub(super) fn has_homes(&self) -> bool {
+        false
+    }
+
+    pub(super) fn joined(&self) -> bool {
         false
     }
 
@@ -74,7 +85,7 @@ pub(super) fn folder_client(tool: Tool) -> &'static str {
 
 pub(super) fn clean_leftovers(_cache: &Path) {}
 
-pub(super) fn add_copies(
+pub(super) fn add_homes(
     _config: &Config,
     _arguments: &[OsString],
     _wsl: &Roots,

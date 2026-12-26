@@ -1655,6 +1655,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let known = History {
+            untracked: Default::default(),
             through: day,
             days: [crate::history::DailyTotal::new(before, core_counts(5, 0))].into(),
         };
@@ -2048,6 +2049,7 @@ mod tests {
     fn an_upload_without_sessions_takes_the_earlier_ones_back() {
         let auth = format!("Authorization: Bearer {SECRET}\r\n");
         let with_pages = format!("{auth}x-token-monitor-fixed-ranges: 1\r\n");
+        let without_pages = format!("{auth}x-token-monitor-fixed-ranges: 0\r\n");
         let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
         let now = Utc::now();
         let last = now.date_naive();
@@ -2077,7 +2079,10 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
             ingest(&with_pages);
             assert!(known());
+            // An app that doesn't know its sessions yet sends only limits, without the header.
             ingest(&auth);
+            assert!(known());
+            ingest(&without_pages);
             assert!(!known());
             let devices = json_reply(&response(&hub, "GET", "/api/devices", &auth)).1;
             assert_eq!(devices["devices"][0]["periods"]["today"]["totalTokens"], 7);

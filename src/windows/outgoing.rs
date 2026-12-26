@@ -41,7 +41,8 @@ impl Known<'_> {
         let interval = self.interval.max(to.interval);
         let mut summary =
             crate::hub_wire::sender_device(to.device, self.usage, self.stamp, interval);
-        crate::hub_wire::name_tracked(&mut summary, |tool| !self.untracked.contains(&tool));
+        let tracks = |tool| !self.untracked.contains(&tool);
+        crate::hub_wire::name_tracked(&mut summary, tracks);
         if let Some(limits) = to.limits {
             summary["limits"] = limits;
         }
@@ -55,7 +56,7 @@ impl Known<'_> {
             _ if to.sharing == SessionSharing::Off => Sessions::Disabled,
             Some(Ok(days)) => {
                 let mut room = crate::history::MAX_SHARED_SESSIONS;
-                let today = SessionDay::today(snapshot, days, &mut room);
+                let today = SessionDay::today(snapshot, days, tracks, &mut room);
                 today.map_or(Sessions::TooLarge, |today| {
                     Sessions::Ready(Box::new(SessionSource {
                         today,

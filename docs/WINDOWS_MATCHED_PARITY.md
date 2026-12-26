@@ -1589,7 +1589,7 @@ Open **Settings → Collection → Sources and export**. I matched the controls 
 | Trend scan interval | Same choices, 15 minutes by default |
 | Full scan | **Start scan**, a disabled **Scanning…** state, and the same result messages |
 | Scan tools inside WSL | Same switch and note, off by default |
-| Preserve deleted session usage | Same switch and paused state, on by default |
+| Preserve deleted session usage | Same switch and paused state, on by default. Both keep the models, projects and costs of deleted sessions |
 | Clear retained data | Asks inside the section instead of a separate dialog |
 | Auto-export to a folder | Same status label, folder button, and six frequencies. The details stay hidden while it is off |
 | Manual export… | Writes both files to the chosen folder and shows the result on the button |

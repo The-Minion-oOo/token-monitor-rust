@@ -462,6 +462,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             scan_wsl: false,
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
+            kept: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
@@ -1452,9 +1453,9 @@ impl<'a> UsageView<'a> {
             Period::Today | Period::AllTime => self.range(period, None),
             period => {
                 let totals = self.history.and_then(|history| {
-                    sum_day_counts(
-                        chart_rows(period, self.today, Some(history), self.snapshot)
-                            .map(|day| day.tokens),
+                    self.totals(
+                        period,
+                        chart_rows(period, self.today, Some(history), self.snapshot),
                     )
                 });
                 self.range(period, totals)
@@ -1509,8 +1510,33 @@ impl<'a> UsageView<'a> {
 
     fn selected_range(self, period: Period) -> (Vec<ChartDay>, RangeUsage<'a>) {
         let days = self.days(period);
-        let range = self.range(period, range_totals(&days));
+        let range = self.range(period, self.totals(period, days.iter().cloned()));
         (days, range)
+    }
+
+    /// What a day has of tools that this range leaves out.
+    fn left_out(self, period: Period, day: &ChartDay) -> u64 {
+        let untracked = (self.history.iter())
+            .filter(|_| period.session_range().only_tracked())
+            .flat_map(|history| &history.untracked);
+        let tokens = day.tokens.unwrap_or([0; Tool::ALL.len()]);
+        untracked.map(|tool| tokens[tool.index()]).sum()
+    }
+
+    /// The sum of these days. A tool that is switched off keeps its days in the charts and its
+    /// part of Today, This Month and All Time, but not in the other ranges.
+    fn totals(
+        self,
+        period: Period,
+        days: impl IntoIterator<Item = ChartDay>,
+    ) -> Option<ByTool<u128>> {
+        let mut totals = sum_day_counts(days.into_iter().map(|day| day.tokens))?;
+        if period.session_range().only_tracked() {
+            for tool in self.history.iter().flat_map(|history| &history.untracked) {
+                totals[tool.index()] = 0;
+            }
+        }
+        Some(totals)
     }
 
     fn range(self, period: Period, daily_totals: Option<ByTool<u128>>) -> RangeUsage<'a> {
@@ -2334,7 +2360,8 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     /// The sessions, details and projects that the last summary could have.
-    hub_choices: (SessionSharing, bool),
+    /// What the connected and the own Hub get.
+    hub_choices: [(SessionSharing, bool); 2],
     hub_stale: bool,
     /// For the Hub in this app and for the connected one. An agent can send to one of them.
     usage_senders: [crate::this_computer::Sender; 2],
@@ -2352,6 +2379,7 @@ struct TrayApp {
     history: Option<History>,
     history_error: Option<&'static str>,
     collection_notice: Option<String>,
+    archive_notice: Option<&'static str>,
     history_reconciled: bool,
     retained_history_days: Vec<NaiveDate>,
     recent_reconciled: bool,
@@ -2624,6 +2652,7 @@ impl TrayApp {
             history: None,
             history_error: None,
             collection_notice: None,
+            archive_notice: None,
             history_reconciled: false,
             retained_history_days: Vec::new(),
             recent_reconciled: false,
@@ -3760,8 +3789,11 @@ impl TrayApp {
             .watch_hub_session_days(sharing.max(own.sharing()));
         let details = self.hub_receiver.shares_details();
         let sharing_sessions = sharing != SessionSharing::Off;
-        let (shared, detailed) = std::mem::replace(&mut self.hub_choices, (sharing, details));
-        if sharing < shared || (detailed && !details) {
+        let choices = [(sharing, details), (own.sharing(), own.details)];
+        let earlier = std::mem::replace(&mut self.hub_choices, choices);
+        if (choices.iter().zip(&earlier))
+            .any(|(now, before)| now.0 < before.0 || (before.1 && !now.1))
+        {
             // The same for the Hub that still gets usage.
             let at = &mut self.hub_observed_at;
             *at = at.map(|at| at + chrono::TimeDelta::milliseconds(1));
@@ -4262,6 +4294,7 @@ impl TrayApp {
         self.history = None;
         self.history_error = None;
         self.collection_notice = None;
+        self.archive_notice = None;
         self.history_reconciled = false;
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
@@ -4594,7 +4627,9 @@ impl eframe::App for TrayApp {
                     self.history_error = Some(message);
                     publish_hub |= self.hub_session_days.take().is_some();
                 }
-                Update::Notice(notice) => self.collection_notice = notice,
+                Update::Notice(collection, archive) => {
+                    (self.collection_notice, self.archive_notice) = (collection, archive);
+                }
                 Update::FullScan(outcome) => {
                     self.collection_settings.scan_finished(outcome);
                     if self.benchmark {
@@ -4636,7 +4671,10 @@ impl eframe::App for TrayApp {
                         }
                         match result {
                             Ok(DetailReport::Sessions(index)) => {
-                                let retained = index.rows.iter().filter(|row| row.is_retained());
+                                let retained = index
+                                    .rows
+                                    .iter()
+                                    .filter(|row| row.is_retained() || row.session.metadata.kept);
                                 self.collection_settings.count_retained(retained.count());
                                 self.session_view.update(Ok(index))
                             }
@@ -5912,6 +5950,7 @@ mod tests {
         publish
             .send(Update::History {
                 history: History {
+                    untracked: Default::default(),
                     through: today,
                     days: (0..60).rev().map(day).collect(),
                 },
@@ -6815,6 +6854,7 @@ mod tests {
         assert_eq!(Period::Week.dates(sunday), Some((sunday, sunday)));
         assert_eq!(Period::Week.dates(monday), Some((sunday, monday)));
         let history = History {
+            untracked: Default::default(),
             through: sunday,
             days: Arc::from([DailyTotal::new(saturday, crate::usage::core_counts(140, 0))]),
         };
@@ -6848,6 +6888,7 @@ mod tests {
         let yesterday = today.pred_opt().unwrap();
         let previous = yesterday.pred_opt().unwrap();
         let mut history = History {
+            untracked: Default::default(),
             through: today,
             days: (1..=6)
                 .rev()
@@ -6946,9 +6987,70 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_is_switched_off_is_only_in_the_calendar_ranges_and_all_time() {
+        let today = NaiveDate::from_ymd_opt(2024, 3, 13).unwrap();
+        let day = |ago| DailyTotal::new(today - Days::new(ago), core_counts(10, 25));
+        let snapshot = Snapshot {
+            day: today,
+            total: 32,
+            tools: [(Tool::Codex, 2), (Tool::Claude, 30)]
+                .map(|(tool, output)| {
+                    (
+                        tool,
+                        Tokens {
+                            output,
+                            ..Tokens::default()
+                        },
+                    )
+                })
+                .into(),
+            sessions: Vec::new(),
+        };
+        let mut history = History {
+            untracked: Default::default(),
+            through: today,
+            days: (1..30).rev().map(day).collect(),
+        };
+        let sums = |history: &History| {
+            [
+                Period::Today,
+                Period::Yesterday,
+                Period::Week,
+                Period::Last7,
+                Period::Month,
+                Period::Last30,
+            ]
+            .map(|period| {
+                let usage = UsageView::current(today, Some(&snapshot), Some(history), None, None);
+                let (days, range) = usage.selected_range(period);
+                let charted: u128 = days.iter().filter_map(ChartDay::total).sum();
+                let total = range.totals.map(|totals| totals.iter().sum::<u128>());
+                assert_eq!(
+                    total,
+                    usage.for_period(period).totals.map(|all| all.iter().sum())
+                );
+                (period, charted, total)
+            })
+        };
+        let before = sums(&history);
+        history.untracked.insert(Tool::Claude);
+        for ((period, charted, total), after) in before.into_iter().zip(sums(&history)) {
+            let days = match period {
+                Period::Yesterday => 25,
+                Period::Week => 30 + 2 * 25,
+                Period::Last7 => 30 + 6 * 25,
+                Period::Last30 => 30 + 29 * 25,
+                Period::Today | Period::Month | Period::AllTime => 0,
+            };
+            assert_eq!(after, (period, charted, total.map(|total| total - days)));
+        }
+    }
+
+    #[test]
     fn current_snapshot_replaces_today_while_missing_days_stay_unavailable() {
         let today = NaiveDate::from_ymd_opt(2024, 3, 3).unwrap();
         let history = History {
+            untracked: Default::default(),
             through: today,
             days: Arc::from([
                 DailyTotal::new(today - Days::new(1), [0; Tool::ALL.len()]),

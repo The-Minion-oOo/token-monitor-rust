@@ -26,6 +26,11 @@ impl SessionRange {
             .is_none_or(|(first, last)| date.is_some_and(|date| (first..=last).contains(&date)))
     }
 
+    /// Whether the range leaves out what is saved of tools that are switched off.
+    pub(crate) fn only_tracked(self) -> bool {
+        !matches!(self, Self::AllDates | Self::Today | Self::ThisMonth)
+    }
+
     pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         let ago = |days| {
             today
@@ -89,6 +94,11 @@ impl IndexedSession {
         if session.metadata.parent.is_some() {
             for language in Language::CHOICES {
                 let _ = writeln!(metadata, "{}", language.text(Text::DashboardSubagent));
+            }
+        }
+        if session.metadata.kept {
+            for language in Language::CHOICES {
+                let _ = writeln!(metadata, "{}", language.phrase("Archived"));
             }
         }
         for label in session.projects.iter().chain(session.models.keys()) {
@@ -784,6 +794,16 @@ mod tests {
             title: Some("Native title".into()),
             ..Default::default()
         };
+        let mut deleted = make("deleted", None, None);
+        deleted.metadata.kept = true;
+        let index = SessionIndex::new(vec![deleted, make("other", None, None)], Default::default());
+        for name in ["ARCHIVED", "arquivada"] {
+            let range = SessionRange::AllDates;
+            assert_eq!(
+                index.search(name, None, range, today, &BTreeMap::new()),
+                [0]
+            );
+        }
         let index = SessionIndex::new(
             vec![
                 make("root", Some("Scanner title"), None),

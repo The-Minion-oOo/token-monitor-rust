@@ -1,4 +1,4 @@
-use super::sender::{MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload};
+use super::sender::{Arrived, MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload};
 use crate::history::{SessionDay, SessionDayError, SharedDays};
 use crate::hub::fixed_ranges::outbound::{BuildError, Choices, SessionUploads};
 use crate::transcripts::SharedCodexTitles;
@@ -21,6 +21,7 @@ pub(crate) struct Offer {
     expires: DateTime<Utc>,
     sessions: Sessions,
     built: AtomicBool,
+    arrived: Arrived,
 }
 
 pub(crate) enum Sessions {
@@ -64,11 +65,16 @@ impl Offer {
             bytes,
             sessions,
             built: AtomicBool::new(false),
+            arrived: Arrived::default(),
         })
     }
 
     pub(super) fn is_built(&self) -> bool {
         self.built.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn has_arrived(&self) -> bool {
+        self.arrived.get()
     }
 
     /// What the person chose to share. Pages built for another choice are never sent.
@@ -126,6 +132,7 @@ impl Offer {
             expires: self.expires,
             session_pages,
             titles,
+            arrived: self.arrived.clone(),
         }
     }
 }

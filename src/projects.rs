@@ -18,7 +18,15 @@ pub enum ProjectRange {
 
 impl ProjectRange {
     pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
-        let range = match self {
+        self.sessions().bounds(today)
+    }
+
+    pub(crate) fn only_tracked(self) -> bool {
+        self.sessions().only_tracked()
+    }
+
+    fn sessions(self) -> SessionRange {
+        match self {
             Self::Today => SessionRange::Today,
             Self::Yesterday => SessionRange::Yesterday,
             Self::Week => SessionRange::ThisWeek,
@@ -26,8 +34,7 @@ impl ProjectRange {
             Self::Month => SessionRange::ThisMonth,
             Self::Last30 => SessionRange::Last30Days,
             Self::AllTime => SessionRange::AllDates,
-        };
-        range.bounds(today)
+        }
     }
 }
 
