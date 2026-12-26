@@ -80,7 +80,7 @@ A new dock starts with up to three connected limits, in the order of AI Tool Lim
 | --- | --- | --- | --- |
 | Usage for any Home period | Tokens and cost | The total, the cost, and each tool or model with its tokens, share and bar | Show cost on the rail |
 | Live rate | Tokens per second or minute | Both rates, whether it is live, the recent curve, and the rate of each model | Rate |
-| Sessions | A count, with the logos of the working tools or the live rate below | Up to six sessions, the active ones first | Running only, group by tool, what the rail shows |
+| Sessions | A count, with the logos of the working tools or the live rate below | Every active session, and recent ones up to six in all, the latest first | Running only, group by tool, what the rail shows |
 | Cache hit rate | Today's rate | The rate with its bar, hits and misses, and today's sessions with the most input | None |
 | Limits for a provider | Its mark in a ring of what is left, and the percentage | The plan, when it was read, each window with its reset and history, credits and resets, up to three sessions, and usage | Quota window, rail value for Codex, usage, sessions |
 
