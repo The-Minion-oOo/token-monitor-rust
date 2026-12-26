@@ -22,6 +22,10 @@ const READ_TIME: Duration = Duration::from_millis(if cfg!(test) { 25_000 } else 
 /// Far more than an index or a note about one session needs.
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const HEADER_LIMIT: usize = 1024 * 1024;
+/// How often a file is tried that can't be read, until it changes.
+const MAX_TRIES: u8 = 4;
+/// How old the last change of a folder is before its time can tell a new one.
+const SETTLED: Duration = Duration::from_secs(2);
 
 type Stamp = [Option<(Option<SystemTime>, u64)>; 2];
 type Facts = BTreeMap<String, SessionSource>;
@@ -33,12 +37,36 @@ struct Kept<T> {
     found: T,
 }
 
+/// The files of one kind that were read.
+struct Files<T> {
+    kept: BTreeMap<PathBuf, Kept<T>>,
+    /// How often each file could not be read since it changed.
+    failed: BTreeMap<PathBuf, (Stamp, u8)>,
+    /// Something is worth another look.
+    missed: bool,
+}
+
+impl<T> Default for Files<T> {
+    fn default() -> Self {
+        Self {
+            kept: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            missed: false,
+        }
+    }
+}
+
+/// The project folders of a tool, each with the time of its last change.
+type Projects = Vec<(PathBuf, Option<SystemTime>)>;
+
 #[derive(Default)]
 pub(super) struct Stores {
-    files: BTreeMap<PathBuf, Kept<Facts>>,
-    t3: BTreeMap<PathBuf, Kept<t3::Threads>>,
+    files: Files<Facts>,
+    t3: Files<t3::Threads>,
     /// The folders of each session that was looked for.
     folders: BTreeMap<(Tool, String), Vec<PathBuf>>,
+    /// Where they were looked for. A new session changes the time of its project.
+    projects: BTreeMap<Tool, Projects>,
 }
 
 /// The file and the log next to it, where a database keeps what is new.
@@ -49,36 +77,56 @@ fn stamp(path: &Path) -> Stamp {
     })
 }
 
-/// What a file says about these sessions. A file that can't be read now keeps what it said.
-fn current<'a, T>(
-    files: &'a mut BTreeMap<PathBuf, Kept<T>>,
-    path: &Path,
-    ids: &BTreeSet<&str>,
-    read: impl FnOnce() -> Option<T>,
-) -> Option<&'a T> {
-    let stamp = stamp(path);
-    if stamp[0].is_none() {
-        files.remove(path);
-        return None;
+impl<T> Files<T> {
+    /// What a file says about these sessions. A file that can't be read now keeps what it said,
+    /// and is tried again a few times until it changes.
+    fn current(
+        &mut self,
+        path: &Path,
+        ids: &BTreeSet<&str>,
+        cancelled: &impl Fn() -> bool,
+        read: impl FnOnce() -> Option<T>,
+    ) -> Option<&T> {
+        let stamp = stamp(path);
+        if stamp[0].is_none() {
+            self.kept.remove(path);
+            self.failed.remove(path);
+            return None;
+        }
+        let known = self.kept.get(path).is_some_and(|kept| {
+            kept.stamp == stamp && ids.iter().all(|&id| kept.asked.contains(id))
+        });
+        let failed = self.failed.get(path);
+        let tries = failed.map_or(0, |(old, tries)| if *old == stamp { *tries } else { 0 });
+        if !known && tries < MAX_TRIES {
+            if cancelled() {
+                self.missed = true;
+            } else if let Some(found) = read() {
+                let asked = ids.iter().map(|&id| id.to_owned()).collect();
+                let kept = Kept {
+                    stamp,
+                    asked,
+                    found,
+                };
+                self.kept.insert(path.to_owned(), kept);
+                self.failed.remove(path);
+            } else {
+                self.missed |= tries + 1 < MAX_TRIES;
+                self.failed.insert(path.to_owned(), (stamp, tries + 1));
+            }
+        }
+        self.kept.get(path).map(|kept| &kept.found)
     }
-    let known = files
-        .get(path)
-        .is_some_and(|kept| kept.stamp == stamp && ids.iter().all(|&id| kept.asked.contains(id)));
-    if !known && let Some(found) = read() {
-        let asked = ids.iter().map(|&id| id.to_owned()).collect();
-        let kept = Kept {
-            stamp,
-            asked,
-            found,
-        };
-        files.insert(path.to_owned(), kept);
+
+    /// Whether everything was read, or won't be until it changes.
+    fn complete(&mut self) -> bool {
+        !std::mem::take(&mut self.missed)
     }
-    files.get(path).map(|kept| &kept.found)
 }
 
 impl Stores {
     /// Adds what the tracked tools say about these sessions, and with `contexts` also how full
-    /// their context windows are.
+    /// their context windows are. Returns false when another look can find more.
     pub(super) fn add(
         &mut self,
         config: &Config,
@@ -86,7 +134,7 @@ impl Stores {
         contexts: bool,
         running: &RunningDistributions,
         cancelled: &impl Fn() -> bool,
-    ) {
+    ) -> bool {
         let mut wanted = BTreeMap::<Tool, BTreeSet<&str>>::new();
         for (tool, id) in sources.keys().filter(|(tool, _)| config.tracks(*tool)) {
             wanted.entry(*tool).or_default().insert(id);
@@ -130,13 +178,13 @@ impl Stores {
             for (id, path) in self.session_files(tool, &roots, &wanted[&tool], name, cancelled) {
                 let ids = BTreeSet::from([id.as_str()]);
                 let read = || Some(Facts::from([(id.clone(), read(&path)?)]));
-                let facts = current(&mut self.files, &path, &ids, read);
+                let facts = self.files.current(&path, &ids, cancelled, read);
                 let Some(mut fact) = facts.and_then(|facts| facts.get(&id)).cloned() else {
                     continue;
                 };
                 let window = fact.context.take().filter(|_| contexts);
                 if contexts && tool == Tool::Grok {
-                    fact.context = self.grok_context(&path, window);
+                    fact.context = self.grok_context(&path, window, cancelled);
                 }
                 found.push(((tool, id), fact));
             }
@@ -148,28 +196,34 @@ impl Stores {
                 source.context = source.context.or(fact.context);
             }
         }
+        self.files.complete()
     }
 
-    /// Adds what T3 Code says about the sessions it runs in other tools.
+    /// Adds what T3 Code says about the sessions it runs in other tools, like [`Self::add`].
     pub(super) fn add_t3(
         &mut self,
         config: &Config,
         sources: &mut Sources,
         running: &RunningDistributions,
         cancelled: &impl Fn() -> bool,
-    ) {
+    ) -> bool {
         let mut stores = Vec::new();
         for path in t3_databases(&config.scanner_home).filter(|path| running.reaches(path)) {
             let stop = stop(cancelled);
             let read = || t3::Threads::read(&path, &stop);
-            if current(&mut self.t3, &path, &BTreeSet::new(), read).is_some() {
+            let found = self.t3.current(&path, &BTreeSet::new(), cancelled, read);
+            if found.is_some() {
                 stores.push(path);
             }
         }
-        let stores: Vec<_> = stores.iter().map(|path| &self.t3[path].found).collect();
+        let stores: Vec<_> = stores
+            .iter()
+            .map(|path| &self.t3.kept[path].found)
+            .collect();
         if !stores.is_empty() {
             t3::add(&stores, config, sources);
         }
+        self.t3.complete()
     }
 
     fn facts(
@@ -183,7 +237,7 @@ impl Stores {
             Tool::Droid => droid_index(path, ids),
             _ => database(tool, path, ids, stop(cancelled)),
         };
-        current(&mut self.files, path, ids, read)
+        self.files.current(path, ids, cancelled, read)
     }
 
     /// The file with this name in the folder of each session, which is in a folder for its
@@ -197,18 +251,30 @@ impl Stores {
         cancelled: &impl Fn() -> bool,
     ) -> Vec<(String, PathBuf)> {
         let key = |id: &str| (tool, id.to_owned());
-        if ids.iter().any(|id| !self.folders.contains_key(&key(id))) {
+        let known = |id: &&str| self.folders.get(&key(id));
+        let projects = || {
             let roots = roots.iter().filter_map(|root| root.canonicalize().ok());
+            let roots: BTreeSet<_> = roots.collect();
+            let projects = roots.iter().flat_map(|root| folders(root));
+            let changed = |path: &PathBuf| fs::metadata(path).ok()?.modified().ok();
+            let dated = projects.map(|path| {
+                let changed = changed(&path);
+                (path, changed)
+            });
+            dated.collect::<Projects>()
+        };
+        let missing = ids.iter().any(|id| known(id).is_none_or(Vec::is_empty));
+        let projects = missing.then(projects).filter(|projects| {
+            ids.iter().any(|id| known(id).is_none()) || self.projects.get(&tool) != Some(projects)
+        });
+        if let Some(projects) = projects {
             let mut found = BTreeMap::<&str, Vec<PathBuf>>::new();
-            for project in roots
-                .collect::<BTreeSet<_>>()
-                .iter()
-                .flat_map(|root| folders(root))
-            {
+            for (project, _) in &projects {
                 if cancelled() {
+                    self.files.missed = true;
                     return Vec::new();
                 }
-                for folder in folders(&project) {
+                for folder in folders(project) {
                     let id = folder.file_name().and_then(|name| name.to_str());
                     if let Some(&id) = id.and_then(|id| ids.get(id)) {
                         found.entry(id).or_default().push(folder);
@@ -218,6 +284,15 @@ impl Stores {
             for &id in ids {
                 let folders = found.remove(id).unwrap_or_default();
                 self.folders.insert(key(id), folders);
+            }
+            // Another change in the same moment can leave the time of a folder as it is.
+            let settled = |(_, changed): &(PathBuf, Option<SystemTime>)| {
+                changed.is_some_and(|at| at.elapsed().is_ok_and(|age| age >= SETTLED))
+            };
+            if projects.iter().all(settled) {
+                self.projects.insert(tool, projects);
+            } else {
+                self.projects.remove(&tool);
             }
         }
         let file = |&id: &&str| {
@@ -235,7 +310,12 @@ impl Stores {
 
     /// Grok writes the size of its context into a log, and now and then into a note.
     /// `summary` only has the window.
-    fn grok_context(&mut self, summary: &Path, window: Option<Context>) -> Option<Context> {
+    fn grok_context(
+        &mut self,
+        summary: &Path,
+        window: Option<Context>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<Context> {
         let path = summary.with_file_name("updates.jsonl");
         let read = || {
             let file = open_local(&path).ok()?;
@@ -258,7 +338,7 @@ impl Stores {
             };
             Some(Facts::from([(String::new(), source)]))
         };
-        let facts = current(&mut self.files, &path, &BTreeSet::new(), read);
+        let facts = self.files.current(&path, &BTreeSet::new(), cancelled, read);
         let tokens = facts.and_then(|facts| Some(facts.get("")?.context?.tokens));
         if let (Some(tokens), Some(Context { window, .. })) = (tokens, window) {
             return Context::new(tokens, window);
@@ -409,7 +489,8 @@ fn database(
                 known.context = known.context.or(fact.context);
                 true
             });
-            if !complete {
+            // One value that is too large only leaves its own session out.
+            if !complete && !db.found_too_much() {
                 return None;
             }
         }
@@ -665,7 +746,7 @@ mod tests {
             stores.add(config, &mut sources, true, &Default::default(), &|| false);
             (
                 sources.into_values().next().unwrap().title,
-                stores.files.len(),
+                stores.files.kept.len(),
             )
         };
         assert_eq!(look(&config, Tool::Cursor), (None, 0));
@@ -701,6 +782,85 @@ mod tests {
         assert_eq!(look().as_deref(), Some("Count shelves"));
         writer.run("COMMIT");
         assert_eq!(look().as_deref(), Some("Renamed"));
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_is_tried_a_few_times_after_each_change() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let path = cursor(&config);
+        database_at(&path, &CURSOR);
+        let mut stores = Stores::default();
+        let mut look = |cancelled: bool| {
+            let mut sources =
+                Sources::from([((Tool::Cursor, "mine".to_owned()), Default::default())]);
+            let running = Default::default();
+            let complete = stores.add(&config, &mut sources, true, &running, &|| cancelled);
+            (sources.into_values().next().unwrap().title, complete)
+        };
+        // A look that comes too late doesn't count as a try.
+        for _ in 0..=MAX_TRIES {
+            assert_eq!(look(true), (None, false));
+        }
+        let title = Some("Count shelves".to_owned());
+        assert_eq!(look(false), (title.clone(), true));
+        for text in ["damaged", "damaged again"] {
+            fs::write(&path, text).unwrap();
+            for _ in 1..MAX_TRIES {
+                assert_eq!(look(false), (title.clone(), false));
+            }
+            assert_eq!(look(false), (title.clone(), true));
+            assert_eq!(look(false), (title.clone(), true));
+        }
+    }
+
+    #[test]
+    fn a_session_folder_that_comes_later_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let grok = config.home.join(".grok/sessions");
+        fs::create_dir_all(grok.join("shop")).unwrap();
+        let mut cache = TitleCache::default();
+        let mut look = |id: &str| {
+            let sources = home_scan(&mut cache, &config, &[(Tool::Grok, id)]);
+            titles(&sources)[0].2.map(str::to_owned)
+        };
+        for (id, project) in [("g1", "shop"), ("g2", "new")] {
+            assert_eq!(look(id), None);
+            // The time of the project is the same after this, as with two changes in one moment.
+            let project_folder = grok.join(project);
+            let changed = fs::metadata(&project_folder).and_then(|found| found.modified());
+            let summary = json!({"generated_title": id});
+            write(&project_folder.join(id).join("summary.json"), summary);
+            if let Ok(changed) = changed {
+                let mut options = fs::File::options();
+                options.read(true);
+                // Windows only opens a folder with FILE_FLAG_BACKUP_SEMANTICS.
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::custom_flags(
+                    options.write(true),
+                    0x0200_0000,
+                );
+                let folder = options.open(&project_folder).unwrap();
+                folder.set_modified(changed).unwrap();
+            }
+            assert_eq!(look(id).as_deref(), Some(id));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_too_large_only_leaves_its_own_session_out() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let path = cursor(&config);
+        database_at(&path, &CURSOR);
+        Sqlite::open(&path, 2).run(
+            "INSERT INTO composerHeaders (composerId, value) VALUES ('huge', zeroblob(17000000))",
+        );
+        let keys = [(Tool::Cursor, "huge"), (Tool::Cursor, "mine")];
+        let sources = home_scan(&mut TitleCache::default(), &config, &keys);
+        let found: Vec<_> = titles(&sources).iter().map(|found| found.2).collect();
+        assert_eq!(found, [None, Some("Count shelves")]);
     }
 
     #[test]

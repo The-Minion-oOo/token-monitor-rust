@@ -558,8 +558,9 @@ impl TitleCache {
         catalog.more_titles |= !complete;
         let sources = &mut catalog.sources;
         self.add_desktop_titles(config, sources, &cancelled);
-        self.stores.add(config, sources, true, running, &cancelled);
-        self.stores.add_t3(config, sources, running, &cancelled);
+        let mut complete = self.stores.add(config, sources, true, running, &cancelled);
+        complete &= self.stores.add_t3(config, sources, running, &cancelled);
+        catalog.more_titles |= !complete;
         catalog
     }
 

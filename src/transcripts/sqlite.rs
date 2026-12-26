@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use zeroize::Zeroizing;
@@ -25,6 +26,9 @@ const DONE: c_int = 101;
 const INTEGER: c_int = 1;
 const BLOB: c_int = 4;
 const COLUMN_LIMIT: c_int = 4 * 1024 * 1024;
+/// The largest value that SQLite makes of another app's database.
+const VALUE_LIMIT: c_int = 16 * 1024 * 1024;
+const TOO_BIG: c_int = 18;
 
 // Windows and macOS come with SQLite. For Linux it is part of the app.
 #[cfg_attr(windows, link(name = "winsqlite3"))]
@@ -37,6 +41,7 @@ unsafe extern "C" {
         vfs: *const c_char,
     ) -> c_int;
     fn sqlite3_errcode(db: *mut c_void) -> c_int;
+    fn sqlite3_limit(db: *mut c_void, id: c_int, limit: c_int) -> c_int;
     fn sqlite3_close(db: *mut c_void) -> c_int;
     fn sqlite3_prepare_v2(
         db: *mut c_void,
@@ -113,8 +118,22 @@ pub(super) fn beside(path: &Path, end: &str) -> PathBuf {
     name.into()
 }
 
+/// Whether the journal beside a database is only kept for the next change. SQLite empties it then
+/// or clears its header, unless it deletes it.
+fn is_idle(journal: &Path) -> bool {
+    let read = |file: fs::File| {
+        let mut header = Vec::new();
+        file.take(28).read_to_end(&mut header).map(|_| header)
+    };
+    match fs::File::open(journal).and_then(read) {
+        Ok(header) => header.iter().all(|&byte| byte == 0),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 /// Reads another app's database, but only these tables. The app never has to wait for it: with a
-/// write-ahead log readers block nobody, and without one the file is read without a lock.
+/// write-ahead log SQLite only marks what is being read, which can delay when the log is emptied,
+/// and without one the file is read without a lock.
 /// `None` while the app is writing, after `stop`, or if anything can't be read.
 pub(super) fn read_store<T>(
     path: &Path,
@@ -129,7 +148,8 @@ pub(super) fn read_store<T>(
     let before = stamp()?;
     let is_logged = || fs::metadata(beside(path, "-wal")).is_ok_and(|log| log.len() > 0);
     let logged = is_logged();
-    if !logged && beside(path, "-journal").exists() {
+    let idle = || is_idle(&beside(path, "-journal"));
+    if !logged && !idle() {
         return None;
     }
     let db = if logged {
@@ -137,13 +157,15 @@ pub(super) fn read_store<T>(
     } else {
         Database::open_unlocked(path)
     }?;
+    // The size of a value, before SQLite takes the memory for it.
+    unsafe { sqlite3_limit(db.0.as_ptr(), 0, VALUE_LIMIT) };
     let context = ptr::from_ref(&tables).cast_mut().cast();
     if unsafe { sqlite3_set_authorizer(db.0.as_ptr(), Some(only_these_tables), context) } != 0 {
         return None;
     }
     let found = db.with_progress(&stop, || read(&db))?;
     // Without a lock, what was read is only sure if nothing was written meanwhile.
-    (logged || (stamp() == Some(before) && !is_logged())).then_some(found)
+    (logged || (stamp() == Some(before) && !is_logged() && idle())).then_some(found)
 }
 
 pub(super) struct Database(NonNull<c_void>);
@@ -172,6 +194,11 @@ impl Database {
         let mut db = ptr::null_mut();
         let opened = unsafe { sqlite3_open_v2(name.as_ptr(), &mut db, flags, ptr::null()) };
         NonNull::new(db).map(Self).filter(|_| opened == 0)
+    }
+
+    /// Whether the last query met a value over the limit.
+    pub(super) fn found_too_much(&self) -> bool {
+        unsafe { sqlite3_errcode(self.0.as_ptr()) & 0xff == TOO_BIG }
     }
 
     /// The name of a column, or `NULL` for an older table that doesn't have it.
@@ -762,6 +789,60 @@ mod tests {
         let app = Sqlite::wal(&path);
         app.run("UPDATE composerHeaders SET value = 'New title'");
         assert_eq!(look().as_deref(), Some("New title"));
+    }
+
+    #[test]
+    fn a_journal_that_is_kept_for_later_is_not_a_change() {
+        for mode in ["TRUNCATE", "PERSIST"] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("state.vscdb");
+            let app = Sqlite::open(&path, 2 | 4);
+            app.run(&format!("PRAGMA journal_mode={mode}"));
+            app.run("CREATE TABLE t (id TEXT)");
+            app.run("INSERT INTO t VALUES ('a')");
+            assert!(beside(&path, "-journal").exists());
+            let look = || read_store(&path, &["t"], || false, |_| Some(()));
+            assert_eq!(look(), Some(()), "{mode}");
+            app.run("BEGIN IMMEDIATE");
+            app.run("INSERT INTO t VALUES ('b')");
+            assert_eq!(look(), None, "{mode}");
+            app.run("COMMIT");
+            assert_eq!(look(), Some(()), "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_huge_value_is_refused_before_it_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.vscdb");
+        let mut sizes = Vec::new();
+        for size in [8_000_000, 17_000_000] {
+            let insert = format!("INSERT INTO t VALUES (zeroblob({size}))");
+            write_fixture(
+                &path,
+                &[
+                    "CREATE TABLE IF NOT EXISTS t (value)",
+                    "DELETE FROM t",
+                    &insert,
+                ],
+            );
+            read_store(
+                &path,
+                &["t"],
+                || false,
+                |db| {
+                    let mut rows = db.prepare(c"SELECT value FROM t")?;
+                    let complete = rows.rows(|row| {
+                        sizes.push(row.size(0));
+                        true
+                    });
+                    assert_eq!(complete, !db.found_too_much());
+                    Some(())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(sizes, [8_000_000]);
     }
 
     #[test]

@@ -27,8 +27,9 @@ const LOOKUP_RETRY: Duration = Duration::from_secs(15);
 const LOOKUP_BUDGET: Duration = budget(120);
 const ACTIVITY_BUDGET: Duration = budget(100);
 const LEASE_BUDGET: Duration = budget(50);
+/// The wait for another look, which doubles each time.
 const RETRY_DELAY: Duration = Duration::from_millis(750);
-const MAX_LOOKUP_RETRIES: u8 = 2;
+const MAX_LOOKUP_RETRIES: u8 = 3;
 
 /// The most time one update spends on a step. A test gets more, since a busy PC can take it all.
 const fn budget(millis: u64) -> Duration {
@@ -430,16 +431,18 @@ impl HomeSessions {
                             source.transcript = old.transcript;
                         }
                         source.setup = std::mem::take(&mut source.setup).or(&old.setup);
+                        source.parent = source.parent.take().or(old.parent);
+                        source.context = source.context.or(old.context);
                     }
                 }
             }
             let finished = Instant::now();
-            self.retry_at = if catalog.more_titles && self.retries < MAX_LOOKUP_RETRIES {
-                self.retries += 1;
-                Some(finished + RETRY_DELAY)
-            } else {
-                None
-            };
+            if !catalog.more_titles {
+                self.retries = 0;
+            }
+            let again = catalog.more_titles && self.retries < MAX_LOOKUP_RETRIES;
+            self.retry_at = again.then(|| finished + RETRY_DELAY * (1 << self.retries));
+            self.retries += u8::from(again);
             self.next_lookup = Some(self.retry_at.unwrap_or(finished + LOOKUP_RETRY));
         }
         let activity_deadline = Instant::now() + ACTIVITY_BUDGET;
@@ -1076,6 +1079,42 @@ mod tests {
         assert!(next(false).is_some());
         std::fs::remove_file(registry.join(format!("{pid}.json"))).unwrap();
         assert_eq!(next(true), None);
+    }
+
+    #[test]
+    fn a_title_that_could_not_be_read_is_looked_for_again_a_few_times() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        config.calm_sessions.store(true, Ordering::Relaxed);
+        let mut session = codex_session(&config, now, 1, 1, "task_complete");
+        (session.tool, session.id) = (Tool::Grok, "g1".into());
+        let summary = config.home.join(".grok/sessions/shop/g1/summary.json");
+        std::fs::create_dir_all(summary.parent().unwrap()).unwrap();
+        std::fs::write(&summary, "{").unwrap();
+        let mut home = HomeSessions::default();
+        home.today(&Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![session],
+        });
+        let update = |home: &mut HomeSessions| {
+            home.next_lookup = None;
+            let (running, projects) = (Default::default(), |_, _| BTreeMap::new());
+            let started = Instant::now();
+            let preview = home.update(&config, now, 5, &running, projects, || false);
+            let title = preview.and_then(|preview| preview.recorded[0].title.clone());
+            (title, home.retry_at.map(|at| at - started))
+        };
+        for doubled in [1, 2, 4] {
+            let wait = update(&mut home).1.unwrap();
+            assert!((RETRY_DELAY * doubled..RETRY_DELAY * (doubled + 2)).contains(&wait));
+        }
+        assert_eq!(update(&mut home), (None, None));
+
+        std::fs::write(&summary, r#"{"generated_title":"Sort labels"}"#).unwrap();
+        home.new_usage = true;
+        assert_eq!(update(&mut home), (Some("Sort labels".into()), None));
     }
 
     #[test]

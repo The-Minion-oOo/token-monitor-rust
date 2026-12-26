@@ -850,6 +850,36 @@ mod tests {
     }
 
     #[test]
+    fn a_rail_that_comes_back_is_filled_again() {
+        use crate::windows::surface_facts::tests::with_facts;
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender, true);
+        dock.saved.enabled = true;
+        // Without a place there is no window, so nobody sees the rail.
+        dock.unavailable = true;
+        let ctx = Context::default();
+        let filled = std::cell::Cell::new(0);
+        let update = |dock: &mut Dock| {
+            with_facts(None, |facts| {
+                let read = || {
+                    filled.set(filled.get() + 1);
+                    *facts
+                };
+                dock.update(&ctx, currency::Display::usd(), TextSize::default(), read);
+            });
+            filled.get()
+        };
+        assert_eq!(update(&mut dock), 1);
+        // A session can end meanwhile, but nothing asks for that on a folded rail.
+        assert_eq!(dock.expiry, None);
+        assert_eq!(update(&mut dock), 1);
+        dock.handle(Event::Seen);
+        assert_eq!(update(&mut dock), 2);
+    }
+
+    #[test]
     fn older_visibility_choices_migrate_and_every_new_choice_reopens() {
         for (raw, expected) in [
             ("{}", Visibility::AutoHide),
