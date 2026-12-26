@@ -124,12 +124,10 @@ fn ranked<'a>(
     settings: &model_settings::Settings,
 ) -> (Vec<(&'a str, ModelTotals)>, bool) {
     let mut models = combine_models(report);
-    let total: u128 = report.tool_totals().into_iter().sum();
+    let total = report.total_tokens();
     let known: u128 = models.values().map(|row| row.tokens).sum();
     if total > known {
-        let all = report.tools.values();
-        let usd: f64 = all.clone().map(|usage| usage.cost_usd).sum();
-        let unpriced: u128 = all.map(|usage| u128::from(usage.unpriced_tokens)).sum();
+        let (usd, unpriced) = report.pricing_totals();
         let rest = usd - models.values().map(|row| row.cost_usd).sum::<f64>();
         let row = ModelTotals {
             tokens: total - known,
@@ -185,6 +183,7 @@ mod tests {
             unpriced_tokens: 0,
         };
         let report = ModelReport {
+            unsorted: Default::default(),
             timing: Default::default(),
             day: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
             tools: BTreeMap::from([(Tool::Codex, codex), (Tool::Claude, claude)]),
@@ -209,6 +208,7 @@ mod tests {
             ..*model
         };
         let without_prices = ModelReport {
+            unsorted: Default::default(),
             timing: Default::default(),
             day: report.day,
             tools: report
@@ -279,6 +279,7 @@ mod tests {
         let tool = priced(usage(140, 60), 0.1 + 0.2);
         let model = priced(usage(90, 30), 0.3);
         let report = ModelReport {
+            unsorted: Default::default(),
             timing: Default::default(),
             day: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
             tools: [(Tool::Codex, tool)].into(),

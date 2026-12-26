@@ -250,6 +250,11 @@ impl Receiver {
         })
     }
 
+    /// Whether this computer is connected to a Hub, or tries to be.
+    pub(super) fn in_use(&self) -> bool {
+        self.connection.is_some()
+    }
+
     pub(super) fn dashboard_devices(
         &self,
         hosted: Option<std::net::SocketAddr>,

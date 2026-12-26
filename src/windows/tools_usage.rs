@@ -107,7 +107,8 @@ impl TrayApp {
             self.history.as_ref(),
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
-        );
+        )
+        .with(&self.all_devices);
         let usage =
             data.detail_for_period(period, self.usage_freshness(), &self.retained_history_days);
         let Some(totals) = usage.totals else {
@@ -300,6 +301,7 @@ mod tests {
         let (one, other) = (Tool::Qoder, Tool::QoderCn);
         let models = |input, cost| BTreeMap::from([("auto".to_owned(), usage(input, cost))]);
         let mut report = ModelReport {
+            unsorted: Default::default(),
             timing: Default::default(),
             day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
             tools: [(one, usage(30, 1.0)), (other, usage(12, 0.5))].into(),
@@ -318,6 +320,7 @@ mod tests {
         totals[Tool::Codex.index()] = 1000;
         totals[Tool::Claude.index()] = 40;
         let report = ModelReport {
+            unsorted: Default::default(),
             timing: Default::default(),
             day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
             tools: [
@@ -391,6 +394,7 @@ mod tests {
             ..used
         };
         let report = ModelReport {
+            unsorted: Default::default(),
             timing: Default::default(),
             day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
             tools: [(Tool::Claude, used)].into(),

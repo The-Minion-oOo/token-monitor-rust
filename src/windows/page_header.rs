@@ -17,16 +17,39 @@ pub(super) struct Headline {
     pub(super) tokens: Option<u128>,
     /// An estimate in USD with the tokens it leaves out, or why there is none.
     pub(super) cost: Result<(f64, u128), &'static str>,
+    pub(super) devices: Devices,
+}
+
+/// Sessions, Projects and the Dashboard list the work of this computer.
+fn lists_own_work(view: Page) -> bool {
+    matches!(view, Page::Sessions | Page::Projects | Page::Dashboard)
+}
+
+/// Whose usage a total is, where more than one device could be meant.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Devices {
+    #[default]
+    Unnamed,
+    This,
+    All {
+        count: usize,
+        /// A device didn't report this range.
+        partial: bool,
+    },
 }
 
 impl Headline {
     pub(super) fn new(usage: &RangeUsage<'_>, no_cost: &'static str) -> Self {
         Self {
-            tokens: usage.totals.map(|totals| totals.into_iter().sum()),
+            tokens: usage.tokens(),
             cost: usage
                 .pricing
                 .map(ModelReport::pricing_totals)
                 .ok_or(no_cost),
+            devices: (usage.shared).map_or(Devices::Unnamed, |shared| Devices::All {
+                count: shared.devices,
+                partial: shared.missing > 0,
+            }),
         }
     }
 
@@ -55,7 +78,18 @@ impl Headline {
         frame
             .show(ui, |ui| {
                 let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
-                ui.label(RichText::new(language.text(Text::TotalTokens)).color(look.muted));
+                let mut title = language.text(Text::TotalTokens).to_owned();
+                let whose = match self.devices {
+                    Devices::Unnamed => None,
+                    Devices::This => Some(phrase(ui, "This device").to_owned()),
+                    Devices::All { count, .. } => {
+                        Some(fill(ui, "{count} devices", &[("count", &count)]))
+                    }
+                };
+                if let Some(whose) = whose {
+                    title = format!("{title} · {}", whose.to_uppercase());
+                }
+                ui.add(egui::Label::new(RichText::new(title).color(look.muted)).truncate());
                 ui.add_space(6.5);
                 self.number(ui, period, compact, language);
                 ui.add_space(4.5);
@@ -276,12 +310,9 @@ impl TrayApp {
         ui.add_space(15.0);
     }
 
-    fn period_headline(&self, period: Period) -> Headline {
-        let usage = self.current_usage().detail_for_period(
-            period,
-            self.usage_freshness(),
-            &self.retained_history_days,
-        );
+    fn period_headline(&self, usage: UsageView<'_>, period: Period) -> Headline {
+        let usage =
+            usage.detail_for_period(period, self.usage_freshness(), &self.retained_history_days);
         let reading = self.recent_models.is_none() && period != Period::AllTime;
         let no_cost = if let Some(error) = self.recent_models_error {
             error
@@ -294,20 +325,25 @@ impl TrayApp {
     }
 
     fn headline(&self, view: Page) -> Headline {
+        let own = lists_own_work(view);
         let usage = || {
-            let local = self.period_headline(self.view_period(view));
-            match view {
-                Page::Devices => self.devices.headline(local),
-                _ => local,
-            }
+            let usage = match own {
+                true => self.current_usage(),
+                false => self.all_usage(),
+            };
+            self.period_headline(usage, self.view_period(view))
         };
-        headline(
+        let mut headline = headline(
             view,
             Local::now().date_naive(),
             &self.session_view,
             &self.project_view,
             usage,
-        )
+        );
+        if own && self.all_devices.any() {
+            headline.devices = Devices::This;
+        }
+        headline
     }
 
     pub(super) fn headline_ui(&mut self, ui: &mut Ui, view: Page) {
@@ -392,9 +428,18 @@ impl TrayApp {
                 ),
             });
         }
-        if view == Page::Devices {
-            let note = self.devices.note(headline);
-            notes.extend(note.map(|note| desktop_locale::language(ui).text(note).to_owned()));
+        if matches!(headline.devices, Devices::All { partial: true, .. }) {
+            let note = Text::DashboardPartialDevices;
+            notes.push(desktop_locale::text(ui, note).to_owned());
+        }
+        if !lists_own_work(view) {
+            notes.extend(all_devices::note(
+                &self.all_devices,
+                &self.hub_receiver,
+                self.hub.is_some(),
+                desktop_locale::language(ui),
+                ui.ctx(),
+            ));
         }
         if notes.is_empty() {
             return;
@@ -567,6 +612,7 @@ mod tests {
             unpriced_tokens: 0,
         };
         ModelReport {
+            unsorted: Default::default(),
             day: date(DAY),
             tools: [(Tool::Codex, usage)].into(),
             models: [(Tool::Codex, [("model".to_owned(), usage)].into())].into(),
@@ -732,6 +778,7 @@ mod tests {
         let stale = Headline {
             tokens: Some(7),
             cost: Err("Cost unavailable"),
+            devices: Devices::Unnamed,
         };
         sessions.range = SessionRange::Today;
         let projects = ProjectView::default();
@@ -747,6 +794,10 @@ mod tests {
         let headline = Headline {
             tokens: Some(987_654_321_098),
             cost: Ok((1_234_567.89, 1_234_567)),
+            devices: Devices::All {
+                count: 12,
+                partial: false,
+            },
         };
         for language in Language::CHOICES {
             for (width, zoom) in [(212.5, 1.2), (320.0, 1.2), (320.0, 1.0), (900.0, 1.0)] {

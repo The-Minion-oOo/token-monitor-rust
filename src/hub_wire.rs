@@ -505,6 +505,64 @@ pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2
     [device["periods"].take(), history]
 }
 
+/// Adds what another device used to a period of `export`.
+#[cfg(windows)]
+pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::DeviceReport) {
+    let report = ModelReport {
+        day,
+        tools: more.tools.clone(),
+        models: more.models.clone(),
+        timing: None,
+        unsorted: Default::default(),
+    };
+    if let Some(more) = model_period(&report) {
+        add(period, &more);
+    }
+    let mut fields = ModelFields::default();
+    for (model, usage) in &more.unsorted.models {
+        fields.insert(model, usage);
+    }
+    let rest = more.unsorted.rest;
+    let more = json!({
+        "totalTokens": rest.tokens.total(),
+        "costUsd": rest.cost_usd,
+        "unpricedTokens": rest.unpriced_tokens,
+        "cacheReadTokens": rest.tokens.cache_read,
+        "cacheWriteTokens": rest.tokens.cache_write,
+        "outputTokens": rest.tokens.output + rest.tokens.reasoning,
+        "models": fields.tokens,
+        "modelCosts": fields.costs,
+        "modelUnpricedTokens": fields.unpriced,
+        "modelCacheReads": fields.cache_reads,
+        "modelCacheWrites": fields.cache_writes,
+        "modelOutputs": fields.outputs,
+    });
+    add(period, &more);
+}
+
+/// Adds every number, and keeps a capability only if both have it.
+#[cfg(windows)]
+fn add(sum: &mut Value, more: &Value) {
+    match (sum, more) {
+        (Value::Object(sum), Value::Object(more)) => {
+            for (key, more) in more {
+                match sum.get_mut(key) {
+                    Some(sum) => add(sum, more),
+                    None => _ = sum.insert(key.clone(), more.clone()),
+                }
+            }
+        }
+        (Value::Bool(sum), Value::Bool(more)) => *sum &= more,
+        (sum, more) => {
+            if let (Some(a), Some(b)) = (sum.as_u64(), more.as_u64()) {
+                *sum = a.saturating_add(b).into();
+            } else if let (Some(a), Some(b)) = (sum.as_f64(), more.as_f64()) {
+                *sum = json!(a + b);
+            }
+        }
+    }
+}
+
 /// What each model used on a day, with the usage of all its tools together.
 #[cfg(windows)]
 fn model_points(rows: Vec<(&String, &ModelUsage)>) -> Map<String, Value> {
@@ -1104,6 +1162,7 @@ mod tests {
     #[test]
     fn lifetime_subtotal_and_coverage_are_published_to_android_without_history_inference() {
         let mut lifetime = ModelReport {
+            unsorted: Default::default(),
             day: "2026-12-03".parse().unwrap(),
             models: BTreeMap::new(),
             tools: BTreeMap::from([
@@ -1170,6 +1229,7 @@ mod tests {
             unpriced_tokens,
         };
         let mut lifetime = ModelReport {
+            unsorted: Default::default(),
             day: "2026-12-03".parse().unwrap(),
             tools: BTreeMap::new(),
             models: BTreeMap::from([
@@ -1236,6 +1296,7 @@ mod tests {
                 unpriced_tokens: 0,
             };
             ModelReport {
+                unsorted: Default::default(),
                 day,
                 tools: BTreeMap::from([(Tool::Codex, usage)]),
                 models: BTreeMap::from([(Tool::Codex, BTreeMap::from([(model.into(), usage)]))]),

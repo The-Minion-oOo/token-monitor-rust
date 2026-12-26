@@ -22,15 +22,15 @@ fn ranked(totals: ByTool<u128>, limit: usize) -> Vec<(Tool, u128)> {
 pub(in crate::windows) fn show(
     ui: &mut Ui,
     totals: Option<ByTool<u128>>,
+    total: Option<u128>,
     unavailable: &str,
     limit: usize,
 ) -> bool {
     let panel = ui.vertical(|ui| {
         heading(ui, text(ui, Text::Tools), None, icons::TOOLS);
-        let Some(totals) = totals else {
+        let Some((totals, total)) = totals.zip(total) else {
             return empty(ui, unavailable);
         };
-        let total = totals.iter().sum();
         let rows = ranked(totals, limit);
         if rows.is_empty() {
             empty(ui, phrase(ui, "No tool usage in this period"));

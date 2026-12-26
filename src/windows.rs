@@ -3,6 +3,7 @@ mod activity_home;
 mod activity_stage;
 mod advanced_settings;
 pub(crate) mod agent_limits;
+mod all_devices;
 mod android_sync;
 mod appearance;
 mod background_image;
@@ -1424,9 +1425,26 @@ struct UsageView<'a> {
     history: Option<&'a History>,
     recent: Option<&'a RecentModelReports>,
     lifetime: Option<&'a ModelReport>,
+    /// The other devices, where they count too.
+    others: Option<&'a all_devices::AllDevices>,
 }
 
 impl<'a> UsageView<'a> {
+    fn with(self, others: &'a all_devices::AllDevices) -> Self {
+        Self {
+            others: Some(others),
+            ..self
+        }
+    }
+
+    /// The totals and prices of this computer are complete before the others come to them.
+    fn whole(self, period: Period, own: RangeUsage<'a>) -> RangeUsage<'a> {
+        match self.others {
+            Some(others) => others.add(period, own),
+            None => own,
+        }
+    }
+
     fn current(
         today: NaiveDate,
         snapshot: Option<&'a Snapshot>,
@@ -1444,14 +1462,23 @@ impl<'a> UsageView<'a> {
             }),
             lifetime: lifetime
                 .filter(|report| snapshot.is_some_and(|snapshot| report.covers_today(snapshot))),
+            others: None,
         }
     }
 
     fn days(self, period: Period) -> Vec<ChartDay> {
-        chart_days(period, self.today, self.history, self.snapshot)
+        let mut days = chart_days(period, self.today, self.history, self.snapshot);
+        if let Some(others) = self.others {
+            others.add_days(&mut days);
+        }
+        days
     }
 
     fn for_period(self, period: Period) -> RangeUsage<'a> {
+        self.whole(period, self.own_for_period(period))
+    }
+
+    fn own_for_period(self, period: Period) -> RangeUsage<'a> {
         match period {
             Period::Today | Period::AllTime => self.range(period, None),
             period => {
@@ -1497,9 +1524,9 @@ impl<'a> UsageView<'a> {
         fresh: export::Freshness,
         retained_days: &[NaiveDate],
     ) -> RangeUsage<'a> {
-        let mut usage = self.for_period(period);
+        let mut usage = self.own_for_period(period);
         let Some(range) = period.recent_detail_range() else {
-            return usage;
+            return self.whole(period, usage);
         };
         usage.pricing = self.gated_pricing(
             self.recent.and_then(|recent| recent.range(range)),
@@ -1508,13 +1535,16 @@ impl<'a> UsageView<'a> {
             fresh,
             retained_days,
         );
-        usage
+        self.whole(period, usage)
     }
 
     fn selected_range(self, period: Period) -> (Vec<ChartDay>, RangeUsage<'a>) {
-        let days = self.days(period);
+        let mut days = chart_days(period, self.today, self.history, self.snapshot);
         let range = self.range(period, self.totals(period, days.iter().cloned()));
-        (days, range)
+        if let Some(others) = self.others {
+            others.add_days(&mut days);
+        }
+        (days, self.whole(period, range))
     }
 
     /// What a day has of tools that this range leaves out.
@@ -1556,7 +1586,11 @@ impl<'a> UsageView<'a> {
             Period::AllTime => self.lifetime,
             _ => None,
         };
-        RangeUsage { totals, pricing }
+        RangeUsage {
+            totals,
+            pricing,
+            shared: None,
+        }
     }
 }
 
@@ -1574,6 +1608,15 @@ fn is_new_profile(folder: &std::path::Path) -> bool {
 struct RangeUsage<'a> {
     totals: Option<ByTool<u128>>,
     pricing: Option<&'a ModelReport>,
+    /// Set when other devices are in it.
+    shared: Option<all_devices::Shared>,
+}
+
+impl RangeUsage<'_> {
+    fn tokens(&self) -> Option<u128> {
+        let rest = self.shared.map_or(0, |shared| shared.rest);
+        (self.totals).map(|totals| totals.into_iter().sum::<u128>() + u128::from(rest))
+    }
 }
 
 impl ChartDay {
@@ -1769,6 +1812,7 @@ impl ProjectView {
                 .cost_usd
                 .map(|usd| (usd, headline.unpriced_tokens))
                 .ok_or(unavailable),
+            devices: page_header::Devices::Unnamed,
         })
     }
 
@@ -2355,6 +2399,7 @@ struct TrayApp {
     dashboard_tab: DashboardTab,
     overview: dashboard::Overview,
     dashboard_window: dashboard_window::Window,
+    all_devices: all_devices::AllDevices,
     chrome: chrome::Chrome,
     model_trends: Option<Arc<ModelTrends>>,
     model_trends_error: Option<&'static str>,
@@ -2560,6 +2605,7 @@ impl TrayApp {
         }
         let mut app = Self {
             tray,
+            all_devices: Default::default(),
             reset_forecast: Default::default(),
             edge_dock,
             bubble,
@@ -2810,6 +2856,26 @@ impl TrayApp {
                 (unpriced == 0 && cost.is_finite() && cost >= 0.0)
                     .then(|| self.currency.display().cost(cost, snapshot.total.into(), 0))
             });
+        if self.discord.counts_all() && self.all_devices.any() {
+            let usage = self.all_usage().for_period(Period::Today);
+            let estimate = estimate.and_then(|_| {
+                let (cost, unpriced) = usage.pricing?.pricing_totals();
+                let known = unpriced == 0 && cost.is_finite() && cost >= 0.0;
+                known.then(|| {
+                    self.currency
+                        .display()
+                        .cost(cost, usage.tokens()?, 0)
+                        .into()
+                })
+            });
+            return crate::discord_presence::Today::new(
+                snapshot.day,
+                usage.tokens()?,
+                Tool::ALL.into_iter().zip(usage.totals?),
+                estimate.flatten(),
+                detail_tokens::compact(ctx),
+            );
+        }
         crate::discord_presence::Today::new(
             snapshot.day,
             snapshot.total.into(),
@@ -3369,14 +3435,15 @@ impl TrayApp {
     }
 
     fn model_usage_ui(&mut self, ui: &mut Ui) {
-        let today = Local::now().date_naive();
+        // The view changes while its report is open.
         let data = UsageView::current(
-            today,
+            Local::now().date_naive(),
             self.snapshot.as_ref(),
             self.history.as_ref(),
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
-        );
+        )
+        .with(&self.all_devices);
         let usage = data.detail_for_period(
             self.period,
             self.usage_freshness(),
@@ -3687,7 +3754,7 @@ impl TrayApp {
         ctx: &Context,
     ) -> Option<Arc<crate::hub::history::dashboard::DeviceHistories>> {
         let hosted = scope.uses_hosted_hub();
-        let external = needed && !hosted || self.devices_need_history();
+        let external = needed && !hosted || self.all_devices.reading();
         let external = self.hub_receiver.dashboard_history(external, ctx);
         let histories = if hosted {
             needed
@@ -4130,7 +4197,8 @@ impl TrayApp {
         let calendar_metric = match self.home_settings.heatmap_metric() {
             activity_stage::Metric::Tokens => activity_home::CalendarMetric::Tokens,
             activity_stage::Metric::Cost => {
-                activity_home::CalendarMetric::Cost(lifetime.map(|report| &report.activity_prices))
+                let prices = lifetime.map(|report| &report.activity_prices);
+                activity_home::CalendarMetric::Cost(self.all_devices.prices(prices))
             }
         };
         let activity = self
@@ -4138,10 +4206,11 @@ impl TrayApp {
             .sections()
             .any(home::Section::uses_activity)
             .then(|| {
+                let others = Some(&self.all_devices);
                 self.activity_view
-                    .home(today, data.history, snapshot, lifetime_dates)
+                    .home(today, data.history, snapshot, lifetime_dates, others)
             });
-        let usage = data.detail_for_period(
+        let usage = data.with(&self.all_devices).detail_for_period(
             self.period,
             self.usage_freshness(),
             &self.retained_history_days,
@@ -4197,6 +4266,7 @@ impl TrayApp {
                             if home::tool_rows::show(
                                 ui,
                                 usage.totals,
+                                usage.tokens(),
                                 unavailable
                                     .map_or(collecting, |text| desktop_locale::phrase(ui, text)),
                                 self.home_settings.tool_row_count(),
@@ -4299,6 +4369,12 @@ impl TrayApp {
         }
     }
 
+    /// The usage of this computer with that of the other devices on its Hub.
+    fn all_usage(&self) -> UsageView<'_> {
+        self.current_usage().with(&self.all_devices)
+    }
+
+    /// The usage of this computer.
     fn current_usage(&self) -> UsageView<'_> {
         UsageView::current(
             Local::now().date_naive(),
@@ -5364,6 +5440,7 @@ impl eframe::App for TrayApp {
             self.visible && self.page == Page::Sessions,
             self.benchmark,
         );
+        self.sync_all_devices(ctx);
         if self.dashboard_window.reading() {
             let hosted = self.hub.as_ref().map(|hub| hub.address);
             self.dashboard_window.sync_devices(
@@ -5398,6 +5475,7 @@ impl eframe::App for TrayApp {
                     self.recent_models.as_ref(),
                     self.lifetime.as_ref(),
                 ),
+                &self.all_devices,
                 (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
                 freshness,
                 ctx,
@@ -5545,7 +5623,7 @@ impl eframe::App for TrayApp {
         let collapsible = !self.tray.presence().tray_only
             && self.chrome.window_mode() != chrome::WindowMode::Desktop;
         let facts = || surface_facts::Facts {
-            usage: usage(),
+            usage: usage().with(&self.all_devices),
             fresh,
             retained_days: &self.retained_history_days,
             quotas,
@@ -5560,9 +5638,13 @@ impl eframe::App for TrayApp {
                 accounts: &self.limit_accounts,
             },
         };
+        let own_facts = || surface_facts::Facts {
+            usage: usage(),
+            ..facts()
+        };
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
-            .update(ctx, currency, self.appearance.text_size(), facts);
+            .update(ctx, currency, self.appearance.text_size(), own_facts);
         if due {
             self.tray
                 .sync_recap(recap::season(Local::now().date_naive()));
@@ -6052,6 +6134,7 @@ mod tests {
                 unpriced_tokens: 0,
             };
             let models = || ModelReport {
+                unsorted: Default::default(),
                 day: today,
                 tools: [(Tool::Codex, used)].into(),
                 models: [(Tool::Codex, [("gpt-5.4".into(), used)].into())].into(),
@@ -6993,12 +7076,14 @@ mod tests {
             sessions: Vec::new(),
         };
         let empty = || ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: Default::default(),
             models: Default::default(),
             timing: None,
         };
         let report = ModelReport {
+            unsorted: Default::default(),
             tools: [(
                 Tool::Codex,
                 ModelUsage {

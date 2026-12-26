@@ -334,7 +334,7 @@ impl TrayApp {
                 let language = desktop_locale::language(ui);
                 card(ui, language.text(Text::Integrations), |ui| {
                     let today = self.discord_today(ui.ctx());
-                    self.discord.settings(ui, today);
+                    self.discord.settings(ui, today, self.all_devices.hub());
                 });
                 let (proxy_saved, replay) = self
                     .advanced_settings
@@ -579,6 +579,7 @@ impl TrayApp {
             ui,
             super::frame_window(frame).unwrap_or_default(),
             view,
+            &self.all_devices,
             (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
         );
         self.change_collection(change, ui.ctx());

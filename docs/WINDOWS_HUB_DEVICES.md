@@ -14,6 +14,21 @@ Choose **Remove** on an offline device, then **Confirm removal** within three se
 
 A stale device’s current usage still contributes until its reported period ends. The Hub uses the producer’s period end time when supplied and falls back to the UTC date of the report for older producers. A quota-only update preserves the previous usage and its period. Usage history and project aggregation have their own checklist steps. [Javis device aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/usage.js)
 
+## Usage of every device
+
+While this computer hosts a Hub or is connected to one, the total at the top counts every device on it, as in the original Token Monitor. So do Home, Tools, Models, Devices, Trends, the tray and the bubble, in every date range. The header says so, as in **TOTAL TOKENS · 3 DEVICES**. If you already use a Hub, these totals grow with this version.
+
+- This computer always counts with its own reading, so its numbers never wait for the Hub, and what the Hub has of it isn’t added again.
+- Another device counts with what it reported last, also after it went offline, until the day or month of that report ends. Its All Time stays.
+- While the Hub is away, the last numbers still count, and a line under the total says how old they are. After a start without the Hub, only this computer counts, and the line says that.
+- If a device didn’t report the chosen range, the total says **Usage from available devices**. Yesterday and the longer ranges need the days of each device, which arrive a moment later.
+- A tool that this version doesn’t know is in the total and under **Unclassified** in Models, but not in Tools.
+- Sessions, Projects and the Dashboard in this window still list the work of this computer, and their header says **THIS DEVICE**. The Edge Dock and the average rate also stay with it.
+
+A device is one ID. If two apps on one computer send to the same Hub under two IDs, or an agent inside WSL sends what this app reads there already, that usage counts twice. Turn one of them off, or give both the same source.
+
+Exports and Discord have their own choice. [Manual exports](WINDOWS_MANUAL_EXPORTS.md#devices)
+
 ## Limits of every device
 
 Each device sends the limits of the providers that are turned on there. The Hub keeps the last ones of each device and shows one reading per account, the newest. When a device goes offline, its last reading stays and is marked **Stale**, also when the provider is off on another device. A reading that is more than ten minutes old, or older than two checks or uploads, is stale too.

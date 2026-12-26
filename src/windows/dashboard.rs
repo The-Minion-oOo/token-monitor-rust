@@ -1558,6 +1558,7 @@ mod tests {
     fn scoped_dashboard_ranges_select_their_own_pricing_reports() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
         let report = |offset| crate::usage::ModelReport {
+            unsorted: Default::default(),
             day: today + chrono::Days::new(offset),
             tools: Default::default(),
             models: Default::default(),
@@ -1632,6 +1633,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let blank_report = || ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -1663,6 +1665,7 @@ mod tests {
             ranges: Vec::new(),
         };
         let usage = UsageView {
+            others: None,
             today,
             snapshot: Some(&snapshot),
             history: None,
@@ -1726,6 +1729,7 @@ mod tests {
         let day = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
         let next = day.succ_opt().unwrap();
         let model_report = || ModelReport {
+            unsorted: Default::default(),
             day: next,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -1874,6 +1878,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let model_report = || ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -1911,6 +1916,7 @@ mod tests {
             graph_matched: true,
             ranges: Vec::new(),
             today: ModelReport {
+                unsorted: Default::default(),
                 tools: snapshot
                     .tools
                     .iter()

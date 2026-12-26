@@ -1,4 +1,4 @@
-use super::{Choice, period_key};
+use super::{Choice, Devices, period_key};
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{note, switch_row, undo_menu};
 use crate::windows::{
@@ -74,6 +74,20 @@ struct Plan {
     folder: PathBuf,
     period: Choice,
     interval: Interval,
+    /// Missing in the schedules from before there was a choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    devices: Option<Devices>,
+}
+
+impl Plan {
+    /// A schedule from before keeps the usage of this computer, because its files would jump.
+    fn devices(&self) -> Devices {
+        self.devices
+            .unwrap_or(match self.folder.as_os_str().is_empty() {
+                true => Devices::All,
+                false => Devices::This,
+            })
+    }
 }
 
 impl Default for Plan {
@@ -83,6 +97,7 @@ impl Default for Plan {
             folder: PathBuf::new(),
             period: Choice::default(),
             interval: Interval::default(),
+            devices: None,
         }
     }
 }
@@ -115,6 +130,10 @@ impl Schedule {
 
     pub(super) fn enabled(&self) -> bool {
         self.saved.value.enabled && !self.saved.value.folder.as_os_str().is_empty()
+    }
+
+    pub(super) fn devices(&self) -> Devices {
+        self.saved.value.devices()
     }
 
     pub(super) fn due(&self, ctx: &Context) -> Option<(Choice, &Path)> {
@@ -150,6 +169,10 @@ impl Schedule {
     fn save(&mut self, edit: impl FnOnce(&mut Plan)) {
         let mut next = self.saved.value.clone();
         edit(&mut next);
+        // The first folder makes it a schedule that has its devices.
+        if next.devices.is_none() && next.folder != self.saved.value.folder {
+            next.devices = Some(self.devices());
+        }
         if self.saved.save(next, load) {
             self.next = None;
             self.edited = true;
@@ -157,7 +180,8 @@ impl Schedule {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
+    /// `hub` is whether there can be other devices.
+    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, hub: bool) {
         let mut next = self.saved.value.clone();
         switch_row(ui, "Auto-export to a folder", &mut next.enabled);
         if self.enabled() {
@@ -194,6 +218,13 @@ impl Schedule {
                 first,
             );
             next.period.menu(ui, "Auto-export range");
+            if hub {
+                let mut devices = next.devices();
+                devices.menu(ui, "Auto-export devices");
+                if devices != next.devices() {
+                    next.devices = Some(devices);
+                }
+            }
             let files = match next.period {
                 Choice::Everything => {
                     phrase(ui, "Updates token-monitor-export.json and three CSV files.").to_owned()
@@ -278,6 +309,29 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_from_before_keeps_to_this_computer() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("export-schedule.json");
+        let folder = root.path().to_owned();
+        let old = serde_json::json!({"enabled": true, "folder": folder, "period": "today"});
+        std::fs::write(&path, old.to_string()).unwrap();
+        let mut schedule = Schedule::open(root.path());
+        assert_eq!(schedule.devices(), Devices::This);
+        // Another folder or time doesn't change whose usage it is.
+        schedule.save(|plan| plan.folder = root.path().join("other"));
+        schedule.save(|plan| plan.interval = Interval::ThirtyMinutes);
+        assert_eq!(Schedule::open(root.path()).devices(), Devices::This);
+        schedule.save(|plan| plan.devices = Some(Devices::All));
+        assert_eq!(Schedule::open(root.path()).devices(), Devices::All);
+
+        // A schedule that never had a folder is a new one.
+        std::fs::write(&path, r#"{"enabled":true}"#).unwrap();
+        let mut schedule = Schedule::open(root.path());
+        schedule.save(|plan| plan.folder = folder);
+        assert_eq!(Schedule::open(root.path()).devices(), Devices::All);
+    }
+
+    #[test]
     fn schedule_waits_for_a_folder_and_each_edit_keeps_the_rest() {
         let root = tempfile::tempdir().unwrap();
         let ctx = Context::default();
@@ -298,6 +352,7 @@ mod tests {
         let mut expected = Plan {
             folder: root.path().to_owned(),
             interval: Interval::ThirtyMinutes,
+            devices: Some(Devices::All),
             ..Plan::default()
         };
         assert!(Schedule::open(root.path()).saved.value == expected);

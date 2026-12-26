@@ -1,8 +1,8 @@
 use super::parse_date;
 use crate::hub::devices::day_models;
-use crate::hub::{DeviceAccounting, DeviceSummary};
+use crate::hub::{DeviceAccounting, DeviceReport, DeviceSummary};
 use crate::session_history::SessionRange;
-use crate::usage::ModelTotal;
+use crate::usage::{ByTool, ModelTotal};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -79,6 +79,11 @@ pub(crate) struct DeviceHistory {
     trends: Option<Arc<trends::TrendDays>>,
     /// The tokens and the models of the newest days.
     models: BTreeMap<NaiveDate, (u64, Box<[ModelTotal]>)>,
+    /// The same days with the costs of their tools and models.
+    reports: BTreeMap<NaiveDate, DeviceReport>,
+    /// The rows of the history for a file. Few people need them, so they are packed.
+    #[cfg(windows)]
+    packed: Vec<u8>,
     missing_detail: Arc<[NaiveDate]>,
     snapshot_day: Option<NaiveDate>,
     ends_at: Option<DateTime<Utc>>,
@@ -87,6 +92,13 @@ pub(crate) struct DeviceHistory {
     snapshot_today: Option<DeviceAccounting>,
     retained_activity: bool,
     pub recap: crate::recap::History,
+}
+
+#[cfg(windows)]
+fn pack(history: &Value) -> Vec<u8> {
+    let rows = serde_json::json!({"daily": history["daily"], "monthly": history["monthly"]});
+    let rows = serde_json::to_vec(&rows).unwrap_or_default();
+    zstd::stream::encode_all(&rows[..], 1).unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -135,13 +147,21 @@ impl DeviceHistory {
             })
             .collect();
         let mut models = BTreeMap::new();
+        let mut reports = BTreeMap::new();
         for day in history["daily"].as_array().into_iter().flatten() {
-            if let Some(date) = day["date"].as_str().and_then(parse_date)
-                && let Some(day) = day_models(day)
-            {
+            let Some(date) = day["date"].as_str().and_then(parse_date) else {
+                continue;
+            };
+            if let Some(day) = day_models(day) {
                 models.insert(date, day);
                 if models.len() > MODEL_DAYS {
                     models.pop_first();
+                }
+            }
+            if let Some(day) = DeviceReport::day(day) {
+                reports.insert(date, day);
+                if reports.len() > MODEL_DAYS {
+                    reports.pop_first();
                 }
             }
         }
@@ -150,6 +170,9 @@ impl DeviceHistory {
             overview,
             trends,
             models,
+            reports,
+            #[cfg(windows)]
+            packed: pack(history),
             missing_detail,
             snapshot_day: clock["today"]["key"].as_str().and_then(parse_date),
             ends_at: clock["today"]["endsAt"]
@@ -324,6 +347,42 @@ impl DeviceHistory {
             return None;
         }
         Some(selected)
+    }
+
+    /// The tools and models behind `derived` with their costs.
+    pub(crate) fn report(
+        &self,
+        device: &DeviceSummary,
+        range: DerivedRange,
+        now: DateTime<Utc>,
+    ) -> Option<DeviceReport> {
+        let mut sum = DeviceReport::default();
+        for (day, usage) in self.derived(device, range, now)? {
+            let live = device.raw_accounting("today");
+            let known = if live.is_some_and(|live| std::ptr::eq(live, usage)) {
+                device.report("today")
+            } else {
+                self.reports.get(&day)
+            };
+            match known.filter(|report| report.tokens() == usage.tokens) {
+                Some(report) => sum.add(report),
+                None => sum.add(&DeviceReport::without_models(usage)),
+            }
+        }
+        Some(sum)
+    }
+
+    /// The daily and monthly rows as the device sent them.
+    #[cfg(windows)]
+    pub(crate) fn rows(&self) -> Option<Value> {
+        let rows = zstd::stream::decode_all(&self.packed[..]).ok()?;
+        serde_json::from_slice(&rows).ok()
+    }
+
+    /// Each day with its tools and its cost.
+    pub(crate) fn tool_days(&self) -> impl Iterator<Item = (NaiveDate, &ByTool<u64>, f64)> {
+        let days = self.overview.iter().flat_map(|overview| &overview.days);
+        days.filter_map(|(&day, usage)| Some((day, usage.clients.as_deref()?, usage.usd())))
     }
 
     /// The models behind `derived`, or nothing when a day with usage has no models that match it.

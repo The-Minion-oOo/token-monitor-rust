@@ -752,6 +752,19 @@ fn months<'a>(
     months
 }
 
+/// The histories of several devices as one.
+#[cfg(windows)]
+pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
+    let source = |history| Source {
+        history: Some(history),
+        zero_usage: false,
+        reports_current: true,
+        cutoff: None,
+    };
+    let sources: Vec<_> = histories.iter().map(source).collect();
+    aggregate(&sources, today)
+}
+
 /// The daily rows of one device with the months that they cover completely.
 pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
     let months = months(daily.iter());

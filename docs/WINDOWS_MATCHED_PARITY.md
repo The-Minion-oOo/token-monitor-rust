@@ -1679,6 +1679,17 @@ These parts are still different:
 
 Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
 
+### Usage of every device
+
+As in Javis v0.114.0, the totals in the main window, the tray and the bubble count every device on a Hub. [How it works](WINDOWS_HUB_DEVICES.md#usage-of-every-device)
+
+These parts are different:
+
+- The header names the number of devices, and a line says how old the numbers are while the Hub is away. Javis says only that it is offline.
+- **Discord Rich Presence** counts this computer. Javis counts every device there. Rust has a switch for it, **Count all devices**, which is off at first, because the number is public.
+- An export lets you choose between all devices and this computer. Javis always writes all of them. A schedule from an earlier version of Rust stays on this computer.
+- An export waits for a device whose usage is missing. Javis waits only when the whole history is missing.
+
 ### Limits of other devices
 
 I connected both apps to the same test Hub with two made-up devices and turned on **Show Source**. One device had just reported a Claude and a second Codex account. The other had last reported a Cursor account three hours ago.
@@ -1873,7 +1884,7 @@ These parts are still different:
 - Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
 - A device uses its computer name, or the **Device ID** chosen in Rust. Only Windows has its own mark in Rust, and other systems show a monitor.
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
-- A device without a reading isn’t in the Devices total. Rust says so under the total, as in the Dashboard.
+- A device without a reading isn’t in the total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
 - Factory Droid and Zed show a letter instead of their logo. The age in Status reads **just now** or minutes and hours, where Javis counts seconds.
 - **Degraded** is orange in Rust and yellow in Javis, where it is hard to read in Light.

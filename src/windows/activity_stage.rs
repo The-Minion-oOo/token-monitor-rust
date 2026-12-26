@@ -885,6 +885,7 @@ mod tests {
                         Some((
                             day,
                             ModelReport {
+                                unsorted: Default::default(),
                                 day,
                                 tools: BTreeMap::from([(
                                     Tool::Codex,
@@ -1003,6 +1004,7 @@ mod tests {
                 [(
                     day,
                     ModelReport {
+                        unsorted: Default::default(),
                         day,
                         tools: [(Tool::Codex, usage(100, 2.0, 30))].into(),
                         models: [(Tool::Codex, models.into())].into(),

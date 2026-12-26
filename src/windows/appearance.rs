@@ -1973,7 +1973,7 @@ mod tests {
             let mut status = crate::desktop_status::Status::open(path, true);
             check("status", &mut |ui| status.settings(ui));
             let mut discord = crate::discord_presence::Presence::open(path, true);
-            check("discord", &mut |ui| discord.settings(ui, None));
+            check("discord", &mut |ui| discord.settings(ui, None, true));
             let mut plugins = crate::desktop_plugins::Plugins::open(path, true);
             check("plugins", &mut |ui| {
                 plugins.windows_settings(ui);

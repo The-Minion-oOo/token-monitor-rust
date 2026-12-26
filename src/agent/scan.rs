@@ -694,6 +694,7 @@ mod tests {
             unpriced_tokens: 0,
         };
         let report = ModelReport {
+            unsorted: Default::default(),
             day,
             models: BTreeMap::new(),
             tools: BTreeMap::from([(Tool::Codex, usage)]),

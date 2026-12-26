@@ -1,5 +1,6 @@
 //! Today, This Month, All Time and the days together, in the files of the original app.
 
+use super::super::all_devices::Origin;
 use super::super::{UsageView, atomic_file};
 use super::csv_text;
 use crate::hub_wire::Usage;
@@ -16,6 +17,16 @@ const PERIODS: [&str; 3] = ["today", "month", "allTime"];
 pub(super) struct Everything {
     periods: Value,
     history: Value,
+    /// Set when other devices can be in it.
+    origin: Option<Origin>,
+}
+
+/// Why there is nothing to write yet.
+#[derive(Debug, PartialEq)]
+pub(super) enum Missing {
+    Usage,
+    /// Another device didn't report all of its usage.
+    Device,
 }
 
 /// The entries of an object by name.
@@ -39,18 +50,31 @@ fn end_row(csv: &mut String, cost: &Value) {
 }
 
 impl Everything {
-    /// `None` until all three ranges are known.
-    pub(super) fn new(data: UsageView<'_>, days: Option<&DailyUsage>) -> Option<Self> {
+    /// All three ranges have to be known.
+    pub(super) fn new(data: UsageView<'_>, days: Option<&DailyUsage>) -> Result<Self, Missing> {
         let usage = Usage {
-            snapshot: data.snapshot?,
+            snapshot: data.snapshot.ok_or(Missing::Usage)?,
             history: data.history,
             lifetime: data.lifetime,
             recent: data.recent,
             costs: None,
         };
-        let [periods, history] = crate::hub_wire::export(usage, days);
+        let [mut periods, mut history] = crate::hub_wire::export(usage, days);
         let complete = PERIODS.iter().all(|period| periods[*period].is_object());
-        complete.then_some(Self { periods, history })
+        if !complete {
+            return Err(Missing::Usage);
+        }
+        if let Some(all) = data.others
+            && !all.add_to_file(&mut periods, &mut history)
+        {
+            return Err(Missing::Device);
+        }
+        let origin = data.others.map(|all| all.origin());
+        Ok(Self {
+            periods,
+            history,
+            origin,
+        })
     }
 
     fn snapshot_table(&self) -> String {
@@ -119,13 +143,19 @@ impl Everything {
 
     fn json(&self, generated: &str) -> io::Result<Vec<u8>> {
         let snapshot = PERIODS.map(|period| (period.to_owned(), self.periods[period].clone()));
-        let mut bytes = serde_json::to_vec_pretty(&json!({
+        let mut file = json!({
             "generatedAt": generated,
             "app": {"name": "token-monitor", "version": env!("CARGO_PKG_VERSION")},
             "snapshot": Map::from_iter(snapshot),
             "daily": self.history["daily"],
             "monthly": self.history["monthly"],
-        }))?;
+        });
+        if let Some(origin) = &self.origin {
+            let origin = serde_json::to_value(origin)?;
+            let fields = file.as_object_mut().into_iter();
+            fields.for_each(|file| file.extend(origin.as_object().cloned().unwrap_or_default()));
+        }
+        let mut bytes = serde_json::to_vec_pretty(&file)?;
         bytes.push(b'\n');
         Ok(bytes)
     }
@@ -165,6 +195,10 @@ mod tests {
     use crate::usage::{
         ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, core_counts,
     };
+    use crate::windows::all_devices::{
+        AllDevices,
+        tests::{laptop, of},
+    };
     use chrono::{Days, NaiveDate};
     use std::collections::BTreeMap;
 
@@ -188,6 +222,7 @@ mod tests {
         }
         let models = rows.iter().map(|(name, row)| (name.to_string(), *row));
         ModelReport {
+            unsorted: Default::default(),
             day,
             tools: [(Tool::Codex, total)].into(),
             models: [(Tool::Codex, models.collect())].into(),
@@ -196,6 +231,10 @@ mod tests {
     }
 
     fn sample(check: impl FnOnce(&Everything)) {
+        with_devices(None, |all| check(&all.unwrap()));
+    }
+
+    fn with_devices(others: Option<&AllDevices>, check: impl FnOnce(Result<Everything, Missing>)) {
         let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
         let [first, yesterday] = [2, 1].map(|back| today - Days::new(back));
         let known = report(today, &[("gpt, \"six\"", usage(13, 0.5, 0))]);
@@ -247,9 +286,9 @@ mod tests {
             yesterday,
             BTreeMap::from([((Tool::Codex, "=odd".to_owned()), usage(43, 0.0, 150))]),
         )]);
-        check(&Everything::new(view, Some(&models)).unwrap());
+        check(Everything::new(UsageView { others, ..view }, Some(&models)));
         let view = UsageView::current(today, Some(&snapshot), Some(&history), Some(&recent), None);
-        assert!(Everything::new(view, None).is_none());
+        assert_eq!(Everything::new(view, None).err(), Some(Missing::Usage));
     }
 
     #[test]
@@ -291,6 +330,54 @@ mod tests {
             assert_eq!(json["snapshot"]["allTime"]["totalTokens"], 1170);
             assert_eq!(json["daily"][1]["perModel"]["=odd"]["tokens"], 150);
             assert_eq!(json["monthly"][0]["tokens"], 270);
+        });
+    }
+
+    #[test]
+    fn the_other_devices_count_without_their_names() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let all = of(&json!([laptop(day)]), day);
+        with_devices(Some(&all), |file| {
+            let file = file.unwrap();
+            let snapshot = file.snapshot_table();
+            for row in [
+                "today,tool,claude,40,0.2",
+                "today,model,claude-test,40,0.2",
+                "today,tool,codex,120,0.5",
+                "allTime,tool,claude,490,0.2",
+            ] {
+                assert!(
+                    snapshot.contains(&format!("\r\n{row}\r\n")),
+                    "{row}\n{snapshot}"
+                );
+            }
+            assert!(
+                file.daily_table()
+                    .contains("\r\n2026-12-02,claude,30,0.1\r\n")
+            );
+            assert!(file.daily_table().contains("\r\n2026-12-02,codex,150,\r\n"));
+            let models = file.daily_model_table();
+            assert!(
+                models.contains("\r\n2026-12-02,claude-test,25,5,0,0,0,30,0.1\r\n"),
+                "{models}"
+            );
+            let json: Value = serde_json::from_slice(&file.json("then").unwrap()).unwrap();
+            assert_eq!(json["snapshot"]["today"]["totalTokens"], 170);
+            assert_eq!(json["snapshot"]["allTime"]["totalTokens"], 1670);
+            assert_eq!(json["daily"][1]["tokens"], 180);
+            assert_eq!(json["devices"], 2);
+            assert!(json["othersAsOf"].is_null());
+            assert!(!json.to_string().to_lowercase().contains("laptop"));
+        });
+        // The days of a device that only sent its totals are missing in the tables.
+        let mut old = laptop(day);
+        old["historyAvailable"] = false.into();
+        with_devices(Some(&of(&json!([old]), day)), |file| {
+            assert_eq!(file.err(), Some(Missing::Device));
+        });
+        sample(|file| {
+            let json: Value = serde_json::from_slice(&file.json("then").unwrap()).unwrap();
+            assert!(json["devices"].is_null());
         });
     }
 

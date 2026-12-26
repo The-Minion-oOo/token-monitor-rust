@@ -54,6 +54,7 @@ fn local(count: u64, query: Query) -> Frame {
         pricing.insert(
             date,
             ModelReport {
+                unsorted: Default::default(),
                 day: date,
                 tools: [(Tool::Codex, codex_usage), (Tool::Claude, claude_usage)].into(),
                 models: [

@@ -680,7 +680,7 @@ impl Desktop {
         ui.separator();
         ui.heading("Discord");
         let today = self.discord_today();
-        self.discord.settings(ui, today);
+        self.discord.settings(ui, today, false);
         if self.plugins.installed() {
             ui.separator();
             self.plugins.settings(ui);

@@ -1,6 +1,7 @@
 mod everything;
 mod schedule;
 
+use super::all_devices::{AllDevices, Origin};
 use super::{ChartDay, Period, RangeUsage, UsageView, atomic_file};
 use crate::desktop_locale::{phrase, tokens_label};
 use crate::desktop_look::rows::{button_row, card, menu_with, note};
@@ -19,6 +20,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 
 const WAITING: &str = "Waiting for current usage for the scheduled range.";
+const MISSING_DEVICE: &str = "The usage of another device is missing, so nothing was exported.";
+const WAITING_FOR_DEVICE: &str = "Waiting for the usage of another device.";
 const RESULT_TIME: Duration = Duration::from_millis(1600);
 
 #[derive(Clone, Copy, Deserialize)]
@@ -68,6 +71,48 @@ impl Choice {
             }
         });
     }
+}
+
+/// Whose usage an export has, for people with a Hub.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Devices {
+    #[default]
+    All,
+    This,
+}
+
+impl Devices {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All devices",
+            Self::This => "This computer",
+        }
+    }
+
+    fn menu(&mut self, ui: &mut Ui, name: &str) {
+        menu_with(ui, name, self.label(), |ui| {
+            for choice in [Self::All, Self::This] {
+                ui.selectable_value(self, choice, phrase(ui, choice.label()));
+            }
+        });
+    }
+
+    fn view<'a>(self, own: UsageView<'a>, all: &'a AllDevices) -> UsageView<'a> {
+        match self {
+            Self::All if all.hub() => own.with(all),
+            _ => own,
+        }
+    }
+}
+
+/// Whether another device that counts in `data` didn't report the range yet.
+fn lacks_device(data: UsageView<'_>, choice: Choice) -> bool {
+    let complete = |all: &AllDevices| match choice {
+        Choice::Everything => all.complete(&[Period::Today, Period::Month, Period::AllTime]),
+        Choice::One(period) => all.complete(&[period]),
+    };
+    data.others.is_some_and(|all| !complete(all))
 }
 
 #[derive(Deserialize)]
@@ -138,6 +183,9 @@ struct UsageExport {
     period: &'static str,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
+    /// Set when other devices can be in it.
+    #[serde(flatten)]
+    origin: Option<Origin>,
     rows: Vec<Row>,
 }
 
@@ -154,7 +202,7 @@ impl UsageExport {
             "All tools",
             None,
             None,
-            totals.into_iter().sum(),
+            range.tokens()?,
             range.pricing.map(|report| report.pricing_totals()),
         )];
         for (tool, tokens) in Tool::ALL.into_iter().zip(totals) {
@@ -187,6 +235,12 @@ impl UsageExport {
                 }
             }
         }
+        let loose = range.pricing.map(|report| &report.unsorted.models);
+        for (name, row) in loose.into_iter().flatten() {
+            let tokens = u128::from(row.tokens.total());
+            let price = Some(model_price(*row));
+            rows.push(Row::new(Dimension::Model, name, None, None, tokens, price));
+        }
         for day in days {
             if let Some(tokens) = day.tokens {
                 for (tool, tokens) in Tool::ALL.into_iter().zip(tokens) {
@@ -213,8 +267,15 @@ impl UsageExport {
             period: period_key(period),
             start_date: dates.map(|(first, _)| first),
             end_date: dates.map(|(_, last)| last),
+            origin: None,
             rows,
         })
+    }
+
+    /// Names the number of devices, if the others count.
+    fn from(mut self, data: UsageView<'_>) -> Self {
+        self.origin = data.others.map(AllDevices::origin);
+        self
     }
 
     fn csv(&self) -> String {
@@ -289,6 +350,7 @@ fn csv_text(output: &mut String, text: &str) {
 
 pub(super) struct Settings {
     choice: Choice,
+    devices: Devices,
     pending: Option<Pending>,
     message: Option<&'static str>,
     /// Whether the last manual export worked, shown on its button for a moment.
@@ -356,6 +418,7 @@ impl Settings {
     pub(super) fn new(state_root: &Path) -> Self {
         Self {
             choice: Choice::default(),
+            devices: Devices::default(),
             pending: None,
             message: None,
             result: None,
@@ -448,6 +511,7 @@ impl Settings {
     pub(super) fn check_schedule(
         &mut self,
         data: UsageView<'_>,
+        all: &AllDevices,
         days: Option<&DailyUsage>,
         freshness: Freshness,
         ctx: &Context,
@@ -459,16 +523,25 @@ impl Settings {
             return;
         };
         let folder = folder.to_owned();
+        let data = self.schedule.devices().view(data, all);
+        if lacks_device(data, choice) {
+            self.schedule.status(WAITING_FOR_DEVICE);
+            return;
+        }
         let period = match choice {
             Choice::One(period) => period,
             Choice::Everything => {
                 let current = [Period::Today, Period::Month, Period::AllTime]
                     .into_iter()
                     .all(|period| freshness.covers(period));
-                let all = current.then(|| Everything::new(data, days)).flatten();
-                match all.filter(|_| data.recent.is_some()) {
-                    Some(all) => self.write(move || all.write(&folder, Utc::now()), true, ctx),
-                    None => self.schedule.status(WAITING),
+                if !current || data.recent.is_none() {
+                    self.schedule.status(WAITING);
+                    return;
+                }
+                match Everything::new(data, days) {
+                    Ok(all) => self.write(move || all.write(&folder, Utc::now()), true, ctx),
+                    Err(everything::Missing::Usage) => self.schedule.status(WAITING),
+                    Err(everything::Missing::Device) => self.schedule.status(WAITING_FOR_DEVICE),
                 }
                 return;
             }
@@ -479,6 +552,7 @@ impl Settings {
         if current {
             let (days, range) = data.selected_range(period);
             if let Some(export) = UsageExport::new(period, data.today, &days, range) {
+                let export = export.from(data);
                 let files = Destination::Folder(folder);
                 self.write(move || files.write(&export), true, ctx);
                 return;
@@ -492,20 +566,26 @@ impl Settings {
         ui: &mut Ui,
         owner: HWND,
         data: UsageView<'_>,
+        all: &AllDevices,
         days: Option<&DailyUsage>,
     ) {
-        card(ui, "Data export", |ui| self.card_ui(ui, owner, data, days));
+        card(ui, "Data export", |ui| {
+            self.schedule.ui(ui, owner, all.hub());
+            self.choice.menu(ui, "Manual export range");
+            if all.hub() {
+                self.devices.menu(ui, "Manual export devices");
+            }
+            self.manual_ui(ui, owner, self.devices.view(data, all), days);
+        });
     }
 
-    fn card_ui(
+    fn manual_ui(
         &mut self,
         ui: &mut Ui,
         owner: HWND,
         data: UsageView<'_>,
         days: Option<&DailyUsage>,
     ) {
-        self.schedule.ui(ui, owner);
-        self.choice.menu(ui, "Manual export range");
         // The other choice needs all three of its ranges, and All Time is the last one to arrive.
         let period = match self.choice {
             Choice::Everything => Period::AllTime,
@@ -520,8 +600,7 @@ impl Settings {
         };
         if ready && self.choice == Choice::Everything {
             note(ui, "Today, This Month, All Time and a table of the days.");
-        } else if ready && let Some(totals) = range.totals {
-            let tokens = totals.into_iter().sum::<u128>();
+        } else if ready && let Some(tokens) = range.tokens() {
             let has_price = range.pricing.is_some_and(|report| {
                 let (cost, unpriced) = report.pricing_totals();
                 available_cost(tokens, cost, unpriced).is_some()
@@ -549,20 +628,28 @@ impl Settings {
             None => "Manual export…",
         };
         let clicked = button_row(ui, "CSV / JSON", label, available).clicked();
-        if clicked {
+        if clicked && lacks_device(data, self.choice) {
+            self.message = Some(MISSING_DEVICE);
+        } else if clicked {
             match choose_folder(owner, phrase(ui, SELECT_FOLDER)) {
                 Ok(Some(folder)) => {
                     self.message = None;
-                    let all = self.choice == Choice::Everything;
-                    if let Some(all) = all.then(|| Everything::new(data, days)).flatten() {
-                        self.write(move || all.write(&folder, Utc::now()), false, ui.ctx());
-                    } else if !all
-                        && let Some(export) = UsageExport::new(period, data.today, &chart, range)
+                    let missing = "Usage is unavailable for this range.";
+                    if self.choice == Choice::Everything {
+                        match Everything::new(data, days) {
+                            Ok(all) => {
+                                self.write(move || all.write(&folder, Utc::now()), false, ui.ctx())
+                            }
+                            Err(everything::Missing::Usage) => self.message = Some(missing),
+                            Err(everything::Missing::Device) => self.message = Some(MISSING_DEVICE),
+                        }
+                    } else if let Some(export) = UsageExport::new(period, data.today, &chart, range)
                     {
+                        let export = export.from(data);
                         let files = Destination::Folder(folder);
                         self.write(move || files.write(&export), false, ui.ctx());
                     } else {
-                        self.message = Some("Usage is unavailable for this range.");
+                        self.message = Some(missing);
                     }
                 }
                 Ok(None) => self.message = None,
@@ -614,6 +701,7 @@ mod tests {
             cost_usd: 0.0,
         };
         let report = ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: BTreeMap::from([(Tool::Codex, model(12, 5))]),
             models: BTreeMap::from([(
@@ -626,6 +714,7 @@ mod tests {
             timing: None,
         };
         let range = RangeUsage {
+            shared: None,
             totals: Some(report.tool_totals()),
             pricing: Some(&report),
         };

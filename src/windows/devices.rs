@@ -1,14 +1,13 @@
 //! The Devices view: what this computer and the devices on its Hub used in the date range.
 
-use super::dashboard_window::{DeviceFeed, DeviceSource, DeviceUsage};
+use super::dashboard_window::{DeviceSource, DeviceUsage};
 use super::device_icons;
 use super::display_options::{Options, list_mark};
 use super::home::{
-    Section, section_open,
+    section_open,
     usage_lines::{Line, empty, heading, percent},
 };
 use super::hub_receiver::{AGE_REFRESH, synced};
-use super::page_header::Headline;
 use super::project_rows::{self, Row};
 use super::{Page, Period, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
 use crate::desktop_locale::{self, Text, fill, phrase};
@@ -107,32 +106,14 @@ impl Device {
 }
 
 impl TrayApp {
-    /// Whether the open view adds up days that another Hub keeps.
-    pub(super) fn devices_need_history(&self) -> bool {
-        let shown = match self.page {
-            Page::Devices => true,
-            Page::Usage => self.home_settings.shows(Section::Devices),
-            _ => false,
-        };
-        self.visible && shown && self.period.derived().is_some()
-    }
-
     /// Brings the rows up to date before the total above them is drawn.
     pub(super) fn read_devices(&mut self, ctx: &Context) {
         let now = Utc::now();
-        let range = self.period.derived();
-        let hosted = self.hub.as_ref().map(|hub| hub.address);
-        let feed = match (self.hub_receiver.dashboard_devices(hosted), &self.hub) {
-            (None, Some(hub)) => Some(self.dashboard_window.hub_devices(ctx, hub)),
-            (feed, _) => feed,
-        };
-        let history =
-            feed.as_ref()
-                .filter(|_| range.is_some())
-                .and_then(|feed| match feed.source {
-                    DeviceSource::Hosted => self.dashboard_window.dashboard_hosted_history(),
-                    DeviceSource::Connected(_) => self.hub_receiver.dashboard_history(true, ctx),
-                });
+        let feed = self.all_devices.feed().cloned();
+        let derived = self.period.derived().is_some();
+        let history = derived
+            .then(|| self.all_devices.history().cloned())
+            .flatten();
         let inputs = Inputs {
             usage: self.usage_revision,
             day: Local::now().date_naive(),
@@ -147,10 +128,9 @@ impl TrayApp {
         if !matches!(&self.devices.read, Some(read) if read.hold(&inputs)) {
             let mut rows = vec![self.this_computer()];
             if let Some(feed) = &feed {
-                let history = history.filter(|history| history.matches(&feed.devices));
                 let history = history.as_deref();
                 let peers = feed.peers();
-                rows.extend(peers.map(|device| peer(feed, device, history, self.period, now)));
+                rows.extend(peers.map(|device| peer(device, history, self.period, now)));
             }
             self.devices.set(rows);
             self.devices.read = Some(inputs);
@@ -202,9 +182,8 @@ impl TrayApp {
     }
 }
 
-/// Another device with what it used in the period, as far as its Hub can still confirm it.
+/// Another device with what it reported last for the period, until that period ends.
 fn peer(
-    feed: &DeviceFeed,
     device: &DeviceSummary,
     history: Option<&DeviceHistories>,
     period: Period,
@@ -223,7 +202,7 @@ fn peer(
         }
     } else {
         let key = period.hub_key();
-        usage.add(feed.accounting(device, key, now));
+        usage.add(device.accounting(key, now));
         if usage.tokens.is_some() {
             tools = device.tools(key).to_vec();
         }
@@ -234,7 +213,7 @@ fn peer(
         system: device.system.clone(),
         synced: device.received_at,
         stale: device.stale,
-        waiting: !feed.ready || (period.derived().is_some() && history.is_none()),
+        waiting: period.derived().is_some() && history.is_none(),
         usage,
         tools,
     }
@@ -288,28 +267,6 @@ impl View {
             (tokens, !device.local(), device.stale)
         });
         self.rows = rows;
-    }
-
-    /// `local` with the usage that the other devices reported.
-    pub(super) fn headline(&self, local: Headline) -> Headline {
-        let peers = self.rows.iter().filter(|device| !device.local());
-        peers.fold(local, |sum, peer| {
-            let tokens = peer.usage.tokens.unwrap_or(0);
-            let (usd, _, unpriced) = peer.usage.price.unwrap_or((0.0, tokens, tokens));
-            Headline {
-                tokens: sum.tokens.map(|total| total + tokens),
-                cost: sum
-                    .cost
-                    .map(|(total, without)| (total + usd, without + unpriced)),
-            }
-        })
-    }
-
-    /// What to say about a total that leaves out a device without a reading.
-    pub(super) fn note(&self, total: Headline) -> Option<Text> {
-        let mut peers = self.rows.iter().filter(|device| !device.local());
-        let partial = total.tokens.is_some() && peers.any(|peer| peer.usage.tokens.is_none());
-        partial.then_some(Text::DashboardPartialDevices)
     }
 
     /// The section on Home. Returns true to open the Devices view.
@@ -659,39 +616,29 @@ mod tests {
     }
 
     #[test]
-    fn a_device_shows_no_old_totals_while_its_hub_reconnects() {
+    fn a_device_keeps_its_last_totals_until_their_period_ends() {
         let now = Utc::now();
         let reported = json!([{"deviceId": "studio", "updatedAt": now,
+            "periodWindows": {"today": {"endsAt": now + chrono::TimeDelta::hours(1)}},
             "periods": {"today": {"totalTokens": 900, "clients": {"codex": 900}}}}]);
-        let mut feed = DeviceFeed {
-            source: DeviceSource::Connected(Default::default()),
-            local_id: None,
-            devices: DeviceSummary::read(&reported, now).into(),
-            published_at: Some(now),
-            ready: true,
-        };
-        let shown = |feed: &DeviceFeed| {
-            let device = peer(feed, &feed.devices[0], None, Period::Today, now);
+        let devices = DeviceSummary::read(&reported, now);
+        let shown = |now| {
+            let device = peer(&devices[0], None, Period::Today, now);
             (device.usage.tokens, device.tools.len())
         };
-        assert_eq!(shown(&feed), (Some(900), 1));
-        feed.ready = false;
-        assert_eq!(shown(&feed), (None, 0));
+        assert_eq!(shown(now), (Some(900), 1));
+        assert_eq!(shown(now + chrono::TimeDelta::hours(2)), (None, 0));
 
-        // Home keeps its row, also until the Hub sent the days of a longer range.
-        let row = |feed: &DeviceFeed, history: Option<&DeviceHistories>, period| {
-            let device = peer(feed, &feed.devices[0], history, period, now);
+        // Home keeps its row until the Hub sent the days of a longer range.
+        let row = |history: Option<&DeviceHistories>, period| {
+            let device = peer(&devices[0], history, period, now);
             (device.on_home(), device.usage.tokens)
         };
         let history = DeviceHistories::read(&json!({"devices": []})).unwrap();
-        for period in [Period::Today, Period::Week, Period::Month] {
-            assert_eq!(row(&feed, None, period), (true, None), "{period:?}");
-        }
-        feed.ready = true;
-        assert_eq!(row(&feed, None, Period::Week), (true, None));
-        // A connected Hub without a reading for the range leaves nothing to wait for.
-        assert_eq!(row(&feed, Some(&history), Period::Week), (false, None));
-        assert_eq!(row(&feed, None, Period::Month), (false, None));
+        assert_eq!(row(None, Period::Week), (true, None));
+        // Without a reading for the range, there is nothing to wait for.
+        assert_eq!(row(Some(&history), Period::Week), (false, None));
+        assert_eq!(row(None, Period::Month), (false, None));
     }
 
     #[test]
@@ -765,8 +712,8 @@ mod tests {
     }
 
     #[test]
-    fn devices_rank_by_usage_and_add_to_the_total() {
-        let mut view = view();
+    fn devices_rank_by_usage() {
+        let view = view();
         let names: Vec<_> = view
             .rows
             .iter()
@@ -778,25 +725,7 @@ mod tests {
         assert_eq!(shown, [("codex", 900), ("newtool", 200), ("", 100)]);
         assert_eq!(tools[0].models[0].1, 600);
 
-        let local = Headline {
-            tokens: Some(290),
-            cost: Ok((0.25, 0)),
-        };
-        let total = view.headline(local);
-        assert_eq!(total.tokens, Some(1_490));
-        assert_eq!(total.cost, Ok((0.75, 100)));
-        let unread = Headline {
-            tokens: None,
-            cost: Err("Reading"),
-        };
-        assert_eq!(view.headline(unread), unread);
-
-        // The laptop has no reading for today.
         assert!(view.rows[2].usage.tokens.is_none());
-        assert!(view.note(total).is_some());
-        assert!(view.note(unread).is_none());
-        view.rows[2].usage = DeviceUsage::from_local(Some(0), None, None, None);
-        assert!(view.note(view.headline(local)).is_none());
     }
 
     #[test]

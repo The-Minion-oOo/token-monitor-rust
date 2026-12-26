@@ -43,9 +43,10 @@ impl TrayApp {
         let lifetime = self.lifetime_overview.as_deref();
         let lifetime = dashboard::verified_lifetime_overview(usage, fresh, lifetime);
         let dates = lifetime.map(|report| report.active_dates.as_ref());
-        let activity = self
-            .activity_view
-            .home(usage.today, usage.history, usage.snapshot, dates);
+        let others = Some(&self.all_devices);
+        let activity =
+            self.activity_view
+                .home(usage.today, usage.history, usage.snapshot, dates, others);
         let days = usage.days(period);
         let priced = usage.detail_for_period(period, fresh, &self.retained_history_days);
         let priced = priced.pricing.is_some();
@@ -58,8 +59,15 @@ impl TrayApp {
             streak: super::activity::activity_streaks(&activity.days)[0],
             active_ms: counts.active_ms,
             peak: match period {
-                Period::AllTime => lifetime.map(|report| report.peak_tokens),
-                _ => days.iter().filter_map(ChartDay::total).max(),
+                Period::AllTime => lifetime.map(|report| {
+                    // The other devices can have made another day the largest one.
+                    let days = activity.days.iter().filter_map(ChartDay::total);
+                    days.max().unwrap_or(0).max(report.peak_tokens)
+                }),
+                _ => {
+                    let days = usage.with(&self.all_devices).days(period);
+                    days.iter().filter_map(ChartDay::total).max()
+                }
             },
             warning: activity.warning,
             loading: !activity.ready,

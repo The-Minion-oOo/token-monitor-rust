@@ -820,6 +820,7 @@ pub(super) mod tests {
             sessions: Vec::new(),
         };
         let lifetime = ModelReport {
+            unsorted: Default::default(),
             day: now.date_naive(),
             tools: [Tool::Codex, Tool::Goose]
                 .map(|tool| {
@@ -1007,6 +1008,7 @@ systemFreeMemoryMb: 16000.0
             ..Default::default()
         };
         let lifetime = ModelReport {
+            unsorted: Default::default(),
             day,
             tools: BTreeMap::from([(Tool::Codex, usage)]),
             models: BTreeMap::from([(

@@ -208,6 +208,7 @@ mod tests {
         }
         let tools = tools.iter().map(|(tool, input)| (*tool, usage(*input)));
         ModelReport {
+            unsorted: Default::default(),
             day: Default::default(),
             tools: tools.collect(),
             models: rows,

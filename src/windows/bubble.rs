@@ -1,7 +1,7 @@
 mod native;
 
 use super::{
-    Action, BenchmarkEvent, Period,
+    Action, BenchmarkEvent, Period, RangeUsage,
     appearance::Palette,
     composition::{self, Drawn, Part, Reader, Typing},
     currency, detail_tokens, dispatch, emit_benchmark,
@@ -570,10 +570,7 @@ impl Bubble {
                 }
                 usage.for_period(period)
             });
-            let tokens = usage
-                .as_ref()
-                .and_then(|usage| usage.totals)
-                .map(|counts| counts.into_iter().sum());
+            let tokens = usage.as_ref().and_then(RangeUsage::tokens);
             let cost = usage.filter(|_| content.shows_cost()).and_then(|usage| {
                 let (usd, unpriced) = usage.pricing?.pricing_totals();
                 (usd.is_finite() && usd >= 0.0).then_some(CostReadout {

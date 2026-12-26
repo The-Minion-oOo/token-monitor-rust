@@ -26,6 +26,7 @@ fn report(day: NaiveDate, scale: u64) -> ModelReport {
         (Tool::Claude, "house-model", usage(60_000, 60_000)),
     ];
     let mut report = ModelReport {
+        unsorted: Default::default(),
         day,
         tools: [
             (Tool::Codex, usage(280_000, 0)),
