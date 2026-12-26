@@ -2,7 +2,7 @@ use super::{fading_line, section_open, text_column, tool_mark, usage_lines};
 use crate::desktop_locale::{Language, Text, fill, language, phrase, text};
 use crate::desktop_look::icons;
 use crate::session_activity::State;
-use crate::transcripts::is_conversation_uuid;
+use crate::transcripts::{is_conversation_uuid, process_tool, transcript_id};
 use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use crate::windows::{
     appearance::Palette,
@@ -32,7 +32,12 @@ pub(in crate::windows) fn claude_process_title(
     if let Some(title) = title {
         return title.to_owned();
     }
-    let name = language.phrase("Claude session");
+    let tool = process_tool(id);
+    let name = language.phrase(match tool {
+        Tool::Codex => "Codex session",
+        _ => "Claude session",
+    });
+    let id = transcript_id(tool, id);
     if is_conversation_uuid(id) {
         format!("{name} · {}", &id[..8])
     } else {
@@ -69,10 +74,9 @@ fn preview_rows<'a>(
     now: DateTime<Utc>,
     limit: usize,
 ) -> impl Iterator<Item = (PreviewRow<'a>, State)> {
-    let measured_claude: BTreeSet<_> = rows
+    let measured: BTreeSet<_> = rows
         .iter()
-        .filter(|row| row.key.0 == Tool::Claude)
-        .map(|row| row.key.1.as_str())
+        .map(|row| (row.key.0, row.key.1.as_str()))
         .collect();
     let mut entries: Vec<_> = rows
         .iter()
@@ -81,7 +85,7 @@ fn preview_rows<'a>(
             (matches!(
                 process.state(now.timestamp_millis()),
                 Some(State::Running | State::Waiting)
-            ) && !measured_claude.contains(id.as_str()))
+            ) && !measured.contains(&(process_tool(id), id.as_str())))
             .then_some(PreviewRow::BeforeUsage(id, process))
         }))
         .collect();
@@ -213,7 +217,7 @@ fn unmeasured_row(
     let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
     let (bounds, [top, lower]) = two_lines(ui, font.size, small.size);
     let mark = egui::pos2(bounds.left() + 5.0, top.center().y);
-    tool_mark(ui, mark, Tool::Claude, palette.text);
+    tool_mark(ui, mark, process_tool(id), palette.text);
     let (left, right) = (bounds.left() + 17.0, bounds.right());
     let end = right - font.size * 2.0;
     let color = palette.text;
@@ -232,7 +236,7 @@ fn unmeasured_row(
     section_open(
         ui,
         bounds,
-        ("home-session", Tool::Claude.index(), id),
+        ("home-session", process_tool(id).index(), id),
         &format!("{name} · {status} · {}", phrase(ui, "Tokens unavailable")),
     )
     .then(|| Open::ClaudeProcess(id.to_owned()))
@@ -669,6 +673,15 @@ mod tests {
             recorded_calls: None,
             metadata: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_session_before_its_usage_is_named_after_its_tool() {
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let log = format!("rollout-2026-12-14T09-10-11-{id}");
+        let name = |id: &str| claude_process_title(Language::English, id, None);
+        assert_eq!(name(id), "Claude session · 990e64b1");
+        assert_eq!(name(&log), "Codex session · 990e64b1");
     }
 
     #[test]

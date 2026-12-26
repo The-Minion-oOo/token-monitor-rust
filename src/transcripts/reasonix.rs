@@ -1,6 +1,6 @@
 use super::{
-    Backing, FILE_LIMIT, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns, add_tool,
-    clean_title, finish_turns, for_reader, model_name, open_local, ordinary, timestamp,
+    Backing, Room, Sources, Transcript, Turn, TurnParser, Turns, add_tool, after_blocks,
+    clean_title, finish_turns, for_reader, model_name, open_local, ordinary, preview, timestamp,
 };
 use crate::usage::wsl::path_is_available;
 use crate::usage::{Config, Session, SessionCost, Tokens, Tool, reasonix_state};
@@ -223,7 +223,7 @@ pub(crate) fn append_sessions(
             let events = directory.join(format!("{stem}.events.jsonl"));
             let transcript = fs::symlink_metadata(&events)
                 .ok()
-                .filter(|meta| meta.is_file() && ordinary(meta) && meta.len() <= FILE_LIMIT)
+                .filter(|meta| meta.is_file() && ordinary(meta))
                 .map(|meta| Transcript {
                     tool: Tool::Reasonix,
                     path: events,
@@ -313,28 +313,76 @@ pub(crate) fn append_sessions(
     }
 }
 
-fn prompt(value: &Value) -> Option<String> {
-    let text = value.as_str().map(str::to_owned).or_else(|| {
-        Some(
-            value
-                .as_array()?
-                .iter()
-                .filter_map(|part| {
-                    part.as_str()
-                        .or_else(|| string(&[part], &["text", "content", "value"]))
-                })
-                .take(32)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    })?;
-    let text = text.trim();
+/// What Reasonix itself puts before a prompt.
+const CONTEXT: [&str; 9] = [
+    "response-language",
+    "reasoning-language",
+    "memory-update",
+    "background-jobs",
+    "active-goal",
+    "autoresearch-runtime",
+    "hook-context",
+    "capability-route",
+    "interrupted-turn-recovery",
+];
+
+/// What was typed, without the blocks that Reasonix wraps around it.
+fn typed(text: &str) -> String {
+    const PLAN: [&str; 2] = [
+        "<memory-compiler-execution>",
+        "</memory-compiler-execution>",
+    ];
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some((before, plan)) = rest.split_once(PLAN[0]) {
+        kept.push_str(before);
+        let Some((plan, after)) = plan.split_once(PLAN[1]) else {
+            rest = "";
+            break;
+        };
+        let plan: Value = serde_json::from_str(plan).unwrap_or_default();
+        let event = string(&[&plan["planner_ir"], &plan], &["source_event"]);
+        // One inside the event itself isn't opened again.
+        kept.push_str(&event.unwrap_or_default().replace(PLAN[0], ""));
+        rest = after;
+    }
+    kept.push_str(rest);
+    let mut text = after_blocks(&kept, &CONTEXT).trim();
+    while let Some(start) = ["delivery-runtime", "memory-recall"]
+        .iter()
+        .find_map(|tag| {
+            let closed = text.ends_with(&format!("</{tag}>"));
+            closed.then(|| text.rfind(&format!("<{tag}>"))).flatten()
+        })
+    {
+        text = text[..start].trim_end();
+    }
+    text.to_owned()
+}
+
+fn prompt(sources: &[&Value], keys: &[&str]) -> Option<String> {
+    let fields = sources
+        .iter()
+        .flat_map(|source| keys.iter().map(|&key| &source[key]));
+    let mut texts = fields.map(|value| match value {
+        Value::Array(parts) => {
+            let texts = parts.iter().filter_map(|part| {
+                part.as_str()
+                    .or_else(|| string(&[part], &["text", "content", "value"]))
+            });
+            typed(&texts.take(32).map(typed).collect::<Vec<_>>().join(" "))
+        }
+        value => typed(value.as_str().unwrap_or_default()),
+    });
+    // The first field is what was typed. The others can be all there is.
+    let text = texts.find(|text| !text.is_empty())?;
     if [
         "<reasoning-language>",
         "<compaction-summary>",
         "Plan approved —",
         "You are already in the executor phase",
         "The previous assistant response",
+        "Summary of earlier conversation",
         "Summary of the earlier conversation",
         "Summary of the later conversation",
         "Continue pursuing the active goal",
@@ -346,7 +394,7 @@ fn prompt(value: &Value) -> Option<String> {
     {
         return None;
     }
-    clean_title(&text[..text.floor_char_boundary(text.len().min(512))])
+    preview([text.as_str()])
 }
 
 enum Message {
@@ -374,8 +422,7 @@ fn tools(target: &mut Vec<String>, source: &Value) {
 fn snapshot_message(record: &Value, fallback: Option<DateTime<Utc>>) -> Message {
     match string(&[record], &["role", "kind"]) {
         Some("user") if record["internal"] != true && record["synthetic"] != true => {
-            first(&[record], &["raw_content", "rawContent", "content", "text"])
-                .and_then(prompt)
+            prompt(&[record], &["raw_content", "rawContent", "content", "text"])
                 .map_or(Message::Ignored, Message::Prompt)
         }
         Some("assistant" | "model")
@@ -411,11 +458,10 @@ impl Legacy {
         if matches!(kind, "user.message" | "user_message") {
             if payload["internal"] != true
                 && payload["synthetic"] != true
-                && let Some(title) = first(
+                && let Some(title) = prompt(
                     &scope,
                     &["raw_content", "rawContent", "content", "text", "message"],
                 )
-                .and_then(prompt)
             {
                 self.messages.push(Message::Prompt(title));
             }
@@ -465,92 +511,98 @@ pub(super) fn read_turns(
     let file = source
         .open()
         .map_err(|_| "Reasonix session transcript is unavailable.")?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let room = Room::new();
     let mut format = None;
     let mut snapshot = Vec::new();
     let mut legacy = Legacy::default();
     let mut records = 0;
-    let scan = for_reader(file.take(FILE_LIMIT + 1), 0, &cancelled, |line| {
-        records += 1;
-        if records > TURN_LIMIT * 10 || std::time::Instant::now() >= deadline {
-            return false;
-        }
-        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-        if line.iter().all(u8::is_ascii_whitespace) {
-            return true;
-        }
-        let Ok(record) = serde_json::from_slice::<Value>(line) else {
-            return false;
-        };
-        let payload = [&record["payload"], &record["data"]]
-            .into_iter()
-            .find(|value| value.is_object())
-            .unwrap_or(&record);
-        let fields = ["event_type", "eventType", "kind", "type"];
-        let root_kind = string(&[&record], &fields).unwrap_or_default();
-        let kind = if root_kind == "event" || root_kind.is_empty() {
-            string(&[payload], &fields).unwrap_or_default()
-        } else {
-            root_kind
-        };
-        let version = record
-            .get("schema_version")
-            .or_else(|| record.get("schemaVersion"));
-        let incoming = if matches!(root_kind, "replace" | "append")
-            && version.and_then(Value::as_u64) == Some(1)
-        {
-            Format::Snapshot
-        } else if version.is_none()
-            && payload
-                .get("schema_version")
-                .or_else(|| payload.get("schemaVersion"))
-                .is_none()
-            && (matches!(
-                kind,
-                "user.message"
-                    | "user_message"
-                    | "model.final"
-                    | "model_final"
-                    | "model.turn.started"
-            ) || kind.starts_with("tool."))
-        {
-            Format::Legacy
-        } else {
-            return false;
-        };
-        if format.as_ref().is_some_and(|format| *format != incoming) {
-            return false;
-        }
-        format = Some(incoming);
-        if format == Some(Format::Snapshot) {
-            let messages = match record.get("messages") {
-                Some(Value::Array(messages)) => messages.as_slice(),
-                None => &[],
-                _ => return false,
+    let scan = for_reader(
+        file,
+        0,
+        || cancelled() || room.is_full(0),
+        |line| {
+            records += 1;
+            if room.is_full(records / 10) {
+                return false;
+            }
+            let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+            if line.iter().all(u8::is_ascii_whitespace) {
+                return true;
+            }
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                return false;
             };
-            if root_kind == "replace" {
-                snapshot.clear();
-            } else if record["message_index"].as_u64() != Some(snapshot.len() as u64) {
+            let payload = [&record["payload"], &record["data"]]
+                .into_iter()
+                .find(|value| value.is_object())
+                .unwrap_or(&record);
+            let fields = ["event_type", "eventType", "kind", "type"];
+            let root_kind = string(&[&record], &fields).unwrap_or_default();
+            let kind = if root_kind == "event" || root_kind.is_empty() {
+                string(&[payload], &fields).unwrap_or_default()
+            } else {
+                root_kind
+            };
+            let version = record
+                .get("schema_version")
+                .or_else(|| record.get("schemaVersion"));
+            let incoming = if matches!(root_kind, "replace" | "append")
+                && version.and_then(Value::as_u64) == Some(1)
+            {
+                Format::Snapshot
+            } else if version.is_none()
+                && payload
+                    .get("schema_version")
+                    .or_else(|| payload.get("schemaVersion"))
+                    .is_none()
+                && (matches!(
+                    kind,
+                    "user.message"
+                        | "user_message"
+                        | "model.final"
+                        | "model_final"
+                        | "model.turn.started"
+                ) || kind.starts_with("tool."))
+            {
+                Format::Legacy
+            } else {
+                return false;
+            };
+            if format.as_ref().is_some_and(|format| *format != incoming) {
                 return false;
             }
-            if snapshot.len() + messages.len() > TURN_LIMIT {
-                return false;
+            format = Some(incoming);
+            if format == Some(Format::Snapshot) {
+                let messages = match record.get("messages") {
+                    Some(Value::Array(messages)) => messages.as_slice(),
+                    None => &[],
+                    _ => return false,
+                };
+                if root_kind == "replace" {
+                    snapshot.clear();
+                } else if record["message_index"].as_u64() != Some(snapshot.len() as u64) {
+                    return false;
+                }
+                if room.is_full((snapshot.len() + messages.len()).saturating_sub(1)) {
+                    return false;
+                }
+                let time = (root_kind == "append").then(|| date(&[&record])).flatten();
+                snapshot.extend(
+                    messages
+                        .iter()
+                        .map(|message| snapshot_message(message, time)),
+                );
+            } else {
+                if room.is_full(legacy.messages.len()) {
+                    return false;
+                }
+                legacy.push(kind, &record, payload);
             }
-            let time = (root_kind == "append").then(|| date(&[&record])).flatten();
-            snapshot.extend(
-                messages
-                    .iter()
-                    .map(|message| snapshot_message(message, time)),
-            );
-        } else {
-            if legacy.messages.len() >= TURN_LIMIT {
-                return false;
-            }
-            legacy.push(kind, &record, payload);
-        }
-        true
-    })
+            true
+        },
+    )
     .map_err(|_| "Could not read the Reasonix session transcript.")?;
+    room.check()?;
     let messages = if format == Some(Format::Snapshot) {
         snapshot
     } else {
@@ -565,17 +617,71 @@ pub(super) fn read_turns(
             Message::Ignored => (),
         }
     }
-    Ok(finish_turns(
-        rows,
-        parser.prompts,
-        scan.complete && scan.next < FILE_LIMIT,
-        true,
-    ))
+    Ok(finish_turns(rows, parser.prompts, scan.complete, true))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_prompt_loses_what_reasonix_put_around_it() {
+        let plan =
+            |body: &str| format!("<memory-compiler-execution>{body}</memory-compiler-execution>");
+        for (record, title) in [
+            (
+                json!({"content":"<active-goal id=\"1\">Ship</active-goal>\n<Hook-Context>x</Hook-Context> Sort shelves\n<delivery-runtime>y</delivery-runtime>\n<memory-recall>z</memory-recall>"}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":["<memory-update>x</memory-update>", {"text":"Sort"}, {"text":"shelves"}]}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":plan("{\"planner_ir\":{\"source_event\":\"Sort shelves\"}}")}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":format!("Sort {} shelves", plan("damaged"))}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":"Sort shelves <memory-compiler-execution>{"}),
+                Some("Sort shelves"),
+            ),
+            // What was typed can be missing from its own field.
+            (
+                json!({"raw_content":"", "content":"Sort shelves"}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"rawContent":"Sort shelves", "content":"Other"}),
+                Some("Sort shelves"),
+            ),
+            (
+                json!({"content":"What does <active-goal>x</active-goal> do?"}),
+                Some("What does <active-goal>x</active-goal> do?"),
+            ),
+            (json!({"content":"<hook-context>x</hook-context>"}), None),
+            (
+                json!({"content":"<active-goal>x</active-goal>Continue pursuing the active goal"}),
+                None,
+            ),
+            (
+                json!({"content":"Summary of earlier conversation (compacted up to here): x"}),
+                None,
+            ),
+        ] {
+            let mut record = record;
+            record["role"] = "user".into();
+            let found = match snapshot_message(&record, None) {
+                Message::Prompt(title) => Some(title),
+                _ => None,
+            };
+            assert_eq!(found.as_deref(), title, "{record}");
+        }
+    }
 
     #[test]
     fn untracked_reasonix_sessions_are_left_out() {

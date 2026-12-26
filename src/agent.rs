@@ -32,7 +32,6 @@ use serde_json::Value;
 use settings::{Role, Settings, environment_secret};
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -253,7 +252,10 @@ impl Identity {
 }
 
 /// Makes sure that no other program on this computer sends the same usage to this Hub.
-fn claim_usage(folder: Option<&Path>, hub: &str) -> io::Result<Option<File>> {
+fn claim_usage(
+    folder: Option<&Path>,
+    hub: &str,
+) -> io::Result<Option<profile_json::DirectoryLock>> {
     let claim = |folder| {
         // A program that only looks is done soon, also on a busy computer.
         for _ in 0..20 {
@@ -276,7 +278,7 @@ fn claim_usage(folder: Option<&Path>, hub: &str) -> io::Result<Option<File>> {
 }
 
 /// Without the lock nothing can be agreed, and the agent sends all the same.
-fn unchecked() -> Option<File> {
+fn unchecked() -> Option<profile_json::DirectoryLock> {
     warn("Could not check whether another program sends the usage of this computer.");
     None
 }
@@ -637,7 +639,7 @@ impl Report for Lines {
 /// The right to send the usage of this computer to a Hub.
 enum Turn {
     Now {
-        _claim: Option<File>,
+        _claim: Option<profile_json::DirectoryLock>,
     },
     /// Another program has it. This is the folder it is taken in, and the name of the Hub.
     Later(PathBuf, String),
@@ -655,7 +657,7 @@ impl Turn {
     }
 
     /// Waits for it. The result keeps it.
-    async fn wait(&self, report: &impl Report) -> io::Result<Option<File>> {
+    async fn wait(&self, report: &impl Report) -> io::Result<Option<profile_json::DirectoryLock>> {
         let Self::Later(folder, hub) = self else {
             return Ok(None);
         };
@@ -680,7 +682,7 @@ struct Sender {
     cache: PathBuf,
     /// Where the app on this computer has its prices.
     app_cache: Option<PathBuf>,
-    _lock: Option<File>,
+    _lock: Option<profile_json::DirectoryLock>,
     turn: Turn,
     _temporary: Option<tempfile::TempDir>,
 }

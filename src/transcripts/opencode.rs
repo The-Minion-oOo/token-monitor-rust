@@ -1,19 +1,21 @@
 use super::{
-    DatabaseRevision, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns, clean_title,
+    DatabaseRevision, Operation, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
     finish_turns, model_name, ordinary, sqlite::Database,
 };
 use crate::usage::{Config, Session, Tokens, Tool};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CStr;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const LEGACY: &CStr = c"SELECT id, data, time_created, NULL FROM message WHERE session_id = ?1 ORDER BY time_created, id LIMIT 10001";
-const CURRENT: &CStr = c"SELECT id, data, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq LIMIT 10001";
-const PARTS: &CStr = c"SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY time_created, id LIMIT 50001";
+const LEGACY: &CStr = c"SELECT id, data, time_created, NULL FROM message WHERE session_id = ?1 ORDER BY time_created, id";
+const CURRENT: &CStr =
+    c"SELECT id, data, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq";
+const PARTS: &CStr =
+    c"SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY time_created, id";
 
 pub(super) fn add_sources(
     config: &Config,
@@ -144,6 +146,7 @@ impl Message {
                 add_tool(&mut tools, name);
             }
         }
+        let summary = value["summary"] == true;
         let turn = (kind == Kind::Reply
             || (kind == Kind::Compaction && (tokens.is_object() || cost.is_some())))
         .then(|| Turn {
@@ -155,6 +158,8 @@ impl Message {
             cache_write: count(&tokens["cache"]["write"]),
             reasoning: count(&tokens["reasoning"]),
             reported_cost: cost,
+            operation: (summary || kind == Kind::Compaction)
+                .then_some(Operation::CompactionSummary),
             tools,
             ..Turn::default()
         });
@@ -167,7 +172,7 @@ impl Message {
                 .as_str()
                 .filter(|id| id.len() <= 512)
                 .map(str::to_owned),
-            summary: value["summary"] == true,
+            summary,
             time,
         }
     }
@@ -198,7 +203,7 @@ fn messages(
     db: &Database,
     query: &CStr,
     key: &str,
-    stop: &impl Fn() -> bool,
+    stop: &impl Fn(usize) -> bool,
 ) -> (Vec<Message>, bool) {
     let Some(mut stmt) = db.prepare(query) else {
         return (Vec::new(), true);
@@ -206,7 +211,7 @@ fn messages(
     let mut messages = Vec::new();
     let mut valid = true;
     let complete = stmt.scan(key, |row| {
-        if stop() || messages.len() >= TURN_LIMIT {
+        if stop(messages.len()) {
             return false;
         }
         if let Some(id) = row.text(0).filter(|id| id.len() <= 512)
@@ -237,14 +242,22 @@ struct Parts {
     subtask: bool,
 }
 
-fn parts(db: &Database, key: &str, stop: &impl Fn() -> bool) -> (BTreeMap<String, Parts>, bool) {
+/// What the older messages are made of. Only prompts keep their text.
+fn parts(
+    db: &Database,
+    key: &str,
+    legacy: &[Message],
+    stop: &impl Fn(usize) -> bool,
+) -> (BTreeMap<String, Parts>, bool) {
+    let prompts = legacy.iter().filter(|row| row.kind == Kind::Prompt);
+    let prompts: BTreeSet<_> = prompts.map(|row| row.id.as_str()).collect();
     let Some(mut stmt) = db.prepare(PARTS) else {
         return (BTreeMap::new(), true);
     };
     let mut parts = BTreeMap::<String, Parts>::new();
     let mut count = 0;
     let complete = stmt.scan(key, |row| {
-        if stop() || count >= 50_000 || parts.len() >= TURN_LIMIT {
+        if stop(parts.len().max(count / 10)) {
             return false;
         }
         count += 1;
@@ -255,7 +268,7 @@ fn parts(db: &Database, key: &str, stop: &impl Fn() -> bool) -> (BTreeMap<String
         {
             let entry = parts.entry(id.to_owned()).or_default();
             match value["type"].as_str() {
-                Some("text") if entry.prompt.len() < 512 => {
+                Some("text") if entry.prompt.len() < 512 && prompts.contains(id) => {
                     if let Some(text) = value["text"].as_str() {
                         if !entry.prompt.is_empty() {
                             entry.prompt.push(' ');
@@ -291,6 +304,10 @@ fn reconcile(
             if let Some(part) = parts.get(&message.id) {
                 if message.kind == Kind::Prompt {
                     message.prompt = preview(&part.prompt);
+                    // OpenCode asks for a compaction in a message of its own.
+                    if part.compaction && message.prompt.is_none() {
+                        message.kind = Kind::Other;
+                    }
                 }
                 if let Some(turn) = &mut message.turn {
                     turn.tools.clone_from(&part.tools);
@@ -304,7 +321,7 @@ fn reconcile(
         .enumerate()
         .map(|(i, row)| (row.id.as_str(), i))
         .collect();
-    let legacy_users: std::collections::BTreeSet<_> = legacy
+    let legacy_users: BTreeSet<_> = legacy
         .iter()
         .filter(|row| row.kind == Kind::Prompt)
         .map(|row| row.id.clone())
@@ -371,21 +388,21 @@ pub(super) fn read_turns(
     let db = Database::open(&path)
         .filter(Database::begin)
         .ok_or("Could not read the OpenCode database.")?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let stop = || cancelled() || Instant::now() >= deadline;
+    let room = Room::new();
+    let stop = |replies: usize| cancelled() || room.is_full(replies);
     let session = revision.session.as_str();
     let (current, current_complete, legacy, legacy_complete, parts, parts_complete) = db
-        .with_progress(&stop, || {
+        .with_progress(&|| stop(0), || {
             let (current, current_complete) = messages(&db, CURRENT, session, &stop);
-            let (legacy, legacy_complete) = if stop() {
+            let (legacy, legacy_complete) = if stop(0) {
                 (Vec::new(), false)
             } else {
                 messages(&db, LEGACY, session, &stop)
             };
-            let (parts, parts_complete) = if legacy.is_empty() || stop() {
-                (BTreeMap::new(), !stop())
+            let (parts, parts_complete) = if legacy.is_empty() || stop(0) {
+                (BTreeMap::new(), !stop(0))
             } else {
-                parts(&db, session, &stop)
+                parts(&db, session, &legacy, &stop)
             };
             (
                 current,
@@ -396,12 +413,10 @@ pub(super) fn read_turns(
                 parts_complete,
             )
         });
+    room.check()?;
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     for message in reconcile(current, legacy, &parts) {
-        if stop() || rows.len() >= TURN_LIMIT {
-            return Ok(finish_turns(rows, parser.prompts, false, false));
-        }
         message.push(&mut parser, &mut rows);
     }
     let complete = current_complete && legacy_complete && parts_complete;
@@ -440,5 +455,91 @@ fn reconcile_reasoning(rows: &mut [Turn], summary: Tokens) {
         for row in rows {
             row.reasoning_separate = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcripts::{Backing, sqlite::write_fixture};
+
+    fn read(statements: &[&str]) -> Turns {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("opencode.db");
+        write_fixture(&path, statements);
+        let revision = DatabaseRevision {
+            session: "ses_1".into(),
+            tokens: Default::default(),
+            last_active_ms: None,
+            wal: None,
+        };
+        let source = Transcript {
+            tool: Tool::OpenCode,
+            root: path.parent().unwrap().to_owned(),
+            path,
+            modified: None,
+            len: 0,
+            backing: Backing::OpenCode(revision),
+        };
+        super::super::read_turns(&source, || false).unwrap()
+    }
+
+    type Outline<'a> = (Vec<(Option<&'a str>, usize)>, Vec<(Option<Operation>, u64)>);
+
+    /// Each prompt with the number of its replies, and the kind and input of each row.
+    fn outline(turns: &Turns) -> Outline<'_> {
+        let groups = turns.groups.iter();
+        let rows = turns.rows.iter();
+        (
+            groups
+                .map(|group| (group.title.as_deref(), group.reply_count))
+                .collect(),
+            rows.map(|row| (row.operation, row.input)).collect(),
+        )
+    }
+
+    #[test]
+    fn a_compaction_is_not_a_reply() {
+        let turns = read(&[
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)",
+            r#"INSERT INTO session_message VALUES
+                ('m1','ses_1','user',1,1,'{"text":"Sort the shelves"}'),
+                ('m2','ses_1','assistant',2,2,'{"tokens":{"input":10,"output":1}}'),
+                ('m3','ses_1','compaction',3,3,'{"tokens":{"input":70,"output":7}}'),
+                ('m4','ses_1','assistant',4,4,'{"tokens":{"input":20,"output":2}}')"#,
+        ]);
+        assert!(turns.complete);
+        let summary = Some(Operation::CompactionSummary);
+        assert_eq!(
+            outline(&turns),
+            (
+                vec![(Some("Sort the shelves"), 2)],
+                vec![(None, 10), (summary, 70), (None, 20)]
+            )
+        );
+    }
+
+    #[test]
+    fn an_older_compaction_is_neither_a_prompt_nor_a_reply() {
+        let turns = read(&[
+            "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+            "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+            r#"INSERT INTO message VALUES
+                ('m1','ses_1',1,'{"role":"user"}'),
+                ('m2','ses_1',2,'{"role":"assistant","parentID":"m1","tokens":{"input":10}}'),
+                ('m3','ses_1',3,'{"role":"user"}'),
+                ('m4','ses_1',4,'{"role":"assistant","parentID":"m3","summary":true,"tokens":{"input":70}}')"#,
+            r#"INSERT INTO part VALUES
+                ('p1','m1','ses_1',1,'{"type":"text","text":"Sort the shelves"}'),
+                ('p2','m3','ses_1',3,'{"type":"compaction","auto":true}')"#,
+        ]);
+        let summary = Some(Operation::CompactionSummary);
+        assert_eq!(
+            outline(&turns),
+            (
+                vec![(Some("Sort the shelves"), 1)],
+                vec![(None, 10), (summary, 70)]
+            )
+        );
     }
 }

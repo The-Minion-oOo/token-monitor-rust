@@ -1,6 +1,6 @@
 use super::{
-    Backing, DatabaseRevision, LINE_LIMIT, Operation, Sources, TURN_LIMIT, Transcript, Turn,
-    TurnParser, Turns, clean_title, finish_turns, is_conversation_uuid, ordinary, sqlite::Database,
+    Backing, DatabaseRevision, LINE_LIMIT, Operation, Room, Sources, Transcript, Turn, TurnParser,
+    Turns, clean_title, finish_turns, is_conversation_uuid, ordinary, sqlite::Database,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tool, shared_model_label};
@@ -233,6 +233,15 @@ fn without_task_line(request: &str) -> &str {
     if named { rest } else { request }
 }
 
+/// How the reply starts. The rest of a long one is left out.
+fn reply_text(response: &Fields) -> Option<String> {
+    let text = [8, 1].map(|field| response.text(field));
+    let text = text.iter().find(|text| !text.is_empty())?;
+    let start = &text[..text.floor_char_boundary(1024)];
+    let more = if start.len() < text.len() { "…" } else { "" };
+    Some(format!("{start}{more}"))
+}
+
 /// One answer of a model, as the scanner counts it.
 struct Generation {
     response: String,
@@ -333,9 +342,10 @@ pub(super) fn read_turns(
         // The tables must show the same moment of a conversation that goes on.
         .filter(Database::begin)
         .ok_or(UNREADABLE)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let stop = || cancelled() || Instant::now() >= deadline;
-    let (events, complete) = db.with_progress(&stop, || events(&db, changed.ok(), &stop))?;
+    let room = Room::new();
+    let stop = |replies: usize| cancelled() || room.is_full(replies);
+    let (events, complete) = db.with_progress(&|| stop(0), || events(&db, changed.ok(), &stop))?;
+    room.check()?;
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     for event in events {
@@ -353,7 +363,7 @@ pub(super) fn read_turns(
 fn events(
     db: &Database,
     changed: Option<std::time::SystemTime>,
-    stop: &impl Fn() -> bool,
+    stop: &impl Fn(usize) -> bool,
 ) -> Result<(Vec<Event>, bool), &'static str> {
     let has = |name: &str| {
         let mut found = false;
@@ -399,7 +409,7 @@ fn events(
             {
                 generations.add(index, generation);
             }
-            !stop() && generations.all.len() < TURN_LIMIT
+            !stop(generations.all.len())
         });
     }
 
@@ -417,7 +427,7 @@ fn events(
     complete &= steps.rows(|row| {
         // Without a prompt, its replies would belong to the one before it.
         oversized = [2, 3].iter().any(|column| row.size(*column) > LINE_LIMIT);
-        if oversized || stop() || events.len() >= 2 * TURN_LIMIT {
+        if oversized || stop(events.len() / 2) {
             return false;
         }
         let payload = Fields::read(row.blob(2).unwrap_or_default());
@@ -435,7 +445,8 @@ fn events(
         }
         debug_assert_eq!(row.integer(1), Some(PLANNER_RESPONSE));
         let response = payload.message(20);
-        let said = [8, 1].iter().any(|field| !response.text(*field).is_empty());
+        let text = reply_text(&response);
+        let said = text.is_some();
         let time = details.message(1).time();
         let step = row.integer(0).and_then(|step| step.try_into().ok());
         let place = generations.of(
@@ -457,12 +468,14 @@ fn events(
             Turn {
                 time: turn.time.or(time).or(started),
                 operation: (!said).then_some(Operation::Usage),
+                text,
                 ..turn
             }
         } else if said {
             Turn {
                 time,
                 unavailable: true,
+                text,
                 ..Turn::default()
             }
         } else {
@@ -632,6 +645,9 @@ mod tests {
                 (300, 11, false, None),
             ]
         );
+        let texts: Vec<_> = turns.rows.iter().map(|row| row.text.as_deref()).collect();
+        let last = Some("Sorted.");
+        assert_eq!(texts, [Some("Done."), Some("One more thing."), None, last]);
         let first = &turns.rows[0];
         assert_eq!((first.reasoning, first.total()), (5, 151));
         assert_eq!(first.time.unwrap().timestamp(), 1_798_000_100);
@@ -639,6 +655,13 @@ mod tests {
             first.model.as_deref(),
             Some(shared_model_label("claude-opus-4-7"))
         );
+    }
+
+    #[test]
+    fn a_long_antigravity_reply_keeps_its_start() {
+        let turns = read(&[asked(0, "Hello"), answer(1, &"é".repeat(2_000), "")]).unwrap();
+        let text = turns.rows[0].text.as_deref().unwrap();
+        assert_eq!(text, "é".repeat(512) + "…");
     }
 
     #[test]

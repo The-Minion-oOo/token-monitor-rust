@@ -10,7 +10,6 @@ use crate::profile_json;
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,7 +72,7 @@ impl Files {
     }
 
     /// Waits a moment for a page that just closed or another window.
-    fn lock(&self) -> io::Result<File> {
+    fn lock(&self) -> io::Result<profile_json::DirectoryLock> {
         let mut tries = 40;
         loop {
             match profile_json::lock_directory(&self.profile, LOCK) {

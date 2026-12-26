@@ -1,12 +1,12 @@
 use super::{
-    Backing, FILE_LIMIT, Operation, Sources, TURN_LIMIT, Transcript, Turn, TurnParser, Turns,
-    clean_title, finish_turns, for_reader, model_name, open_local, ordinary,
+    Backing, Operation, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
+    finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview, read_error,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
 use chrono::DateTime;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -31,12 +31,26 @@ fn log_rank(name: &str) -> Option<u64> {
 /// The first bytes of a zstd file.
 pub(super) const ZSTD: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
+/// A small compressed log can expand to any size.
+pub(super) const EXPANDED_LIMIT: u64 = 512 * 1024 * 1024;
+
+struct Expanded<R>(io::Take<R>);
+
+impl<R: Read> Read for Expanded<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.0.limit() == 0 && !buffer.is_empty() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.read(buffer)
+    }
+}
+
 pub(super) fn reader(file: File) -> io::Result<Box<dyn Read>> {
     let mut file = BufReader::new(file);
     if file.fill_buf()?.starts_with(&ZSTD) {
         let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
         decoder.window_log_max(27)?;
-        Ok(Box::new(decoder))
+        Ok(Box::new(Expanded(decoder.take(EXPANDED_LIMIT))))
     } else {
         Ok(Box::new(file))
     }
@@ -57,13 +71,44 @@ fn parse_line(line: &[u8]) -> Option<Value> {
     serde_json::from_slice(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)).ok()
 }
 
+/// The folders in a session folder, and its newest log.
+fn session_log(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, fs::Metadata)>) {
+    let mut folders = Vec::new();
+    let mut preferred: Option<(u64, PathBuf, fs::Metadata)> = None;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !ordinary(&meta) {
+            continue;
+        }
+        let path = entry.path();
+        if meta.is_dir() {
+            folders.push(path);
+        } else if meta.is_file()
+            && let Some(rank) = entry.file_name().to_str().and_then(log_rank)
+            && preferred.as_ref().is_none_or(|(best, existing, _)| {
+                rank > *best || (rank == *best && path < *existing)
+            })
+        {
+            preferred = Some((rank, path, meta));
+        }
+    }
+    (folders, preferred.map(|(_, path, meta)| (path, meta)))
+}
+
+/// Finds the log of each session, first in the folder where it was found before.
 pub(super) fn add_sources(
     config: &Config,
     sources: &mut Sources,
+    known: &mut BTreeMap<String, PathBuf>,
     running: &RunningDistributions,
     cancelled: &impl Fn() -> bool,
 ) {
-    if !sources.keys().any(|(tool, _)| *tool == Tool::Dsh) {
+    let mut wanted: BTreeSet<_> = sources
+        .iter()
+        .filter(|((tool, _), source)| *tool == Tool::Dsh && source.transcript.is_none())
+        .map(|((_, id), _)| id.clone())
+        .collect();
+    if wanted.is_empty() {
         return;
     }
     let root = dsh_sessions(&config.scanner_home);
@@ -76,38 +121,24 @@ pub(super) fn add_sources(
         return;
     };
     let mut folders = vec![root.clone()];
-    while let Some(folder) = folders.pop() {
+    folders.extend(wanted.iter().filter_map(|id| known.get(id).cloned()));
+    while !wanted.is_empty()
+        && let Some(folder) = folders.pop()
+    {
         if cancelled() {
             return;
         }
-        let mut preferred: Option<(u64, PathBuf, fs::Metadata)> = None;
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if !ordinary(&meta) {
-                continue;
-            }
-            let path = entry.path();
-            if meta.is_dir() {
-                folders.push(path);
-            } else if meta.is_file()
-                && let Some(rank) = entry.file_name().to_str().and_then(log_rank)
-                && preferred.as_ref().is_none_or(|(best, existing, _)| {
-                    rank > *best || (rank == *best && path < *existing)
-                })
-            {
-                preferred = Some((rank, path, meta));
-            }
-        }
-        let Some((_, path, meta)) = preferred else {
-            continue;
-        };
+        let (inner, log) = session_log(&folder);
+        folders.extend(inner);
+        let Some((path, meta)) = log else { continue };
         let Some(id) = header_id(&path).or_else(|| folder.file_name()?.to_str().map(str::to_owned))
         else {
             continue;
         };
-        if let Some(source) = sources.get_mut(&(Tool::Dsh, id))
-            && source.transcript.is_none()
+        if wanted.remove(&id)
+            && let Some(source) = sources.get_mut(&(Tool::Dsh, id.clone()))
         {
+            known.insert(id, folder);
             source.transcript = Some(Transcript {
                 tool: Tool::Dsh,
                 path,
@@ -131,24 +162,10 @@ fn prompt(content: &Value) -> Option<String> {
         .iter()
         .filter(|block| block["type"] == "image")
         .count();
-    let mut text = match images {
-        0 => String::new(),
-        1 => "[image] ".to_owned(),
-        count => format!("[{count} images] "),
-    };
-    for block in content {
-        if block["type"] == "text"
-            && let Some(part) = block["text"].as_str()
-        {
-            let end = part.floor_char_boundary(part.len().min(512 - text.len()));
-            text.push_str(&part[..end]);
-            if text.len() >= 512 {
-                break;
-            }
-            text.push(' ');
-        }
-    }
-    clean_title(&text)
+    let marker = image_marker(images);
+    let texts = content.iter().filter(|block| block["type"] == "text");
+    let texts = texts.filter_map(|block| block["text"].as_str());
+    preview(marker.as_deref().into_iter().chain(texts))
 }
 
 fn entry(record: &Value, session_id: &str) -> Option<Entry> {
@@ -264,40 +281,51 @@ pub(super) fn read_turns(
         .open()
         .and_then(reader)
         .map_err(|_| "DeepSeek Harness transcript is unavailable.")?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let room = Room::new();
     let mut entries = Vec::new();
     let mut session_id = None;
     let mut legacy_cut = None;
     let mut tagged_cut = None;
     let mut seeded = false;
     let mut valid = true;
-    let scan = for_reader(file.take(FILE_LIMIT + 1), 0, &cancelled, |line| {
-        if entries.len() >= TURN_LIMIT * 2 || std::time::Instant::now() >= deadline {
-            return false;
-        }
-        let Some(record) = parse_line(line) else {
-            valid &= line.iter().all(u8::is_ascii_whitespace);
-            return true;
-        };
-        if record["type"] == "session" && session_id.is_none() {
-            session_id = Some(record["id"].as_str().unwrap_or_default().to_owned());
-            legacy_cut = record["seedLength"].as_i64();
-            seeded = record["isSeeded"] == true;
-        } else if record["type"] == "session/end-seed"
-            && record["data"]["inherited"] == true
-            && let Some(seq) = record["seq"].as_i64()
-        {
-            tagged_cut = Some(seq);
-        } else if let Some(entry) = entry(&record, session_id.as_deref().unwrap_or_default()) {
-            entries.push((session_id.is_some(), record["seq"].as_i64(), entry));
-        }
-        true
-    });
+    let scan = for_reader(
+        file,
+        0,
+        || cancelled() || room.is_full(0),
+        |line| {
+            if room.is_full(entries.len() / 2) {
+                return false;
+            }
+            let Some(record) = parse_line(line) else {
+                valid &= line.iter().all(u8::is_ascii_whitespace);
+                return true;
+            };
+            if record["type"] == "session" && session_id.is_none() {
+                session_id = Some(record["id"].as_str().unwrap_or_default().to_owned());
+                legacy_cut = record["seedLength"].as_i64();
+                seeded = record["isSeeded"] == true;
+            } else if record["type"] == "session/end-seed"
+                && record["data"]["inherited"] == true
+                && let Some(seq) = record["seq"].as_i64()
+            {
+                tagged_cut = Some(seq);
+            } else if let Some(entry) = entry(&record, session_id.as_deref().unwrap_or_default()) {
+                entries.push((session_id.is_some(), record["seq"].as_i64(), entry));
+            }
+            true
+        },
+    );
     let complete = match scan {
-        Ok(scan) => scan.complete && valid && scan.next < FILE_LIMIT,
+        Ok(scan) => scan.complete && valid,
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && !entries.is_empty() => false,
-        Err(_) => return Err("Could not read the DeepSeek Harness transcript."),
+        Err(error) => {
+            return Err(read_error(
+                &error,
+                "Could not read the DeepSeek Harness transcript.",
+            ));
+        }
     };
+    room.check()?;
     let cut = legacy_cut.or(seeded.then_some(tagged_cut).flatten());
     let mut seen = BTreeSet::new();
     let mut parser = TurnParser::default();

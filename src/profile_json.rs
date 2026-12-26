@@ -11,7 +11,18 @@ use std::path::{Path, PathBuf};
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
-pub(crate) fn lock_directory(path: &Path, name: &str) -> io::Result<File> {
+/// A locked file. Dropping it unlocks the file even if a program that is just being started still
+/// has a copy of it, as on Unix between fork and exec.
+#[derive(Debug)]
+pub(crate) struct DirectoryLock(pub(crate) File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock_directory(path: &Path, name: &str) -> io::Result<DirectoryLock> {
     fs::create_dir_all(path)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -26,7 +37,7 @@ pub(crate) fn lock_directory(path: &Path, name: &str) -> io::Result<File> {
             format!("Could not lock the state directory. {source}"),
         )
     })?;
-    Ok(lock)
+    Ok(DirectoryLock(lock))
 }
 
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
@@ -301,6 +312,32 @@ mod tests {
         assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
         drop(first);
         lock_directory(root.path(), "app.lock").unwrap();
+    }
+
+    #[cfg(all(unix, desktop))]
+    #[test]
+    fn a_lock_is_free_again_while_programs_start() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let mut command = std::process::Command::new("true");
+                        let _ = crate::platform::in_background(&mut command).status();
+                    }
+                });
+            }
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut refused = 0;
+            while std::time::Instant::now() < end {
+                refused += usize::from(lock_directory(root.path(), "app.lock").is_err());
+            }
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(refused, 0);
+        });
     }
 
     #[cfg(desktop)]

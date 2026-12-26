@@ -7,8 +7,10 @@ use super::project_roots::Project;
 use super::wsl::RunningDistributions;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::platform::local_directory;
-use crate::session_activity::{Context, Live, Reading, Setup, State};
-use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
+use crate::session_activity::{Context, Live, Reading, Setup, State, recent_rollouts};
+use crate::transcripts::{
+    ClaudeActivityCatalog, SessionSource, Sources, TitleCache, process_tool, transcript_id,
+};
 use chrono::{DateTime, NaiveDate, Utc};
 
 pub(crate) const HOME_DEFAULT_ROWS: u8 = 5;
@@ -39,6 +41,7 @@ fn recently_active(last_active_ms: Option<i64>, now_ms: i64) -> bool {
     active_within(ACTIVITY_MS, last_active_ms, now_ms)
 }
 
+/// A session that works before its usage is recorded: a Claude process, or a log Codex just wrote.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClaudeProcessSession {
     pub(crate) since_ms: i64,
@@ -278,7 +281,7 @@ impl HomeSessions {
             .iter()
             .skip(usize::from(HOME_MAX_ROWS))
             .filter(|session| {
-                session.tool == Tool::Claude
+                matches!(session.tool, Tool::Claude | Tool::Codex)
                     || (session.tool.records_activity()
                         && active_within(READING_MS, session.last_active_ms, now_ms))
             })
@@ -328,14 +331,20 @@ impl HomeSessions {
         let now_ms = now.timestamp_millis();
         let mut claude = self.read_claude(config, now_ms, &cancelled);
         let (mut rows, today_keys) = self.measured_candidates(&claude, now_ms, limit);
+        let started = self.started_codex(config, now);
+        if !started.is_empty() {
+            self.lease_poll_at
+                .get_or_insert_with(|| Instant::now() + claude_activity::POLL_INTERVAL);
+        }
         let keys: BTreeSet<_> = rows
             .iter()
             .enumerate()
             .filter(|(index, row)| {
-                row.key.0.records_activity()
+                (row.key.0.records_activity() || row.key.0 == Tool::Dsh)
                     && (*index < limit || (today_keys.contains(&row.key) && row.readable(now)))
             })
             .map(|(_, row)| row.key.clone())
+            .chain(started.iter().cloned())
             .collect();
         let title_deadline = Instant::now() + LOOKUP_BUDGET;
         let keys_changed = keys != self.lookup_keys;
@@ -421,6 +430,38 @@ impl HomeSessions {
                 }
             }
         }
+        let mut codex = BTreeMap::new();
+        for key in started {
+            let found = self.sources.get(&key);
+            let found = found.and_then(|source| Some((source, source.transcript.as_ref()?)));
+            let Some((source, transcript)) = found else {
+                continue;
+            };
+            let known = previous.remove(&key);
+            let reading = if cancelled() || Instant::now() >= activity_deadline {
+                known
+            } else {
+                transcript.live(now, known.as_ref()).ok()
+            };
+            let Some(reading) = reading else { continue };
+            if reading.live.state != State::Idle {
+                let since_ms = self.last_published.claude.get(&key.1);
+                let process = ClaudeProcessSession {
+                    since_ms: since_ms.map_or(now_ms, |process| process.since_ms),
+                    lease: claude_activity::Lease::new(reading.live.state, now_ms),
+                    source: source.clone(),
+                    source_search_complete: true,
+                };
+                codex.insert(key.1.clone(), process);
+            }
+            self.readings.insert(key, reading);
+        }
+        for row in rows.iter_mut().filter(|row| row.key.0 == Tool::Codex) {
+            // It was resumed today and has no usage of today yet.
+            if let Some(process) = codex.get(&row.key.1) {
+                row.lease = Some(process.lease);
+            }
+        }
         let roots = config
             .default_roots()
             .into_iter()
@@ -445,6 +486,7 @@ impl HomeSessions {
                 .unwrap_or_default();
             process.source_search_complete = complete;
         }
+        claude.append(&mut codex);
         if cancelled() {
             return None;
         }
@@ -558,6 +600,27 @@ impl HomeSessions {
         (rows, today_keys)
     }
 
+    /// The logs Codex just wrote on this PC for sessions without usage today.
+    fn started_codex(&self, config: &Config, now: DateTime<Utc>) -> Vec<Key> {
+        if !config.tracks(Tool::Codex) {
+            return Vec::new();
+        }
+        let measured: BTreeSet<_> = self
+            .today
+            .iter()
+            .chain(&self.extra_live_today)
+            .filter(|row| row.key.0 == Tool::Codex)
+            .map(|row| transcript_id(Tool::Codex, &row.key.1))
+            .collect();
+        config
+            .roots()
+            .filter(|(tool, root)| *tool == Tool::Codex && local_directory(root) == Some(true))
+            .flat_map(|(_, root)| recent_rollouts(&root, now))
+            .filter(|id| !measured.contains(transcript_id(Tool::Codex, id)))
+            .map(|id| (Tool::Codex, id))
+            .collect()
+    }
+
     fn read_claude(
         &mut self,
         config: &Config,
@@ -596,10 +659,9 @@ impl HomeSessions {
                 );
             }
             if !registry.complete {
-                for (id, row) in previous
-                    .iter()
-                    .filter(|(_, row)| row.expires_after(now_ms).is_some())
-                {
+                for (id, row) in previous.iter().filter(|(id, row)| {
+                    process_tool(id) == Tool::Claude && row.expires_after(now_ms).is_some()
+                }) {
                     claude.entry(id.clone()).or_insert_with(|| row.clone());
                 }
             }
@@ -1018,6 +1080,72 @@ mod tests {
         // The files found by the lookup before are not opened either.
         home.next_lookup = Some(Instant::now() + LOOKUP_RETRY);
         assert_eq!(update(&mut home, &running), 0);
+    }
+
+    #[test]
+    fn a_codex_log_is_shown_before_its_first_usage() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let folder = recent_folder(&config, now);
+        let write = |number: u32, event: &str| {
+            let session = codex_session(&config, now, number, 1, event);
+            let old = config.codex_home.join("sessions/2026/12/14");
+            let name = format!("{}.jsonl", session.id);
+            std::fs::rename(old.join(&name), folder.join(&name)).unwrap();
+            session
+        };
+        let started = write(1, "task_started");
+        let ended = write(2, "task_complete");
+        let measured = write(3, "task_started");
+        let mut home = HomeSessions::default();
+        let mut today = Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![measured],
+        };
+        home.today(&today);
+        let update = |home: &mut HomeSessions| {
+            let projects = |_, _| BTreeMap::new();
+            let shown = home.update(&config, now, 5, &Default::default(), projects, || false);
+            let shown = shown.unwrap();
+            home.published(&shown);
+            shown
+        };
+        let shown = update(&mut home);
+        assert_eq!(shown.claude.keys().collect::<Vec<_>>(), [&started.id]);
+        let row = &shown.claude[&started.id];
+        assert_eq!(row.state(now.timestamp_millis()), Some(State::Running));
+        assert!(row.source.transcript.is_some());
+        assert!(home.retry_at().is_some());
+
+        // A resumed session keeps its own row, which shows that it runs.
+        let mut before = ended.clone();
+        before.id.clone_from(&started.id);
+        before.last_active_ms = Some(now.timestamp_millis() - 20 * 60 * MINUTE_MS);
+        let yesterday = Snapshot {
+            day: now.date_naive().pred_opt().unwrap(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![before],
+        };
+        home.previous_recent = yesterday.sessions.iter().map(HomeSession::new).collect();
+        let shown = update(&mut home);
+        let resumed = shown.recorded.iter().find(|row| row.key.1 == started.id);
+        assert_eq!(resumed.unwrap().state(now), State::Running);
+
+        // Its first usage today replaces the row.
+        today.sessions.push(started);
+        home.today(&today);
+        assert!(update(&mut home).claude.is_empty());
+    }
+
+    /// The folder where Codex starts its sessions today.
+    fn recent_folder(config: &Config, now: DateTime<Utc>) -> std::path::PathBuf {
+        let day = now.with_timezone(&chrono::Local).format("%Y/%m/%d");
+        let folder = config.codex_home.join("sessions").join(day.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
     }
 
     #[test]

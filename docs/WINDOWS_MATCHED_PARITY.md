@@ -1127,6 +1127,12 @@ Both Home windows showed the saved title and 290 recorded tokens. Rust also show
 | Empty detail | [Window capture](assets/windows-matched/claude-before-reply-rust-detail.jpg) | [Window capture](assets/windows-matched/claude-before-reply-javis-detail.jpg) |
 | Home with the saved title | [Window capture](assets/windows-matched/claude-before-reply-rust-home.jpg) | [Window capture](assets/windows-matched/claude-before-reply-javis-home.jpg) |
 
+### Reminders in Claude Code prompts
+
+Claude Code and its editor extensions put reminders and the open file into the message of a prompt. Rust leaves out those parts and shows the text I typed. Javis v0.114.0 leaves out the whole prompt when one of its text parts starts with a reminder, so its replies move to the prompt before it. The open file stays part of the text. I read this in its source and tested Rust with generated logs. I kept this difference on purpose. A command that follows typed text also leaves that text in place.
+
+Codex sometimes writes a token count without usage between a tool and the next reply. Rust still names the tool under that reply, while Javis v0.114.0 drops it.
+
 ## Windows session reply token and price layout
 
 Both Windows apps opened the same generated Claude Code prompt on Today in Light and Dark at 340 × 550 and 900 × 700 with 100% scaling. Both showed 130 and 160 tokens, with the same input, output, and cache counts. The two replies had the same $0.001612 session estimate before formatting.

@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, ReadDir};
@@ -24,9 +25,52 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-const FILE_LIMIT: u64 = 128 * 1024 * 1024;
 const LINE_LIMIT: u64 = 16 * 1024 * 1024;
-const TURN_LIMIT: usize = 10_000;
+/// Far more replies than a session has. It keeps the memory bounded.
+const TURN_LIMIT: usize = if cfg!(test) { 1_000 } else { 500_000 };
+const TOO_LONG: &str = "This session is too long to show its replies.";
+
+/// How much of a session is read. Its log can be of any length, since it is read line by line.
+struct Room {
+    deadline: Instant,
+    full: Cell<bool>,
+}
+
+impl Room {
+    fn new() -> Self {
+        // A busy PC can take much longer for the long logs of a test.
+        let seconds = if cfg!(test) { 600 } else { 20 };
+        Self {
+            deadline: Instant::now() + Duration::from_secs(seconds),
+            full: Cell::new(false),
+        }
+    }
+
+    /// Whether there is no room after this many replies.
+    fn is_full(&self, replies: usize) -> bool {
+        let full = replies >= TURN_LIMIT || Instant::now() >= self.deadline;
+        self.full.set(self.full.get() || full);
+        full
+    }
+
+    /// A part of a session would look like the whole one, so it isn't shown.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.full.get() {
+            Err(TOO_LONG)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What to tell about a log that could not be read to its end.
+fn read_error(error: &io::Error, other: &'static str) -> &'static str {
+    if error.kind() == io::ErrorKind::FileTooLarge {
+        TOO_LONG
+    } else {
+        other
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transcript {
@@ -75,7 +119,7 @@ impl Transcript {
         let Ok(metadata) = fs::symlink_metadata(&self.path) else {
             return false;
         };
-        if !metadata.is_file() || !ordinary(&metadata) || metadata.len() > FILE_LIMIT {
+        if !metadata.is_file() || !ordinary(&metadata) {
             return false;
         }
         self.modified = metadata.modified().ok();
@@ -140,7 +184,7 @@ impl Transcript {
 fn open_local(path: &Path) -> io::Result<File> {
     let file = open_ordinary(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || !ordinary(&meta) || meta.len() > FILE_LIMIT {
+    if !meta.is_file() || !ordinary(&meta) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(file)
@@ -190,8 +234,11 @@ impl ClaudeTitle {
 
 #[derive(Default)]
 pub struct TitleCache {
+    /// Claude Code, CodeBuddy, WorkBuddy and DeepSeek Harness write their titles into their logs.
     claude: BTreeMap<PathBuf, (Transcript, ClaudeTitle)>,
     codex: CodexTitles,
+    /// The folder of each DeepSeek Harness session that was found.
+    dsh: BTreeMap<String, PathBuf>,
     desktop: claude_desktop::Store,
     home: HomeWalk,
     folders: BTreeMap<(Tool, String), (Transcript, Option<String>)>,
@@ -421,11 +468,11 @@ impl TitleCache {
         let roots = roots
             .into_iter()
             .filter(|(tool, _)| *tool != Tool::Antigravity);
+        self.add_dsh(config, &mut catalog, &running, &cancelled);
         if !self.scan_roots(roots, &mut catalog, Walk::Details, &running, &cancelled) {
             return catalog;
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
-        dsh::add_sources(config, &mut catalog.sources, &running, &cancelled);
         self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
         catalog
     }
@@ -476,6 +523,7 @@ impl TitleCache {
             &cancelled,
         );
         codex_work::add_titles(config, &mut catalog.sources);
+        self.add_dsh(config, &mut catalog, running, &cancelled);
         let complete = self.scan_roots(
             config
                 .roots()
@@ -489,6 +537,32 @@ impl TitleCache {
         catalog.more_titles |= !complete;
         self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
         catalog
+    }
+
+    fn add_dsh(
+        &mut self,
+        config: &Config,
+        catalog: &mut Catalog,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        dsh::add_sources(
+            config,
+            &mut catalog.sources,
+            &mut self.dsh,
+            running,
+            cancelled,
+        );
+        let mut deadline = None;
+        for ((tool, _), source) in &mut catalog.sources {
+            if *tool == Tool::Dsh
+                && let Some(transcript) = source.transcript.clone()
+            {
+                let found = self.claude_title(&transcript, &mut deadline, cancelled);
+                found.fill(source);
+                catalog.more_titles |= found.pending();
+            }
+        }
     }
 
     fn add_desktop_titles(
@@ -531,13 +605,16 @@ impl TitleCache {
             }
         }
         for (key, mut source) in walk.found {
+            if sources[&key].transcript.is_some() {
+                continue;
+            }
             let Some(transcript) = &mut source.transcript else {
                 continue;
             };
             if !running.reaches(&transcript.path) || !transcript.refresh_stamp() {
                 continue;
             }
-            if key.0 == Tool::Claude {
+            if names_logs(key.0) {
                 let transcript = transcript.clone();
                 let found = self.claude_title(&transcript, &mut title_deadline, cancelled);
                 found.fill(&mut source);
@@ -545,9 +622,10 @@ impl TitleCache {
             }
             sources.insert(key, source);
         }
+        // The logs of DeepSeek Harness are in none of these roots.
         let mut remaining = sources
-            .values()
-            .filter(|source| source.transcript.is_none())
+            .iter()
+            .filter(|((tool, _), source)| *tool != Tool::Dsh && source.transcript.is_none())
             .count();
         let mut scanned = walk.visited;
         'roots: for (tool, dir) in roots.filter(|(_, dir)| running.reaches(dir)) {
@@ -638,7 +716,7 @@ impl TitleCache {
                                 len: meta.len(),
                                 backing: Backing::Jsonl,
                             };
-                            if tool == Tool::Claude && purpose != Walk::Locate {
+                            if names_logs(tool) && purpose != Walk::Locate {
                                 let found =
                                     self.claude_title(&transcript, &mut title_deadline, cancelled);
                                 found.fill(source);
@@ -707,7 +785,13 @@ impl TitleCache {
             let tools: BTreeSet<_> = unknown.iter().map(|(tool, _)| *tool).collect();
             let roots = roots().filter(|(tool, _)| tools.contains(tool));
             self.scan_roots(roots, &mut catalog, Walk::Locate, running, cancelled);
-            dsh::add_sources(config, &mut catalog.sources, running, cancelled);
+            dsh::add_sources(
+                config,
+                &mut catalog.sources,
+                &mut self.dsh,
+                running,
+                cancelled,
+            );
             if !cancelled() {
                 self.without_transcript.extend(missing(&catalog.sources));
             }
@@ -774,11 +858,8 @@ impl TitleCache {
                 for_lines(
                     file,
                     state.next,
-                    || false,
+                    || Instant::now() >= deadline || cancelled(),
                     |line| {
-                        if Instant::now() >= deadline || cancelled() {
-                            return false;
-                        }
                         // Skip ordinary message records without parsing their content.
                         let kind = claude_line(line);
                         if kind == ClaudeLine::Reply {
@@ -791,10 +872,12 @@ impl TitleCache {
                             let slot = match value["type"].as_str() {
                                 Some("custom-title") => Some((&mut state.custom, "customTitle")),
                                 Some("ai-title") => Some((&mut state.generated, "aiTitle")),
+                                Some("session/title") => Some((&mut state.generated, "data")),
                                 _ => None,
                             };
                             if let Some((slot, key)) = slot
-                                && let Some(title) = value[key].as_str().and_then(clean_title)
+                                && let title = value[key].as_str().or(value[key]["title"].as_str())
+                                && let Some(title) = title.and_then(clean_title)
                             {
                                 *slot = Some(title);
                             }
@@ -816,13 +899,20 @@ impl TitleCache {
                     scan.done
                 }
                 Err(_) => {
-                    state.failures = state.failures.saturating_add(1);
+                    // Newer usage can interrupt this at any time.
+                    let failed = u8::from(!cancelled());
+                    state.failures = state.failures.saturating_add(failed);
                     false
                 }
             };
         }
         state
     }
+}
+
+/// Whether a tool writes its titles into its logs like Claude Code.
+fn names_logs(tool: Tool) -> bool {
+    tool == Tool::Claude || tool.is_buddy()
 }
 
 #[derive(Eq, PartialEq)]
@@ -840,7 +930,7 @@ fn claude_line(line: &[u8]) -> ClaudeLine {
     let mut words = line.split(|&byte| byte == b'"');
     while let Some(word) = words.next() {
         match word {
-            b"custom-title" | b"ai-title" => return ClaudeLine::Title,
+            b"custom-title" | b"ai-title" | b"session/title" => return ClaudeLine::Title,
             b"user" | b"assistant" => role = role.or(Some(word)),
             b"isSidechain" | b"isApiErrorMessage" => {
                 own &= !words
@@ -924,14 +1014,12 @@ impl CodexTitles {
                 let scan = for_lines(
                     file,
                     self.next,
-                    || false,
+                    || Instant::now() >= deadline || cancelled(),
                     |line| {
-                        if Instant::now() >= deadline || cancelled() {
-                            return false;
-                        }
                         if let Ok(value) = serde_json::from_slice::<Value>(line)
                             && let Some(id) = value["id"].as_str()
-                            && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
+                            && let Some(title) =
+                                value["thread_name"].as_str().and_then(thread_title)
                         {
                             self.names.insert(id.to_owned(), title);
                         }
@@ -1016,7 +1104,7 @@ impl CodexTitles {
                         thread.title = [row.name, row.title]
                             .into_iter()
                             .flatten()
-                            .find_map(clean_title);
+                            .find_map(thread_title);
                     }
                     if !std::mem::replace(&mut thread.seen, true) {
                         thread.review = match row.thread_source {
@@ -1105,6 +1193,15 @@ pub(crate) fn transcript_id(tool: Tool, stem: &str) -> &str {
     stem
 }
 
+/// The tool of a session that has no usage yet. Codex names it after its log.
+pub(crate) fn process_tool(id: &str) -> Tool {
+    if id.starts_with("rollout-") {
+        Tool::Codex
+    } else {
+        Tool::Claude
+    }
+}
+
 pub(crate) type SharedCodexTitles = BTreeMap<[u8; 32], String>;
 
 pub(crate) fn codex_title_key(id: &str) -> Option<[u8; 32]> {
@@ -1150,7 +1247,8 @@ pub(crate) fn shared_codex_titles(
             return false;
         };
         if let Some(key) = value["id"].as_str().and_then(codex_title_key) {
-            if let Some(title) = crate::hub::titles::canonical_title(&value["thread_name"]) {
+            let title = value["thread_name"].as_str().map(without_file_links);
+            if let Some(title) = crate::hub::titles::canonical_title(&title.into()) {
                 titles.insert(key, title);
             } else {
                 titles.remove(&key);
@@ -1166,6 +1264,72 @@ pub(crate) fn shared_codex_titles(
         && before.len() == after.len()
         && before.modified().ok() == after.modified().ok())
     .then_some(titles)
+}
+
+fn thread_title(title: &str) -> Option<String> {
+    clean_title(&without_file_links(title))
+}
+
+/// Codex writes an attached file into the name of a thread as `[@name](file://…)`.
+fn without_file_links(title: &str) -> String {
+    without(title, "[@", |link| {
+        let name = link.find(']')?;
+        let end = link[name..]
+            .starts_with("](file://")
+            .then(|| link[name..].find(')'))??;
+        Some(name + end + 1)
+    })
+}
+
+/// Leaves out what begins with `mark`, up to the end that `end` finds in it.
+fn without(text: &str, mark: &str, end: impl Fn(&str) -> Option<usize>) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(mark) {
+        let (own, next) = match end(&rest[start..]) {
+            Some(end) => (start, start + end),
+            None => (start + mark.len(), start + mark.len()),
+        };
+        kept.push_str(&rest[..own]);
+        rest = &rest[next..];
+    }
+    kept + rest
+}
+
+fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let own = text.get(..name.len())?;
+    own.eq_ignore_ascii_case(name).then(|| &text[name.len()..])
+}
+
+/// The text after the closed `<tag>` blocks that a tool put before it.
+fn after_blocks<'a>(mut text: &'a str, tags: &[&str]) -> &'a str {
+    loop {
+        text = text.trim_start();
+        let rest = tags.iter().find_map(|tag| {
+            let block = after_name(text.strip_prefix('<')?, tag)?;
+            if !block.starts_with(['>', ' ', '\n', '\t']) {
+                return None;
+            }
+            let mut ends = block.match_indices("</");
+            ends.find_map(|(at, _)| after_name(&block[at + 2..], tag)?.strip_prefix('>'))
+        });
+        let Some(rest) = rest else { return text };
+        text = rest;
+    }
+}
+
+/// The start of a prompt, from all its text. A prompt can hold a whole transcript.
+fn preview<'a>(parts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut text = String::new();
+    for part in parts {
+        let part = part.trim_start();
+        text.push_str(&part[..part.floor_char_boundary(part.len().min(512 - text.len()))]);
+        if text.len() >= 512 {
+            break;
+        }
+        text.push(' ');
+    }
+    clean_title(&text)
 }
 
 fn clean_title(title: &str) -> Option<String> {
@@ -1191,10 +1355,10 @@ fn has_extension(path: &Path, extension: &str) -> bool {
         .is_some_and(|own| own.eq_ignore_ascii_case(extension))
 }
 
-/// The name of a log without its compression. Only Claude's are read compressed, and only when
-/// the log itself is gone.
+/// The name of a log without its compression. Only those of Claude and Codex are read compressed,
+/// and only when the log itself is gone.
 fn log_name(tool: Tool, path: &Path) -> Option<PathBuf> {
-    let compressed = tool == Tool::Claude && has_extension(path, "zst");
+    let compressed = matches!(tool, Tool::Claude | Tool::Codex) && has_extension(path, "zst");
     let log = if compressed {
         path.with_extension("")
     } else {
@@ -1203,7 +1367,8 @@ fn log_name(tool: Tool, path: &Path) -> Option<PathBuf> {
     (has_extension(&log, "jsonl") && !(compressed && log.is_file())).then_some(log)
 }
 
-// Keep one bounded buffer even if a tool writes a large image record.
+/// Keeps one bounded buffer even if a tool writes a large image record. A stop leaves the scan
+/// where it was, unless a compressed log hasn't come that far again.
 fn for_lines(
     mut file: File,
     next: u64,
@@ -1214,11 +1379,19 @@ fn for_lines(
     if file.read(&mut start)? == start.len() && start == dsh::ZSTD {
         file.rewind()?;
         let mut input = dsh::reader(file)?;
-        io::copy(&mut input.by_ref().take(next), &mut io::sink())?;
-        return for_reader(input.take(FILE_LIMIT - next), next, cancelled, consume);
+        let mut before = input.by_ref().take(next);
+        while before.limit() > 0 {
+            if cancelled() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if io::copy(&mut before.by_ref().take(1 << 20), &mut io::sink())? == 0 {
+                break;
+            }
+        }
+        return for_reader(input, next, cancelled, consume);
     }
     file.seek(SeekFrom::Start(next))?;
-    for_reader(file.take(FILE_LIMIT - next), next, cancelled, consume)
+    for_reader(file, next, cancelled, consume)
 }
 
 fn for_reader(
@@ -1233,7 +1406,12 @@ fn for_reader(
     let mut oversized = false;
     loop {
         if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
+            return Ok(LineScan {
+                next,
+                done: false,
+                complete: false,
+                oversized,
+            });
         }
         line.clear();
         if (&mut reader)
@@ -1260,7 +1438,18 @@ fn for_reader(
             }
             complete = false;
             oversized = true;
-            next += (line.len() + reader.skip_until(b'\n')?) as u64;
+            next += line.len() as u64;
+            // The rest of the line can be endless. After a stop it goes on from here.
+            while !cancelled() {
+                let buffer = reader.fill_buf()?;
+                let end = buffer.iter().position(|&byte| byte == b'\n');
+                let skipped = end.map_or(buffer.len(), |end| end + 1);
+                reader.consume(skipped);
+                next += skipped as u64;
+                if end.is_some() || skipped == 0 {
+                    break;
+                }
+            }
             continue;
         }
         if !consume(&line) {
@@ -1297,6 +1486,9 @@ pub struct Turn {
     pub reported_cost: Option<f64>,
     #[serde(skip)]
     pub tools: Vec<String>,
+    /// How the reply starts, for tools whose replies are shown with their words.
+    #[serde(skip)]
+    pub text: Option<String>,
     #[serde(skip)]
     pub reply_number: usize,
     #[serde(skip)]
@@ -1384,67 +1576,175 @@ struct TurnParser {
     codex_totals: Option<[u64; 4]>,
     claude_rows: HashMap<(bool, String), usize>,
     buddy_rows: HashMap<String, usize>,
-    buddy_tools: Vec<String>,
+    /// Tools that ran since the last counted reply.
+    tools: Vec<String>,
+    codex_prompt: Option<CodexPrompt>,
     prompts: Vec<String>,
     next_prompt: Option<String>,
 }
 
-fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
-    if tool.uses_pi_transcript() {
-        return pi::prompt(value);
+/// Codex can record a prompt as an event, as a message to the model, or as both in any order.
+struct CodexPrompt {
+    event: bool,
+    paired: bool,
+    /// Without its images, which the two records can count differently.
+    typed: String,
+}
+
+/// What Codex itself writes in the name of the user.
+const CODEX_CONTEXT: [&str; 8] = [
+    "# agents.md instructions",
+    "<environment_context>",
+    "<hook_prompt",
+    "<skill>",
+    "<subagent_notification>",
+    "<turn_aborted>",
+    "<user_instructions>",
+    "<user_shell_command>",
+];
+
+fn codex_request(text: &str) -> &str {
+    text.split_once("## My request for Codex:")
+        .map_or(text, |(_, prompt)| prompt)
+}
+
+/// A prompt in a Codex log without the context that Codex added: whether its event gave it, what
+/// was typed, and that with its images.
+fn codex_prompt(value: &Value) -> Option<(bool, String, String)> {
+    let payload = &value["payload"];
+    let injected = |text: &str| {
+        let text = text.trim_start().as_bytes();
+        CODEX_CONTEXT.iter().any(|start| {
+            text.get(..start.len())
+                .is_some_and(|text| text.eq_ignore_ascii_case(start.as_bytes()))
+        })
+    };
+    match (value["type"].as_str()?, payload["type"].as_str()?) {
+        ("event_msg", "user_message") => {
+            let text = payload["message"].as_str().unwrap_or_default();
+            if injected(text) {
+                return None;
+            }
+            let images = ["images", "local_images"].iter();
+            let images = images.filter_map(|key| Some(payload[key].as_array()?.len()));
+            let marker = image_marker(images.sum());
+            let text = codex_request(text);
+            let title = preview(marker.as_deref().into_iter().chain([text]))?;
+            Some((true, preview([text]).unwrap_or_default(), title))
+        }
+        ("response_item", "message") if payload["role"] == "user" => {
+            // Newer versions name what each part is.
+            let kinds = &payload["internal_chat_message_metadata_passthrough"];
+            let kinds = kinds["content_item_kinds"].as_array();
+            let written = |index: usize, text: Option<&str>| match kinds {
+                Some(kinds) => kinds
+                    .get(index)
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("user.")),
+                None => !text.is_some_and(injected),
+            };
+            let parts = payload["content"].as_array()?.iter().enumerate();
+            let parts: Vec<_> = parts
+                .filter(|(index, part)| written(*index, part["text"].as_str()))
+                .map(|(_, part)| part)
+                .collect();
+            let images = parts.iter().filter(|part| part["type"] == "input_image");
+            let marker = image_marker(images.count());
+            let texts = parts.iter().filter(|part| part["type"] == "input_text");
+            let texts = texts.filter_map(|part| part["text"].as_str());
+            // Codex puts an image between two tags of its own.
+            let texts = texts.filter(|text| {
+                let tag = text.trim();
+                tag != "</image>"
+                    && !(tag.starts_with("<image") && tag.find('>') == Some(tag.len() - 1))
+            });
+            let texts: Vec<_> = texts.map(codex_request).collect();
+            let typed = preview(texts.iter().copied()).unwrap_or_default();
+            let title = preview(marker.as_deref().into_iter().chain(texts))?;
+            Some((false, typed, title))
+        }
+        _ => None,
     }
-    let text = match tool {
-        Tool::Codex => {
-            let payload = &value["payload"];
-            if value["type"] != "event_msg" || payload["type"] != "user_message" {
-                return None;
-            }
-            let text = payload["message"].as_str()?;
-            text.split_once("## My request for Codex:")
-                .map_or(text, |(_, prompt)| prompt)
-        }
-        Tool::Claude => {
-            if value["type"] != "user"
-                || value["isMeta"] == true
-                || value["isSidechain"] == true
-                || value["isSynthetic"] == true
-            {
-                return None;
-            }
-            let content = &value["message"]["content"];
-            if let Some(parts) = content.as_array() {
-                if parts.iter().any(|part| part["type"] == "tool_result") {
-                    return None;
-                }
-                parts.iter().find_map(|part| {
-                    (part["type"] == "text")
-                        .then(|| part["text"].as_str())
-                        .flatten()
-                })?
-            } else {
-                content.as_str()?
-            }
-        }
+}
+
+/// The name of a tool that Codex called.
+fn codex_tool(value: &Value) -> Option<String> {
+    let payload = &value["payload"];
+    let kind = payload["type"].as_str()?;
+    let call = match value["type"].as_str()? {
+        "response_item" => kind.strip_suffix("_call")?,
+        "event_msg" if kind == "mcp_tool_call_end" => "",
         _ => return None,
-    }
-    .trim_start();
-    if [
-        "[Image: source:",
-        "[Request interrupted",
-        "Base directory for this skill:",
-        "<command-",
-        "<local-command-",
-        "<bash-",
-        "<system-reminder>",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
+    };
+    let name = ["name", "tool_name", "tool"]
+        .iter()
+        .find_map(|key| payload[key].as_str());
+    // A call of a built-in tool has only a type.
+    let unnamed = !matches!(call, "function" | "custom_tool");
+    clean_title(name.or(unnamed.then_some(call))?)
+}
+
+/// What Claude Code writes as the user around commands, interruptions and skills.
+const CLAUDE_NOTICES: [&str; 2] = ["[Request interrupted", "Base directory for this skill:"];
+const CLAUDE_COMMANDS: [&str; 9] = [
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+];
+
+/// A prompt in a Claude Code log, from all the text that was typed.
+fn claude_prompt(value: &Value) -> Option<String> {
+    if value["type"] != "user"
+        || value["isMeta"] == true
+        || value["isSidechain"] == true
+        || value["isSynthetic"] == true
     {
         return None;
     }
-    // A turn may carry a full transcript-sized prompt. The view only uses a preview.
-    let end = text.floor_char_boundary(text.len().min(512));
-    clean_title(&text[..end])
+    let content = &value["message"]["content"];
+    let parts = content.as_array();
+    let parts = parts.map_or(std::slice::from_ref(content), Vec::as_slice);
+    let count = |kind: &str| parts.iter().filter(|part| part["type"] == kind).count();
+    if count("tool_result") != 0 {
+        return None;
+    }
+    let texts = parts.iter().filter_map(|part| match &part["type"] {
+        kind if kind == "text" => part["text"].as_str(),
+        _ => part.as_str(),
+    });
+    let mut typed = Vec::new();
+    let mut notice = false;
+    for text in texts {
+        let context = ["system-reminder", "ide_opened_file", "ide_selection"];
+        let text = after_blocks(text, &context);
+        // What follows a command belongs to it.
+        notice = CLAUDE_NOTICES.iter().any(|start| text.starts_with(start))
+            || after_blocks(text, &CLAUDE_COMMANDS).len() < text.len();
+        if notice {
+            break;
+        }
+        if text.starts_with("<system-reminder>") {
+            continue;
+        }
+        // The path of an image that is a part of its own.
+        typed.push(without(text, "[Image:", |link| Some(link.find(']')? + 1)));
+    }
+    let images = if notice { 0 } else { count("image") };
+    preview(typed.iter().map(String::as_str)).or_else(|| image_marker(images))
+}
+
+fn image_marker(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("[image]".to_owned()),
+        _ => Some(format!("[{count} images]")),
+    }
 }
 
 fn model_name(value: &Value) -> Option<String> {
@@ -1474,7 +1774,7 @@ fn codex_counts(usage: &Value) -> [u64; 4] {
 impl TurnParser {
     fn push_buddy(&mut self, value: &Value, rows: &mut Vec<Turn>) {
         if let Some(prompt) = buddy::prompt(value) {
-            self.buddy_tools.clear();
+            self.tools.clear();
             self.next_prompt = Some(prompt);
             return;
         }
@@ -1483,11 +1783,11 @@ impl TurnParser {
         };
         let Some(id) = response.id else {
             if let Some(mut turn) = response.turn {
-                turn.tools = std::mem::take(&mut self.buddy_tools);
+                turn.tools = std::mem::take(&mut self.tools);
                 add_tool(&mut turn.tools, response.tool);
                 self.push_reply(turn, rows);
             } else {
-                add_tool(&mut self.buddy_tools, response.tool);
+                add_tool(&mut self.tools, response.tool);
             }
             return;
         };
@@ -1577,8 +1877,34 @@ impl TurnParser {
             cache_read,
             reasoning: reasoning.min(output),
             model: self.model.clone(),
+            tools: std::mem::take(&mut self.tools),
             ..Turn::default()
         })
+    }
+
+    /// Starts a prompt unless another Codex record already gave it.
+    fn push_codex_prompt(&mut self, event: bool, typed: String, title: String) {
+        if let Some(last) = &mut self.codex_prompt {
+            if last.event != event && !last.paired && last.typed == typed {
+                last.paired = true;
+                last.event = true;
+                if event && let Some(shown) = &mut self.next_prompt {
+                    *shown = title;
+                }
+                return;
+            }
+            // Context that Codex adds to a prompt doesn't rename it.
+            if last.event && !event && self.next_prompt.is_some() {
+                return;
+            }
+        }
+        self.tools.clear();
+        self.next_prompt = Some(title);
+        self.codex_prompt = Some(CodexPrompt {
+            event,
+            paired: false,
+            typed,
+        });
     }
 
     fn claude(value: &Value) -> Option<Turn> {
@@ -1610,8 +1936,20 @@ impl TurnParser {
             self.push_buddy(value, rows);
             return;
         }
-        if let Some(title) = prompt_title(tool, value) {
-            self.next_prompt = Some(title);
+        if tool == Tool::Codex {
+            if let Some((event, typed, title)) = codex_prompt(value) {
+                self.push_codex_prompt(event, typed, title);
+                return;
+            }
+            add_tool(&mut self.tools, codex_tool(value));
+        }
+        let prompt = match tool {
+            Tool::Claude => claude_prompt(value),
+            tool if tool.uses_pi_transcript() => pi::prompt(value),
+            _ => None,
+        };
+        if prompt.is_some() {
+            self.next_prompt = prompt;
             return;
         }
         let turn = match tool {
@@ -1700,38 +2038,44 @@ pub fn read_turns(
         io::ErrorKind::NotFound => "Transcript not found on this machine.",
         _ => "Could not read the transcript. Please try again.",
     })?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let room = Room::new();
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     let mut records_valid = true;
     let mut saw_session_meta = false;
     let mut canonical_session_id = None;
-    let scan = for_lines(file, 0, &cancelled, |line| {
-        if rows.len() >= TURN_LIMIT || Instant::now() >= deadline {
-            return false;
-        }
-        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            records_valid &= line.iter().all(u8::is_ascii_whitespace);
-            return true;
-        };
-        if source.tool == Tool::Codex && !saw_session_meta && value["type"] == "session_meta" {
-            saw_session_meta = true;
-            canonical_session_id = value["payload"]["id"]
-                .as_str()
-                .map(str::trim)
-                .filter(|id| is_conversation_uuid(id))
-                .map(str::to_owned);
-        }
-        parser.push(source.tool, &value, &mut rows);
-        true
-    })
-    .map_err(|_| "Could not read the transcript. Please try again.")?;
+    let scan = for_lines(
+        file,
+        0,
+        || cancelled() || room.is_full(0),
+        |line| {
+            if room.is_full(rows.len()) {
+                return false;
+            }
+            let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+            let Ok(value) = serde_json::from_slice::<Value>(line) else {
+                records_valid &= line.iter().all(u8::is_ascii_whitespace);
+                return true;
+            };
+            if source.tool == Tool::Codex && !saw_session_meta && value["type"] == "session_meta" {
+                saw_session_meta = true;
+                canonical_session_id = value["payload"]["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| is_conversation_uuid(id))
+                    .map(str::to_owned);
+            }
+            parser.push(source.tool, &value, &mut rows);
+            true
+        },
+    )
+    .map_err(|error| read_error(&error, "Could not read the transcript. Please try again."))?;
     if scan.oversized {
         return Err(
             "A transcript entry exceeds the 16 MiB limit. Session details cannot be loaded.",
         );
     }
+    room.check()?;
     let mut turns = finish_turns(
         rows,
         parser.prompts,
@@ -1818,7 +2162,13 @@ mod tests {
                 .title
                 .is_some();
             let mut sources = Sources::from([(dsh.clone(), SessionSource::default())]);
-            dsh::add_sources(&config, &mut sources, &running, &|| false);
+            dsh::add_sources(
+                &config,
+                &mut sources,
+                &mut BTreeMap::new(),
+                &running,
+                &|| false,
+            );
             let shared = shared_codex_titles(&config, &running, || false).unwrap();
             (named, sources[&dsh].transcript.is_some(), shared.len())
         };
@@ -1954,9 +2304,281 @@ mod tests {
             rows.iter().map(|row| row.prompt).collect::<Vec<_>>(),
             [1, 1, 2]
         );
-        assert_eq!(prompt_title(Tool::Codex, &json!({"type":"event_msg","payload":{
-            "type":"user_message","message":"Editor context\n## My request for Codex: Summarize the count."
-        }})).as_deref(), Some("Summarize the count."));
+        let event = codex_event("Editor context\n## My request for Codex: Summarize the count.");
+        let title = "Summarize the count.".to_owned();
+        assert_eq!(codex_prompt(&event), Some((true, title.clone(), title)));
+    }
+
+    /// Reads Codex records like a whole log, and gives its groups with the tools of each reply.
+    fn codex_groups(records: &[Value]) -> Vec<(Option<String>, Vec<Vec<String>>)> {
+        let mut parser = TurnParser::default();
+        let mut rows = Vec::new();
+        for record in records {
+            parser.push(Tool::Codex, record, &mut rows);
+        }
+        let turns = finish_turns(rows, parser.prompts, true, false);
+        let tools = |group: &PromptGroup| turns.rows[group.replies.clone()].to_vec();
+        turns
+            .groups
+            .iter()
+            .map(|group| {
+                let tools = tools(group).into_iter().map(|row| row.tools).collect();
+                (group.title.clone(), tools)
+            })
+            .collect()
+    }
+
+    fn codex_event(text: &str) -> Value {
+        json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+    }
+
+    fn codex_item(parts: &[&str]) -> Value {
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|text| json!({"type":"input_text","text":text}))
+            .collect();
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":parts}})
+    }
+
+    fn codex_reply(input: u64) -> Value {
+        json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":{"input_tokens":input,"output_tokens":0}}}})
+    }
+
+    #[test]
+    fn codex_replies_name_the_tools_that_ran_before_them() {
+        let call = |kind: &str, name: Value| json!({"type":"response_item","payload":{"type":kind,"name":name}});
+        let groups = codex_groups(&[
+            codex_event("Count the shelves"),
+            call("function_call", "shell".into()),
+            call("function_call", "shell".into()),
+            call("custom_tool_call", "apply_patch".into()),
+            call("web_search_call", Value::Null),
+            call("function_call_output", "ignored".into()),
+            codex_reply(10),
+            codex_reply(20),
+            // An empty count is not a reply, so the tools stay for the next one.
+            call("function_call", "view_image".into()),
+            codex_reply(0),
+            codex_reply(30),
+            call("function_call", "update_plan".into()),
+            codex_event("Count the boxes"),
+            codex_reply(40),
+        ]);
+        let first = ["shell", "apply_patch", "web_search"];
+        assert_eq!(
+            groups,
+            [
+                (
+                    Some("Count the shelves".to_owned()),
+                    vec![
+                        first.into_iter().map(str::to_owned).collect(),
+                        vec![],
+                        vec!["view_image".to_owned()]
+                    ]
+                ),
+                (Some("Count the boxes".to_owned()), vec![vec![]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_prompts_are_read_from_either_record_and_counted_once() {
+        let titles = |records: &[Value]| -> Vec<_> {
+            let groups = codex_groups(records).into_iter();
+            groups.map(|(title, _)| title.unwrap_or_default()).collect()
+        };
+        // Only the message to the model, with what Codex put before it.
+        let own = [
+            codex_item(&["# AGENTS.md instructions for C:/shop\n\nBe brief."]),
+            codex_item(&["<environment_context>\n<cwd>C:/shop</cwd>\n</environment_context>"]),
+            codex_item(&["Sort the", "shelves"]),
+            codex_reply(10),
+            codex_item(&["<turn_aborted>\nStopped\n</turn_aborted>"]),
+            codex_reply(20),
+            codex_item(&["continue"]),
+            codex_reply(30),
+            codex_item(&["continue"]),
+            codex_reply(40),
+        ];
+        assert_eq!(titles(&own), ["Sort the shelves", "continue", "continue"]);
+        // Both records in either order, with a reply or added context between them.
+        let both = [
+            codex_item(&["Sort the shelves"]),
+            codex_event("Sort the shelves"),
+            codex_item(&["<new_context>Added</new_context>"]),
+            codex_reply(10),
+            codex_event("continue"),
+            codex_reply(20),
+            codex_item(&["continue"]),
+            codex_reply(30),
+            codex_event("continue"),
+            codex_item(&["continue"]),
+            codex_reply(40),
+        ];
+        assert_eq!(titles(&both), ["Sort the shelves", "continue", "continue"]);
+        // Newer versions say which parts were typed.
+        let mut named = codex_item(&["<new_context>Added</new_context>", "<skill> is a tag"]);
+        named["payload"]["internal_chat_message_metadata_passthrough"] =
+            json!({"content_item_kinds":["context.new","user.text"]});
+        assert_eq!(titles(&[named, codex_reply(10)]), ["<skill> is a tag"]);
+    }
+
+    #[test]
+    fn claude_prompts_keep_all_typed_text_and_name_images() {
+        let prompt =
+            |content: Value| claude_prompt(&json!({"type":"user","message":{"content":content}}));
+        let text = |text: &str| json!({"type":"text","text":text});
+        let image = || json!({"type":"image","source":{}});
+        for (content, title) in [
+            (
+                json!([text("Sort"), text("the shelves")]),
+                Some("Sort the shelves"),
+            ),
+            (
+                json!([
+                    text("<ide_opened_file>The user opened a.rs</ide_opened_file>"),
+                    text("<system-reminder>Be brief</system-reminder>\nSort the shelves"),
+                    image(),
+                    text("[Image: source: C:/shop/a.png]")
+                ]),
+                Some("Sort the shelves"),
+            ),
+            (
+                "See [Image: source: C:/a.png] and [1]".into(),
+                Some("See and [1]"),
+            ),
+            (json!([image()]), Some("[image]")),
+            (json!([text(" "), image(), image()]), Some("[2 images]")),
+            // These come from Claude Code itself.
+            (json!([text("[Image: source: C:/shop/a.png]")]), None),
+            (json!([text("[Request interrupted by user]")]), None),
+            (
+                json!([
+                    text("<command-name>/sort</command-name>"),
+                    text("Its body"),
+                    image()
+                ]),
+                None,
+            ),
+            // Only that part is left out.
+            (
+                json!([text("Sort"), text("<command-name>/clear</command-name>")]),
+                Some("Sort"),
+            ),
+            (
+                json!([text("<system-reminder>Be brief"), text("Sort")]),
+                Some("Sort"),
+            ),
+            (
+                json!([text("<command-line> flags"), text("fail")]),
+                Some("<command-line> flags fail"),
+            ),
+            ("<system-reminder>Be brief</system-reminder>".into(), None),
+            (json!([{"type":"tool_result"}, image()]), None),
+        ] {
+            assert_eq!(prompt(content.clone()).as_deref(), title, "{content}");
+        }
+        assert_eq!(claude_prompt(&json!({"type":"user"})), None);
+    }
+
+    #[test]
+    fn codex_names_the_images_of_a_prompt_in_both_records() {
+        let event = |text: &str| {
+            let mut event = codex_event(text);
+            event["payload"]["images"] = json!([]);
+            event["payload"]["local_images"] = json!(["C:/shop/a.png"]);
+            event
+        };
+        let item = |text: &str| {
+            let mut item = codex_item(&["<image name=[Image #1]>", "", "</image>", text]);
+            item["payload"]["content"][1] = json!({"type":"input_image","image_url":"data:"});
+            item
+        };
+        for (text, title) in [("", "[image]"), ("Sort this", "[image] Sort this")] {
+            let found = |event| Some((event, text.to_owned(), title.to_owned()));
+            assert_eq!(codex_prompt(&event(text)), found(true));
+            assert_eq!(codex_prompt(&item(text)), found(false));
+            // The two records can name a different number of images.
+            let mut two = event(text);
+            two["payload"]["local_images"] = json!(["a.png", "b.png"]);
+            for records in [[two.clone(), item(text)], [item(text), two]] {
+                let mut parser = TurnParser::default();
+                let mut rows = Vec::new();
+                for record in records.iter().chain([&codex_reply(1)]) {
+                    parser.push(Tool::Codex, record, &mut rows);
+                }
+                let title = title.replace("[image]", "[2 images]");
+                assert_eq!(parser.prompts, [title]);
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_are_left_out_wherever_a_character_ends() {
+        for tag in ["ide_selection", "system-reminder", "b"] {
+            // A tag that is cut off at any place, before characters of several bytes.
+            for length in 0..=tag.len() + 1 {
+                for start in ["<", "</"] {
+                    for text in ["你好世界", "é你", "🦀🦀"] {
+                        let name = &tag[..length.min(tag.len())];
+                        let text = format!("{start}{name}{text}");
+                        assert_eq!(after_blocks(&text, &[tag]), text);
+                        let block = format!("<{tag}>{text}</{}> {text}", tag.to_uppercase());
+                        assert_eq!(after_blocks(&block, &[tag]), text);
+                    }
+                }
+            }
+        }
+        // Many blocks are left out in one pass.
+        let blocks = "<b>1</b>\n".repeat(200_000);
+        let started = Instant::now();
+        assert_eq!(after_blocks(&(blocks + "Sort"), &["b"]), "Sort");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_stop_is_noticed_within_an_endless_line_and_the_scan_goes_on_there() {
+        let line = LINE_LIMIT + (4 << 20);
+        let data = [vec![b'x'; line as usize], b"\nsaved title\n".to_vec()].concat();
+        let checks = Cell::new(0);
+        let stop = || checks.replace(checks.get() + 1) > 3;
+        let paused = for_reader(&data[..], 0, stop, |_| true).unwrap();
+        assert!(!paused.done && paused.oversized);
+        assert!(paused.next > LINE_LIMIT && paused.next < line);
+        let mut lines = Vec::new();
+        let rest = &data[paused.next as usize..];
+        let done = for_reader(
+            rest,
+            paused.next,
+            || false,
+            |line| {
+                lines.push(line.to_vec());
+                true
+            },
+        )
+        .unwrap();
+        assert!(done.done);
+        assert_eq!(lines.last().unwrap(), b"saved title\n");
+    }
+
+    #[test]
+    fn a_compressed_log_is_read_up_to_a_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let path = root.join("rollout.jsonl.zst");
+        let mut file = zstd::stream::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
+        let blank = [vec![b' '; (1 << 20) - 1], vec![b'\n']].concat();
+        for _ in 0..=dsh::EXPANDED_LIMIT >> 20 {
+            io::Write::write_all(&mut file, &blank).unwrap();
+        }
+        file.finish().unwrap();
+        let open = || File::open(&path).unwrap();
+        let error = for_lines(open(), 0, || false, |_| true).err().unwrap();
+        assert_eq!(read_error(&error, ""), TOO_LONG);
+        // Coming back to a place in it can be stopped as well.
+        let error = for_lines(open(), 1 << 20, || true, |_| true).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -2122,6 +2744,57 @@ mod tests {
         assert_eq!(named, 3);
     }
 
+    #[test]
+    fn buddy_and_dsh_titles_come_from_their_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let write = |path: &str, rows: &[Value]| {
+            let path = config.home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            let packed = has_extension(&path, "zstd");
+            let bytes = zstd::stream::encode_all(text.as_bytes(), 1).unwrap();
+            fs::write(path, if packed { bytes } else { text.into_bytes() }).unwrap();
+        };
+        let named = |title: &str| json!({"type":"ai-title","aiTitle":title});
+        write(
+            ".codebuddy/projects/shop/first.jsonl",
+            &[named("Sort"), named("Sort shelves")],
+        );
+        let custom = json!({"type":"custom-title","customTitle":"My shelves"});
+        write(
+            ".workbuddy/projects/shop/second.jsonl",
+            &[custom, named("Sort shelves")],
+        );
+        let header = json!({"type":"session","id":"third"});
+        let title = |title: &str| json!({"type":"session/title","data":{"title":title}});
+        let dsh = ".dsh/sessions/shop/a";
+        write(
+            &format!("{dsh}/session.jsonl"),
+            &[header.clone(), title("Count"), title("")],
+        );
+        let keys = [
+            (Tool::CodeBuddy, "first".to_owned()),
+            (Tool::WorkBuddy, "second".to_owned()),
+            (Tool::Dsh, "third".to_owned()),
+        ];
+        let mut cache = TitleCache::default();
+        let mut titles = || {
+            let wanted = keys.iter().cloned();
+            let found = cache.scan_home(&config, wanted, &Default::default(), || false);
+            assert!(!found.more_titles);
+            keys.clone()
+                .map(|key| found.sources[&key].title.clone().unwrap())
+        };
+        assert_eq!(titles(), ["Sort shelves", "My shelves", "Count"]);
+        // A newer log in the same folder takes over.
+        write(
+            &format!("{dsh}/session.v2.jsonl.zstd"),
+            &[header, title("Count boxes")],
+        );
+        assert_eq!(titles(), ["Sort shelves", "My shelves", "Count boxes"]);
+    }
+
     // Elsewhere a locked file can still be read.
     #[cfg(windows)]
     #[test]
@@ -2231,6 +2904,59 @@ mod tests {
                 .filter(|(key, _)| **key != retained_key)
                 .all(|(_, source)| source.title.is_none())
         );
+    }
+
+    #[test]
+    fn a_codex_name_loses_the_links_to_its_files() {
+        let link = "[@plan [v2].md](file:///C:/shop/plan.md)";
+        for (name, title) in [
+            (
+                "[@plan.md](file:///C:/shop/plan.md) Sort  [@a](file://b)the shelves",
+                Some("Sort the shelves"),
+            ),
+            ("[@plan.md](file:///C:/shop/plan.md)", None),
+            (
+                "Ask [@sam] about [x](file://y) [@",
+                Some("Ask [@sam] about [x](file://y) [@"),
+            ),
+            (link, Some(link)),
+        ] {
+            assert_eq!(thread_title(name).as_deref(), title, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_compressed_codex_log_is_read_once_the_log_itself_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.codex_home.join("sessions/2026/12/14");
+        fs::create_dir_all(&folder).unwrap();
+        let id = "rollout-2026-12-14T00-00-00-990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let text = [codex_event("Sort the shelves"), codex_reply(10)]
+            .map(|row| row.to_string() + "\n")
+            .concat();
+        let log = folder.join(format!("{id}.jsonl"));
+        let archive = folder.join(format!("{id}.jsonl.zst"));
+        fs::write(
+            &archive,
+            zstd::stream::encode_all(text.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        fs::write(&log, &text).unwrap();
+        let key = (Tool::Codex, id.to_owned());
+        let source = || {
+            let keys = [key.clone()].into_iter();
+            let mut found =
+                TitleCache::default().scan_home(&config, keys, &Default::default(), || false);
+            found.sources.remove(&key).unwrap().transcript.unwrap()
+        };
+        assert!(source().path.ends_with(log.file_name().unwrap()));
+        fs::remove_file(&log).unwrap();
+        let found = source();
+        assert!(found.path.ends_with(archive.file_name().unwrap()));
+        let turns = read_turns(&found, || false).unwrap();
+        assert_eq!(turns.groups[0].title.as_deref(), Some("Sort the shelves"));
+        assert_eq!((turns.total, turns.complete), (10, true));
     }
 
     #[test]
@@ -2406,6 +3132,42 @@ mod tests {
         assert_eq!(before, ("claude-opus-4-7".into(), "medium".into()));
         let after = settings(first + &second);
         assert_eq!(after, ("claude-sonnet-5".into(), "high".into()));
+    }
+
+    #[test]
+    fn a_long_log_is_read_to_its_end_or_not_shown() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("long.jsonl");
+        let mut source = Transcript {
+            tool: Tool::Codex,
+            root: path.parent().unwrap().to_owned(),
+            path: path.clone(),
+            modified: None,
+            len: 0,
+            backing: Backing::Jsonl,
+        };
+        // More than 128 MiB, most of it between two replies.
+        let mut file = io::BufWriter::new(File::create(&path).unwrap());
+        let mut gap = vec![b' '; 1024 * 1024];
+        *gap.last_mut().unwrap() = b'\n';
+        writeln!(file, "{}", codex_reply(1)).unwrap();
+        for _ in 0..129 {
+            file.write_all(&gap).unwrap();
+        }
+        writeln!(file, "{}", codex_reply(2)).unwrap();
+        file.into_inner().unwrap();
+        assert!(source.refresh_stamp());
+        let turns = read_turns(&source, || false).unwrap();
+        assert_eq!((turns.total, turns.complete), (3, true));
+
+        let mut file = io::BufWriter::new(File::create(&path).unwrap());
+        let reply = codex_reply(1).to_string();
+        for _ in 0..=TURN_LIMIT {
+            writeln!(file, "{reply}").unwrap();
+        }
+        file.into_inner().unwrap();
+        assert_eq!(read_turns(&source, || false).err(), Some(TOO_LONG));
     }
 
     #[test]
