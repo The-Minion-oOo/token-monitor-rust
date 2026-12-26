@@ -1,0 +1,63 @@
+{
+  "view": "Dashboard, Live Flow",
+  "window": [
+    1180,
+    900
+  ],
+  "active_sessions": 3,
+  "reduce_motion": false,
+  "app_asar_sha256": "5053380cbd1d10b73df041fcecacb0ce5a0c079d0129c73bb2ade59f079c7415",
+  "app_exe_sha256": "74064a4b304f22667662dfa947236711224ad22a63cab1d41a80e4d890b85a85",
+  "scanner_sha256": "063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd",
+  "runs": [
+    {
+      "app": "javis",
+      "cpu_percent_of_one_core": 33.36,
+      "uss_mib": 369.8,
+      "private_mib": 548.0,
+      "seconds": 60.0
+    },
+    {
+      "app": "rust",
+      "cpu_percent_of_one_core": 3.67,
+      "uss_mib": 119.3,
+      "private_mib": 162.9,
+      "seconds": 60.0
+    },
+    {
+      "app": "javis",
+      "cpu_percent_of_one_core": 34.17,
+      "uss_mib": 363.7,
+      "private_mib": 543.4,
+      "seconds": 60.0
+    },
+    {
+      "app": "rust",
+      "cpu_percent_of_one_core": 3.7,
+      "uss_mib": 121.1,
+      "private_mib": 161.7,
+      "seconds": 60.0
+    },
+    {
+      "app": "javis",
+      "cpu_percent_of_one_core": 34.35,
+      "uss_mib": 371.6,
+      "private_mib": 546.6,
+      "seconds": 60.0
+    },
+    {
+      "app": "rust",
+      "cpu_percent_of_one_core": 3.49,
+      "uss_mib": 120.5,
+      "private_mib": 165.0,
+      "seconds": 60.0
+    },
+    {
+      "app": "rust",
+      "cpu_percent_of_one_core": 3.83,
+      "uss_mib": 120.1,
+      "private_mib": 163.5,
+      "seconds": 60.0
+    }
+  ]
+}
