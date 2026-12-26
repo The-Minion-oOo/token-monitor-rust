@@ -12,7 +12,6 @@ use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
 use objc2_foundation::ns_string;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -113,7 +112,7 @@ impl Sync {
             .name("iCloud usage".into())
             .spawn(move || {
                 // Whatever this thread waits for, no other window writes beside it.
-                let _lock: File = lock;
+                let _lock: profile_json::DirectoryLock = lock;
                 runtime.block_on(run(state, inbox, output, ctx));
             })
             .ok()?;

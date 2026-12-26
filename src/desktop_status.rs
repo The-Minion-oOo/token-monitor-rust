@@ -12,7 +12,6 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use worker::{Report, Request, Source, Worker};
@@ -102,7 +101,7 @@ pub(crate) struct Status {
     source: Source,
     saved: Saved,
     settings_error: bool,
-    owner: Option<File>,
+    owner: Option<crate::profile_json::DirectoryLock>,
     visible: bool,
     active: bool,
     worker: Option<Worker>,

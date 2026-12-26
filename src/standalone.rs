@@ -3,7 +3,6 @@ use crate::hub_endpoint::is_short_secret;
 use crate::output::{log, say, warn};
 use crate::profile_json;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
@@ -57,7 +56,7 @@ pub(crate) struct Start {
 
 impl Start {
     /// Keep this while the runtime finishes pending state writes.
-    pub(crate) fn lock(&self) -> io::Result<File> {
+    pub(crate) fn lock(&self) -> io::Result<profile_json::DirectoryLock> {
         profile_json::lock_directory(&self.state, ".hub.lock")
     }
 

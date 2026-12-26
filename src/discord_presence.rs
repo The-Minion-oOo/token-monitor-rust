@@ -10,7 +10,6 @@ use chrono::{Local, NaiveDate};
 use eframe::egui::{Context, Ui};
 use ipc::Endpoint;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use worker::{Request, State, Worker};
 
@@ -112,7 +111,7 @@ pub(crate) struct Presence {
     path: PathBuf,
     lock_file: &'static str,
     endpoint: Endpoint,
-    owner: Option<File>,
+    owner: Option<profile_json::DirectoryLock>,
     saved: Saved,
     application_input: String,
     preferences_error: bool,

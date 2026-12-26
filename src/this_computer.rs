@@ -3,7 +3,7 @@
 //! They read the same logs. So they share one device ID, which makes one's usage replace the
 //! other's, and only one of them sends to a Hub at a time. Another Hub can have another sender.
 
-use crate::profile_json;
+use crate::profile_json::{self, DirectoryLock};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -102,17 +102,21 @@ fn lock_name(hub: &str) -> String {
 
 /// Takes the right to send this computer's usage to a Hub. The error is `WouldBlock` while another
 /// program has it. It is free again when that program ends, also after a crash.
-pub(crate) fn claim(folder: &Path, hub: &str) -> io::Result<File> {
+pub(crate) fn claim(folder: &Path, hub: &str) -> io::Result<DirectoryLock> {
     profile_json::lock_directory(folder, &lock_name(hub))
 }
 
 /// Waits in a thread until that right is free, without asking for it again and again. `got` takes
 /// it. It is given back at once when nobody wants it any more.
-pub(crate) fn wait(folder: &Path, hub: &str, got: impl FnOnce(io::Result<File>) + Send + 'static) {
+pub(crate) fn wait(
+    folder: &Path,
+    hub: &str,
+    got: impl FnOnce(io::Result<DirectoryLock>) + Send + 'static,
+) {
     let path = folder.join(lock_name(hub));
     std::thread::spawn(move || {
         let file = File::options().read(true).write(true).open(path);
-        got(file.and_then(|file| file.lock().map(|()| file)));
+        got(file.and_then(|file| file.lock().map(|()| DirectoryLock(file))));
     });
 }
 
@@ -171,10 +175,10 @@ pub(crate) struct Sender {
 enum Right {
     None,
     /// Another program has it. Its lock comes from here once that program ends.
-    Waits(Receiver<File>),
+    Waits(Receiver<DirectoryLock>),
     /// Without the folder there is no lock, and the app sends all the same.
     Has {
-        _lock: Option<File>,
+        _lock: Option<DirectoryLock>,
     },
 }
 
