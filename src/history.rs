@@ -1,5 +1,5 @@
 pub(crate) use crate::calendar::activity_start;
-use crate::profile_json;
+use crate::profile_json::{self, DirectoryLock};
 use crate::transcripts::ClaudeSession;
 use crate::usage::opencode_claims::OpenCodeClaims;
 use crate::usage::{
@@ -697,7 +697,7 @@ pub(crate) struct RetainedSessions {
     pub limited: bool,
 }
 
-pub(crate) fn lock(dir: &Path) -> io::Result<File> {
+pub(crate) fn lock(dir: &Path) -> io::Result<DirectoryLock> {
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -714,7 +714,7 @@ pub(crate) fn lock(dir: &Path) -> io::Result<File> {
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(lock)
+    Ok(DirectoryLock(lock))
 }
 
 /// Deletes the saved days of every source set and time zone under `root`, the saved sessions, and
@@ -1138,7 +1138,7 @@ impl Store {
             .collect()
     }
 
-    fn lock(&self) -> io::Result<File> {
+    fn lock(&self) -> io::Result<DirectoryLock> {
         fs::create_dir_all(&self.dir)?;
         lock(&self.dir)
     }
