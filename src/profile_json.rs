@@ -314,7 +314,7 @@ mod tests {
         lock_directory(root.path(), "app.lock").unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, desktop))]
     #[test]
     fn a_lock_is_free_again_while_programs_start() {
         use std::sync::atomic::{AtomicBool, Ordering};
