@@ -3324,6 +3324,11 @@ impl Collector {
                     {
                         let cancelled = || background_cancelled(kept_overdue);
                         let saved = config.kept.update(&config, &calendar.zone, cancelled);
+                        if saved == Err(kept::SAVE_ERROR) {
+                            send(Update::HistoryError(
+                                "Could not save usage to the local history.",
+                            ));
+                        }
                         next_kept = if saved.is_ok() {
                             (kept_failures, kept_waiting) = (0, None);
                             None

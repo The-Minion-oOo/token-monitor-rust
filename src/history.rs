@@ -724,6 +724,10 @@ pub fn clear(root: &Path) -> io::Result<()> {
     if !root.try_exists()? {
         return Ok(());
     }
+    // Another running app must not write its sessions back in between.
+    let _lock = (root.join(kept::FILE).try_exists()?)
+        .then(|| lock(root))
+        .transpose()?;
     for_each_entry(root, |folder| {
         let name = folder.file_name();
         if (is_project_roots(&name) || name == kept::FILE) && folder.file_type()?.is_file() {

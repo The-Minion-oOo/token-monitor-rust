@@ -11,7 +11,7 @@ use super::{
 use crate::history;
 use crate::profile_json;
 use crate::scanner_report::{Graph, WindowBatch};
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -29,11 +29,14 @@ const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 pub(super) const INTERVAL: Duration = super::wait_millis(300_000);
 /// A missing session is looked for again only after this time.
 const LOOK_AGAIN: Duration = super::wait_millis(30_000);
-/// Some sessions have usage without a date. All of their days are read only this often.
+/// Some sessions have days that don't add up. All of their days are read only this often.
 const READ_ALL_AGAIN: Duration = super::wait_millis(1_800_000);
 /// A process can only be given a command of 32,767 characters on Windows.
 const MAX_WINDOWS: usize = 365;
+/// How often the logs of a tool that was switched off are tried once more in a run.
+const LAST_READS: u8 = 5;
 const EVERYTHING: &str = "all";
+pub(super) const SAVE_ERROR: &str = "Could not save the usage of the sessions.";
 
 type Key = (Tool, String);
 type Stopped = Result<(), &'static str>;
@@ -72,7 +75,8 @@ impl Price {
 /// What a session used of one model in one project on one day.
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
-    day: NaiveDate,
+    /// Missing when the log has no time for it. Only all time counts that.
+    day: Option<NaiveDate>,
     workspace: Option<Arc<str>>,
     model: Arc<str>,
     tokens: Tokens,
@@ -99,18 +103,14 @@ struct Saved {
     version: u8,
     /// Different after every write, so that another running app is noticed.
     revision: uuid::Uuid,
-    scope: String,
     zone: String,
     tracked: BTreeSet<Tool>,
     through: Option<NaiveDate>,
     names: Vec<String>,
     /// The project folders that the scanner found for its keys.
     folders: BTreeMap<String, String>,
-    /// The folders each tool was read from at the last look, and the running distributions.
     #[serde(default)]
-    sources: BTreeMap<Tool, BTreeSet<String>>,
-    #[serde(default)]
-    distributions: BTreeSet<String>,
+    sources: Sources,
     sessions: Vec<SavedSession>,
 }
 
@@ -132,23 +132,104 @@ struct SavedSession {
 }
 
 /// Day, project, model, the five kinds of tokens, cost, price and messages.
-type SavedRow = (NaiveDate, Option<usize>, usize, [u64; 5], f64, Price, u64);
+type SavedRow = (
+    Option<NaiveDate>,
+    Option<usize>,
+    usize,
+    [u64; 5],
+    f64,
+    Price,
+    u64,
+);
 
-#[derive(Default)]
+/// Where the last look read the sessions from.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+struct Sources {
+    /// The folders from Settings.
+    chosen: BTreeMap<Tool, BTreeSet<String>>,
+    /// The ones that could be read, with those that every tool has.
+    read: BTreeMap<Tool, BTreeSet<String>>,
+    wsl: bool,
+    distributions: BTreeSet<String>,
+}
+
+impl Sources {
+    fn of(config: &Config, tools: &BTreeSet<Tool>) -> Self {
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let home = text(&config.scanner_home);
+        let mut chosen: BTreeMap<Tool, BTreeSet<String>> = (tools.iter())
+            .map(|&tool| (tool, BTreeSet::from([home.clone()])))
+            .collect();
+        for (tool, path) in config.roots() {
+            if let Some(chosen) = chosen.get_mut(&tool) {
+                chosen.insert(text(&path));
+            }
+        }
+        let mut read = super::source_paths::reachable(config);
+        read.retain(|tool, _| tools.contains(tool));
+        Self {
+            chosen,
+            read,
+            wsl: config.scan_wsl,
+            distributions: config.wsl_sources.mounted(),
+        }
+    }
+
+    /// Whether `now` leaves out a folder that this tool was read from. Its logs are still there.
+    fn taken_out(&self, now: &Self, tool: Tool) -> bool {
+        let less = !within(self.chosen.get(&tool), now.chosen.get(&tool));
+        less || (self.wsl && !now.wsl)
+    }
+
+    /// Whether a folder can't be read now, as when its drive isn't connected, or a distribution
+    /// was stopped. That takes the logs with it.
+    fn away(&self, now: &Self, tool: Tool) -> bool {
+        let stopped = !self.distributions.is_subset(&now.distributions);
+        stopped || !within(self.read.get(&tool), now.read.get(&tool))
+    }
+
+    /// Whether `now` has a folder or a distribution that was away.
+    fn is_back(&self, now: &Self) -> bool {
+        let mut read = now.read.iter();
+        !now.distributions.is_subset(&self.distributions)
+            || read.any(|(tool, now)| !within(Some(now), self.read.get(tool)))
+    }
+
+    /// Takes over what was read of these tools.
+    fn update(&mut self, mut now: Self) {
+        for (held, now) in [
+            (&mut self.chosen, &mut now.chosen),
+            (&mut self.read, &mut now.read),
+        ] {
+            held.append(now);
+        }
+        (self.wsl, self.distributions) = (now.wsl, now.distributions);
+    }
+}
+
+fn within(some: Option<&BTreeSet<String>>, all: Option<&BTreeSet<String>>) -> bool {
+    some.is_none_or(|some| some.is_empty() || all.is_some_and(|all| some.is_subset(all)))
+}
+
+#[derive(Clone, Default)]
 struct State {
     /// Whether this run of the collector uses the file.
     open: bool,
+    /// Nil until this run has read or written a file.
     revision: uuid::Uuid,
-    scope: String,
     zone: String,
     tracked: BTreeSet<Tool>,
     through: Option<NaiveDate>,
     folders: BTreeMap<Arc<str>, String>,
-    sources: BTreeMap<Tool, BTreeSet<String>>,
-    distributions: BTreeSet<String>,
+    sources: Sources,
     sessions: BTreeMap<Tool, BTreeMap<String, Kept>>,
     /// Tools that were switched off since the last look. They are read once more.
     leaving: BTreeSet<Tool>,
+    /// How often that failed in this run.
+    not_read: u8,
+    /// Sessions that the reports since the last look don't have.
+    unseen: BTreeSet<Key>,
     looked_at: Option<Instant>,
     /// When a look left it open where a session is.
     in_vain_at: Option<Instant>,
@@ -160,7 +241,14 @@ struct State {
 /// The usage that this computer has no log of, shared by every scan of a collector.
 #[derive(Default)]
 pub(crate) struct Archive {
+    /// Never locked while the scanner runs, so that a report doesn't wait for a look.
     state: Mutex<State>,
+    /// Locked by the one look at the logs that can run at a time.
+    looking: Mutex<()>,
+    progress: Mutex<Option<Progress>>,
+    /// The most days that one scan has to read, for the tests.
+    #[cfg(test)]
+    slow_from: Mutex<Option<usize>>,
     #[cfg(test)]
     logs: Mutex<Option<Vec<Log>>>,
     #[cfg(test)]
@@ -207,9 +295,17 @@ impl Request {
             windows,
         })
     }
+
+    fn has(&self, day: Option<NaiveDate>) -> bool {
+        let mut windows = self.windows.iter();
+        windows.any(|(_, first, last)| includes(*first, *last, day))
+    }
 }
 
-fn includes(first: Option<NaiveDate>, last: Option<NaiveDate>, day: NaiveDate) -> bool {
+fn includes(first: Option<NaiveDate>, last: Option<NaiveDate>, day: Option<NaiveDate>) -> bool {
+    let Some(day) = day else {
+        return first.is_none() && last.is_none();
+    };
     first.is_none_or(|first| first <= day) && last.is_none_or(|last| day <= last)
 }
 
@@ -371,6 +467,9 @@ impl Completed for io::Result<Vec<u8>> {
         let mut days = BTreeMap::<NaiveDate, Vec<Value>>::new();
         for ((tool, _), kept) in additions.into_iter().flat_map(|addition| addition.sessions) {
             for row in kept.rows {
+                let Some(day) = row.day else {
+                    continue;
+                };
                 let Tokens {
                     input,
                     output,
@@ -378,7 +477,7 @@ impl Completed for io::Result<Vec<u8>> {
                     cache_write,
                     reasoning,
                 } = row.tokens;
-                days.entry(row.day).or_default().push(json!({
+                days.entry(day).or_default().push(json!({
                     "client": tool.id(),
                     "modelId": &*row.model,
                     "tokens": {
@@ -632,7 +731,7 @@ impl Found {
             };
             let tokens = entry.tokens()?;
             let row = Row {
-                day,
+                day: Some(day),
                 workspace: entry.workspace_key.as_deref().map(|key| self.name(key)),
                 model: self.name(&entry.model),
                 tokens,
@@ -676,6 +775,16 @@ impl Found {
         Ok(())
     }
 
+    /// Adds the days of another scan.
+    fn add(&mut self, other: Self) {
+        self.totals.extend(other.totals);
+        self.days.extend(other.days);
+        for (key, mut rows) in other.rows {
+            self.rows.entry(key).or_default().append(&mut rows);
+        }
+        self.folders.extend(other.folders);
+    }
+
     fn read_prices(&mut self, graph: &Graph) {
         for (day, row) in (graph.contributions.iter())
             .flat_map(|day| day.clients.iter().map(|client| (day.date, client)))
@@ -695,6 +804,16 @@ impl Found {
     }
 }
 
+/// The days that a look has read, for the next one if it couldn't read all of them.
+struct Progress {
+    zone: String,
+    tools: BTreeSet<Tool>,
+    since: Instant,
+    /// How many days the scanner could read in one go.
+    block: usize,
+    found: Found,
+}
+
 /// How the archive runs the scanner. Every read leaves out what the archive adds.
 struct Scan<'a, C> {
     config: &'a Config,
@@ -703,7 +822,15 @@ struct Scan<'a, C> {
 }
 
 impl<C: Fn() -> bool> Scan<'_, C> {
+    /// Reads these days, and all time by session with `totals`. Nothing is added when it fails.
     fn windows(&self, days: &[NaiveDate], totals: bool, found: &mut Found) -> Stopped {
+        if (self.cancelled)() {
+            return Err(super::STOPPED);
+        }
+        #[cfg(test)]
+        if (*self.config.kept.slow_from.lock().unwrap()).is_some_and(|most| days.len() > most) {
+            return Err(super::STOPPED);
+        }
         let everything = totals.then(|| format!("{EVERYTHING}::"));
         let windows = super::day_windows(days).chain(
             everything
@@ -717,13 +844,38 @@ impl<C: Fn() -> bool> Scan<'_, C> {
                 .map_err(|_| "The scanner returned unreadable session usage.")?;
         let mut windows = batch.windows;
         let missing = "The scanner did not return all session usage.";
-        if totals {
-            found.read_totals(windows.remove(EVERYTHING).ok_or(missing)?)?;
-        }
-        for (i, &day) in days.iter().enumerate() {
-            found.read_days(day, windows.remove(&format!("d{i}")).ok_or(missing)?)?;
-        }
-        Ok(())
+        let mut part = Found {
+            names: std::mem::take(&mut found.names),
+            ..Default::default()
+        };
+        let mut read = || {
+            if totals {
+                part.read_totals(windows.remove(EVERYTHING).ok_or(missing)?)?;
+            }
+            for (i, &day) in days.iter().enumerate() {
+                part.read_days(day, windows.remove(&format!("d{i}")).ok_or(missing)?)?;
+            }
+            Ok(())
+        };
+        let result = read();
+        found.names = std::mem::take(&mut part.names);
+        result.map(|()| found.add(part))
+    }
+
+    /// The sessions with usage on these days, or in all time.
+    fn sessions(
+        &self,
+        first: Option<NaiveDate>,
+        last: Option<NaiveDate>,
+    ) -> Result<Vec<u8>, &'static str> {
+        let bound =
+            |name: &str, day: Option<NaiveDate>| day.map(|day| [name.to_owned(), day.to_string()]);
+        let bounds = [bound("--since", first), bound("--until", last)];
+        let bounds = bounds.into_iter().flatten().flatten();
+        let command = report_command(self.config, self.zone, super::SESSION_GROUP, bounds);
+        let limit = super::SESSION_REPORT_LIMIT;
+        read_live(self.config, command, limit, read_bytes, self.cancelled)?
+            .map_err(|_| super::UNREADABLE_OUTPUT)
     }
 
     fn graph(&self, from: Option<(NaiveDate, NaiveDate)>) -> Result<Graph, &'static str> {
@@ -771,6 +923,23 @@ fn source(config: &Config, tool: Tool) -> Option<Arc<str>> {
     .map(Arc::from)
 }
 
+/// The sessions that count with these settings.
+struct Current(HashMap<Tool, Option<Arc<str>>>);
+
+impl Current {
+    fn read(config: &Config) -> Self {
+        let tools = [Tool::Cursor, Tool::Antigravity, Tool::Amp];
+        Self(tools.map(|tool| (tool, source(config, tool))).into())
+    }
+
+    fn has(&self, tool: Tool, kept: &Kept) -> bool {
+        match self.0.get(&tool) {
+            Some(source) => source.is_some() && *source == kept.source,
+            None => true,
+        }
+    }
+}
+
 impl Archive {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
@@ -815,16 +984,26 @@ impl Archive {
         zone: &str,
         cancelled: impl Fn() -> bool,
     ) -> Stopped {
-        let mut state = self.lock();
-        if !state.open {
-            return Ok(());
-        }
         let scan = Scan {
             config,
             zone,
             cancelled: &cancelled,
         };
-        state.look(&scan, Local::now().date_naive())
+        let looking = self.looking.lock();
+        let _looking = looking.unwrap_or_else(|error| error.into_inner());
+        self.look(&scan, Local::now().date_naive())
+    }
+
+    /// Looks at the logs with a copy of the state, which the reports use until it is done. Only
+    /// for the holder of `looking`.
+    fn look(&self, scan: &Scan<'_, impl Fn() -> bool>, today: NaiveDate) -> Stopped {
+        let mut next = self.lock().clone();
+        if !next.open {
+            return Ok(());
+        }
+        let result = next.look(scan, today, &self.progress);
+        *self.lock() = next;
+        result
     }
 
     /// Completes a report that the scanner returned for these arguments.
@@ -847,59 +1026,67 @@ impl Archive {
         request: &Request,
         seen: Option<Seen<'_>>,
     ) -> Result<Vec<Addition>, &'static str> {
-        let mut state = self.lock();
-        let state = &mut *state;
-        if !state.open {
-            return Ok(Vec::new());
-        }
         let tools = scanned(scan.config);
-        if let Some(seen) = &seen {
-            for (tool, ids) in seen {
-                for (id, kept) in state.sessions.get_mut(tool).into_iter().flatten() {
-                    kept.gone &= !ids.contains(id.as_str());
+        let current = Current::read(scan.config);
+        // A session that is missing can also have moved to another day, so look once.
+        let missing = |state: &State| {
+            (seen.as_ref()).is_some_and(|seen| {
+                state
+                    .missing(request, seen, &tools, &current)
+                    .next()
+                    .is_some()
+            })
+        };
+        let (must, may) = {
+            let mut state = self.lock();
+            if !state.open {
+                return Ok(Vec::new());
+            }
+            if let Some(seen) = &seen {
+                state.note(seen);
+            }
+            // A graph names no sessions, so the first one of a run needs a look too.
+            let new = request.graph && state.looked_at.is_none() && !state.sessions.is_empty();
+            let in_vain = (state.in_vain_at).is_some_and(|at| at.elapsed() < LOOK_AGAIN);
+            let must = new || (!state.leaving.is_empty() && state.not_read < LAST_READS);
+            (must && !in_vain, !in_vain && missing(&state))
+        };
+        if must || may {
+            // Without the answer of a look that is under way, what is missing counts from here.
+            let looking = match self.looking.try_lock() {
+                Err(std::sync::TryLockError::WouldBlock) if must => {
+                    let looking = self.looking.lock();
+                    Some(looking.unwrap_or_else(|error| error.into_inner()))
+                }
+                Err(std::sync::TryLockError::WouldBlock) => None,
+                Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
+                Ok(looking) => Some(looking),
+            };
+            if looking.is_some() {
+                let looked = self.look(scan, Local::now().date_naive());
+                let mut state = self.lock();
+                let failed = looked.is_err() || missing(&state);
+                state.in_vain_at = failed.then(Instant::now);
+                drop(state);
+                if (scan.cancelled)() {
+                    return looked.and(Err(super::STOPPED));
                 }
             }
+        }
+        if request.graph {
+            self.check_return(scan, request, &tools)?;
+        }
+        let mut state = self.lock();
+        if let Some(seen) = &seen {
+            state.note(seen);
+            // What has just been looked for and isn't there counts from here too, also for a graph.
+            let missing = state.missing(request, seen, &tools, &current);
+            let missing: Vec<_> = missing.map(|(tool, id)| (tool, id.to_owned())).collect();
+            state.unseen.extend(missing);
         }
         let is_seen = |tool: Tool, id: &str| {
             (seen.as_ref()).is_some_and(|seen| seen.get(&tool).is_some_and(|ids| ids.contains(id)))
         };
-        let current: HashMap<_, _> = [Tool::Cursor, Tool::Antigravity, Tool::Amp]
-            .map(|tool| (tool, source(scan.config, tool)))
-            .into();
-        let current = |tool: Tool, kept: &Kept| match current.get(&tool) {
-            Some(current) => current.is_some() && *current == kept.source,
-            None => true,
-        };
-        let used = |row: &Row| {
-            let mut windows = request.windows.iter();
-            windows.any(|(_, first, last)| includes(*first, *last, row.day))
-        };
-        // A session that is missing can also have moved to another day, so look once.
-        let missing = |state: &State| {
-            seen.is_some()
-                && state.sessions.iter().any(|(&tool, sessions)| {
-                    tools.contains(&tool)
-                        && sessions.iter().any(|(id, kept)| {
-                            !kept.gone
-                                && !id.is_empty()
-                                && !is_seen(tool, id)
-                                && current(tool, kept)
-                                && kept.rows.iter().any(used)
-                        })
-                })
-        };
-        // A graph names no sessions, so the first one of a run needs a look too.
-        let unknown = request.graph && state.looked_at.is_none() && !state.sessions.is_empty();
-        let in_vain = (state.in_vain_at).is_some_and(|at| at.elapsed() < LOOK_AGAIN);
-        if !state.leaving.is_empty() || unknown || (!in_vain && missing(state)) {
-            let day = Local::now().date_naive();
-            let looked = state.look(scan, day);
-            state.in_vain_at = missing(state).then(Instant::now);
-            if (scan.cancelled)() {
-                return looked.and(Err(super::STOPPED));
-            }
-        }
-        let unclear = missing(state);
         let mut additions = Vec::new();
         for (window, first, last) in &request.windows {
             let mut addition = Addition {
@@ -910,15 +1097,14 @@ impl Archive {
                 let tracked = scan.config.tracks(tool);
                 for (id, kept) in sessions {
                     let counts = if tracked {
-                        // What has just been looked for and isn't there counts from here too.
                         !id.is_empty()
                             && tools.contains(&tool)
                             && !is_seen(tool, id)
-                            && (kept.gone || unclear)
+                            && (kept.gone || state.unseen.contains(&(tool, id.clone())))
                     } else {
                         true
                     };
-                    if !counts || !current(tool, kept) {
+                    if !counts || !current.has(tool, kept) {
                         continue;
                     }
                     let rows: Vec<_> = (kept.rows.iter())
@@ -945,6 +1131,40 @@ impl Archive {
             }
         }
         Ok(additions)
+    }
+
+    /// Asks for the sessions of a graph when a folder or a distribution is back. The graph has
+    /// their usage again, but doesn't name them.
+    fn check_return(
+        &self,
+        scan: &Scan<'_, impl Fn() -> bool>,
+        request: &Request,
+        tools: &BTreeSet<Tool>,
+    ) -> Stopped {
+        let counts = |state: &State| {
+            let sessions = state
+                .sessions
+                .iter()
+                .filter(|(tool, _)| tools.contains(tool));
+            let mut gone = (sessions.flat_map(|(_, sessions)| sessions.values()))
+                .filter(|kept| kept.gone)
+                .flat_map(|kept| &kept.rows);
+            gone.any(|row| request.has(row.day))
+        };
+        if !counts(&self.lock()) {
+            return Ok(());
+        }
+        let now = Sources::of(scan.config, tools);
+        if !self.lock().sources.is_back(&now) {
+            return Ok(());
+        }
+        for (_, first, last) in &request.windows {
+            let bytes = scan.sessions(*first, *last)?;
+            let report: SessionReports<'_> =
+                serde_json::from_slice(&bytes).map_err(|_| super::UNREADABLE_OUTPUT)?;
+            self.lock().note(&report.seen());
+        }
+        Ok(())
     }
 }
 
@@ -983,28 +1203,23 @@ impl Kept {
         used(&models) == used(totals)
     }
 
-    /// Makes the days add up to the whole session. Usage without a date goes to the last day.
-    fn settle(&mut self, totals: &BTreeMap<Arc<str>, Used>, today: NaiveDate) {
-        let last = self.rows.iter().map(|row| row.day).max();
-        let active = (self.last_ms)
-            .filter(|&ms| ms > 0)
-            .and_then(|ms| Local.timestamp_millis_opt(ms).single())
-            .map(|time| time.date_naive().min(today));
-        let last = last.or(active).unwrap_or(today);
+    /// Makes the rows add up to the whole session. What no day has is usage without a time.
+    fn settle(&mut self, totals: &BTreeMap<Arc<str>, Used>) {
+        self.rows
+            .retain(|row| row.day.is_some() && totals.contains_key(&row.model));
         let project =
             (self.rows.iter().max_by_key(|row| row.day)).and_then(|row| row.workspace.clone());
         let known = self.models();
-        self.rows.retain(|row| totals.contains_key(&row.model));
         for (model, total) in totals {
             let sum = known.get(model).copied().unwrap_or_default();
             if let Some(rest) = less(total.tokens, sum.tokens) {
                 if rest.total() > 0 {
                     self.rows.push(Row {
-                        day: last,
+                        day: None,
                         workspace: project.clone(),
                         model: model.clone(),
                         tokens: rest,
-                        cost: 0.0,
+                        cost: (total.cost - sum.cost).max(0.0),
                         price: Price::Unknown,
                         messages: total.messages.saturating_sub(sum.messages),
                     });
@@ -1044,6 +1259,9 @@ impl Kept {
                 } else {
                     0.0
                 };
+                if row.cost == 0.0 {
+                    row.price = Price::Unknown;
+                }
             }
         }
     }
@@ -1059,19 +1277,109 @@ fn less(from: Tokens, part: Tokens) -> Option<Tokens> {
     })
 }
 
-/// What a day has of a model. Today it also counts in which project, because another session can
-/// use the same model there at the same time.
-type Place = (NaiveDate, Arc<str>, Option<Arc<str>>);
+/// A project's part of a day and a model.
+type Place = (Option<NaiveDate>, Arc<str>, Option<Arc<str>>);
 
-fn place(row: &Row, today: NaiveDate) -> Place {
-    let project = row.workspace.clone().filter(|_| row.day >= today);
-    (row.day, row.model.clone(), project)
+/// What a session that has a log now has more than at the last look.
+struct Gained {
+    id: String,
+    parent: Option<String>,
+    first_ms: Option<i64>,
+    /// When it began as far as the last look knew, or nothing for a new session.
+    before_ms: Option<Option<i64>>,
+    more: BTreeMap<Place, Tokens>,
+}
+
+impl Gained {
+    fn read(id: &str, before: Option<&Kept>, now: &Kept) -> Option<Self> {
+        let mut more = BTreeMap::<Place, Tokens>::new();
+        let place = |row: &Row| (row.day, row.model.clone(), row.workspace.clone());
+        for row in &now.rows {
+            let _ = more.entry(place(row)).or_default().add(row.tokens);
+        }
+        for row in before.into_iter().flat_map(|kept| &kept.rows) {
+            if let Some(more) = more.get_mut(&place(row)) {
+                let _ = take(more, row.tokens);
+            }
+        }
+        more.retain(|_, tokens| tokens.total() > 0);
+        (!more.is_empty()).then(|| Self {
+            id: id.to_owned(),
+            parent: now.parent.clone(),
+            first_ms: now.first_ms,
+            before_ms: before.map(|before| before.first_ms),
+            more,
+        })
+    }
+
+    /// Whether it can have got the messages of a deleted session. A copy keeps their times, so it
+    /// begins with them now and didn't before.
+    fn can_have(&self, deleted: &Kept) -> bool {
+        match (deleted.first_ms, self.first_ms, self.before_ms) {
+            (Some(first), Some(now), Some(Some(before))) => now <= first && now < before,
+            (Some(first), Some(now), None) => now <= first,
+            // Without times, only a session that the last look didn't have is a sign of a copy.
+            (_, _, before) => before.is_none(),
+        }
+    }
+
+    /// What is left of a deleted session and of the gains without the usage that both have. A
+    /// session that it is related to can have only the first part, any other one has all of it.
+    fn without(&self, id: &str, deleted: &Kept) -> Option<(Vec<Row>, BTreeMap<Place, Tokens>)> {
+        let related = self.parent.as_deref() == Some(id)
+            || deleted.parent.as_ref() == Some(&self.id)
+            || (deleted.parent.is_some() && deleted.parent == self.parent);
+        if !self.can_have(deleted) {
+            return None;
+        }
+        let mut more = self.more.clone();
+        let mut rows = deleted.rows.clone();
+        rows.sort_by_key(|row| (row.day.is_none(), row.day));
+        let mut last = None;
+        for row in &mut rows {
+            if last.is_some_and(|day| day != row.day) {
+                break;
+            }
+            for ((day, model, project), more) in &mut more {
+                if *day == row.day && *model == row.model && (related || *project == row.workspace)
+                {
+                    row.leave_out(take(more, row.tokens));
+                }
+            }
+            if row.tokens.total() > 0 {
+                if !related {
+                    return None;
+                }
+                last = Some(row.day);
+            }
+        }
+        if rows.iter().all(|row| row.tokens.total() == 0) {
+            rows.clear();
+        }
+        rows.retain(|row| row.tokens.total() > 0 || row.cost > 0.0);
+        (rows != deleted.rows).then_some((rows, more))
+    }
+}
+
+/// Takes up to `wanted` out of some usage and returns how much there was.
+fn take(from: &mut Tokens, wanted: Tokens) -> Tokens {
+    let part = |from: &mut u64, wanted: u64| {
+        let part = wanted.min(*from);
+        *from -= part;
+        part
+    };
+    Tokens {
+        input: part(&mut from.input, wanted.input),
+        output: part(&mut from.output, wanted.output),
+        cache_read: part(&mut from.cache_read, wanted.cache_read),
+        cache_write: part(&mut from.cache_write, wanted.cache_write),
+        reasoning: part(&mut from.reasoning, wanted.reasoning),
+    }
 }
 
 impl State {
     fn take(&mut self, saved: Saved) {
         self.revision = saved.revision;
-        self.scope = saved.scope;
         self.zone = saved.zone;
         self.tracked = saved.tracked;
         self.through = saved.through;
@@ -1080,7 +1388,6 @@ impl State {
             .filter_map(|name| Some((name.clone(), saved.folders.get(&**name)?.clone())))
             .collect();
         self.sources = saved.sources;
-        self.distributions = saved.distributions;
         self.sessions.clear();
         let name = |at: usize| names.get(at).cloned();
         for session in saved.sessions {
@@ -1117,39 +1424,82 @@ impl State {
         }
     }
 
+    /// Takes over which sessions a report has. They count from their logs.
+    fn note(&mut self, seen: &Seen<'_>) {
+        let seen_now =
+            |(tool, id): &Key| (seen.get(tool)).is_some_and(|ids| ids.contains(id.as_str()));
+        self.unseen.retain(|key| !seen_now(key));
+        for (tool, ids) in seen {
+            for (id, kept) in self.sessions.get_mut(tool).into_iter().flatten() {
+                kept.gone &= !ids.contains(id.as_str());
+            }
+        }
+    }
+
+    /// The sessions that had a log at the last look, but aren't in this report.
+    fn missing<'a>(
+        &'a self,
+        request: &'a Request,
+        seen: &'a Seen<'_>,
+        tools: &'a BTreeSet<Tool>,
+        current: &'a Current,
+    ) -> impl Iterator<Item = (Tool, &'a str)> {
+        let sessions = self
+            .sessions
+            .iter()
+            .filter(|(tool, _)| tools.contains(tool));
+        let sessions =
+            sessions.flat_map(|(&tool, all)| all.iter().map(move |(id, kept)| (tool, id, kept)));
+        let missing = sessions.filter(move |(tool, id, kept)| {
+            !kept.gone
+                && !id.is_empty()
+                && !(seen.get(tool)).is_some_and(|ids| ids.contains(id.as_str()))
+                && current.has(*tool, kept)
+                && kept.rows.iter().any(|row| request.has(row.day))
+        });
+        missing.map(|(tool, id, _)| (tool, id.as_str()))
+    }
+
     /// Reads the logs and replaces what is saved of every session that they have.
-    fn look(&mut self, scan: &Scan<'_, impl Fn() -> bool>, today: NaiveDate) -> Stopped {
-        if !self.leaving.is_empty() {
+    fn look(
+        &mut self,
+        scan: &Scan<'_, impl Fn() -> bool>,
+        today: NaiveDate,
+        progress: &Mutex<Option<Progress>>,
+    ) -> Stopped {
+        if !self.leaving.is_empty() && self.not_read < LAST_READS {
             let config = scan.only(&self.leaving);
             let last = Scan {
                 config: &config,
                 ..*scan
             };
-            let (tools, through) = (scanned(&config), self.through);
-            // Without its logs, what was saved until now is the best there is.
-            let read = self.look_at(&last, &tools, today);
-            if (scan.cancelled)() {
-                return read;
+            let read = scanned(&config);
+            // The other tools still have to be read since then.
+            let (zone, through) = (self.zone.clone(), self.through);
+            match self.look_at(&last, &read, today, progress) {
+                Ok(()) => {
+                    (self.zone, self.through) = (zone, through);
+                    self.leaving.clear();
+                }
+                Err(error) if (scan.cancelled)() => return Err(error),
+                // It is tried again, also by the next run. Until then, what was saved counts.
+                Err(_) => self.not_read += 1,
             }
-            self.through = through;
-            self.leaving.clear();
         }
         let tools = scanned(scan.config);
-        self.look_at(scan, &tools, today)?;
-        self.tracked = tools;
-        self.scope = scan.config.source_key();
-        self.distributions = scan.config.wsl_sources.mounted();
+        self.look_at(scan, &tools, today, progress)?;
+        self.tracked = &tools | &self.leaving;
         self.looked_at = Some(Instant::now());
-        // Another running app may have saved more. What it has is as new as this.
-        let _ = self.save(&scan.config.state_root());
-        Ok(())
+        self.save(&scan.config.state_root()).map_err(|_| SAVE_ERROR)
     }
 
+    /// Looks at some tools. Nothing changes when it fails.
     fn look_at(
         &mut self,
         scan: &Scan<'_, impl Fn() -> bool>,
         tools: &BTreeSet<Tool>,
         today: NaiveDate,
+        progress: &Mutex<Option<Progress>>,
     ) -> Stopped {
         if tools.is_empty() {
             return Ok(());
@@ -1168,19 +1518,16 @@ impl State {
         }
         scan.windows(&recent, true, &mut found)?;
 
+        let known = |(tool, id): &Key| self.sessions.get(tool).and_then(|all| all.get(id));
         let mut live = BTreeMap::<Key, Kept>::new();
         let mut wide = BTreeSet::new();
         for (key, (kept, totals)) in &found.totals {
             let mut kept = kept.clone();
-            let new = found.rows.get(key).cloned().unwrap_or_default();
-            let old = self
-                .sessions
-                .get(&key.0)
-                .and_then(|sessions| sessions.get(&key.1));
-            kept.rows = new.clone();
+            kept.rows = found.rows.get(key).cloned().unwrap_or_default();
             if !kept.adds_up(totals) {
-                let old = old.into_iter().flat_map(|old| &old.rows);
-                let old = old.filter(|row| !whole && !found.days.contains(&row.day));
+                let old = known(key).into_iter().flat_map(|old| &old.rows);
+                let read = |day: NaiveDate| found.days.contains(&day);
+                let old = old.filter(|row| !whole && !row.day.is_some_and(read));
                 kept.rows.extend(old.cloned());
             }
             if !kept.adds_up(totals) || self.rough.contains(key) {
@@ -1188,32 +1535,33 @@ impl State {
             }
             live.insert(key.clone(), kept);
         }
+        let current = Current::read(scan.config);
         let missing: Vec<Key> = (self.sessions.iter())
             .filter(|(tool, _)| tools.contains(tool))
             .flat_map(|(&tool, sessions)| {
-                let known = sessions.iter().filter(|(_, kept)| !kept.gone);
+                let current = &current;
+                let known = sessions.iter();
+                let known = known.filter(move |(_, kept)| !kept.gone && current.has(tool, kept));
                 known.map(move |(id, _)| (tool, id.clone()))
             })
             .filter(|key| !live.contains_key(key))
             .collect();
-        let again = (self.read_all_at).is_none_or(|at| at.elapsed() >= READ_ALL_AGAIN);
-        let new = wide.iter().any(|(tool, id)| {
-            let known = self.sessions.get(tool);
-            known.is_none_or(|sessions| !sessions.contains_key(id))
-        });
-        self.rough.clear();
+        let mut rough = BTreeSet::new();
+        let mut read_all_at = self.read_all_at;
         if !wide.is_empty() {
+            let again = read_all_at.is_none_or(|at| at.elapsed() >= READ_ALL_AGAIN);
+            let new = wide.iter().any(|key| known(key).is_none());
             if again || whole || !missing.is_empty() || new {
-                read_all(scan, &wide, &mut live, &mut found)?;
-                self.read_all_at = Some(Instant::now());
+                read_all(scan, &wide, &mut live, &mut found, progress)?;
+                read_all_at = Some(Instant::now());
             } else {
-                self.rough.clone_from(&wide);
+                rough = wide;
             }
         }
         for (key, kept) in &mut live {
             let totals = &found.totals[key].1;
             if !kept.adds_up(totals) {
-                kept.settle(totals, today);
+                kept.settle(totals);
             }
             kept.price(totals);
             kept.source = source(scan.config, key.0);
@@ -1221,79 +1569,49 @@ impl State {
         self.price(scan, &mut live, &mut found, &recent)?;
 
         // From here on nothing can fail any more.
-        let mut gains = HashMap::<(Tool, Place), Tokens>::new();
+        let mut gained = Vec::new();
         if !missing.is_empty() {
             for (key, kept) in &live {
-                let old = self
-                    .sessions
-                    .get(&key.0)
-                    .and_then(|sessions| sessions.get(&key.1));
-                let mut before = HashMap::<Place, Tokens>::new();
-                for row in old.into_iter().flat_map(|old| &old.rows) {
-                    let sum = before.entry(place(row, today)).or_default();
-                    let _ = sum.add(row.tokens);
-                }
-                let mut now = HashMap::<Place, Tokens>::new();
-                for row in &kept.rows {
-                    let _ = now.entry(place(row, today)).or_default().add(row.tokens);
-                }
-                for (place, tokens) in now {
-                    let before = before.get(&place).copied().unwrap_or_default();
-                    let gain = Tokens {
-                        input: tokens.input.saturating_sub(before.input),
-                        output: tokens.output.saturating_sub(before.output),
-                        cache_read: tokens.cache_read.saturating_sub(before.cache_read),
-                        cache_write: tokens.cache_write.saturating_sub(before.cache_write),
-                        reasoning: tokens.reasoning.saturating_sub(before.reasoning),
-                    };
-                    let _ = gains.entry((key.0, place)).or_default().add(gain);
-                }
+                let more = Gained::read(&key.1, known(key), kept);
+                gained.extend(more.map(|more| (key.0, more)));
             }
         }
-        let moved = self.scope != scan.config.source_key();
         let claimed = Claimed::read(scan.config);
         let elsewhere = |id: &str| live.keys().any(|(_, other)| other == id);
-        // A drive that isn't connected or a stopped distribution takes the logs with it.
-        let mut sources = super::source_paths::reachable(scan.config);
-        sources.retain(|tool, _| tools.contains(tool));
-        let stopped = !(self.distributions).is_subset(&scan.config.wsl_sources.mounted());
-        let away = |tool: Tool| {
-            let known = self.sources.get(&tool);
-            let found = sources.get(&tool);
-            stopped || known.is_some_and(|known| !found.is_some_and(|now| known.is_subset(now)))
-        };
-        let away: BTreeSet<_> = tools.iter().copied().filter(|&tool| away(tool)).collect();
+        let sources = Sources::of(scan.config, tools);
         for (tool, id) in missing {
             let superseded = id.len() >= 16 && elsewhere(&id);
             let Some(sessions) = self.sessions.get_mut(&tool) else {
                 continue;
             };
+            if id.is_empty()
+                || superseded
+                || claimed.has(tool, &id, &live)
+                || self.sources.taken_out(&sources, tool)
+            {
+                sessions.remove(&id);
+                continue;
+            }
             let Some(kept) = sessions.get_mut(&id) else {
                 continue;
             };
-            let same_source = kept.source == source(scan.config, tool);
-            if id.is_empty() || superseded || claimed.has(tool, &id, &live) || moved {
-                sessions.remove(&id);
-                continue;
-            }
-            if !same_source {
-                continue;
-            }
             kept.gone = true;
             // Its log can still be there, so no other session took over its messages.
-            if away.contains(&tool) {
+            if self.sources.away(&sources, tool) {
                 continue;
             }
-            // Another log can have a copy of these messages, which counts there from now on.
-            for row in &mut kept.rows {
-                if let Some(gain) = gains.get_mut(&(tool, place(row, today))) {
-                    row.give(gain);
+            // One other log can have a copy of these messages, which counts there from now on.
+            let copies = gained.iter_mut().filter(|(other, _)| *other == tool);
+            let copies = copies.filter_map(|(_, gained)| {
+                let (rows, more) = gained.without(&id, kept)?;
+                let left: u128 = rows.iter().map(|row| u128::from(row.tokens.total())).sum();
+                Some((left, rows, more, gained))
+            });
+            if let Some((_, rows, more, gained)) = copies.min_by_key(|(left, ..)| *left) {
+                (kept.rows, gained.more) = (rows, more);
+                if kept.rows.is_empty() {
+                    sessions.remove(&id);
                 }
-            }
-            kept.rows
-                .retain(|row| row.tokens.total() > 0 || row.cost > 0.0);
-            if kept.rows.is_empty() {
-                sessions.remove(&id);
             }
         }
         for ((tool, id), kept) in live {
@@ -1301,8 +1619,9 @@ impl State {
         }
         self.sessions.retain(|_, sessions| !sessions.is_empty());
         self.folders.append(&mut found.folders);
-        self.sources.retain(|tool, _| !tools.contains(tool));
-        self.sources.append(&mut sources);
+        self.sources.update(sources);
+        (self.rough, self.read_all_at) = (rough, read_all_at);
+        self.unseen.clear();
         self.zone = scan.zone.to_owned();
         self.through = Some(today);
         Ok(())
@@ -1319,35 +1638,46 @@ impl State {
         let known = |key: &Key, row: &Row| {
             let old = self.sessions.get(&key.0)?.get(&key.1)?;
             let same = |old: &&Row| {
-                old.day == row.day
-                    && old.model == row.model
-                    && old.workspace == row.workspace
-                    && old.tokens == row.tokens
-                    && (old.cost > 0.0) == (row.cost > 0.0)
+                old.day == row.day && old.model == row.model && old.workspace == row.workspace
             };
-            old.rows.iter().find(same).map(|old| old.price)
+            old.rows.iter().find(same)
+        };
+        let dated = |found: &Found, key: &Key, row: &Row| {
+            let price = (row.day, key.0, row.model.clone());
+            let (Some(day), tool, model) = price else {
+                return None;
+            };
+            found.prices.get(&(day, tool, model)).copied()
         };
         let mut open = false;
         for (key, kept) in live.iter_mut() {
             for row in &mut kept.rows {
-                let price = (found.prices.get(&(row.day, key.0, row.model.clone()))).copied();
-                match price.or_else(|| known(key, row)) {
+                let old = known(key, row)
+                    .filter(|old| old.tokens == row.tokens && (old.cost > 0.0) == (row.cost > 0.0));
+                match dated(found, key, row).or(old.map(|old| old.price)) {
                     Some(price) => row.price = price,
-                    None => open = true,
+                    None => open |= row.day.is_some_and(|day| recent.contains(&day)),
                 }
             }
         }
-        if !open {
-            return Ok(());
+        if open {
+            let range = recent.first().copied().zip(recent.last().copied());
+            let graph = scan.graph(range)?;
+            found.read_prices(&graph);
         }
-        let range = recent.first().copied().zip(recent.last().copied());
-        let graph = scan.graph(range)?;
-        found.read_prices(&graph);
         for (key, kept) in live {
             for row in &mut kept.rows {
-                let price = found.prices.get(&(row.day, key.0, row.model.clone()));
-                if let Some(&price) = price {
+                if let Some(price) = dated(found, key, row) {
                     row.price = price;
+                }
+                // The scanner had no prices this time, which says nothing about the known cost.
+                if row.cost == 0.0
+                    && row.price == Price::Unknown
+                    && let Some(old) = known(key, row)
+                    && old.cost > 0.0
+                    && less(row.tokens, old.tokens).is_some()
+                {
+                    (row.cost, row.price) = (old.cost, old.price);
                 }
             }
         }
@@ -1355,29 +1685,55 @@ impl State {
     }
 
     fn save(&mut self, root: &Path) -> io::Result<()> {
+        self.save_within(root, FILE_LIMIT)
+    }
+
+    fn save_within(&mut self, root: &Path, limit: u64) -> io::Result<()> {
         std::fs::create_dir_all(root)?;
         let _lock = history::lock(root)?;
         let path = root.join(FILE);
         match load(&path) {
+            // Another running app saved more. What it has is as new as this.
             Ok(saved) if saved.revision != self.revision => {
                 self.take(saved);
                 return Ok(());
             }
             Ok(saved) if self.is(&saved) => return Ok(()),
             Ok(_) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Another running app cleared it, so only what the logs have is left.
+                if !self.revision.is_nil() {
+                    let tracked = &self.tracked;
+                    self.sessions.retain(|tool, _| tracked.contains(tool));
+                    for sessions in self.sessions.values_mut() {
+                        sessions.retain(|_, kept| !kept.gone);
+                    }
+                    self.sessions.retain(|_, sessions| !sessions.is_empty());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                profile_json::set_aside(&path)?;
+            }
             Err(error) => return Err(error),
         }
+        let mut most = usize::MAX;
         loop {
-            let saved = self.saved(uuid::Uuid::new_v4());
+            let mut saved = self.saved(uuid::Uuid::new_v4());
+            if saved.sessions.len() > most {
+                saved
+                    .sessions
+                    .sort_by_key(|session| std::cmp::Reverse(session.last));
+                saved.sessions.truncate(most);
+            }
             let bytes = serde_json::to_vec(&saved)?;
-            if bytes.len() as u64 <= FILE_LIMIT {
+            if bytes.len() as u64 <= limit {
                 profile_json::write_bytes(&path, bytes, FILE_LIMIT)?;
                 self.revision = saved.revision;
                 return Ok(());
             }
+            // The oldest sessions that still have a log can be read from it after a restart.
             if !self.shrink() {
-                return Err(io::ErrorKind::InvalidData.into());
+                most = saved.sessions.len() / 4 * 3;
             }
         }
     }
@@ -1439,14 +1795,12 @@ impl State {
         Saved {
             version: VERSION,
             revision,
-            scope: self.scope.clone(),
             zone: self.zone.clone(),
             tracked: self.tracked.clone(),
             through: self.through,
             names,
             folders,
             sources: self.sources.clone(),
-            distributions: self.distributions.clone(),
             sessions,
         }
     }
@@ -1512,53 +1866,73 @@ impl Kept {
 }
 
 impl Row {
-    /// Leaves out what another session has now, and takes it from `gain`.
-    fn give(&mut self, gain: &mut Tokens) {
+    fn leave_out(&mut self, tokens: Tokens) {
         let before = self.tokens.total();
-        for (own, gain) in [
-            (&mut self.tokens.input, &mut gain.input),
-            (&mut self.tokens.output, &mut gain.output),
-            (&mut self.tokens.cache_read, &mut gain.cache_read),
-            (&mut self.tokens.cache_write, &mut gain.cache_write),
-            (&mut self.tokens.reasoning, &mut gain.reasoning),
-        ] {
-            let part = (*own).min(*gain);
-            *own -= part;
-            *gain -= part;
-        }
+        take(&mut self.tokens, tokens);
         if before > 0 {
             self.cost *= self.tokens.total() as f64 / before as f64;
         }
     }
 }
 
-/// Reads every day on which these sessions can have been used.
+/// Reads every day on which these sessions can have been used. Days that take too long together
+/// are read in smaller blocks, and what is read stays for the next look.
 fn read_all(
     scan: &Scan<'_, impl Fn() -> bool>,
     keys: &BTreeSet<Key>,
     live: &mut BTreeMap<Key, Kept>,
     found: &mut Found,
+    progress: &Mutex<Option<Progress>>,
 ) -> Stopped {
-    let config = scan.only(&keys.iter().map(|(tool, _)| *tool).collect());
-    let scan = Scan {
+    let tools: BTreeSet<_> = keys.iter().map(|(tool, _)| *tool).collect();
+    let config = scan.only(&tools);
+    let only = Scan {
         config: &config,
         ..*scan
     };
-    let graph = scan.graph(None)?;
+    let graph = only.graph(None)?;
     found.read_prices(&graph);
+    let mut held = progress.lock().unwrap_or_else(|error| error.into_inner());
+    let mut read = (held.take())
+        .filter(|held| held.zone == scan.zone && tools.is_subset(&held.tools))
+        .filter(|held| held.since.elapsed() < READ_ALL_AGAIN)
+        .unwrap_or_else(|| Progress {
+            zone: scan.zone.to_owned(),
+            tools,
+            since: Instant::now(),
+            block: MAX_WINDOWS,
+            found: Found::default(),
+        });
     let days: BTreeSet<_> = (graph.contributions.iter())
-        .filter(|day| !day.clients.is_empty() && !found.days.contains(&day.date))
+        .filter(|day| !day.clients.is_empty())
         .map(|day| day.date)
+        .filter(|day| !found.days.contains(day) && !read.found.days.contains(day))
         .collect();
     let days: Vec<_> = days.into_iter().collect();
-    for days in days.chunks(MAX_WINDOWS) {
-        scan.windows(days, false, found)?;
-    }
-    for key in keys {
-        if let Some(kept) = live.get_mut(key) {
-            kept.rows = found.rows.get(key).cloned().unwrap_or_default();
+    let mut at = 0;
+    while at < days.len() {
+        let block = &days[at..days.len().min(at + read.block)];
+        match only.windows(block, false, &mut read.found) {
+            Ok(()) => at += block.len(),
+            Err(_) if block.len() > 1 && !(scan.cancelled)() => {
+                read.block = block.len().div_ceil(4)
+            }
+            Err(error) => {
+                *held = Some(read);
+                return Err(error);
+            }
         }
     }
+    let new = |day: &Option<NaiveDate>| day.is_none_or(|day| !found.days.contains(&day));
+    for key in keys {
+        if let Some(kept) = live.get_mut(key) {
+            let earlier = read.found.rows.remove(key).unwrap_or_default();
+            kept.rows = found.rows.get(key).cloned().unwrap_or_default();
+            kept.rows
+                .extend(earlier.into_iter().filter(|row| new(&row.day)));
+        }
+    }
+    found.folders.append(&mut read.found.folders);
     Ok(())
 }
 
@@ -1597,7 +1971,12 @@ fn load(path: &Path) -> io::Result<Saved> {
     struct Version {
         version: u8,
     }
-    let bytes = std::fs::read(path)?;
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path)?;
+    file.take(FILE_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err(io::Error::other("The kept usage is too large"));
+    }
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let version: Version = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if version.version != VERSION {
@@ -1676,6 +2055,9 @@ pub(super) struct Log {
     model: &'static str,
     tokens: u64,
     cost: f64,
+    /// The minute of the day of the first message.
+    at: Option<u32>,
+    parent: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -1696,7 +2078,7 @@ impl Archive {
         };
         let report = |first: Option<NaiveDate>, last: Option<NaiveDate>| {
             let logs = logs.iter().filter(|log| match log.day {
-                Some(day) => includes(first, last, day),
+                Some(_) => includes(first, last, log.day),
                 None => first.is_none() && last.is_none(),
             });
             let mut rows = BTreeMap::<_, Value>::new();
@@ -1725,8 +2107,16 @@ impl Archive {
                         sum["cost"] = (sum["cost"].as_f64().unwrap() + log.cost).into();
                     }
                 }
-                let session = json!({"client": log.tool.id(), "sessionId": log.id});
-                sessions.insert((log.tool, log.id), session);
+                let session = sessions.entry((log.tool, log.id)).or_insert_with(|| {
+                    json!({"client": log.tool.id(), "sessionId": log.id,
+                        "parentSessionId": log.parent, "firstActiveMs": null})
+                });
+                let first = (log.day.zip(log.at)).map(|(day, minute)| {
+                    let time = day.and_hms_opt(minute / 60, minute % 60, 0).unwrap();
+                    time.and_utc().timestamp_millis()
+                });
+                let known = session["firstActiveMs"].as_i64();
+                session["firstActiveMs"] = first.into_iter().chain(known).min().into();
             }
             json!({
                 "groupBy": group,
@@ -1738,7 +2128,7 @@ impl Archive {
             let mut days = BTreeMap::<_, Vec<Value>>::new();
             let (_, first, last) = request.windows[0];
             for log in &logs {
-                let Some(day) = log.day.filter(|day| includes(first, last, *day)) else {
+                let Some(day) = log.day.filter(|_| includes(first, last, log.day)) else {
                     continue;
                 };
                 let kind = if log.cost == 0.0 {
@@ -1775,11 +2165,11 @@ mod tests {
     };
     use super::*;
     use crate::projects::ProjectRange;
-    use chrono::Days;
+    use chrono::{Days, TimeZone};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct Fixture {
-        root: tempfile::TempDir,
+        _root: tempfile::TempDir,
         config: Config,
         calendar: Calendar,
     }
@@ -1795,7 +2185,7 @@ mod tests {
             config.kept.open(&config);
             let calendar = Calendar::read().unwrap();
             Self {
-                root,
+                _root: root,
                 config,
                 calendar,
             }
@@ -1849,7 +2239,12 @@ mod tests {
                 )
             };
             let life = scan_lifetime(config, calendar, || false).unwrap();
-            assert!(life.today.is_some() && life.overview.is_some());
+            let kept = &self.config.kept;
+            let dated = (kept.lock().sessions.values().flat_map(BTreeMap::values))
+                .all(|kept| kept.rows.iter().all(|row| row.day.is_some()))
+                && self.logs().iter().all(|log| log.day.is_some());
+            // A graph has no day for usage without a time, so it can't confirm the whole.
+            assert!(!dated || (life.today.is_some() && life.overview.is_some()));
             let recent = scan_recent_models(config, calendar, || false).unwrap();
             assert!(recent.graph_matched && recent.ranges.len() == 4);
             let today = scan_today(config, calendar, &AtomicBool::new(false), false).unwrap();
@@ -1879,6 +2274,8 @@ mod tests {
                 model: "claude-test",
                 tokens,
                 cost,
+                at: None,
+                parent: None,
             }
         }
 
@@ -1968,6 +2365,25 @@ mod tests {
         let before = fixture.sums();
         fixture.restart(|config| assert!(config.untracked.insert(Tool::Claude)));
         assert_eq!(fixture.sums(), before);
+        // Only Today, This Month and All Time keep it.
+        let (config, calendar) = (&fixture.config, &fixture.calendar);
+        for (_, report) in scan_recent_models(config, calendar, || false)
+            .unwrap()
+            .ranges
+        {
+            assert!(!report.tools.contains_key(&Tool::Claude));
+            assert!(!report.models.contains_key(&Tool::Claude));
+        }
+        for (range, claude) in [
+            (ProjectRange::Today, true),
+            (ProjectRange::Last7, false),
+            (ProjectRange::AllTime, true),
+        ] {
+            let projects = project_entries(config, calendar, range, || false).unwrap();
+            let mut rows = projects.entries.iter();
+            assert_eq!(rows.any(|row| row.client == Tool::Claude), claude);
+            assert!(projects.entries.iter().any(|row| row.client == Tool::Codex));
+        }
         fixture.add(fixture.log("late", 0, 1000, 10.0));
         fixture.save();
         assert_eq!(fixture.sums(), before);
@@ -1983,24 +2399,112 @@ mod tests {
 
     #[test]
     fn a_copy_of_a_deleted_session_counts_its_messages_once() {
+        let copy = |parent: Option<&'static str>, project: &'static str, times: bool| {
+            let fixture = fixture();
+            let at = |log: Log, minute| Log {
+                at: times.then_some(minute),
+                ..log
+            };
+            let logs = fixture.logs();
+            let logs = logs.into_iter().map(|log| at(log, 600)).collect();
+            fixture.set(logs);
+            fixture.save();
+            let before = fixture.all().0;
+            // It has all of the messages, one of them again and some of its own.
+            fixture.without("both");
+            for (ago, tokens) in [(1, 30), (0, 40), (0, 5)] {
+                let log = fixture.log("new", ago, tokens, 0.0);
+                let log = Log {
+                    parent,
+                    project,
+                    ..at(log, 600)
+                };
+                fixture.add(log);
+            }
+            fixture.save();
+            let more = fixture.all().0 - before;
+            fixture.save();
+            assert_eq!(fixture.all().0 - before, more);
+            more
+        };
+        for times in [false, true] {
+            assert_eq!(copy(None, "shop", times), 5);
+            assert_eq!(copy(Some("both"), "blog", times), 5);
+            // Nothing tells that this is one.
+            assert_eq!(copy(None, "blog", times), 75);
+        }
+    }
+
+    #[test]
+    fn a_fork_can_have_the_first_messages_of_a_deleted_session() {
+        for parent in [None, Some("both")] {
+            let fixture = fixture();
+            let mut logs = fixture.logs();
+            logs.iter_mut().for_each(|log| log.at = Some(600));
+            fixture.set(logs);
+            let fork = |ago, tokens, at| Log {
+                parent,
+                at: Some(at),
+                ..fixture.log("fork", ago, tokens, 0.11)
+            };
+            // The messages that both have count in the first session while it has a log.
+            fixture.add(fork(0, 11, 900));
+            fixture.save();
+            let before = fixture.all();
+            fixture.without("both");
+            fixture.add(fork(1, 30, 600));
+            fixture.add(fork(0, 15, 600));
+            fixture.save();
+            // Without a known parent, a part of the messages is no sign of a fork.
+            let twice = if parent.is_some() { 0 } else { 45 };
+            assert_eq!(fixture.all().0, before.0 + twice);
+            fixture.save();
+            assert_eq!(fixture.all().0, before.0 + twice);
+        }
+    }
+
+    #[test]
+    fn what_other_sessions_use_takes_nothing_from_a_deleted_one() {
+        let fixture = Fixture::new();
+        let log = |id, ago, tokens, at| Log {
+            at: Some(at),
+            ..fixture.log(id, ago, tokens, 0.0)
+        };
+        fixture.set(vec![log("deleted", 1, 1000, 600), log("busy", 1, 3, 500)]);
+        fixture.save();
+        // All of this happened while the app was closed.
+        fixture.set(vec![
+            log("busy", 1, 2000, 500),
+            log("later", 1, 1500, 700),
+            Log {
+                parent: Some("deleted"),
+                ..log("helper", 1, 1200, 601)
+            },
+        ]);
+        let all = 1000 + 2000 + 1500 + 1200;
+        assert_eq!(fixture.all().0, all);
+        assert_eq!(fixture.gone(), 1);
+        // Two sessions with half of its usage each aren't a copy, whenever they began.
+        fixture.set(Vec::new());
+        fixture.save();
+        fixture.add(log("one", 3, 500, 1));
+        fixture.save();
+        fixture.set(vec![log("two", 3, 300, 1), log("three", 3, 300, 1)]);
+        assert_eq!(fixture.all().0, all + 500 + 600);
+    }
+
+    #[test]
+    fn a_resumed_session_counts_from_its_log_again() {
         let fixture = fixture();
-        // The fork has the messages of the first session too, which count there.
-        fixture.add(fixture.log("fork", 0, 11, 0.11));
         fixture.save();
-        let before = fixture.all();
+        let before = fixture.all().0;
         fixture.without("both");
-        fixture.add(fixture.log("fork", 1, 30, 0.25));
-        fixture.add(fixture.log("fork", 0, 40, 0.5));
         fixture.save();
-        assert_eq!(fixture.all(), before);
-        // Another project of today is no copy.
-        fixture.without("fork");
-        fixture.add(Log {
-            project: "blog",
-            ..fixture.log("other", 0, 51, 0.5)
-        });
+        // The tool goes on in a new file with the same ID, without what was there before.
+        fixture.add(fixture.log("both", 0, 8, 0.0));
         fixture.save();
-        assert_eq!(fixture.all().0, before.0 + 51);
+        assert_eq!(fixture.all().0, before - 70 + 8);
+        assert_eq!(fixture.gone(), 0);
     }
 
     #[test]
@@ -2032,18 +2536,34 @@ mod tests {
     }
 
     #[test]
-    fn the_days_of_a_session_add_up_to_it() {
-        let fixture = fixture();
-        // The scanner reports usage without a date only for all time.
-        fixture.add(Log {
-            day: None,
-            ..fixture.log("old", 0, 8, 0.08)
-        });
+    fn usage_without_a_time_counts_only_in_all_time() {
+        let mut fixture = fixture();
+        // Claude Desktop can have messages like these.
+        for id in ["old", "loose"] {
+            fixture.add(Log {
+                day: None,
+                ..fixture.log(id, 0, 8, 0.08)
+            });
+        }
         let mut logs = fixture.logs();
+        let before = fixture.sums();
+        assert_eq!((before[0].0, before[2].0), (47, 213));
         fixture.save();
-        fixture.without("old");
-        assert_eq!(fixture.all().0, 205);
-        assert_eq!(fixture.all().1, 183);
+        let scans = || fixture.config.kept.scans.swap(0, Ordering::Relaxed);
+        scans();
+        fixture.save();
+        assert_eq!(scans(), 1);
+        fixture.sums();
+        assert_eq!(scans(), 6);
+        // The next day is no reason to count it there.
+        fixture.config.kept.lock().through = fixture.day(1);
+        fixture.save();
+        for id in ["old", "loose"] {
+            fixture.without(id);
+            assert_eq!(fixture.sums(), before);
+        }
+        fixture.restart(|_| ());
+        assert_eq!(fixture.sums(), before);
         // New prices count for every day.
         for log in &mut logs {
             log.cost *= 2.0;
@@ -2051,8 +2571,69 @@ mod tests {
         fixture.set(logs);
         fixture.save();
         fixture.without("old");
-        assert_eq!(fixture.all().0, 205);
-        assert_eq!(fixture.all().1, 366);
+        assert_eq!((fixture.all().0, fixture.all().1), (213, 2 * before[2].1));
+    }
+
+    #[test]
+    fn a_scan_without_prices_keeps_the_known_cost() {
+        let fixture = fixture();
+        fixture.save();
+        let before = fixture.all();
+        let mut logs = fixture.logs();
+        logs.iter_mut().for_each(|log| log.cost = 0.0);
+        fixture.set(logs);
+        for _ in 0..2 {
+            fixture.save();
+        }
+        fixture.set(Vec::new());
+        assert_eq!(fixture.all(), before);
+    }
+
+    #[test]
+    fn days_that_take_too_long_together_are_read_in_smaller_blocks() {
+        let mut fixture = Fixture::new();
+        let logs = (0..100).map(|ago| fixture.log("long", ago, 1 + ago, 0.0));
+        fixture.set(logs.collect());
+        let kept = &fixture.config.kept;
+        *kept.slow_from.lock().unwrap() = Some(7);
+        let zone = &fixture.calendar.zone;
+        // What it read before it was stopped isn't read again.
+        let left = std::cell::Cell::new(8);
+        let stopped = || {
+            left.set(left.get() - 1);
+            left.get() < 0
+        };
+        let read = || {
+            let progress = kept.progress.lock().unwrap();
+            progress.as_ref().map(|read| read.found.days.len())
+        };
+        assert!(kept.update(&fixture.config, zone, stopped).is_err());
+        let first = read().unwrap();
+        assert!((1..99).contains(&first), "{first}");
+        kept.scans.store(0, Ordering::Relaxed);
+        fixture.save();
+        assert_eq!(read(), None);
+        let scans = kept.scans.load(Ordering::Relaxed);
+        assert!(scans < 100 / 6, "{scans}");
+        fixture.set(Vec::new());
+        assert_eq!(fixture.all().0, 5050);
+        fixture.restart(|_| ());
+        assert_eq!(fixture.all().0, 5050);
+    }
+
+    #[test]
+    fn a_report_does_not_wait_for_a_look() {
+        let fixture = fixture();
+        fixture.save();
+        let before = fixture.sums();
+        fixture.set(Vec::new());
+        let kept = fixture.config.kept.clone();
+        let looking = kept.looking.lock().unwrap();
+        assert_eq!(fixture.sums(), before);
+        assert_eq!(fixture.gone(), 0);
+        drop(looking);
+        assert_eq!(fixture.sums(), before);
+        assert_eq!(fixture.gone(), 3);
     }
 
     #[test]
@@ -2071,7 +2652,7 @@ mod tests {
                 zone,
                 cancelled: &cancelled,
             };
-            config.kept.lock().look(&scan, day(today)).unwrap();
+            config.kept.look(&scan, day(today)).unwrap();
         };
         let used = |first: &str, last: &str| -> u64 {
             let group = super::super::SESSION_GROUP;
@@ -2101,15 +2682,24 @@ mod tests {
         let before = fixture.all().0;
         fixture.without("both");
         fixture.save();
-        // Sessions of a folder that was taken out aren't deleted ones.
-        let extra = fixture.root.path().join("extra");
+        // Sessions of a folder that was taken out aren't deleted ones. Those of other tools are.
+        let extra = |config: &mut Config, tool| {
+            let folder = config.home.join("extra");
+            config.extra_roots.insert(tool, vec![folder]);
+        };
+        fixture.restart(|config| extra(config, Tool::Claude));
+        fixture.save();
         fixture.without("old");
-        fixture.restart(|config| drop(config.extra_roots.insert(Tool::Codex, vec![extra])));
+        fixture.without("today");
+        fixture.restart(|config| {
+            config.extra_roots.clear();
+            extra(config, Tool::Codex);
+        });
         assert_eq!(fixture.all().0, before - 120);
         let path = fixture.config.state_root().join(FILE);
         let saved = std::fs::read(&path).unwrap();
         fixture.restart(|config| config.preserve_deleted = false);
-        assert_eq!(fixture.all().0, 7);
+        assert_eq!(fixture.all().0, 0);
         fixture.save();
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         fixture.restart(|config| config.preserve_deleted = true);
@@ -2117,6 +2707,7 @@ mod tests {
 
         std::fs::write(&path, r#"{"version":1,"sessions":3}"#).unwrap();
         fixture.restart(|_| ());
+        fixture.add(fixture.log("next", 0, 7, 0.0));
         assert_eq!(fixture.all().0, 7);
         assert!(path.with_extension("unreadable-1.json").is_file());
         fixture.save();
@@ -2165,6 +2756,47 @@ mod tests {
         let mut state = fixture.config.kept.lock();
         while state.shrink() {}
         assert!(state.sessions.is_empty());
+    }
+
+    #[test]
+    fn clearing_holds_with_a_second_running_app() {
+        let fixture = fixture();
+        fixture.save();
+        fixture.without("old");
+        fixture.save();
+        let root = fixture.config.state_root();
+        history::clear(&root).unwrap();
+        // This one didn't clear it, and still knows the deleted session.
+        fixture.save();
+        assert_eq!(fixture.all().0, 77);
+        let saved = std::fs::read_to_string(root.join(FILE)).unwrap();
+        assert!(saved.contains("\"both\"") && !saved.contains("\"old\""));
+    }
+
+    #[test]
+    fn a_full_file_leaves_out_only_the_oldest_sessions() {
+        let mut fixture = fixture();
+        for id in ["one", "two", "three", "four"] {
+            fixture.add(fixture.log(id, 3, 5, 0.0));
+        }
+        fixture.save();
+        let root = fixture.config.state_root();
+        let whole = std::fs::metadata(root.join(FILE)).unwrap().len();
+        fixture.config.kept.lock().looked_at = None;
+        let before = fixture.all().0;
+        fixture.config.kept.lock().through = None;
+        (fixture.config.kept.lock().save_within(&root, whole - 1)).unwrap();
+        assert!(std::fs::metadata(root.join(FILE)).unwrap().len() < whole);
+        assert_eq!(fixture.all().0, before);
+        fixture.restart(|_| ());
+        assert_eq!(fixture.all().0, before);
+        // A folder that can't be written is an error.
+        std::fs::remove_file(root.join(FILE)).unwrap();
+        std::fs::create_dir(root.join(FILE)).unwrap();
+        let kept = &fixture.config.kept;
+        kept.lock().revision = uuid::Uuid::nil();
+        let result = kept.update(&fixture.config, &fixture.calendar.zone, || false);
+        assert_eq!(result, Err(SAVE_ERROR));
     }
 
     #[test]
@@ -2226,7 +2858,11 @@ mod tests {
             let [today, _, all] = fixture.sums();
             match &drive {
                 Some(drive) => std::fs::remove_dir(drive).unwrap(),
-                None => drop((fixture.config.kept.lock().distributions).insert("Linux".into())),
+                None => {
+                    assert!(
+                        (fixture.config.kept.lock().sources.distributions).insert("Linux".into())
+                    )
+                }
             }
             fixture.without("both");
             // The other session goes on in the same project with the same model.
@@ -2253,6 +2889,51 @@ mod tests {
             }
             assert_eq!(fixture.gone(), 0);
         }
+    }
+
+    #[test]
+    fn a_graph_does_not_count_a_drive_that_is_back_twice() {
+        let mut fixture = fixture();
+        let drive = fixture.config.home.join(".qwen/projects");
+        fixture.add(Log {
+            tool: Tool::Qwen,
+            model: "qwen",
+            ..fixture.log("drive", 2, 9, 0.0)
+        });
+        let logs = fixture.logs();
+        std::fs::create_dir_all(&drive).unwrap();
+        fixture.save();
+        std::fs::remove_dir(&drive).unwrap();
+        fixture.without("drive");
+        fixture.save();
+        assert_eq!(fixture.gone(), 1);
+        for restart in [false, true] {
+            if restart {
+                fixture.restart(|_| ());
+                fixture.config.kept.lock().looked_at = Some(Instant::now());
+            } else {
+                std::fs::create_dir(&drive).unwrap();
+                fixture.set(logs.clone());
+            }
+            let (config, calendar) = (&fixture.config, &fixture.calendar);
+            let first = fixture.day(5).unwrap();
+            let trends = scan_model_trends(config, calendar, first, false, || false).unwrap();
+            let day = fixture.day(2).unwrap();
+            assert_eq!(trends.days[&day][&Tool::Qwen]["qwen"], 9);
+        }
+    }
+
+    #[test]
+    fn a_tool_that_is_switched_off_is_read_until_it_works() {
+        let mut fixture = fixture();
+        fixture.save();
+        fixture.add(fixture.log("late", 0, 3, 0.0));
+        let before = fixture.all().0;
+        fixture.restart(|config| assert!(config.untracked.insert(Tool::Claude)));
+        *fixture.config.kept.slow_from.lock().unwrap() = Some(0);
+        assert_eq!(fixture.all().0, before - 3);
+        fixture.restart(|_| ());
+        assert_eq!(fixture.all().0, before);
     }
 
     #[test]
