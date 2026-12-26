@@ -814,6 +814,7 @@ mod tests {
         let today = sample();
         let day = today.day;
         let history = History {
+            untracked: Default::default(),
             through: day,
             days: prior
                 .iter()
@@ -973,6 +974,7 @@ mod tests {
         let costs = Arc::new(BTreeMap::from([(before, day)]));
         let send = |through: NaiveDate| {
             let history = History {
+                untracked: Default::default(),
                 through,
                 days: [DailyTotal::new(before, crate::usage::core_counts(5, 6))].into(),
             };
@@ -1253,6 +1255,7 @@ mod tests {
             sessions: vec![],
         };
         let history = History {
+            untracked: Default::default(),
             through: day,
             days: vec![DailyTotal::new(
                 previous_day,

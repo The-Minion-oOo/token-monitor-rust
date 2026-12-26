@@ -394,7 +394,7 @@ impl TrayApp {
                 usage.snapshot,
             )
             .collect();
-            let range = usage.range(period, super::range_totals(&days));
+            let range = usage.range(period, usage.totals(period, days.iter().cloned()));
             (days, range)
         } else {
             match period {
@@ -423,7 +423,12 @@ impl TrayApp {
                 .map_or([0; 4], |report| {
                     token_parts(report.tools.values().map(|row| &row.tokens))
                 }),
-            _ => range_token_parts(usage, days, freshness, &self.retained_history_days),
+            _ => {
+                // The kinds of a day are known for all of its tools together.
+                let sorted = |day: &&ChartDay| usage.left_out(period, day) == 0;
+                let days: Vec<_> = days.iter().filter(sorted).cloned().collect();
+                range_token_parts(usage, &days, freshness, &self.retained_history_days)
+            }
         };
         token_anatomy(total, known)
     }
@@ -1690,6 +1695,7 @@ mod tests {
         let parts = range_token_parts(usage, &days, fresh, &[retained]);
         assert_eq!(token_anatomy(204, parts), [30, 60, 10, 20, 84]);
         let history = crate::history::History {
+            untracked: Default::default(),
             through: today,
             days: Arc::from([crate::history::DailyTotal {
                 day: retained,
@@ -1825,6 +1831,7 @@ mod tests {
         let offsets = [1, 4, 12, 24, 29, 30];
         let previous = |offset| today - Days::new(offset);
         let history = History {
+            untracked: Default::default(),
             through: today,
             days: window_start(today)
                 .iter_days()

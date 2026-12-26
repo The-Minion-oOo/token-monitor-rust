@@ -220,6 +220,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let history = History {
+            untracked: Default::default(),
             through: today,
             days: vec![
                 DailyTotal::new(first, core_counts(0, 0)),

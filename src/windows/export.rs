@@ -190,7 +190,9 @@ impl UsageExport {
         for day in days {
             if let Some(tokens) = day.tokens {
                 for (tool, tokens) in Tool::ALL.into_iter().zip(tokens) {
-                    if !tool.is_core() && tokens == 0 {
+                    // A tool that is switched off isn't in the total of every range.
+                    let left_out = tokens > 0 && totals[tool.index()] == 0;
+                    if left_out || (!tool.is_core() && tokens == 0) {
                         continue;
                     }
                     let key = tool.id();

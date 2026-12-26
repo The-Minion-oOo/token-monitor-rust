@@ -1453,9 +1453,9 @@ impl<'a> UsageView<'a> {
             Period::Today | Period::AllTime => self.range(period, None),
             period => {
                 let totals = self.history.and_then(|history| {
-                    sum_day_counts(
-                        chart_rows(period, self.today, Some(history), self.snapshot)
-                            .map(|day| day.tokens),
+                    self.totals(
+                        period,
+                        chart_rows(period, self.today, Some(history), self.snapshot),
                     )
                 });
                 self.range(period, totals)
@@ -1510,8 +1510,33 @@ impl<'a> UsageView<'a> {
 
     fn selected_range(self, period: Period) -> (Vec<ChartDay>, RangeUsage<'a>) {
         let days = self.days(period);
-        let range = self.range(period, range_totals(&days));
+        let range = self.range(period, self.totals(period, days.iter().cloned()));
         (days, range)
+    }
+
+    /// What a day has of tools that this range leaves out.
+    fn left_out(self, period: Period, day: &ChartDay) -> u64 {
+        let untracked = (self.history.iter())
+            .filter(|_| period.session_range().only_tracked())
+            .flat_map(|history| &history.untracked);
+        let tokens = day.tokens.unwrap_or([0; Tool::ALL.len()]);
+        untracked.map(|tool| tokens[tool.index()]).sum()
+    }
+
+    /// The sum of these days. A tool that is switched off keeps its days in the charts and its
+    /// part of Today, This Month and All Time, but not in the other ranges.
+    fn totals(
+        self,
+        period: Period,
+        days: impl IntoIterator<Item = ChartDay>,
+    ) -> Option<ByTool<u128>> {
+        let mut totals = sum_day_counts(days.into_iter().map(|day| day.tokens))?;
+        if period.session_range().only_tracked() {
+            for tool in self.history.iter().flat_map(|history| &history.untracked) {
+                totals[tool.index()] = 0;
+            }
+        }
+        Some(totals)
     }
 
     fn range(self, period: Period, daily_totals: Option<ByTool<u128>>) -> RangeUsage<'a> {
@@ -5920,6 +5945,7 @@ mod tests {
         publish
             .send(Update::History {
                 history: History {
+                    untracked: Default::default(),
                     through: today,
                     days: (0..60).rev().map(day).collect(),
                 },
@@ -6823,6 +6849,7 @@ mod tests {
         assert_eq!(Period::Week.dates(sunday), Some((sunday, sunday)));
         assert_eq!(Period::Week.dates(monday), Some((sunday, monday)));
         let history = History {
+            untracked: Default::default(),
             through: sunday,
             days: Arc::from([DailyTotal::new(saturday, crate::usage::core_counts(140, 0))]),
         };
@@ -6856,6 +6883,7 @@ mod tests {
         let yesterday = today.pred_opt().unwrap();
         let previous = yesterday.pred_opt().unwrap();
         let mut history = History {
+            untracked: Default::default(),
             through: today,
             days: (1..=6)
                 .rev()
@@ -6954,9 +6982,70 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_is_switched_off_is_only_in_the_calendar_ranges_and_all_time() {
+        let today = NaiveDate::from_ymd_opt(2024, 3, 13).unwrap();
+        let day = |ago| DailyTotal::new(today - Days::new(ago), core_counts(10, 25));
+        let snapshot = Snapshot {
+            day: today,
+            total: 32,
+            tools: [(Tool::Codex, 2), (Tool::Claude, 30)]
+                .map(|(tool, output)| {
+                    (
+                        tool,
+                        Tokens {
+                            output,
+                            ..Tokens::default()
+                        },
+                    )
+                })
+                .into(),
+            sessions: Vec::new(),
+        };
+        let mut history = History {
+            untracked: Default::default(),
+            through: today,
+            days: (1..30).rev().map(day).collect(),
+        };
+        let sums = |history: &History| {
+            [
+                Period::Today,
+                Period::Yesterday,
+                Period::Week,
+                Period::Last7,
+                Period::Month,
+                Period::Last30,
+            ]
+            .map(|period| {
+                let usage = UsageView::current(today, Some(&snapshot), Some(history), None, None);
+                let (days, range) = usage.selected_range(period);
+                let charted: u128 = days.iter().filter_map(ChartDay::total).sum();
+                let total = range.totals.map(|totals| totals.iter().sum::<u128>());
+                assert_eq!(
+                    total,
+                    usage.for_period(period).totals.map(|all| all.iter().sum())
+                );
+                (period, charted, total)
+            })
+        };
+        let before = sums(&history);
+        history.untracked.insert(Tool::Claude);
+        for ((period, charted, total), after) in before.into_iter().zip(sums(&history)) {
+            let days = match period {
+                Period::Yesterday => 25,
+                Period::Week => 30 + 2 * 25,
+                Period::Last7 => 30 + 6 * 25,
+                Period::Last30 => 30 + 29 * 25,
+                Period::Today | Period::Month | Period::AllTime => 0,
+            };
+            assert_eq!(after, (period, charted, total.map(|total| total - days)));
+        }
+    }
+
+    #[test]
     fn current_snapshot_replaces_today_while_missing_days_stay_unavailable() {
         let today = NaiveDate::from_ymd_opt(2024, 3, 3).unwrap();
         let history = History {
+            untracked: Default::default(),
             through: today,
             days: Arc::from([
                 DailyTotal::new(today - Days::new(1), [0; Tool::ALL.len()]),

@@ -1655,6 +1655,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let known = History {
+            untracked: Default::default(),
             through: day,
             days: [crate::history::DailyTotal::new(before, core_counts(5, 0))].into(),
         };

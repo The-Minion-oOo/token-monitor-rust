@@ -1169,7 +1169,10 @@ fn scan_sessions(
             let report = windows
                 .remove(name)
                 .ok_or("The scanner did not return every session range.")?;
-            let usage = read_usage(report, calendar.day, Some(&projects), None)?;
+            let mut usage = read_usage(report, calendar.day, Some(&projects), None)?;
+            if range.only_tracked() {
+                usage.sessions.retain(|row| config.tracks(row.tool));
+            }
             Ok((range, usage.sessions))
         })
         .collect::<Result<Vec<_>, &'static str>>()?;
@@ -1310,8 +1313,14 @@ fn project_entries(
     });
     let arguments = arguments.into_iter().flatten();
     let command = report_command(config, &calendar.zone, SESSION_WORKSPACE_GROUP, arguments);
-    read_with_sources(config, command, REPORT_LIMIT, read_json, cancelled)?
-        .map_err(|_| "The scanner returned unreadable project usage.")
+    let mut report: Report =
+        read_with_sources(config, command, REPORT_LIMIT, read_json, cancelled)?
+            .map_err(|_| "The scanner returned unreadable project usage.")?;
+    if range.only_tracked() {
+        report.entries.retain(|row| config.tracks(row.client));
+        report.sessions.retain(|row| config.tracks(row.client));
+    }
+    Ok(report)
 }
 
 /// Reads the days since `first`, after those `earlier` ones.
@@ -1522,7 +1531,12 @@ fn scan_recent_models(
         &calendar.day.to_string(),
     ]);
     let graph = scan_model_graph(config, graph, cancelled)?;
-    parse_recent_models(windows, graph.as_deref(), calendar.day)
+    let mut reports = parse_recent_models(windows, graph.as_deref(), calendar.day)?;
+    for (_, report) in &mut reports.ranges {
+        report.tools.retain(|&tool, _| config.tracks(tool));
+        report.models.retain(|&tool, _| config.tracks(tool));
+    }
+    Ok(reports)
 }
 
 fn scan_model_trends(

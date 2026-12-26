@@ -400,6 +400,7 @@ mod tests {
             tokens: Some(row.tokens),
         }];
         let history = History {
+            untracked: Default::default(),
             through: today,
             days: vec![row].into(),
         };
@@ -455,6 +456,7 @@ mod tests {
         let mut view = ActivityView::default();
         view.update(ActivityReport {
             history: History {
+                untracked: Default::default(),
                 through: today,
                 days: vec![
                     DailyTotal::new(excluded, crate::usage::core_counts(900, 0)),

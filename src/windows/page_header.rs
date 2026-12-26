@@ -593,6 +593,7 @@ mod tests {
         };
         let start = today - Days::new(40);
         let history = History {
+            untracked: Default::default(),
             through: today,
             days: start
                 .iter_days()
