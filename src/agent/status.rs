@@ -117,12 +117,13 @@ async fn rows(
         let scan = async {
             let sender = sender?;
             let scanner = sender.scanner()?;
-            Ok::<_, io::Error>((scanner.version().await, scanner.reports().await))
+            let read = (scanner.version().await, scanner.reports().await);
+            Ok::<_, io::Error>((read, scanner.left_out()))
         };
         // The scanner's own problems are in English, as in its output.
         let failed = |error: io::Error| format!("{}. {error}", Word::ScanFailed.of(language));
         match scan.await {
-            Ok((version, reports)) => {
+            Ok(((version, reports), left_out)) => {
                 add(
                     Text::ScannerPath,
                     version.ok_or_else(|| {
@@ -136,6 +137,10 @@ async fn rows(
                         .map(|(reports, _)| found(&reports, language))
                         .map_err(failed),
                 );
+                if let Some(tools) = left_out {
+                    let text = Word::RecordsLeftOut.with(language, &tools);
+                    add(Text::Usage, Err(text));
+                }
             }
             Err(error) => add(Text::Usage, Err(failed(error))),
         }

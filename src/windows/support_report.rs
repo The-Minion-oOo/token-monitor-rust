@@ -771,6 +771,7 @@ pub(super) mod tests {
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            left_out: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Smart,

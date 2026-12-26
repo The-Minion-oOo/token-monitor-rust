@@ -7,9 +7,9 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Contribution, Counters, Graph, Outline, Performance, SCANNER_ALIASES, ScannerModelReport,
-    ScannerTokens, WholeReports, WindowBatch, add_cost, read_matched_model_report,
-    read_model_report, read_model_report_with_coverage, retry_after, scanner_tool,
+    Contribution, Counters, Graph, LeftOut, Outline, Rows, SCANNER_ALIASES, ScannerModelReport,
+    ScannerRow, SessionTime, WholeReports, WindowBatch, add_cost, read_matched_model_report,
+    read_model_report, read_model_report_with_coverage, retry_after,
 };
 mod agent_sources;
 mod amp_cache;
@@ -228,9 +228,9 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 struct Report {
     group_by: String,
-    entries: Vec<ReportEntry>,
+    entries: Rows<ScannerRow>,
     #[serde(default)]
-    sessions: Vec<SessionTime>,
+    sessions: Rows<SessionTime>,
     #[serde(default)]
     workspaces: Vec<Workspace>,
     error: Option<IgnoredAny>,
@@ -242,40 +242,6 @@ struct Workspace {
     workspace_key: String,
     /// The folder, when the scanner could work it out from the key.
     path: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReportEntry {
-    #[serde(deserialize_with = "scanner_tool")]
-    client: Tool,
-    session_id: Option<String>,
-    model: String,
-    workspace_key: Option<String>,
-    input: i64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-    #[serde(default)]
-    reasoning: u64,
-    performance: Option<Performance>,
-    cost: Option<f64>,
-    #[serde(default, deserialize_with = "crate::scanner_report::optional_counter")]
-    message_count: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionTime {
-    #[serde(deserialize_with = "scanner_tool")]
-    client: Tool,
-    session_id: String,
-    first_active_ms: Option<i64>,
-    last_active_ms: Option<i64>,
-    title: Option<String>,
-    parent_session_id: Option<String>,
-    #[serde(skip)]
-    kept: bool,
 }
 
 impl SessionTime {
@@ -293,23 +259,6 @@ impl SessionTime {
             timed: Counters::default(),
             kept: self.kept,
         }
-    }
-}
-
-impl ReportEntry {
-    fn tokens(&self) -> Result<Tokens, &'static str> {
-        ScannerTokens {
-            input: self.input,
-            output: self.output,
-            cache_read: self.cache_read,
-            cache_write: self.cache_write,
-            reasoning: self.reasoning,
-        }
-        .counts(self.client)
-    }
-
-    fn timed(&self, tokens: Tokens) -> Option<Counters> {
-        self.performance.as_ref()?.counters(self.client, tokens)
     }
 }
 
@@ -346,35 +295,36 @@ fn read_usage(
     let mut times: BTreeMap<_, _> = report
         .sessions
         .into_iter()
-        .map(|time| ((time.client, time.session_id.clone()), time))
+        .map(|time| ((time.client.tool, time.session_id.clone()), time))
         .collect();
     let mut by_session = BTreeMap::new();
     let mut tools: BTreeMap<Tool, Tokens> = BTreeMap::new();
     let mut total = 0_u64;
     for row in report.entries {
+        let tool = row.client.tool;
         let tokens = row.tokens()?;
         let performance = row.timed(tokens);
         if let Some(counters) = counters.as_deref_mut()
             && let Some(performance) = performance
         {
             counters
-                .entry((row.client, row.client.model_label(&row.model).to_owned()))
+                .entry((tool, tool.model_label(&row.model).to_owned()))
                 .or_default()
                 .add(performance);
         }
         total = total
             .checked_add(tokens.total())
             .ok_or("The scanner returned a token total beyond the supported range.")?;
-        tools.entry(row.client).or_default().add(tokens)?;
+        tools.entry(tool).or_default().add(tokens)?;
         if let Some(id) = row
             .session_id
-            .filter(|id| !id.is_empty() && row.client != Tool::Reasonix)
+            .filter(|id| !id.is_empty() && tool != Tool::Reasonix)
         {
-            let key = (row.client, id);
+            let key = (tool, id);
             let session = by_session.entry(key.clone()).or_insert_with(|| {
                 let time = times.remove(&key);
                 Session {
-                    tool: row.client,
+                    tool,
                     id: key.1,
                     last_active_ms: time.as_ref().and_then(|time| time.last_active_ms),
                     tokens: Tokens::default(),
@@ -382,7 +332,7 @@ fn read_usage(
                     projects: BTreeSet::new(),
                     local_cost: SessionCost::default(),
                     native_total: None,
-                    recorded_calls: (projects.is_some() && row.client.is_core()).then_some(0),
+                    recorded_calls: (projects.is_some() && tool.is_core()).then_some(0),
                     metadata: time.map(SessionTime::metadata).unwrap_or_default(),
                 }
             });
@@ -390,7 +340,7 @@ fn read_usage(
             session.metadata.timed.add(performance.unwrap_or_default());
             if let Some(projects) = projects {
                 if let Some(project) =
-                    projects.of(row.workspace_key.as_deref(), row.client, Some(&session.id))
+                    projects.of(row.workspace_key.as_deref(), tool, Some(&session.id))
                 {
                     session.projects.insert(project.label.clone());
                 }
@@ -398,13 +348,11 @@ fn read_usage(
                     .recorded_calls
                     .zip(row.message_count)
                     .and_then(|(total, count)| total.checked_add(count));
-                session
-                    .local_cost
-                    .record(row.client, row.cost, tokens.total());
+                session.local_cost.record(tool, row.cost, tokens.total());
             }
             session
                 .models
-                .entry(row.client.local_model(row.model))
+                .entry(tool.local_model(row.model))
                 .or_default()
                 .add(tokens)?;
         }
@@ -907,6 +855,8 @@ pub struct Config {
     pub(crate) whole_reports: Arc<WholeReports>,
     /// What was saved of the sessions that no log has any more.
     pub(crate) kept: Arc<kept::Archive>,
+    /// The tools with usage that the last reports had in rows nobody can read.
+    pub(crate) left_out: Arc<LeftOut>,
     pub scan_wsl: bool,
     pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
@@ -1101,6 +1051,7 @@ impl Config {
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            left_out: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -1271,11 +1222,12 @@ fn read_projects(
     let mut projects = BTreeMap::new();
     let mut totals = empty_tool_counts::<u128>();
     for row in &report.entries {
+        let tool = row.client.tool;
         let tokens = row.tokens()?;
-        totals[row.client.index()] += u128::from(tokens.total());
+        totals[tool.index()] += u128::from(tokens.total());
         let folder = folders.of(
             row.workspace_key.as_deref(),
-            row.client,
+            tool,
             row.session_id.as_deref(),
         );
         let project = projects
@@ -1285,14 +1237,12 @@ fn read_projects(
                 Project::new(folder.map(|folder| folder.path.clone()), name.to_owned())
             });
         project.add(
-            row.client,
-            row.client.local_model(row.model.clone()),
-            row.session_id
-                .clone()
-                .filter(|_| row.client != Tool::Reasonix),
+            tool,
+            tool.local_model(row.model.clone()),
+            row.session_id.clone().filter(|_| tool != Tool::Reasonix),
             tokens,
         )?;
-        project.cost.record(row.client, row.cost, tokens.total());
+        project.cost.record(tool, row.cost, tokens.total());
     }
     let mut rows: Vec<_> = projects.into_values().collect();
     rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
@@ -1333,8 +1283,8 @@ fn project_entries(
         read_with_sources(config, command, REPORT_LIMIT, read_json, cancelled)?
             .map_err(|_| "The scanner returned unreadable project usage.")?;
     if range.only_tracked() {
-        report.entries.retain(|row| config.tracks(row.client));
-        report.sessions.retain(|row| config.tracks(row.client));
+        report.entries.retain(|row| config.tracks(row.client.tool));
+        report.sessions.retain(|row| config.tracks(row.client.tool));
     }
     Ok(report)
 }
@@ -1913,11 +1863,13 @@ impl Output for serde_json::Result<Report> {
         let Ok(report) = self else {
             return Outline::default();
         };
-        let tools: BTreeSet<_> = report.entries.iter().map(|entry| entry.client).collect();
-        Outline {
+        let mut outline = Outline {
             error: report.error.is_some(),
-            tools: Some(tools.iter().map(|tool| tool.id().to_owned()).collect()),
-        }
+            left_out: report.sessions.left_out().clone(),
+            ..Outline::default()
+        };
+        outline.add(&report.entries, |row| row.client);
+        outline
     }
 }
 
@@ -1926,12 +1878,16 @@ impl Output for serde_json::Result<WindowBatch<Report>> {
         let Ok(batch) = self else {
             return Outline::default();
         };
-        let entries = batch.windows.values().flat_map(|report| &report.entries);
-        let tools: BTreeSet<_> = entries.map(|entry| entry.client).collect();
-        Outline {
+        let mut outline = Outline {
             error: batch.error.is_some(),
-            tools: Some(tools.iter().map(|tool| tool.id().to_owned()).collect()),
+            tools: Some(BTreeSet::new()),
+            left_out: BTreeSet::new(),
+        };
+        for report in batch.windows.values() {
+            outline.add(&report.entries, |row| row.client);
+            outline.left_out.extend(report.sessions.left_out());
         }
+        outline
     }
 }
 
@@ -1984,7 +1940,7 @@ fn read_scanner<T: Output + Send + 'static>(
         &config.cache.join("stopped-distribution"),
         &wsl::RunningDistributions::default(),
     );
-    let arguments = command.get_args().map(ToOwned::to_owned).collect();
+    let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     let mut child = in_background(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2033,12 +1989,15 @@ fn read_scanner<T: Output + Send + 'static>(
         return Err("The scanner's report is too large to read.");
     }
     let ended = result?;
+    let mut outline = value.outline();
+    let left_out = std::mem::take(&mut outline.left_out);
     if !config
         .whole_reports
-        .accept(arguments, value.outline(), ended)
+        .accept(arguments.clone(), outline, ended)
     {
         return Err("The scanner could not finish this report.");
     }
+    config.left_out.record(&arguments, left_out);
     Ok(value)
 }
 
@@ -4167,6 +4126,62 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_row_is_left_out_alone_and_named_until_a_report_is_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scanner = printing_scanner(root.path(), 0);
+        let row = |client: &str, input: i64| {
+            json!({"client": client, "sessionId": "one", "model": "example", "input": input,
+                "output": 0, "cacheRead": 0, "cacheWrite": 0, "messageCount": 1})
+        };
+        let scan = |rows: &[Value], sessions: Value| {
+            let report = json!({"groupBy": SESSION_GROUP, "entries": rows, "sessions": sessions});
+            std::fs::write(root.path().join("report.json"), report.to_string()).unwrap();
+            let stop = AtomicBool::new(false);
+            let today =
+                scan_today(&config, &Calendar::read().unwrap(), &stop, false, false).unwrap();
+            assert_eq!(today.snapshot.total, 40);
+            config.left_out.tools()
+        };
+        let bad = [
+            row("codex", 40),
+            row("codex", -5),
+            row("generated", 5),
+            json!("text"),
+        ];
+        let found = scan(&bad, json!([{"client": "claude"}]));
+        assert_eq!(found, [None, Some(Tool::Codex), Some(Tool::Claude)].into());
+        assert!(scan(&bad[..1], json!([])).is_empty());
+
+        // The report of the sessions is read while the scanner still writes it.
+        let ranges = [
+            "all",
+            "today",
+            "yesterday",
+            "week",
+            "last7",
+            "month",
+            "last30",
+        ];
+        let windows: BTreeMap<_, _> = ranges
+            .into_iter()
+            .map(|range| {
+                let rows = &bad[..if range == "all" { 2 } else { 1 }];
+                (
+                    range,
+                    json!({"groupBy": SESSION_WORKSPACE_GROUP, "entries": rows}),
+                )
+            })
+            .collect();
+        let batch = json!({"schemaVersion": 1, "windows": windows}).to_string();
+        let index = scan_sessions_of(root.path(), batch.as_bytes(), config.clone()).unwrap();
+        let day = NaiveDate::from_ymd_opt(2027, 1, 6).unwrap();
+        let total = index.period(SessionRange::AllDates, day).total.tokens;
+        assert_eq!(total, 40);
+        assert_eq!(config.left_out.tools(), [Some(Tool::Codex)].into());
+    }
+
+    #[test]
     fn a_report_with_an_error_or_without_a_tool_never_counts() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(root.path());
@@ -4179,7 +4194,11 @@ mod tests {
             run_scanner(&config, command, &none, || false).is_ok()
         };
         let report = |tools: &[&str]| {
-            let rows: Vec<_> = tools.iter().map(|tool| json!({"client": tool})).collect();
+            let row = |tool| {
+                json!({"client": tool, "model": "sample", "input": 1, "output": 0, "cacheRead": 0,
+                    "cacheWrite": 0})
+            };
+            let rows: Vec<_> = tools.iter().map(row).collect();
             json!({"groupBy": "client", "entries": rows})
         };
         let mut failed = report(&["codex"]);
@@ -4204,8 +4223,12 @@ mod tests {
         ));
         assert!(!run(&windows(&["codex"]).to_string(), 3, "2026-12-03"));
         let graph = |tools: &[&str]| {
-            let rows: Vec<_> = tools.iter().map(|tool| json!({"client": tool})).collect();
-            json!({"contributions": [{"clients": rows}]}).to_string()
+            let tokens = json!({"input": 1, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                "reasoning": 0});
+            let row =
+                |tool| json!({"client": tool, "modelId": "sample", "cost": 0.0, "tokens": tokens});
+            let rows: Vec<_> = tools.iter().map(row).collect();
+            json!({"contributions": [{"date": "2026-12-04", "clients": rows}]}).to_string()
         };
         assert!(run(&graph(&["codex", "claude"]), 0, "2026-12-04"));
         assert!(!run(&graph(&["claude"]), 3, "2026-12-04"));
@@ -5128,16 +5151,27 @@ exec cat "${0%/*}/$kind.json""#;
     }
 
     #[test]
-    fn lifetime_rejects_invalid_fields_and_overflow() {
+    fn lifetime_leaves_out_only_a_bad_row_and_rejects_an_overflow() {
+        let (report, graph) = sample_cost(0.5, json!({"kind":"estimated"}));
+        let good = lifetime(&report, &graph).unwrap();
         for (field, invalid) in [
+            ("client", json!("generated")),
+            ("client", Value::Null),
             ("cost", json!(-1)),
-            ("cost", Value::Null),
             ("input", json!(-1)),
             ("output", json!(u64::MAX)),
         ] {
-            let (mut report, graph) = sample_cost(0.0, json!({"kind":"estimated"}));
-            report["entries"][0][field] = invalid;
-            assert!(lifetime(&report, &graph).is_err());
+            let (mut report, mut graph) = (report.clone(), graph.clone());
+            let rows = report["entries"].as_array_mut().unwrap();
+            rows.push(rows[0].clone());
+            rows[1][field] = invalid.clone();
+            let rows = graph["contributions"][0]["clients"].as_array_mut().unwrap();
+            rows.push(rows[0].clone());
+            match field {
+                "client" | "cost" => rows[1][field] = invalid,
+                _ => rows[1]["tokens"][field] = invalid,
+            }
+            assert_eq!(lifetime(&report, &graph).unwrap(), good, "{field}");
         }
         let (mut report, graph) = sample_cost(1e308, json!({"kind":"estimated"}));
         let row = report["entries"][0].clone();

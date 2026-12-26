@@ -581,6 +581,8 @@ fn start(
 
 /// Something that happens while usage is sent.
 enum Note<'a> {
+    /// The tools with records that could not be read.
+    LeftOut(&'a str),
     /// Another program sends the usage of this computer to this Hub.
     Waiting,
     /// That program has stopped, and this one goes on in its place.
@@ -627,6 +629,7 @@ impl Report for Lines {
             Note::Waiting => log(
                 "Another program sends the usage of this computer to this Hub. This one waits until it stops.",
             ),
+            Note::LeftOut(tools) => warn(format_args!("Unreadable records not counted: {tools}")),
             Note::Turn => log("The other program has stopped sending."),
             Note::Sending => (),
             Note::Shared(body) => log(format_args!(
@@ -776,6 +779,9 @@ impl Sender {
                 prices::update(app, &self.cache);
             }
             let overview = scanner.overview(report.wants_sessions()).await?;
+            if let Some(tools) = scanner.newly_left_out() {
+                report.note(Note::LeftOut(&tools))?;
+            }
             // A Mac takes seconds to say this, while the Hub and the dashboard go on here.
             let _ = tokio::task::spawn_blocking(crate::device_kind::host).await;
             let mut body = scanner.update(

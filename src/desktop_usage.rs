@@ -219,6 +219,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         codex_work_walk: Default::default(),
         whole_reports: Default::default(),
         kept: Default::default(),
+        left_out: Default::default(),
         scan_wsl: false,
         wsl_sources: Default::default(),
         extra_roots: Default::default(),

@@ -1609,6 +1609,7 @@ I captured both apps at 480 × 900 with the same generated usage. Cursor, Antigr
 Rust keeps its extra source folders and a range for each export. These parts of the Javis section are still different:
 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
+- A tool with records that can’t be read says **Needs review**. Rust leaves those records out. Javis counts a number that it can’t read as 0.
 - The header names what the section holds, where Javis counts healthy tools and tools to review.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
 - **Collect trend data** has no switch in Rust, and I left it out on purpose. Javis reads This Month on its own, so only Trends and the longer ranges go away there. Rust adds This Month up from the saved days, and keeps those days when a tool deletes its logs. Without them, This Month, the other ranges, the exports and Hub sync would be empty.

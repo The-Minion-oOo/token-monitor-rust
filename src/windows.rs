@@ -466,6 +466,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            left_out: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),

@@ -467,6 +467,10 @@ impl Board {
         agent.waiting = matches!(note, Note::Waiting);
         let news = match note {
             Note::Sending | Note::Turn => return,
+            Note::LeftOut(tools) => {
+                let text = Word::RecordsLeftOut.with(look.language, tools);
+                event("!", Some(WARNING), &text)
+            }
             Note::Waiting => event("·", None, look.say(Word::SentElsewhere)),
             Note::Shared(_) => {
                 let news = event("✓", Some(MINT), look.say(Word::SyncedToHub));

@@ -179,6 +179,7 @@ fn tools_with_data(
         codex_home: path(),
         claude_home: path(),
         extra_roots: Default::default(),
+        left_out: Default::default(),
         ..config.clone()
     };
     let arguments = [
@@ -223,7 +224,7 @@ fn tools_with_data(
     let mut tools = BTreeSet::new();
     for row in &report.entries {
         if row.tokens()?.total() > 0 {
-            tools.insert(row.client);
+            tools.insert(row.client.tool);
         }
     }
     Ok(tools)

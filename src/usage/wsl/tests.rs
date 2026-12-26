@@ -1643,6 +1643,27 @@ fn copied_reports_are_added_to_matching_rows_and_dates() {
 }
 
 #[test]
+fn a_bad_row_never_takes_the_good_one_of_the_other_report_with_it() {
+    let mut fixture = Fixture::new();
+    fixture.write(".local/share/kilo/kilo.db", &database(b"rows"));
+    let bad = |client: &str, session: &str| {
+        let mut row = row(client, session, 5);
+        row["cost"] = json!(-9);
+        row
+    };
+    fixture.scanner(
+        &report(&[row("codex", "host", 100), bad("kilo", "linux")]),
+        &report(&[row("kilo", "linux", 40), bad("codex", "host")]),
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let calendar = Calendar::read().unwrap();
+    let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
+    assert_eq!(today.snapshot.total, 140);
+    let named = [Some(Tool::Codex), Some(Tool::Kilo)].into();
+    assert_eq!(fixture.config.left_out.tools(), named);
+}
+
+#[test]
 fn copied_sessions_and_workspaces_are_added_even_when_the_main_report_leaves_them_out() {
     let workspace = |key: &str, path: &str| json!({"workspaceKey": key, "path": path});
     let copied = json!({

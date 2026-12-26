@@ -5,12 +5,12 @@
 //! from its log, so nothing counts twice, and a correction in a log replaces what was saved.
 
 use super::{
-    Config, Report, ReportEntry, SESSION_WORKSPACE_GROUP, SessionTime, Tokens, Tool, Workspace,
-    graph_command, read_bytes, read_json, read_live, report_command,
+    Config, Report, SESSION_WORKSPACE_GROUP, SessionTime, Tokens, Tool, Workspace, graph_command,
+    read_bytes, read_json, read_live, report_command,
 };
 use crate::history;
 use crate::profile_json;
-use crate::scanner_report::{Graph, WindowBatch};
+use crate::scanner_report::{Graph, ScannerClient, ScannerRow, WindowBatch};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -401,25 +401,22 @@ impl Report {
                 sums(&kept.rows, |row| (None, project(row), row.model.clone()))
             {
                 added.extend(workspace.clone());
-                let input = i64::try_from(used.tokens.input).unwrap_or(i64::MAX);
-                self.entries.push(ReportEntry {
-                    client: tool,
-                    session_id: (!id.is_empty()).then(|| id.clone()),
-                    model: model.to_string(),
-                    workspace_key: workspace.map(|key| key.to_string()),
-                    input,
-                    output: used.tokens.output,
-                    cache_read: used.tokens.cache_read,
-                    cache_write: used.tokens.cache_write,
-                    reasoning: used.tokens.reasoning,
-                    performance: None,
-                    cost: Some(used.cost),
-                    message_count: Some(used.messages),
-                });
+                self.entries.push_retained(ScannerRow::retained(
+                    tool,
+                    (!id.is_empty()).then(|| id.clone()),
+                    model.to_string(),
+                    workspace.map(|key| key.to_string()),
+                    used.tokens,
+                    used.cost,
+                    used.messages,
+                ));
             }
             if !id.is_empty() {
-                self.sessions.push(SessionTime {
-                    client: tool,
+                self.sessions.push_retained(SessionTime {
+                    client: ScannerClient {
+                        id: tool.id(),
+                        tool,
+                    },
                     session_id: id,
                     first_active_ms: kept.first_ms,
                     last_active_ms: kept.last_ms,
@@ -443,7 +440,7 @@ impl Report {
     fn note<'a>(&'a self, seen: &mut Seen<'a>) {
         for entry in &self.entries {
             if let Some(id) = entry.session_id.as_deref().filter(|id| !id.is_empty()) {
-                seen.entry(entry.client).or_default().insert(id);
+                seen.entry(entry.client.tool).or_default().insert(id);
             }
         }
     }
@@ -632,7 +629,9 @@ impl SessionReports<'_> {
 
 fn tool(client: &str) -> Option<Tool> {
     let id = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(client);
-    super::scanner_tool(id).ok()
+    ScannerClient::deserialize(id)
+        .ok()
+        .map(|client| client.tool)
 }
 
 /// Adds up the rows of the sessions, so the report is the same as one by model.
@@ -740,11 +739,11 @@ impl Found {
     }
 
     /// The session of a row. Those that can't be told apart share one without an ID.
-    fn key(entry: &ReportEntry) -> Option<Key> {
-        let id = (entry.session_id.as_deref()).filter(|_| entry.client != Tool::Reasonix);
+    fn key(entry: &ScannerRow) -> Option<Key> {
+        let id = (entry.session_id.as_deref()).filter(|_| entry.client.tool != Tool::Reasonix);
         // These follow their own choice and their recordings.
         let task = id.is_some_and(|id| super::codex_work::thread(id).is_some());
-        (!task).then(|| (entry.client, id.unwrap_or_default().to_owned()))
+        (!task).then(|| (entry.client.tool, id.unwrap_or_default().to_owned()))
     }
 
     fn read_days(&mut self, day: NaiveDate, report: Report) -> Stopped {
@@ -778,7 +777,7 @@ impl Found {
 
     fn read_totals(&mut self, report: Report) -> Stopped {
         let mut times: HashMap<_, _> = (report.sessions.into_iter())
-            .map(|time| ((time.client, time.session_id.clone()), time))
+            .map(|time| ((time.client.tool, time.session_id.clone()), time))
             .collect();
         for entry in report.entries {
             let Some(key) = Self::key(&entry) else {
@@ -2525,7 +2524,7 @@ mod tests {
             let range = ProjectRange::AllTime;
             let projects = project_entries(config, calendar, range, || false).unwrap();
             let rows = projects.entries.iter();
-            let tokens: u64 = rows.map(|row| row.input as u64 + row.output).sum();
+            let tokens: u64 = rows.map(|row| row.tokens().unwrap().total()).sum();
             assert_eq!(tokens, sum(&life.models).0);
             [sum(&recent.today), sum(&recent.month), sum(&life.models)]
         }
@@ -2655,8 +2654,13 @@ mod tests {
         ] {
             let projects = project_entries(config, calendar, range, || false).unwrap();
             let mut rows = projects.entries.iter();
-            assert_eq!(rows.any(|row| row.client == Tool::Claude), claude);
-            assert!(projects.entries.iter().any(|row| row.client == Tool::Codex));
+            assert_eq!(rows.any(|row| row.client.tool == Tool::Claude), claude);
+            assert!(
+                projects
+                    .entries
+                    .iter()
+                    .any(|row| row.client.tool == Tool::Codex)
+            );
         }
         fixture.add(fixture.log("late", 0, 1000, 10.0));
         fixture.save();
@@ -2954,7 +2958,7 @@ mod tests {
             let read = read_json::<Report>;
             let report = read_with_sources(config, command, 1 << 20, read, || false);
             let rows = report.unwrap().unwrap().entries;
-            rows.iter().map(|row| row.input as u64).sum()
+            rows.iter().map(|row| row.tokens().unwrap().input).sum()
         };
         fixture.set(vec![log("2026-02-28", 10)]);
         look("2026-02-28");

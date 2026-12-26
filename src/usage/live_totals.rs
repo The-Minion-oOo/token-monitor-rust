@@ -55,7 +55,7 @@ pub(super) fn live_models(scan: &Report, day: NaiveDate) -> Option<ModelReport> 
             cost_usd: entry.cost.unwrap_or(0.0),
             unpriced_tokens: entry.cost.map_or(tokens.total(), |_| 0),
         };
-        add_row(&mut models, entry.client, &entry.model, usage)?;
+        add_row(&mut models, entry.client.tool, &entry.model, usage)?;
     }
     report(day, models, Some(timing))
 }

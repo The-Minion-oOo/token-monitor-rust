@@ -123,6 +123,7 @@ words! { Word;
     NoUsage => ["No tool usage in this period", "此期間尚無工具使用", "此期间暂无工具使用", "이 기간에 도구 사용량이 없습니다", "この期間のツール使用量はありません", "Nenhum uso de ferramentas neste período", "No hay uso de herramientas en este periodo"],
     StartingScan => ["Starting local scan", "開始掃描本機", "开始扫描本机", "로컬 스캔 시작", "ローカルのスキャンを開始します", "Iniciando a verificação local", "Iniciando el escaneo local"],
     UsageUpdated => ["Local usage updated", "本機用量已更新", "本机用量已更新", "로컬 사용량 업데이트됨", "ローカルの使用量を更新しました", "Uso local atualizado", "Uso local actualizado"],
+    RecordsLeftOut => ["Unreadable records not counted: {tools}", "無法讀取而未計入的記錄：{tools}", "无法读取而未计入的记录：{tools}", "읽을 수 없어 집계하지 않은 기록: {tools}", "読み取れず集計していない記録: {tools}", "Registros ilegíveis não contados: {tools}", "Registros ilegibles no contados: {tools}"],
     TotalsRevised => ["Local totals revised", "已修正本機總量", "已修正本机总量", "로컬 합계 수정됨", "ローカルの合計を修正しました", "Totais locais corrigidos", "Totales locales corregidos"],
     SyncedToHub => ["Sent to the Hub", "已傳送到 Hub", "已发送到 Hub", "Hub로 전송됨", "Hub に送信しました", "Enviado ao Hub", "Enviado al Hub"],
     HubStarted => ["Hub started", "Hub 已啟動", "Hub 已启动", "Hub 시작됨", "Hub を開始しました", "Hub iniciado", "Hub iniciado"],

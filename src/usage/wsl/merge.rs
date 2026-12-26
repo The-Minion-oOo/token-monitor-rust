@@ -1,11 +1,18 @@
 //! Adds the scanner report for a copied WSL home to the main report.
 
+use crate::scanner_report::{Row, ScannerRow};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, hash_map::Entry};
 
 fn row_key(row: &Value) -> [Option<String>; 4] {
     ["client", "sessionId", "model", "workspaceKey"]
         .map(|name| row[name].as_str().map(ToOwned::to_owned))
+}
+
+/// A row that the report will leave out. Its numbers must not end up in a good one.
+fn unreadable(row: &Value) -> bool {
+    !ScannerRow::deserialize(row).is_ok_and(|row| row.is_valid())
 }
 
 /// Both reports come from the same scanner and arguments, so their fields match.
@@ -27,7 +34,9 @@ pub(super) fn merge(report: &mut Value, copied: Value) {
                     }
                 }
             }
-            ("entries", Some(Value::Array(rows)), Value::Array(copied)) => {
+            ("entries", Some(Value::Array(rows)), Value::Array(mut copied)) => {
+                rows.retain(|row| !unreadable(row));
+                copied.retain(|row| !unreadable(row));
                 let mut index: HashMap<_, _> = rows
                     .iter()
                     .enumerate()

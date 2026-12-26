@@ -3,7 +3,7 @@ use super::display_options::Options;
 use super::installed_tools::Finder;
 use super::limit_credentials::Credentials;
 use super::profile_json::{self, Stored};
-use super::tool_details::{Details, Press, Usage};
+use super::tool_details::{Details, Press, UNREAD, Usage};
 use super::tool_list::{self, Found, SavedTool};
 use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
@@ -307,6 +307,7 @@ impl Settings {
         let config = self.config();
         self.wsl.follow(config.clone());
         self.installed.scanned();
+        self.base.left_out.clear();
         config
     }
 
@@ -483,7 +484,11 @@ impl Settings {
             let mut sources = sources.get(&tool).into_iter().flatten();
             sources.any(|source| source.exists) || self.wsl.tools().any(|inside| inside == tool)
         });
-        Found { used, source }
+        Found {
+            used,
+            source,
+            unread: self.base.left_out.has(Some(tool)),
+        }
     }
 
     pub(super) fn summary(
@@ -520,6 +525,7 @@ impl Settings {
                 added: added.map_or(&[], Vec::as_slice),
                 in_wsl: self.wsl.tools().any(|inside| inside == tool),
                 tracked,
+                unread: self.base.left_out.has(Some(tool)),
                 collection: if !tracked {
                     "Not tracked"
                 } else if tool == Tool::Cursor && shown.cursor_source == CursorSource::Sync {
@@ -592,6 +598,10 @@ impl Settings {
                 ui,
                 "Rescan all usage on this device after importing or correcting older records.",
             );
+            // These name no tool, so no row of the list can say it.
+            if self.base.left_out.has(None) {
+                note(ui, UNREAD);
+            }
             if let Scan::Finished(outcome) = self.scan {
                 note(
                     ui,
@@ -996,6 +1006,25 @@ pub(super) mod tests {
         assert_eq!(config.untracked, [Tool::CatPaw].into());
         assert_eq!(draw(&mut settings, None), Change::None);
         assert!(!settings.saved.path.exists());
+    }
+
+    #[test]
+    fn records_that_could_not_be_read_are_named_until_collection_starts_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(Config::fixture(folder.path()));
+        let left_out = settings.base.left_out.clone();
+        let named = |settings: &mut Settings| {
+            let labels = drawn(settings);
+            let has = |text: &str| labels.keys().any(|label| label.contains(text));
+            (has(UNREAD), has("Needs review"))
+        };
+        assert_eq!(named(&mut settings), (false, false));
+        left_out.record(&[], [None].into());
+        assert_eq!(named(&mut settings), (true, false));
+        left_out.record(&[], [Some(Tool::Codex)].into());
+        assert_eq!(named(&mut settings), (false, true));
+        settings.collector_config();
+        assert_eq!(named(&mut settings), (false, false));
     }
 
     #[test]

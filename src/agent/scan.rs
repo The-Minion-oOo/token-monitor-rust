@@ -1,13 +1,14 @@
 use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows, scanned_history};
 use crate::scanner_report::{
-    Counters, Graph, ModelReport, Outline, ScannerClient, ScannerModelReport, ScannerModelRow,
-    Tokens, Tool, WholeReports, WindowBatch, optional_counter, read_model_report,
+    Counters, Graph, LeftOut, ModelReport, Outline, Rows, ScannerClient, ScannerModelReport,
+    ScannerRow, SessionTime, Tokens, Tool, WholeReports, WindowBatch, read_model_report,
 };
 use crate::this_system::{os, platform};
 use chrono::{Datelike, Local, NaiveDate, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -143,33 +144,15 @@ impl SessionUse {
 
 #[derive(Deserialize)]
 struct SessionReport {
-    entries: Vec<SessionRow>,
-    sessions: Vec<SessionTime>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionRow {
-    session_id: Option<String>,
-    #[serde(default, deserialize_with = "optional_counter")]
-    message_count: Option<u64>,
-    #[serde(flatten)]
-    usage: ScannerModelRow,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionTime {
-    client: ScannerClient,
-    session_id: String,
-    last_active_ms: Option<i64>,
+    entries: Rows<ScannerRow>,
+    sessions: Rows<SessionTime>,
 }
 
 fn latest_sessions(report: SessionReport) -> Vec<SessionUse> {
     let mut rows: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for row in report.entries {
         if let Some(id) = row.session_id.clone() {
-            let key = (row.usage.client, id);
+            let key = (row.client, id);
             rows.entry(key).or_default().push(row);
         }
     }
@@ -196,28 +179,20 @@ fn latest_sessions(report: SessionReport) -> Vec<SessionUse> {
             timed: Counters::default(),
         };
         let mut models: BTreeMap<_, u64> = BTreeMap::new();
-        for SessionRow {
-            usage,
-            message_count,
-            ..
-        } in rows
-        {
-            let tokens = usage.tokens.counts(session.tool).ok()?;
+        for row in rows {
+            let tokens = row.tokens().ok()?;
             session.tokens.add(tokens).ok()?;
             // The scanner writes a missing price as zero.
-            if usage.cost > 0.0 {
-                session.cost += usage.cost;
-            } else {
-                session.unpriced += tokens.total();
+            match row.cost.filter(|&cost| cost > 0.0) {
+                Some(cost) => session.cost += cost,
+                None => session.unpriced += tokens.total(),
             }
             session.calls = session
                 .calls
-                .zip(message_count)
+                .zip(row.message_count)
                 .and_then(|(sum, count)| sum.checked_add(count));
-            let timed = usage.performance.as_ref();
-            let timed = timed.and_then(|timed| timed.counters(session.tool, tokens));
-            session.timed.add(timed.unwrap_or_default());
-            *models.entry(usage.model).or_default() += tokens.total();
+            session.timed.add(row.timed(tokens).unwrap_or_default());
+            *models.entry(row.model).or_default() += tokens.total();
         }
         session.models = models.len();
         session.model = models.into_iter().max_by_key(|(_, tokens)| *tokens)?.0;
@@ -237,6 +212,9 @@ pub(crate) struct Scanner<'a> {
     environment: Vec<(&'static str, OsString)>,
     cache: PathBuf,
     whole: WholeReports,
+    left_out: LeftOut,
+    /// What [`Scanner::newly_left_out`] said last.
+    told: RefCell<Option<String>>,
 }
 
 impl<'a> Scanner<'a> {
@@ -275,7 +253,24 @@ impl<'a> Scanner<'a> {
             environment,
             cache,
             whole: WholeReports::default(),
+            left_out: LeftOut::default(),
+            told: RefCell::default(),
         })
+    }
+
+    /// The names of the tools with records that could not be read.
+    pub(super) fn left_out(&self) -> Option<String> {
+        let tools = self.left_out.tools();
+        let names = tools.iter().map(|tool| tool.map_or("Tokscale", Tool::name));
+        let names = names.collect::<Vec<_>>().join(", ");
+        (!names.is_empty()).then_some(names)
+    }
+
+    /// The same names only once, until they change.
+    pub(super) fn newly_left_out(&self) -> Option<String> {
+        let now = self.left_out();
+        let before = self.told.replace(now.clone());
+        now.filter(|now| before.as_ref() != Some(now))
     }
 
     /// What the scanner calls itself.
@@ -319,7 +314,7 @@ impl<'a> Scanner<'a> {
             schema_version,
             mut windows,
             ..
-        } = read::<WindowBatch<ScannerModelReport>>(command, &self.whole).await?;
+        } = read::<WindowBatch<ScannerModelReport>>(command, self).await?;
         if schema_version != 1 || windows.len() != 3 {
             return Err(io::Error::other(
                 "Tokscale returned incomplete usage ranges.",
@@ -381,7 +376,7 @@ impl<'a> Scanner<'a> {
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
         let day = Local::now().date_naive();
         let command = self.windows(&zone, day, "client,session,model");
-        let mut batch = read::<WindowBatch<SessionReport>>(command, &self.whole)
+        let mut batch = read::<WindowBatch<SessionReport>>(command, self)
             .await
             .ok()?;
         let mut latest = |key| Some(latest_sessions(batch.windows.remove(key)?));
@@ -453,7 +448,7 @@ impl<'a> Scanner<'a> {
         let mut graph = self.program();
         graph.arg("graph");
         Self::common(&mut graph, zone, &self.client_argument);
-        read(graph, &self.whole).await.ok()
+        read(graph, self).await.ok()
     }
 
     fn program(&self) -> Command {
@@ -486,8 +481,8 @@ impl<'a> Scanner<'a> {
     }
 }
 
-async fn read<T: DeserializeOwned>(mut command: Command, whole: &WholeReports) -> io::Result<T> {
-    let arguments = command.as_std().get_args().map(OsStr::to_owned).collect();
+async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) -> io::Result<T> {
+    let arguments: Vec<_> = command.as_std().get_args().map(OsStr::to_owned).collect();
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Could not start Tokscale."))?;
@@ -508,11 +503,14 @@ async fn read<T: DeserializeOwned>(mut command: Command, whole: &WholeReports) -
             return Err(io::Error::other("Tokscale returned an oversized report."));
         }
         let ended = child.wait().await?.success();
-        if !whole.accept(arguments, Outline::read(&bytes), ended) {
+        let mut outline = Outline::read(&bytes);
+        let left_out = std::mem::take(&mut outline.left_out);
+        if !scanner.whole.accept(arguments.clone(), outline, ended) {
             return Err(io::Error::other(
                 "Tokscale could not finish collecting usage.",
             ));
         }
+        scanner.left_out.record(&arguments, left_out);
         serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::other("Tokscale returned an invalid report."))
     })
@@ -541,10 +539,10 @@ mod tests {
     #[test]
     fn a_tool_that_is_missing_after_midnight_is_noticed() {
         let whole = WholeReports::default();
-        let scan = |ranges: [String; 2], tools: &[&str], ended| {
+        let scan = |ranges: [String; 2], tools: &[&'static str], ended| {
             let outline = Outline {
-                error: false,
-                tools: Some(tools.iter().map(|&tool| tool.to_owned()).collect()),
+                tools: Some(tools.iter().copied().collect()),
+                ..Outline::default()
             };
             whole.accept(ranges.map(OsString::from).into(), outline, ended)
         };
@@ -663,6 +661,17 @@ mod tests {
         // The scanner finished, so the usage is really gone.
         answers(&["codex"], None, 0);
         assert_eq!(read().await, Some((1, Some(1))));
+        // A row of an unknown tool only costs itself, and is named once.
+        assert_eq!(scanner.left_out(), None);
+        answers(&["codex", "generated"], None, 0);
+        for told in [Some("Tokscale".to_owned()), None] {
+            assert_eq!(read().await, Some((1, Some(1))));
+            assert_eq!(scanner.newly_left_out(), told);
+        }
+        assert_eq!(scanner.left_out().as_deref(), Some("Tokscale"));
+        answers(&["codex"], None, 0);
+        assert_eq!(read().await, Some((1, Some(1))));
+        assert_eq!(scanner.left_out(), None);
     }
 
     #[test]
