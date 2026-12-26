@@ -61,10 +61,15 @@ Raw measurements for [Token Monitor](benchmarks/windows_december_2026_javis.json
 
 | With Live Flow open | Original v0.114.0 | Rust development build |
 | --- | ---: | ---: |
-| CPU as a share of one core | 34.2% | **3.7%** |
-| Memory | 364–372 MiB | **119–121 MiB** |
+| CPU with the window in front | 25.3% | **3.9%** |
+| CPU while another window is active | 26.5% | **0.1%** |
+| Memory | 342–343 MiB | **115 MiB** |
 
-Both windows were the same size, with identical sample usage, three active sessions and motion on. I set the original to keep drawing on the test desktop. The CPU numbers are medians of 60-second runs, four for Rust and three for the original. Memory here counts only what each app doesn’t share with other programs, so it’s lower than in the first table. [Raw Live Flow measurements](benchmarks/windows_december_2026_live_flow.json)
+The CPU numbers are a share of one processor core, not of the whole PC.
+
+**The apps don’t draw the same amount, and that explains part of the difference.** The original draws on every screen refresh, about 74 times a second on this monitor, and also animates the cards and connection points. Rust draws the lines about 30 times a second while a pulse moves, and pauses them while another window is active. With the still 2D view in place of Live Flow, the original used 5.6% and Rust 2.2%.
+
+Both windows were the same size on a normal screen, with identical sample usage, two active sessions and motion on. Each CPU number is the median of three 45-second runs, counted in processor cycles. Graphics card use was similar in both apps, at 1–3% with the window in front. Memory here counts only what each app doesn’t share with other programs, so it’s lower than in the first table. [Raw Live Flow measurements](benchmarks/windows_december_2026_live_flow.json)
 
 </details>
 
