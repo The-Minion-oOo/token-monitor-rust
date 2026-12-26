@@ -5,6 +5,7 @@ use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
 use crate::windows::appearance::Palette;
+use crate::windows::display_options::{Options as Display, home_mark, vendor_ink};
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
 use crate::windows::limit_readings::{Status, Window};
@@ -84,7 +85,8 @@ pub(in crate::windows) fn dashboard(
 ) {
     let look = Look::of(ui);
     let panel = Panel::new(ui, accounts, options);
-    let small = font(ui, 10.0);
+    let small = font(ui, 11.0);
+    ui.spacing_mut().interact_size.y = 16.0;
     ui.horizontal(|ui| {
         ui.label(bold(ui, text(ui, Text::Limits)).size(scaled(ui, 12.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -104,10 +106,12 @@ pub(in crate::windows) fn dashboard(
             panel.draw(ui);
         }
     };
+    let gap = ui.spacing().item_spacing.y;
+    ui.add_space(11.0 - gap);
     if height <= 0.0 {
         return draw(ui);
     }
-    let left = (height - ui.min_rect().height()).max(80.0);
+    let left = (height - ui.min_rect().height() - gap).max(80.0);
     egui::ScrollArea::vertical()
         .id_salt("dashboard-limits")
         .auto_shrink([false, false])
@@ -287,9 +291,8 @@ impl<'a> Panel<'a> {
         widths: [f32; 3],
     ) {
         let look = Look::of(ui);
-        let dashboard = self.options.dashboard;
-        let head = super::line(ui, if dashboard { 18.0 } else { 13.2 });
-        super::line(ui, if dashboard { 1.5 } else { 6.0 });
+        let head = super::line(ui, 13.2);
+        super::line(ui, 6.0);
         let stacked = self.options.display == LimitDisplay::Bars;
         let height = if stacked { 22.0 } else { 16.0 };
         let mut lines = Vec::new();
@@ -301,15 +304,19 @@ impl<'a> Panel<'a> {
             // Each one reaches the middle of the space between them.
             lines.push(line.expand2(vec2(0.0, 1.5 * line.height() / height)));
         }
-        if dashboard {
-            super::line(ui, 1.5);
-        }
         let whole = lines.iter().fold(head, |all, line| all.union(*line));
         let hovered = ui.rect_contains_pointer(whole);
         let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(10.0, 10.0), head);
         let logo = Mark::Provider(account.provider.logo());
-        marks::paint(ui, logo, icon.center(), 10.0, look.text);
-        let name = account.heading(ui, self.options.names);
+        let color = account.provider.color(Palette::workspace(ui));
+        if self.options.dashboard {
+            marks::paint(ui, logo, icon.center(), 10.0, look.text);
+        } else {
+            home_mark(ui, logo, icon.center(), look.text, color);
+        }
+        // Without its logo only the name says which provider it is.
+        let names = self.options.names || !Display::of(ui.ctx()).tool_icons;
+        let name = account.heading(ui, names);
         let body = font(ui, 11.0);
         let galley = ui
             .painter()
@@ -431,7 +438,9 @@ impl<'a> Panel<'a> {
         let opacity = if untouched { 0.72 } else { 1.0 };
         let fill = match warning {
             _ if self.options.dashboard => account.provider.color(palette),
-            Warning::None if lit => account.provider.color(palette),
+            Warning::None if lit || Display::of(ui.ctx()).home_vendor_colors => {
+                vendor_ink(ui, account.provider.color(palette))
+            }
             Warning::None => look.text,
             Warning::Low => LOW,
             Warning::Exhausted => color,

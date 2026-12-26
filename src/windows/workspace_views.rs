@@ -285,7 +285,7 @@ impl Settings {
             .with_layout(layout, |ui| {
                 let list = |ui: &mut Ui| {
                     if columns {
-                        ui.set_width(138.0);
+                        ui.set_width(112.0);
                     }
                     self.list(ui, &shown)
                 };
@@ -306,49 +306,68 @@ impl Settings {
     }
 
     fn list(&mut self, ui: &mut Ui, shown: &[Page]) -> Option<Edit> {
-        rows::note(ui, "Shown");
-        let mut moved = None;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut edit = None;
         for (index, &view) in shown.iter().enumerate() {
-            let row_id = ui.make_persistent_id(("shown-view", view));
-            let row = ui
-                .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
-                    ui.horizontal(|ui| {
-                        let name = desktop_locale::text(ui, label(view));
-                        let handle = super::ordered_rows::grip(
-                            ui,
-                            &fill(ui, "Reorder {name}", &[("name", &name)]),
-                        )
-                        .on_hover_text(phrase(ui, "Drag or use the arrow keys to reorder"));
-                        handle.dnd_set_drag_payload(view);
-                        if handle.clicked() {
-                            handle.request_focus();
-                        }
-                        if let Some(target) =
-                            super::ordered_rows::keys(ui, &handle, index, shown.len() - 1)
-                        {
-                            self.selected = view;
-                            moved = Some(Edit::Move(view, target));
-                        }
-                        self.view_button(ui, view);
-                    })
-                })
-                .inner
-                .response;
-            if let Some((dragged, target)) = super::ordered_rows::drop(ui, &row, view, index, shown)
-            {
-                moved = Some(Edit::Move(dragged, target));
-            }
+            let id = ui.make_persistent_id(("shown-view", view));
+            ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                let row = self.view_button(ui, view);
+                let place = row.rect.with_min_x(row.rect.right() - 22.0);
+                let name = desktop_locale::text(ui, label(view));
+                let name = fill(ui, "Reorder {name}", &[("name", &name)]);
+                let handle = super::ordered_rows::quiet_grip(ui, row.rect, place, &name)
+                    .on_hover_text(phrase(ui, "Drag or use the arrow keys to reorder"));
+                handle.dnd_set_drag_payload(view);
+                if let Some(target) = super::ordered_rows::keys(ui, &handle, index, shown.len() - 1)
+                {
+                    self.selected = view;
+                    edit = Some(Edit::Move(view, target));
+                }
+                if let Some((dragged, target)) =
+                    super::ordered_rows::drop(ui, &row, view, index, shown)
+                {
+                    edit = Some(Edit::Move(dragged, target));
+                }
+            });
         }
         if !self.saved.hidden.is_empty() {
-            rows::note(ui, "Hidden");
+            ui.add_space(4.0);
+            rows::note(ui, "Not shown");
             for view in self.saved.hidden.clone() {
-                ui.push_id(view, |ui| self.view_button(ui, view));
+                ui.push_id(view, |ui| {
+                    let row = self.view_button(ui, view).rect;
+                    let line = egui::Stroke::new(1.0, Look::of(ui).line(0.16));
+                    ui.painter()
+                        .rect_stroke(row, 7, line, egui::StrokeKind::Inside);
+                    let name = desktop_locale::text(ui, label(view));
+                    let name = fill(ui, "Show {name}", &[("name", &name)]);
+                    let place = row
+                        .with_min_x(row.right() - 24.0)
+                        .shrink2(egui::vec2(0.0, 3.0));
+                    let place = egui::UiBuilder::new().max_rect(place);
+                    let add = |ui: &mut Ui| rows::named_icon_button(ui, icons::PLUS, &name);
+                    if ui.scope_builder(place, add).inner.clicked() {
+                        edit = Some(Edit::Show(view, true));
+                    }
+                });
             }
         }
-        moved
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 26.0;
+            ui.scope(|ui| {
+                ui.set_max_width(width);
+                rows::note(ui, "Drag to reorder");
+            });
+            let changed = !self.saved.order.iter().copied().eq(default_order());
+            let reset = |ui: &mut Ui| rows::icon_button(ui, icons::RESET, "Reset order");
+            if ui.add_enabled_ui(changed, reset).inner.clicked() {
+                edit = Some(Edit::Reset);
+            }
+        });
+        edit
     }
 
-    fn view_button(&mut self, ui: &mut Ui, view: Page) {
+    fn view_button(&mut self, ui: &mut Ui, view: Page) -> egui::Response {
         let name = desktop_locale::text(ui, label(view));
         let selected = self.selected == view;
         let size = egui::vec2(ui.available_width(), 28.0);
@@ -382,6 +401,7 @@ impl Settings {
         let place = egui::pos2(rect.left() + 26.0, rect.center().y - text.size().y / 2.0);
         ui.painter()
             .galley_with_override_text_color(place, text, color);
+        response
     }
 
     fn inspector(
@@ -424,12 +444,7 @@ impl Settings {
         if matches!(view, Page::Usage | Page::Sessions | Page::ProviderStatus) {
             extra(ui, view);
         }
-        ui.add_enabled(
-            !self.saved.order.iter().copied().eq(default_order()),
-            egui::Button::new(phrase(ui, "Reset order")),
-        )
-        .clicked()
-        .then_some(Edit::Reset)
+        None
     }
 }
 

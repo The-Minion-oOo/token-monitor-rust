@@ -3,11 +3,12 @@
 
 use super::ordered_rows;
 use super::profile_json::{self, Stored};
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{Language, fill, phrase};
 use crate::desktop_look::icons::{self, Icon, paint};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, outlined, rows};
 use crate::usage::{ByTool, Tool};
+use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{
     self, Align, Color32, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind,
     TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
@@ -63,6 +64,57 @@ fn with_unknown(tools: &[Tool], before: &[SavedTool]) -> Vec<SavedTool> {
 
 const FILE: &str = "tool-list.json";
 
+/// The order the settings start with, as in Javis.
+const ORDER: [Tool; Tool::ALL.len()] = [
+    Tool::Claude,
+    Tool::Codex,
+    Tool::OpenCode,
+    Tool::Hermes,
+    Tool::OpenClaw,
+    Tool::Cursor,
+    Tool::Antigravity,
+    Tool::Gemini,
+    Tool::Cline,
+    Tool::Amp,
+    Tool::Droid,
+    Tool::Kimi,
+    Tool::Qwen,
+    Tool::Grok,
+    Tool::Copilot,
+    Tool::Pi,
+    Tool::Omp,
+    Tool::Senpi,
+    Tool::Goose,
+    Tool::Zed,
+    Tool::Kilo,
+    Tool::CommandCode,
+    Tool::Mimo,
+    Tool::Muse,
+    Tool::Zcode,
+    Tool::Kiro,
+    Tool::CodeBuddy,
+    Tool::WorkBuddy,
+    Tool::Proma,
+    Tool::CatPaw,
+    Tool::Qoder,
+    Tool::QoderCn,
+    Tool::Reasonix,
+    Tool::Dsh,
+    Tool::CherryStudio,
+    Tool::LmStudio,
+    Tool::Unsloth,
+    Tool::Devin,
+    Tool::Fx,
+    Tool::Mcode,
+    Tool::Mistral,
+    Tool::PrimeAgent,
+    Tool::Jcode,
+    Tool::Junie,
+    Tool::OpenCodeReview,
+    Tool::Raven,
+    Tool::Augment,
+];
+
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Saved {
@@ -88,7 +140,7 @@ impl Saved {
     }
 
     fn all(&self) -> Vec<Tool> {
-        let mut tools = Tool::ALL.to_vec();
+        let mut tools = ORDER.to_vec();
         tools.sort_by_key(|&tool| self.place(tool));
         tools
     }
@@ -197,6 +249,8 @@ pub(super) struct Settings {
     query: String,
     /// Whether the tools that aren't tracked are listed.
     open: bool,
+    /// The tool that shows its details.
+    detailed: Option<Tool>,
 }
 
 /// What this device has of a tool.
@@ -222,6 +276,7 @@ impl Found {
 }
 
 enum Edit {
+    Open(Tool),
     Track(Tool),
     Hide(Tool),
     Pin(Tool),
@@ -239,7 +294,50 @@ impl Settings {
             saved,
             query: String::new(),
             open: false,
+            detailed: None,
         }
+    }
+
+    /// The tracked tools that have usage, that may need a look and that aren't installed.
+    pub(super) fn summary(
+        &self,
+        language: Language,
+        untracked: &BTreeSet<Tool>,
+        found: impl Fn(Tool) -> Found,
+    ) -> String {
+        let tools = || {
+            Tool::ALL
+                .into_iter()
+                .filter(|tool| !untracked.contains(tool))
+        };
+        let states: Vec<_> = tools().map(|tool| (tool, found(tool))).collect();
+        if states.iter().any(|(_, found)| found.source.is_none()) {
+            let saved = &self.saved.value;
+            let shown = Tool::ALL.into_iter().filter(|&tool| !saved.hides(tool));
+            return language.fill(
+                "{tracked} tracked · {visible} visible · {pinned} pinned",
+                &[
+                    ("tracked", &states.len()),
+                    ("visible", &shown.count()),
+                    (
+                        "pinned",
+                        &saved.pinned.iter().filter_map(SavedTool::known).count(),
+                    ),
+                ],
+            );
+        }
+        let count = |state| {
+            let states = states.iter().map(|(tool, found)| found.state(*tool, true));
+            states.filter(|&other| other == Some(state)).count()
+        };
+        language.fill(
+            "Healthy {healthy} · Review {review} · Not installed {unavailable}",
+            &[
+                ("healthy", &count("Tracked")),
+                ("review", &count("Waiting for data")),
+                ("unavailable", &count("Not installed")),
+            ],
+        )
     }
 
     /// The tools with usage that the Tools view lists, in the chosen order. The others follow
@@ -268,7 +366,9 @@ impl Settings {
         ui: &mut Ui,
         untracked: &mut BTreeSet<Tool>,
         found: impl Fn(Tool) -> Found,
+        mut details: impl FnMut(&mut Ui, Tool),
     ) {
+        let detailed = self.detailed;
         let mut next = self.saved.value.clone();
         ui.horizontal_top(|ui| {
             let changed = !next.order.is_empty() || !next.pinned.is_empty();
@@ -325,8 +425,9 @@ impl Settings {
                     state: found(tool).state(tool, true),
                     tracked: Some(last_one),
                     order: Some((index, &tracked)),
+                    open: detailed == Some(tool),
                 };
-                edit = row.show(ui, &next).or(edit);
+                edit = row.show(ui, &next, &mut details).or(edit);
             }
             if count > 0 {
                 self.group(ui, &all, untracked, count);
@@ -349,8 +450,9 @@ impl Settings {
                     state: found(tool).state(tool, tracks),
                     tracked: tracks.then_some(last_one),
                     order: None,
+                    open: detailed == Some(tool),
                 };
-                edit = row.show(ui, &next).or(edit);
+                edit = row.show(ui, &next, &mut details).or(edit);
             }
             if !listed {
                 rows::note(ui, "No matching tools");
@@ -358,6 +460,9 @@ impl Settings {
         }
         ui.add_space(4.0);
         match edit {
+            Some(Edit::Open(tool)) => {
+                self.detailed = (detailed != Some(tool)).then_some(tool);
+            }
             Some(Edit::Track(tool)) => {
                 if !untracked.remove(&tool) {
                     untracked.insert(tool);
@@ -459,7 +564,7 @@ fn group_label(ui: &Ui, text: String) -> RichText {
 /// The tool's logo, or a small letter in a frame of the same size.
 pub(super) fn logo(ui: &Ui, mark: Mark<'_>, center: egui::Pos2, color: Color32) {
     const SIZE: f32 = 14.0;
-    if mark.logo(SIZE * ui.pixels_per_point()).is_ok() {
+    if mark.logo().is_ok() {
         return marks::paint(ui, mark, center, SIZE, color);
     }
     let look = Look::of(ui);
@@ -483,14 +588,21 @@ struct Row<'a> {
     tracked: Option<bool>,
     /// The place among the tools that can be reordered.
     order: Option<(usize, &'a [Tool])>,
+    open: bool,
 }
 
 impl Row<'_> {
-    fn show(self, ui: &mut Ui, saved: &Saved) -> Option<Edit> {
+    fn show(self, ui: &mut Ui, saved: &Saved, details: impl FnOnce(&mut Ui, Tool)) -> Option<Edit> {
         let tool = self.tool;
         let id = ui.make_persistent_id(("tool-list", tool.id()));
-        ui.scope_builder(UiBuilder::new().scope_id(id), |ui| self.contents(ui, saved))
-            .inner
+        ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
+            let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+            state.set_open(self.open);
+            let edit = self.contents(ui, saved);
+            state.show_body_unindented(ui, |ui| details(ui, tool));
+            edit
+        })
+        .inner
     }
 
     fn contents(self, ui: &mut Ui, saved: &Saved) -> Option<Edit> {
@@ -498,22 +610,28 @@ impl Row<'_> {
         let look = Look::of(ui);
         ui.add_space(1.0);
         let sense = if self.order.is_some() {
-            Sense::DRAG
+            Sense::click_and_drag()
         } else {
-            Sense::HOVER
+            Sense::click()
         };
         let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), sense);
         ui.add_space(1.0);
-        let mut edit = None;
+        let mut edit = row.clicked().then_some(Edit::Open(tool));
+        let name = fill(ui, "Details for {name}", &[("name", &tool.name())]);
+        let open = self.open;
+        row.widget_info(|| WidgetInfo::labeled(Role::DisclosureTriangle, ui.is_enabled(), &name));
+        ui.ctx()
+            .accesskit_node_builder(row.id, |node| node.set_expanded(open));
+        focus_ring(ui, rect, &row);
         if let Some((index, shown)) = self.order {
             row.dnd_set_drag_payload(tool);
             if row.dragged() {
                 let line = Stroke::new(1.0, look.tint(look.accent, 0.62));
-                ui.painter()
-                    .rect(rect, 6, look.overlay(0.06), line, StrokeKind::Inside);
+                crate::desktop_look::bordered(ui.painter(), rect, 6, look.overlay(0.06), line);
             }
             edit = ordered_rows::drop(ui, &row, tool, index, shown)
-                .map(|(dragged, target)| Edit::Move(dragged, target));
+                .map(|(dragged, target)| Edit::Move(dragged, target))
+                .or(edit);
         }
 
         let layout = Layout::right_to_left(Align::Center);
@@ -545,7 +663,7 @@ impl Row<'_> {
             // The name and the two buttons of a tracked tool come first.
             let buttons = if self.tracked.is_some() { 52.0 } else { 0.0 };
             let name = rows::text_width(ui, tool.name());
-            let room = controls.available_width() - 27.0 - name - buttons;
+            let room = controls.available_width() - 46.0 - name - buttons;
             status(&mut controls, state, room);
         }
         if self.tracked.is_some() {
@@ -573,13 +691,16 @@ impl Row<'_> {
         }
 
         let color = if tracks { look.text } else { look.muted };
-        logo(
-            ui,
-            Mark::Tool(tool),
-            rect.left_center() + vec2(7.0, 0.0),
-            color,
-        );
-        let left = rect.left() + 21.0;
+        let chevron = if open {
+            icons::CHEVRON_DOWN
+        } else {
+            icons::CHEVRON_RIGHT
+        };
+        let place = Rect::from_center_size(rect.left_center() + vec2(6.0, 0.0), vec2(12.0, 12.0));
+        paint(ui.painter(), chevron, place, look.muted);
+        let center = rect.left_center() + vec2(26.0, 0.0);
+        logo(ui, Mark::Tool(tool), center, color);
+        let left = rect.left() + 40.0;
         let room = controls.min_rect().left() - 6.0 - left;
         let text = egui::WidgetText::from(tool.name()).into_galley(
             ui,
@@ -637,8 +758,8 @@ fn glyph(ui: &mut Ui, icon: Icon, name: &str, tool: Tool, on: bool, shown: bool)
 
 #[cfg(test)]
 mod tests {
-    use super::super::collection_settings::tests::frame;
     use super::*;
+    use crate::desktop_look::rows::clicked as frame;
     use std::fs;
 
     const USED: Found = Found {
@@ -686,7 +807,9 @@ mod tests {
 
         let mut untracked = BTreeSet::from([Tool::CatPaw]);
         let mut click = |list: &mut Settings, name: &str| {
-            frame(Some(name), |ui| list.ui(ui, &mut untracked, |_| USED));
+            frame(Some(name), |ui| {
+                list.ui(ui, &mut untracked, |_| USED, |_, _| {})
+            });
             untracked.clone()
         };
         click(&mut list, "Pin Codex to top");
@@ -712,7 +835,7 @@ mod tests {
     fn a_tool_without_a_logo_keeps_its_place_with_a_framed_letter() {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            for (tool, y) in [(Tool::Codex, 20.0), (Tool::Zed, 60.0)] {
+            for (tool, y) in [(Tool::Codex, 20.0), (Tool::Senpi, 60.0)] {
                 logo(ui, Mark::Tool(tool), pos2(20.0, y), Color32::WHITE);
             }
         });
@@ -728,7 +851,13 @@ mod tests {
             }
         }
         assert_eq!(sizes, [vec2(14.0, 14.0); 2]);
-        assert_eq!(letters, ["Z"]);
+        assert_eq!(letters, ["O"]);
+    }
+
+    #[test]
+    fn the_first_order_has_every_tool_once() {
+        let tools: BTreeSet<_> = ORDER.into_iter().collect();
+        assert_eq!(tools.len(), Tool::ALL.len());
     }
 
     #[test]
@@ -765,7 +894,7 @@ mod tests {
 
         // Saving a change keeps the tool for the version that knows it.
         frame(Some("Show Amp in the Tools list"), |ui| {
-            settings.ui(ui, &mut BTreeSet::new(), |_| USED);
+            settings.ui(ui, &mut BTreeSet::new(), |_| USED, |_, _| {});
         });
         let saved: Saved = profile_json::read(&folder.path().join(FILE)).unwrap();
         let later = SavedTool::Unknown("later".into());
@@ -824,7 +953,7 @@ mod tests {
         ] {
             fs::write(&earlier, bad).unwrap();
             let both = Settings::open(folder.path()).first_two();
-            assert_eq!(both, [Tool::Codex, Tool::Claude]);
+            assert_eq!(both, [Tool::Claude, Tool::Codex]);
         }
     }
 
@@ -836,14 +965,14 @@ mod tests {
         let mut untracked: BTreeSet<_> = Tool::ALL.into_iter().collect();
         untracked.remove(&Tool::Codex);
         frame(Some("Track Claude"), |ui| {
-            list.ui(ui, &mut untracked, |_| UNUSED);
+            list.ui(ui, &mut untracked, |_| UNUSED, |_, _| {});
         });
         assert!(!untracked.contains(&Tool::Claude));
         untracked.insert(Tool::Claude);
         list.query.clear();
         let refused = std::panic::AssertUnwindSafe(|| {
             frame(Some("Track Codex"), |ui| {
-                list.ui(ui, &mut untracked, |_| UNUSED);
+                list.ui(ui, &mut untracked, |_| UNUSED, |_, _| {});
             });
         });
         let message = std::panic::catch_unwind(refused).unwrap_err();
@@ -864,7 +993,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 900.0))),
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| list.ui(ui, &mut untracked, |_| USED));
+            let mut output =
+                ctx.run_ui(input, |ui| list.ui(ui, &mut untracked, |_| USED, |_, _| {}));
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
             let name = |id| {

@@ -387,12 +387,12 @@ pub(super) fn action_background(ui: &Ui, button: &egui::Response) -> egui::Color
     } else {
         line
     };
-    ui.painter().rect(
+    crate::desktop_look::bordered(
+        ui.painter(),
         button.rect,
         7,
         look.overlay(shade),
         (1.0, line),
-        egui::StrokeKind::Inside,
     );
     look.text
 }
@@ -403,28 +403,18 @@ fn icon(ui: &mut Ui, icon: Icon, title: &str) -> bool {
     let color = action_background(ui, &response);
     let painter = ui.painter();
     let center = rect.center();
-    let stroke = egui::Stroke::new(1.1, color);
+    let stroke = egui::Stroke::new(1.2, color);
     match icon {
         Icon::Refresh => {
-            let end = -0.9;
-            let arc: Vec<_> = (0..=16)
-                .map(|step| {
-                    center + egui::Vec2::angled(end - 4.9 * (1.0 - step as f32 / 16.0)) * 5.0
-                })
-                .collect();
-            let tip = center + egui::Vec2::angled(end) * 5.0;
-            painter.add(egui::Shape::line(arc, stroke));
-            painter.add(egui::Shape::line(
-                vec![tip + vec2(-2.7, 0.4), tip, tip + vec2(-0.2, -2.8)],
-                stroke,
-            ));
+            let place = Rect::from_center_size(center, vec2(8.3, 8.3));
+            paint(painter, icons::REFRESH, place, color);
         }
         Icon::Minimize => {
             painter.line_segment([center - vec2(3.5, 0.0), center + vec2(3.5, 0.0)], stroke);
         }
         Icon::Close => {
-            for y in [-3.2, 3.2] {
-                let diagonal = vec2(3.2, y);
+            for y in [-2.4, 2.4] {
+                let diagonal = vec2(2.4, y);
                 painter.line_segment([center - diagonal, center + diagonal], stroke);
             }
         }

@@ -3,6 +3,7 @@
 use super::{Period, RangeUsage, UsageView, export::Freshness, limit_readings::Quota};
 use crate::desktop_ui::Compact;
 use crate::live_rate;
+use crate::usage::Tool;
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 
@@ -21,6 +22,13 @@ impl<'a> Facts<'a> {
     pub(super) fn range(&self, period: Period) -> RangeUsage<'a> {
         self.usage
             .detail_for_period(period, self.fresh, self.retained_days)
+    }
+
+    /// The tool of the session with the latest activity today.
+    pub(super) fn recent_tool(&self) -> Option<Tool> {
+        let sessions = &self.usage.snapshot?.sessions;
+        let latest = sessions.iter().max_by_key(|session| session.last_active_ms);
+        latest.map(|session| session.tool)
     }
 
     /// The rate and its unit. A dash stands for an idle meter.

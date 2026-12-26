@@ -1,5 +1,5 @@
 use super::{appearance::Palette, file_picker};
-use crate::desktop_look::rows::{note, row, text_width};
+use crate::desktop_look::rows::{note_row, text_width};
 use crate::{atomic_file, desktop_import};
 use eframe::egui::{self, Color32, ColorImage, Context, Painter, Rect, TextureHandle, Ui};
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits};
@@ -105,12 +105,21 @@ impl BackgroundImage {
         if removable {
             width += text_width(ui, remove_label) + 26.0;
         }
-        row(
+        let status = language.text(if self.pending.is_some() {
+            Text::LoadingBackgroundImage
+        } else if self.failed {
+            Text::BackgroundImageUnavailable
+        } else if self.active() {
+            Text::BackgroundImageReady
+        } else {
+            Text::NoBackgroundImage
+        });
+        note_row(
             ui,
             language.text(Text::BackgroundImage),
-            None,
+            status,
             width,
-            |ui, _| {
+            |ui| {
                 let available = self.pending.is_none();
                 if ui
                     .add_enabled(available, egui::Button::new(choose))
@@ -138,16 +147,6 @@ impl BackgroundImage {
                 }
             },
         );
-        let status = language.text(if self.pending.is_some() {
-            Text::LoadingBackgroundImage
-        } else if self.failed {
-            Text::BackgroundImageUnavailable
-        } else if self.active() {
-            Text::BackgroundImageReady
-        } else {
-            Text::NoBackgroundImage
-        });
-        note(ui, status);
     }
 
     pub(super) fn paint(&self, painter: &Painter, rect: Rect, palette: Palette, opacity: u8) {
@@ -173,7 +172,7 @@ impl BackgroundImage {
     }
 }
 
-fn decode(bytes: &[u8], max_edge: u32) -> io::Result<DynamicImage> {
+pub(super) fn decode(bytes: &[u8], max_edge: u32) -> io::Result<DynamicImage> {
     let format = image::guess_format(bytes).map_err(io::Error::other)?;
     if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
         return Err(io::ErrorKind::InvalidData.into());

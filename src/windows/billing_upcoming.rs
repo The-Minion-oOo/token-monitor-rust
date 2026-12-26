@@ -111,7 +111,7 @@ pub(super) fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
             }
             let color = services::color(record, Palette::workspace(ui));
             let name = services::shown(language, record);
-            services::paint_tile(ui, tile, &record.provider, name, color);
+            services::paint_record(ui, tile, record, name, color);
             tile = tile.translate(vec2(step, 0.0));
         }
         if let Some(more) = more {

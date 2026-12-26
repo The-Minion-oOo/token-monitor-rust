@@ -9,8 +9,8 @@ use crate::desktop_look::{
 use crate::live_rate::{Latest, RateUnit, Tracker};
 use crate::scanner_report::Counters;
 use eframe::egui::{
-    Align, Color32, Event, Key, Layout, Popup, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
-    pos2, vec2,
+    Align, Color32, Event, Key, Layout, Modifiers, Popup, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, pos2, vec2,
 };
 
 const HEIGHT: f32 = 30.0;
@@ -167,7 +167,9 @@ impl Pill {
             });
         // Tab needs the card for one more frame to move the focus into it.
         let near = over || button.has_focus() || self.focus;
-        if self.card.is_some() && ui.input(|input| input.key_pressed(Key::Escape)) {
+        if self.card.is_some()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
             self.dismissed = true;
             if self.focus {
                 button.request_focus();
@@ -474,7 +476,7 @@ mod tests {
     use super::*;
     use crate::live_rate::ModelCounters;
     use crate::usage::Tool;
-    use eframe::egui::{Modifiers, PointerButton, Pos2, ViewportId, pos2};
+    use eframe::egui::{PointerButton, Pos2, ViewportId, pos2};
     use std::time::Duration;
 
     fn counters(tokens: u128, output: u128, ms: u128) -> Counters {

@@ -6,7 +6,7 @@ use crate::windows::{
     appearance::Palette,
     surface::{Canvas, Face, Font, text},
 };
-use eframe::egui::Color32;
+use eframe::egui::{self, Color32};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,6 +21,8 @@ pub(in crate::windows) struct Look {
     pub track: f32,
     /// The logos keep their own colors.
     pub artwork: bool,
+    /// The light or shade around the logos, and how strong it is.
+    pub halo: Option<(Color32, f32)>,
     pub palette: Palette,
 }
 
@@ -32,13 +34,20 @@ impl Look {
             strength: 0.92,
             track: 0.22,
             artwork: false,
+            halo: None,
             palette,
         }
     }
 
     pub fn on_bubble(palette: Palette) -> Self {
+        let halo = if palette.text.intensity() < 0.5 {
+            (Color32::BLACK, 0.58)
+        } else {
+            (Color32::WHITE, 0.82)
+        };
         Self {
             artwork: true,
+            halo: Some(halo),
             ..Self::on_card(palette)
         }
     }
@@ -53,6 +62,7 @@ impl Look {
             strength: 1.0,
             track: 0.32,
             artwork: true,
+            halo: None,
             palette,
         }
     }
@@ -183,6 +193,48 @@ impl Picture {
         }
     }
 
+    /// The picture with a soft edge of this color behind it.
+    fn with_halo(&self, (color, strength): (Color32, f32)) -> Self {
+        let (width, height) = (self.width, self.height);
+        let deviation = (height as f32 * 0.1).round().max(2.0) / 2.0;
+        let reach = (deviation * 3.0).ceil() as i32;
+        let parts: Vec<_> = (-reach..=reach)
+            .map(|x| (x, (-((x * x) as f32) / (2.0 * deviation * deviation)).exp()))
+            .collect();
+        let whole: f32 = parts.iter().map(|(_, part)| part).sum();
+        let soften = |cover: &[f32], [dx, dy]: [i32; 2]| -> Vec<f32> {
+            let at = |x: i32, y: i32| {
+                let inside = (0..width).contains(&x) && (0..height).contains(&y);
+                if inside {
+                    cover[(y * width + x) as usize]
+                } else {
+                    0.0
+                }
+            };
+            let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+            let sum = |(x, y)| {
+                parts
+                    .iter()
+                    .map(|(i, part)| part * at(x + i * dx, y + i * dy))
+                    .sum::<f32>()
+            };
+            pixels.map(|place| sum(place) / whole).collect()
+        };
+        let cover: Vec<_> = self
+            .pixels
+            .iter()
+            .map(|pixel| f32::from(pixel[3]) / 255.0)
+            .collect();
+        let cover = soften(&soften(&cover, [1, 0]), [0, 1]);
+        let mut picture = Self::new(width, height);
+        for (index, cover) in cover.into_iter().enumerate() {
+            let (x, y) = (index as i32 % width, index as i32 / width);
+            picture.blend(x, y, rgb(color), cover * strength);
+        }
+        picture.put(self, 0, 0);
+        picture
+    }
+
     /// The left, top, right and bottom of what can be seen.
     pub fn bounds(&self) -> [i32; 4] {
         let mut bounds = [self.width, self.height, 0, 0];
@@ -230,8 +282,17 @@ pub(in crate::windows) fn picture(parts: &[Part], height: i32, look: Look) -> Op
     (!parts.is_empty()).then(|| line(&parts.iter().collect::<Vec<_>>(), height))
 }
 
+/// The space between two parts. In the tray it is a third of a pixel, which rounds to none.
 fn gap(height: i32) -> i32 {
-    scaled(height, 0.03).max(1)
+    scaled(height, if height < TALL { 0.023 } else { 0.03 })
+}
+
+/// Javis draws a line this tall and makes it smaller for the tray, so what he rounds up to a
+/// pixel is less than one there.
+const TALL: i32 = 44;
+
+fn beside_text(height: i32) -> i32 {
+    scaled(height, 0.045)
 }
 
 fn line_width(parts: &[&Picture], height: i32) -> i32 {
@@ -269,7 +330,7 @@ fn wrap(parts: &[Picture], height: i32, limit: i32) -> Vec<Vec<&Picture>> {
 pub(in crate::windows) fn fit(parts: &[Part], size: i32, look: Look) -> Option<Picture> {
     let size = size.max(1);
     // A logo without anything beside it is as large as the icons of other apps.
-    if let [Part::Icon(mark @ Mark::Tool(_))] = parts {
+    if let [Part::Icon(mark @ (Mark::Tool(_) | Mark::Usage(_)))] = parts {
         return Some(icon(*mark, size, 1.0, look));
     }
     let at = |height| -> Vec<_> { parts.iter().map(|part| draw(part, height, look)).collect() };
@@ -300,7 +361,7 @@ fn draw(part: &Part, height: i32, look: Look) -> Picture {
         Part::Icon(mark) => icon(*mark, height, BESIDE, look),
         Part::Bars { icon, rows } => bars(*icon, rows, height, look),
         Part::Text(content, typeface) => {
-            let pad = scaled(height, 0.04).max(1);
+            let pad = beside_text(height);
             let font = font(scaled(height, 0.68).max(1), 500, *typeface);
             let mut picture = Picture::new(width(&font, content) + 2 * pad, height);
             letters(&mut picture, &font, content, pad, 0, look);
@@ -352,7 +413,7 @@ fn space(height: i32, size: Size, shares: [f32; 3]) -> i32 {
         Size::Regular => shares[1],
         Size::Wide => shares[2],
     };
-    scaled(height, share).max(2)
+    scaled(height, share).max(1)
 }
 
 fn bars(mark: Option<Mark>, rows: &[Option<f64>], height: i32, look: Look) -> Picture {
@@ -384,31 +445,84 @@ const BESIDE: f32 = 0.78;
 
 /// The mark of the app or a provider, whose logo takes up `share` of the square.
 fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
-    let provider = match mark {
+    let (tray, color) = match mark {
         Mark::App => {
             // It looks the same on every taskbar.
-            let look = Look {
+            let own = Look {
                 ink: Color32::WHITE,
                 artwork: true,
                 ..look
             };
-            return (*shape(marks::app(height as f32), height, look)).clone();
+            let app = shape(marks::app(height as f32), height, own);
+            return look
+                .halo
+                .map_or_else(|| (*app).clone(), |halo| app.with_halo(halo));
         }
-        Mark::Tool(provider) => provider,
+        Mark::Tool(provider) => (
+            marks::Mark::Tray(provider.entry().id),
+            provider.color(look.palette),
+        ),
+        Mark::Usage(tool) => (marks::Mark::Tool(tool), look.palette.vendor(tool.id())),
     };
-    let id = provider.entry().id;
-    let logo = match marks::Mark::Tray(id).logo(height as f32 * share) {
+    let logo = match tray.logo() {
         Ok(logo) => logo,
-        Err(first) => return letter(first, height, provider.color(look.palette), look),
+        Err(first) => return letter(first, height, color, look),
     };
     // Claude Code's wide one has the room it needs.
-    let share = if id == "claude" { 1.0 } else { share };
+    let share = if logo.0 == "tray-claude" { 1.0 } else { share };
     let logo = shape(logo, scaled(height, share * side(logo, look)).max(1), look);
     let [left, top, right, bottom] = logo.bounds();
     let mut picture = Picture::new(height, height);
     let middle = |start: i32, end: i32| (height - start - end).div_euclid(2);
     picture.put(&logo, middle(left, right), middle(top, bottom));
-    picture
+    match look.halo {
+        Some(halo) => picture.with_halo(halo),
+        None => picture,
+    }
+}
+
+/// The colors of Antigravity's logo in eighths of its square. Between them they blend, as in
+/// the original, where they are blurred.
+const ANTIGRAVITY: [[u32; 8]; 8] = [
+    [
+        0xabd646, 0xc7d63e, 0xd1c733, 0xe19f2d, 0xf16834, 0xf9483a, 0xfc413d, 0xfc413d,
+    ],
+    [
+        0xacd94d, 0xb5d64b, 0xa5c54f, 0xa9a254, 0xcd714f, 0xec5046, 0xf7433f, 0xfb413d,
+    ],
+    [
+        0x8ed257, 0x8bcb62, 0x6db77d, 0x629c98, 0x877d96, 0xbe6276, 0xe2505a, 0xf14749,
+    ],
+    [
+        0x58c26d, 0x56b68a, 0x44a1b6, 0x3c90d9, 0x4e84dd, 0x7c79c2, 0xac6c9f, 0xc95f7f,
+    ],
+    [
+        0x2daf8f, 0x349fba, 0x3490e2, 0x3288f6, 0x3887f9, 0x4e87f1, 0x7184de, 0x907ec8,
+    ],
+    [
+        0x209eb4, 0x2c90df, 0x3088f7, 0x3186fd, 0x3386ff, 0x3b88fd, 0x4b8af8, 0x618bf0,
+    ],
+    [
+        0x2691d8, 0x2d89f4, 0x3085fc, 0x3186ff, 0x3186ff, 0x3386ff, 0x3988ff, 0x438afb,
+    ],
+    [
+        0x2d88f2, 0x3086fb, 0x3185ff, 0x3186ff, 0x3186ff, 0x3186ff, 0x3286ff, 0x3486fd,
+    ],
+];
+
+/// The color at a place in the logo, both from 0 to 1.
+fn antigravity([x, y]: [f32; 2]) -> [u8; 3] {
+    let [x, y] = [x, y].map(|at| (at * 8.0 - 0.5).clamp(0.0, 7.0));
+    let (left, top) = (x as usize, y as usize);
+    let (right, bottom) = ((left + 1).min(7), (top + 1).min(7));
+    std::array::from_fn(|channel| {
+        let at = |row: usize, column: usize| {
+            let color = ANTIGRAVITY[row][column] >> (16 - 8 * channel);
+            (color & 0xff) as f32
+        };
+        let along = |row| egui::lerp(at(row, left)..=at(row, right), x.fract());
+        egui::lerp(along(top)..=along(bottom), y.fract()).round() as u8
+    })
 }
 
 /// How much larger than its shape a logo is, since the room around it differs. Each logo is
@@ -429,10 +543,23 @@ pub(super) fn side(logo: marks::Logo, look: Look) -> f32 {
 /// The logo of a tool or a provider in the color of text, or its first letter.
 pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palette) -> Rc<Picture> {
     let look = Look::on_card(palette);
-    match mark.logo(size as f32) {
+    match mark.logo() {
         Ok(logo) => shape(logo, size, look),
         Err(first) => letter(first, size, look.ink, look).into(),
     }
+}
+
+/// The arrow of a refresh button.
+pub(in crate::windows) fn refresh(size: i32, ink: Color32, palette: Palette) -> Rc<Picture> {
+    const ARROW: marks::Logo = (
+        "refresh",
+        r#"<svg viewBox="1 .9 22.14 22.14" fill="none" stroke="currentColor"><path stroke-width="3" d="M18.75 6.02A8.6 8.6 0 1 1 9.46 4.17"/><path stroke-width="2.6" d="M9.46 11.08V2.76H1"/></svg>"#,
+    );
+    let look = Look {
+        ink,
+        ..Look::on_card(palette)
+    };
+    shape(ARROW, size, look)
 }
 
 /// A logo, drawn once for each size and color.
@@ -457,6 +584,13 @@ fn rasterize(logo: marks::Logo, size: i32, look: Look) -> Picture {
     let bytes = marks::pixels(logo, picture.width as u16, look.ink, look.artwork);
     for (pixel, &[r, g, b, a]) in picture.pixels.iter_mut().zip(bytes.as_chunks().0) {
         *pixel = Color32::from_rgba_premultiplied(r, g, b, a).to_srgba_unmultiplied();
+    }
+    if logo.0 == "antigravity" && look.artwork {
+        for (index, pixel) in picture.pixels.iter_mut().enumerate() {
+            let place = [index as i32 % size, index as i32 / size];
+            let [r, g, b] = antigravity(place.map(|at| (at as f32 + 0.5) / size as f32));
+            *pixel = [r, g, b, pixel[3]];
+        }
     }
     picture
 }

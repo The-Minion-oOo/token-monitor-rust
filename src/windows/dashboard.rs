@@ -12,7 +12,7 @@ use super::{
     dashboard_work, data_card, model_chart, model_settings,
 };
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{bold, bold_font, display, icons, rows, scaled};
+use crate::desktop_look::{bold, bold_font, capitals, display, icons, rows, scaled};
 use crate::hub::history::dashboard::DerivedRange;
 use crate::live_rate::RateUnit;
 use crate::projects::{Project, ProjectReport};
@@ -128,6 +128,7 @@ impl Overview {
                 self.requested_stage = Some(stage);
             }
         });
+        ui.add_space(11.0 - ui.spacing().item_spacing.y);
     }
 }
 
@@ -703,7 +704,7 @@ impl OverviewFrame {
                                 settings: preferences.flow,
                             };
                             let (clicked, evidence) = egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(7, 0))
+                                .inner_margin(egui::Margin::symmetric(2, 0))
                                 .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
                                 .inner;
                             if let Some((key, opener)) = clicked {
@@ -1102,15 +1103,11 @@ fn usage_card(
     let language = desktop_locale::language(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
     if total.is_some() || running > 0 {
+        ui.spacing_mut().interact_size.y = 18.0;
         ui.horizontal(|ui| {
-            ui.set_min_height(18.0);
             if total.is_some() {
-                let title = language.text(Text::TotalTokens).to_uppercase();
-                ui.label(
-                    bold(ui, title)
-                        .size(scaled(ui, 11.0))
-                        .color(palette.secondary),
-                );
+                let title = capitals(ui, language.text(Text::TotalTokens), 11.0, 0.07);
+                ui.label(title.color(palette.secondary));
             }
             if running > 0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1206,6 +1203,13 @@ fn status_label(ui: &mut Ui, text: &str, color: egui::Color32, dot: egui::Color3
     ui.spacing_mut().item_spacing.x = 5.0;
     ui.label(RichText::new(text).size(scaled(ui, 10.5)).color(color));
     let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(6.0), egui::Sense::hover());
+    // A soft light, and none around a dot that says nothing runs.
+    if dot.is_opaque() {
+        for (radius, strength) in [(4.5, 0.2), (6.0, 0.1), (7.5, 0.06)] {
+            let light = dot.gamma_multiply(strength);
+            ui.painter().circle_filled(place.center(), radius, light);
+        }
+    }
     ui.painter().circle_filled(place.center(), 3.0, dot);
 }
 
@@ -1433,7 +1437,7 @@ impl Overview {
         let compact = detail_tokens::compact(ui.ctx());
         if flow_row(
             ui,
-            "This device",
+            super::devices::computer_name(),
             total.map(|total| compact.count(total)).as_deref(),
             !self.device_collapsed,
             true,

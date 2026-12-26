@@ -1,6 +1,7 @@
 //! The view button, the refresh button and the settings button below every view.
 
 use super::date_control::menu_keys;
+use super::display_options::Options;
 use super::*;
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::outlined;
@@ -126,7 +127,7 @@ impl Switcher {
             // The arrow's border is the only line between the two.
             let shape = part.with_max_x(part.right() + if part == left { 2.0 } else { 0.0 });
             let painter = painter.with_clip_rect(part.intersect(painter.clip_rect()));
-            painter.rect(shape, corners, fill, stroke, egui::StrokeKind::Inside);
+            crate::desktop_look::bordered(&painter, shape, corners, fill, stroke);
         }
         for (part, corners) in [&label, &arrow].into_iter().zip(sides) {
             if outlined(part) {
@@ -429,6 +430,8 @@ pub(super) struct Refresh {
     /// Whether the pointer or the focus was near in the last frame.
     revealed: bool,
     focused: bool,
+    /// Whether Settings, beside a Refresh in the corner, had the focus in the last frame.
+    settings_focused: bool,
 }
 
 /// Settings at the end of the footer, with `before` to its left and earlier in the Tab
@@ -587,7 +590,7 @@ impl Refresh {
         };
         let painter = ui.painter();
         let stroke = Stroke::new(1.0, border);
-        painter.rect(rect, 7, fill, stroke, egui::StrokeKind::Inside);
+        crate::desktop_look::bordered(painter, rect, 7, fill, stroke);
         painter.add(look.inset(rect, 7.0, 0.08));
         if outlined(&response) {
             let ring = Stroke::new(1.5, look.accent);
@@ -676,6 +679,9 @@ impl TrayApp {
     fn utility_buttons(&mut self, ui: &mut Ui, current: Page, tool_switch: bool) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let open = self.page == Page::Settings;
+        if Options::of(ui.ctx()).swap_buttons {
+            return self.swapped_buttons(ui, current, tool_switch);
+        }
         let settings = if tool_switch {
             let tools = &mut self.tools_view;
             settings_after(ui, open, |ui| tools.switch(ui))
@@ -690,6 +696,60 @@ impl TrayApp {
         let refresh = &mut self.refresh_button;
         if refresh.beside(ui, &settings, open, tool_switch, motion::allowed()) {
             // Settings covers the view, so Refresh reads the usage there.
+            self.refresh_page(self.page, ui.ctx());
+        }
+    }
+
+    /// Refresh in the corner, with Settings beside it when the pointer or the focus comes near.
+    fn swapped_buttons(&mut self, ui: &mut Ui, current: Page, tool_switch: bool) {
+        let open = self.page == Page::Settings;
+        self.poll_refresh();
+        let size = chrome::FOOTER_CONTROL;
+        let right = ui.max_rect().right();
+        let animated = motion::allowed();
+        let refresh = &mut self.refresh_button;
+        let shown = refresh.revealed;
+        let mut clicked = false;
+        if tool_switch {
+            ui.add_space(size.x + 6.0);
+            self.tools_view.switch(ui);
+        } else {
+            clicked = refresh.show(ui, true, animated);
+        }
+        let center = egui::pos2(right - size.x / 2.0, ui.min_rect().center().y);
+        let corner = Rect::from_center_size(center, size);
+        if tool_switch {
+            let builder = egui::UiBuilder::new().max_rect(corner);
+            clicked = refresh.show(&mut ui.new_child(builder), true, animated);
+        }
+        let near = match tool_switch && !shown {
+            true => corner,
+            false => corner.expand2(egui::vec2(40.0, 4.0)),
+        };
+        let focused = refresh.focused || refresh.settings_focused;
+        refresh.revealed = open || focused || ui.rect_contains_pointer(near);
+        if refresh.revealed != shown {
+            ui.ctx().request_repaint();
+        }
+        let visible = refresh.revealed;
+        refresh.settings_focused = false;
+        // Something else is there, so Settings only takes its place while it's shown.
+        if visible || shown || !tool_switch {
+            let place = corner.translate(egui::vec2(-40.0, 0.0));
+            if tool_switch {
+                let fill = Palette::workspace(ui).panel;
+                ui.painter().rect_filled(place, 7, fill);
+            }
+            let builder = egui::UiBuilder::new().scope_id(ui.scope_id().with("beside"));
+            let mut beside = ui.new_child(builder.max_rect(place));
+            let settings = chrome::settings_button_with(&mut beside, open, visible);
+            refresh.settings_focused = settings.has_focus();
+            if settings.clicked() {
+                let page = if open { current } else { Page::Settings };
+                self.set_page(page, ui.ctx());
+            }
+        }
+        if clicked {
             self.refresh_page(self.page, ui.ctx());
         }
     }

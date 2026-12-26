@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use super::display_options::Options;
 use super::usage_rows::{self, Row, Value};
 use super::{
     BenchmarkEvent, Period, RangeUsage, TrayApp, UsageView, currency, emit_benchmark,
@@ -81,6 +82,21 @@ fn report_tools(
     }
 }
 
+/// The report with the Chinese version of Qoder in the row of the international one, unless the
+/// sum is too large.
+fn join_qoder(report: &ModelReport) -> Option<ModelReport> {
+    let (one, other) = (Tool::Qoder, Tool::QoderCn);
+    let mut report = report.clone();
+    if let Some(usage) = report.tools.remove(&other) {
+        report.tools.entry(one).or_default().add(usage).ok()?;
+    }
+    for (model, usage) in report.models.remove(&other).unwrap_or_default() {
+        let models = report.models.entry(one).or_default();
+        models.entry(model).or_default().add(usage).ok()?;
+    }
+    Some(report)
+}
+
 impl TrayApp {
     pub(super) fn tools_usage_ui(&mut self, ui: &mut Ui) {
         self.tools_view.switch = false;
@@ -104,7 +120,20 @@ impl TrayApp {
             usage_rows::ghosts(ui, None, self.message.or(range_error).is_none());
             return;
         };
-        let tools = self.tool_list.listed(totals);
+        let mut totals = totals;
+        let mut tools = self.tool_list.listed(totals);
+        let mut joined = None;
+        let versions = [Tool::Qoder, Tool::QoderCn];
+        if !Options::of(ui.ctx()).separate_qoder && versions.iter().all(|tool| tools.contains(tool))
+        {
+            joined = usage.pricing.and_then(join_qoder);
+            // Both rows stay when their costs can't be added.
+            if joined.is_some() == usage.pricing.is_some() {
+                let [one, other] = versions.map(Tool::index);
+                totals[one] += std::mem::take(&mut totals[other]);
+                tools = self.tool_list.listed(totals);
+            }
+        }
         if self.benchmark {
             report_tools(ui, period, &usage, &tools, &self.model_settings.aliases);
         }
@@ -112,7 +141,7 @@ impl TrayApp {
             ui,
             &tools,
             totals,
-            usage.pricing,
+            joined.as_ref().or(usage.pricing),
             self.currency.display(),
             &self.model_settings.aliases,
         );
@@ -264,6 +293,23 @@ mod tests {
             cost_usd,
             ..ModelUsage::default()
         }
+    }
+
+    #[test]
+    fn both_versions_of_qoder_can_share_a_row() {
+        let (one, other) = (Tool::Qoder, Tool::QoderCn);
+        let models = |input, cost| BTreeMap::from([("auto".to_owned(), usage(input, cost))]);
+        let mut report = ModelReport {
+            timing: Default::default(),
+            day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+            tools: [(one, usage(30, 1.0)), (other, usage(12, 0.5))].into(),
+            models: [(one, models(30, 1.0)), (other, models(12, 0.5))].into(),
+        };
+        let joined = join_qoder(&report).unwrap();
+        assert_eq!(joined.tools, [(one, usage(42, 1.5))].into());
+        assert_eq!(joined.models, [(one, models(42, 1.5))].into());
+        report.tools.insert(other, usage(u64::MAX, 0.5));
+        assert!(join_qoder(&report).is_none());
     }
 
     #[test]

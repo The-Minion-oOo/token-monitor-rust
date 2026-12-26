@@ -4,7 +4,7 @@ mod graph;
 use super::dashboard_work::Rows;
 use super::{appearance::Palette, dashboard_attribution, dashboard_work, detail_tokens, surface};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{Look, bold, scaled};
+use crate::desktop_look::{Look, capitals, scaled};
 use crate::usage::WorkReport;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
 use graph::{Edge, Graph, Kind, Node, Usage};
@@ -148,7 +148,7 @@ impl View {
         benchmark: bool,
     ) -> (Option<(Key, egui::Id)>, Option<Evidence>) {
         let language = desktop_locale::language(ui);
-        let name = device_name().unwrap_or(language.text(Text::DashboardThisDevice));
+        let name = super::devices::computer_name();
         let tokens = data.page.total();
         let price = data.page.range_cost;
         let usage = Usage {
@@ -251,16 +251,6 @@ impl View {
         });
         (action, evidence)
     }
-}
-
-fn device_name() -> Option<&'static str> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| {
-        std::env::var("COMPUTERNAME")
-            .ok()
-            .filter(|name| !name.trim().is_empty())
-    })
-    .as_deref()
 }
 
 fn stagger_phases(phases: &mut BTreeMap<Option<String>, f64>, active: &BTreeSet<Option<String>>) {
@@ -368,7 +358,11 @@ fn draw_graph(
                 .max_rect(bounds)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        column.set_clip_rect(ui.clip_rect().intersect(bounds));
+        // The light of an active card reaches beyond its lane.
+        column.set_clip_rect(
+            ui.clip_rect()
+                .intersect(bounds.expand2(egui::vec2(8.0, 0.0))),
+        );
         let (ports, hover) = draw_column(
             &mut column,
             graph,
@@ -544,21 +538,21 @@ fn draw_column(
     ui.style_mut().interaction.tooltip_delay = 0.35;
     // The heading takes the 24 points that the lane height allows for it.
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.spacing_mut().interact_size.y = 14.0;
+    ui.spacing_mut().interact_size.y = 12.0;
     let header = ui.available_width();
     ui.horizontal(|ui| {
         ui.set_width(header);
         let color = palette.secondary.gamma_multiply(0.72);
-        let heading = |ui: &Ui, text: String| bold(ui, text).size(scaled(ui, 9.5)).color(color);
+        let heading = |ui: &Ui, text: &str| capitals(ui, text, 9.5, 0.08).color(color);
         ui.add_space(3.0);
-        ui.label(heading(ui, language.text(title).to_uppercase()));
+        ui.label(heading(ui, language.text(title)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(3.0);
             let count = graph.conversations.filter(|_| lane == 2);
-            ui.label(heading(ui, language.count(count.unwrap_or(nodes.len()))));
+            ui.label(heading(ui, &language.count(count.unwrap_or(nodes.len()))));
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     if nodes.is_empty() && graph.is_blank() {
         cards::ghost(ui, row_height);
@@ -571,7 +565,7 @@ fn draw_column(
     egui::ScrollArea::vertical()
         .id_salt(("live-flow-lane", title as u32))
         .auto_shrink([false, true])
-        .max_height(286.0)
+        .max_height(280.0)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show_rows(ui, row_height, nodes.len(), |ui, rows| {
             for index in rows {

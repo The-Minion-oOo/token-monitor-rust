@@ -47,7 +47,7 @@ impl SearchField {
         let border = egui::Stroke::new(1.0, border);
         let fill = look.tint(look.sunken, 0.34);
         let painter = ui.painter();
-        painter.rect(rect, 8, fill, border, egui::StrokeKind::Inside);
+        crate::desktop_look::bordered(painter, rect, 8, fill, border);
         if focused {
             let glow = egui::Stroke::new(2.0, look.tint(look.accent, 0.1));
             painter.rect_stroke(rect.shrink(1.0), 7, glow, egui::StrokeKind::Inside);

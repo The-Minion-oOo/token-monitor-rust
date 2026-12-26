@@ -5,18 +5,20 @@ mod native;
 mod places;
 mod shape;
 
-use super::composition::pick;
 use super::{
     Action,
     appearance::{Palette, TextSize},
     currency, dispatch,
     limit_readings::{self, Provider, Quota},
-    limit_settings, profile_json,
+    limit_settings::{self, QuotaHistory},
+    profile_json,
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
 };
 use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
-use crate::desktop_look::rows::{card, choices, hero, menu, note, slider, surface, switch_row};
+use crate::desktop_look::rows::{
+    card, hero, menu, note, slider, surface, undo, undo_choices, undo_switch,
+};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
 use items::{Cell, Item};
@@ -69,6 +71,10 @@ struct Layout {
     detail_size: Option<Size>,
     detail_custom_scale: u8,
     warn_colors: bool,
+    /// The ring of a tool at work turns.
+    running_mark: bool,
+    /// The accounts whose limits the dock leaves out.
+    hidden_accounts: Vec<u64>,
     #[serde(deserialize_with = "profile_json::read_known")]
     quota_history: QuotaHistory,
     /// The three rows of a dock from before new ones began with the limits. A file that says
@@ -114,24 +120,6 @@ enum TriggerRange {
     Handle,
 }
 
-/// How a card opens the history of a quota.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum QuotaHistory {
-    #[default]
-    Hover,
-    Click,
-    Off,
-}
-
-impl QuotaHistory {
-    const ALL: [(Self, &str); 3] = [
-        (Self::Hover, "On hover"),
-        (Self::Click, "On click"),
-        (Self::Off, "Off"),
-    ];
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Size {
@@ -164,8 +152,12 @@ impl Size {
 }
 
 /// Returns whether the pointer still holds the slider.
-fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) -> bool {
-    let (_, response) = slider(ui, label, None, percent, Size::CUSTOM, 5.0);
+fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8, first: u8) -> bool {
+    let undo = undo(ui, label, *percent != first);
+    let (reset, response) = slider(ui, label, undo.as_deref(), percent, Size::CUSTOM, 5.0);
+    if reset {
+        *percent = first;
+    }
     response.is_some_and(|response| response.dragged())
 }
 
@@ -208,6 +200,8 @@ impl Default for Layout {
             detail_size: None,
             detail_custom_scale: 100,
             warn_colors: false,
+            running_mark: true,
+            hidden_accounts: Vec::new(),
             quota_history: QuotaHistory::default(),
             order: None,
             items: None,
@@ -344,7 +338,7 @@ pub(super) struct Dock {
     /// Whether `windows` has the docks that the settings and displays need.
     placed: bool,
     sender: Sender<Action>,
-    last_style: Option<(Palette, Language, TextSize, currency::Display, bool)>,
+    last_style: Option<(Palette, Language, TextSize, currency::Display, bool, bool)>,
     last_forecast: Option<String>,
     expiry: Option<Instant>,
     dirty: bool,
@@ -506,19 +500,22 @@ impl Dock {
                 .join(" · "),
             &mut next.enabled,
         );
+        let first = Layout::default();
         surface(ui, next.enabled, |ui| {
             card(ui, "Visibility & position", |ui| {
                 let modes = Visibility::ALL.map(|mode| (mode, mode.label()));
-                chosen |= choices(ui, "Visibility", &mut mode, &modes);
+                chosen |= undo_choices(ui, "Visibility", &mut mode, &modes, first.visibility());
                 next.set_visibility(mode);
                 if mode != Visibility::Always {
                     let ranges = [
                         (TriggerRange::Rail, "Dock span"),
                         (TriggerRange::Handle, "Near the handle only"),
                     ];
-                    chosen |= choices(ui, "Reveal trigger area", &mut next.trigger_range, &ranges);
+                    let (range, first) = (&mut next.trigger_range, first.trigger_range);
+                    chosen |= undo_choices(ui, "Reveal trigger area", range, &ranges, first);
                 }
-                switch_row(ui, "Show on all displays", &mut next.all_displays);
+                let all = &mut next.all_displays;
+                undo_switch(ui, "Show on all displays", all, first.all_displays);
                 if next.all_displays {
                     note(
                         ui,
@@ -527,36 +524,51 @@ impl Dock {
                 }
                 let edges = [Edge::Left, Edge::Right].map(|edge| (edge, edge.label()));
                 let mut edge = next.edge();
-                chosen |= choices(ui, "Screen edge", &mut edge, &edges);
+                chosen |= undo_choices(ui, "Screen edge", &mut edge, &edges, first.edge());
                 next.set_edge(edge);
                 if !next.all_displays {
                     chosen |= self.display_menu(ui, &mut next.display);
                 }
                 if mode != Visibility::AlwaysExceptFullScreen {
-                    switch_row(ui, "Hide during fullscreen", &mut next.hide_on_fullscreen);
+                    let hide = &mut next.hide_on_fullscreen;
+                    undo_switch(ui, "Hide during fullscreen", hide, first.hide_on_fullscreen);
                 }
             });
             card(ui, "Items & indicators", |ui| {
-                if let Some(items) = items::editor(ui, &next.items(), next.is_new(), quotas) {
+                let (items, new) = (next.items(), next.is_new());
+                let hidden = &mut next.hidden_accounts;
+                if let Some(items) = items::editor(ui, &items, new, quotas, hidden) {
                     if items.is_none() {
                         next.order = None;
                     }
                     next.items = items;
                 }
                 let opens = &QuotaHistory::ALL;
-                pick(ui, "Quota history", &mut next.quota_history, opens);
-                switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
+                let history = &mut next.quota_history;
+                undo_choices(ui, "Quota history", history, opens, first.quota_history);
+                let warn = &mut next.warn_colors;
+                undo_switch(
+                    ui,
+                    "Highlight low limits in colour",
+                    warn,
+                    first.warn_colors,
+                );
+                let mark = &mut next.running_mark;
+                undo_switch(ui, "Show running indicator", mark, first.running_mark);
             });
             card(ui, "Size & appearance", |ui| {
-                chosen |= choices(ui, "Size", &mut next.size, &Size::ALL);
+                chosen |= undo_choices(ui, "Size", &mut next.size, &Size::ALL, first.size);
                 if next.size == Size::Custom {
-                    dragging |= scale_row(ui, "Custom size", &mut next.custom_scale);
+                    let first = first.custom_scale;
+                    dragging |= scale_row(ui, "Custom size", &mut next.custom_scale, first);
                 }
                 let mut sizes = vec![(None, "Follow sidebar")];
                 sizes.extend(Size::ALL.map(|(size, name)| (Some(size), name)));
-                chosen |= choices(ui, "Detail window size", &mut next.detail_size, &sizes);
+                let (size, initial) = (&mut next.detail_size, first.detail_size);
+                chosen |= undo_choices(ui, "Detail window size", size, &sizes, initial);
                 if next.detail_size == Some(Size::Custom) {
-                    dragging |= scale_row(ui, "Custom detail size", &mut next.detail_custom_scale);
+                    let (scale, first) = (&mut next.detail_custom_scale, first.detail_custom_scale);
+                    dragging |= scale_row(ui, "Custom detail size", scale, first);
                 }
             });
         });
@@ -643,7 +655,8 @@ impl Dock {
         let palette = Palette::active(ctx);
         let show_used = limit_settings::show_used(ctx);
         let language = language_of(ctx);
-        let style = (palette, language, text_size, currency, show_used);
+        let masked = limit_settings::masks_emails(ctx);
+        let style = (palette, language, text_size, currency, show_used, masked);
         let forecast = super::reset_forecast::line(ctx);
         if !self.dirty
             && self.last_style == Some(style)
@@ -665,6 +678,9 @@ impl Dock {
             automatic: self.saved.items.is_none() && self.saved.order.is_some(),
             history: self.saved.quota_history != QuotaHistory::Off,
             forecast,
+            running: self.saved.running_mark,
+            mask_emails: limit_settings::masks_emails(ctx),
+            hidden: self.saved.hidden_accounts.clone(),
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
         self.expiry = next;
@@ -703,10 +719,10 @@ impl Dock {
             }
             let (wake, sender) = (ctx.clone(), self.sender.clone());
             let open = move |item| {
-                let action = if matches!(item, Item::Sessions { .. }) {
-                    Action::Sessions
-                } else {
-                    Action::Show
+                let action = match item {
+                    Item::Sessions { .. } => Action::Sessions,
+                    Item::Refresh => Action::RefreshTray,
+                    _ => Action::Show,
                 };
                 dispatch(&sender, &wake, action);
             };

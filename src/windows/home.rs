@@ -4,17 +4,19 @@ pub(super) mod session_rows;
 pub(super) mod tool_rows;
 pub(super) mod usage_lines;
 
+use super::display_options::home_mark;
+use super::limit_providers::{Place, Providers};
 use super::limits_view::compact;
 use super::{
-    Period, activity_stage::Metric, atomic_file, ordered_rows, overflow_text, profile_json,
+    Period, activity_stage::Metric, atomic_file, limits_view, ordered_rows, overflow_text,
+    profile_json,
 };
-use crate::desktop_locale::{self, phrase};
-use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
-use crate::desktop_look::{
-    Look, bold, icons,
-    marks::{self, Mark},
-    paint,
+use crate::desktop_locale::{self, Text, fill, phrase};
+use crate::desktop_look::rows::{
+    icon_button, named_icon_button, note, row, switch, undo_choices, undo_menu, undo_number,
+    undo_switch,
 };
+use crate::desktop_look::{Look, bold, icons, marks::Mark, paint, scaled};
 use crate::live_rate::RateUnit;
 use crate::usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS};
 use eframe::egui::{self, RichText, Ui};
@@ -79,13 +81,9 @@ pub(super) fn text_column(
     cell.add(egui::Label::new(RichText::new(text).font(font.clone()).color(color)).truncate());
 }
 
-pub(super) fn tool_mark(
-    ui: &Ui,
-    center: egui::Pos2,
-    tool: crate::usage::Tool,
-    color: egui::Color32,
-) {
-    marks::paint(ui, Mark::Tool(tool), center, 10.0, color);
+pub(super) fn tool_mark(ui: &Ui, center: egui::Pos2, tool: crate::usage::Tool, ink: egui::Color32) {
+    let color = super::Palette::workspace(ui).tool_color(tool);
+    home_mark(ui, Mark::Tool(tool), center, ink, color);
 }
 
 /// What Home shows when every section is hidden. Returns true to open its settings.
@@ -196,10 +194,10 @@ impl Section {
     fn label(self) -> &'static str {
         match self {
             Self::Limits => "Limits",
-            Self::Models => "Model breakdown",
+            Self::Models => "Models",
             Self::Sessions => "Sessions",
-            Self::Trends => "Usage trends",
-            Self::Activity => "Activity calendar",
+            Self::Trends => "Trends",
+            Self::Activity => "Activity",
             Self::Tools => "Tools",
             Self::Devices => "Devices",
             Self::Subscriptions => "Subscriptions",
@@ -224,6 +222,18 @@ pub(super) enum LimitDisplay {
     #[default]
     #[serde(other)]
     Default,
+}
+
+impl LimitDisplay {
+    const ALL: [Self; 3] = [Self::Default, Self::Text, Self::Bars];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Text => "Text",
+            Self::Bars => "Progress bars",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -484,8 +494,22 @@ impl Layout {
     }
 
     fn move_row(&mut self, from: usize, to: usize) {
-        self.order.swap(from, to);
-        self.hidden.swap(from, to);
+        if from < to {
+            self.order[from..=to].rotate_left(1);
+            self.hidden[from..=to].rotate_left(1);
+        } else {
+            self.order[to..=from].rotate_right(1);
+            self.hidden[to..=from].rotate_right(1);
+        }
+    }
+
+    /// Back to the first order. A hidden section stays hidden.
+    fn reset_order(&mut self) {
+        for (to, section) in Self::default().order.into_iter().enumerate() {
+            if let Some(from) = self.order.iter().position(|&other| other == section) {
+                self.move_row(from, to);
+            }
+        }
     }
 }
 
@@ -511,7 +535,7 @@ impl Settings {
             draft: saved.clone(),
             saved,
             unreadable,
-            message: None,
+            message: unreadable.then_some("Could not read the saved settings."),
             date_tabs_save_failed: false,
             live_rate_save_failed: false,
         }
@@ -559,27 +583,23 @@ impl Settings {
     }
 
     pub(super) fn date_tab_settings(&mut self, ui: &mut Ui, selected: &mut Period) {
+        if let Some(order) = date_tabs::edit(ui, self.date_tabs(), self.middle_range(), *selected) {
+            self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
+        }
         if self.date_tabs().is_empty() {
             let language = desktop_locale::language(ui);
             let saved = self.middle_range();
-            let mut choice = None;
-            let title = language.text(saved.title());
-            menu_with(ui, "Default middle date tab", title, |ui| {
-                for period in Period::MIDDLE {
-                    if ui
-                        .selectable_label(period == saved, language.text(period.title()))
-                        .clicked()
-                    {
-                        choice = Some(period);
-                    }
-                }
-            });
-            if let Some(period) = choice {
+            let mut period = saved;
+            let title = |period: Period| language.text(period.title());
+            let (all, first) = (Period::MIDDLE, default_middle_range());
+            let label = "Default usage range";
+            if undo_menu(ui, label, &mut period, all, title, first) {
                 self.date_tabs_save_failed = self.set_middle_date_tab(period, selected).is_err();
             }
-        }
-        if let Some(order) = date_tabs::edit(ui, self.date_tabs(), self.middle_range(), *selected) {
-            self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
+            note(
+                ui,
+                "Choose the default usage range shown on Home. On Home, click the selected period at the top again to open the menu and switch quickly.",
+            );
         }
         if self.date_tabs_save_failed {
             note(ui, "Could not save date tabs. Try again.");
@@ -676,18 +696,23 @@ impl Settings {
         self.save_live_rate(self.saved.show_live_rate, self.saved.rate_unit.other());
     }
 
-    /// Returns whether the default range changed.
-    fn save_draft(&mut self) -> io::Result<bool> {
+    /// Saves the choices, or takes them back when that fails.
+    fn save_draft(&mut self) {
         let write = || self.draft.save(&self.path);
-        let saved = profile_json::save_with(&self.path, &mut self.unreadable, Layout::read, write)?;
-        let (loaded, message) = saved.outcome();
-        if let Some(loaded) = loaded {
-            self.draft = loaded;
+        match profile_json::save_with(&self.path, &mut self.unreadable, Layout::read, write) {
+            Ok(saved) => {
+                let (loaded, message) = saved.outcome();
+                if let Some(loaded) = loaded {
+                    self.draft = loaded;
+                }
+                self.saved.clone_from(&self.draft);
+                self.message = message;
+            }
+            Err(_) => {
+                self.draft.clone_from(&self.saved);
+                self.message = Some("Could not save the Home layout. Try again.");
+            }
         }
-        let range_changed = self.saved.default_range != self.draft.default_range;
-        self.saved.clone_from(&self.draft);
-        self.message = message.or(Some("Home layout saved."));
-        Ok(range_changed)
     }
 
     fn save_live_rate(&mut self, show_live_rate: bool, rate_unit: RateUnit) {
@@ -739,7 +764,8 @@ impl Settings {
     /// The live rate switch, which Appearance shows with the other usage settings.
     pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
         let mut show_live_rate = self.saved.show_live_rate;
-        if switch_row(ui, "Show live token rate", &mut show_live_rate) {
+        undo_switch(ui, "Show live token rate", &mut show_live_rate, false);
+        if show_live_rate != self.saved.show_live_rate {
             self.save_live_rate(show_live_rate, self.saved.rate_unit);
         }
         note(
@@ -751,134 +777,310 @@ impl Settings {
         }
     }
 
-    // Returns the new range only when the saved startup choice changed.
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
-        let previous = self.draft.clone();
-        let range = menu_with(
-            ui,
-            "Default usage range",
-            self.draft.default_range.label(),
-            |ui| {
-                for period in Period::HOME {
-                    ui.selectable_value(
-                        &mut self.draft.default_range,
-                        period,
-                        phrase(ui, period.label()),
-                    );
+    /// The sections of Home with their options, in Main > Home. Each change is saved at once.
+    pub(super) fn ui(&mut self, ui: &mut Ui, providers: &mut Providers) {
+        let page = ui.make_persistent_id("home-limit-providers");
+        if ui.data(|data| data.get_temp(page)).unwrap_or(false) {
+            let back = ui.horizontal(|ui| {
+                let home = desktop_locale::text(ui, Text::Home);
+                let back = named_icon_button(ui, icons::CHEVRON_LEFT, home).clicked();
+                ui.label(bold(ui, phrase(ui, "Home limit providers")));
+                back
+            });
+            limits_view::list::home_order(ui, providers);
+            if back.inner {
+                ui.data_mut(|data| data.insert_temp(page, false));
+            }
+            return;
+        }
+        let first = Layout::default();
+        ui.horizontal(|ui| {
+            note(ui, "Home modules");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let reset = |ui: &mut Ui| icon_button(ui, icons::RESET, "Reset order");
+                let changed = self.draft.order != first.order;
+                if ui.add_enabled_ui(changed, reset).inner.clicked() {
+                    self.draft.reset_order();
                 }
-            },
-        );
-        let modes = [
-            (LimitDisplay::Default, "Default"),
-            (LimitDisplay::Text, "Text"),
-            (LimitDisplay::Bars, "Progress bars"),
-        ];
-        choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
-        row(ui, "Accounts shown", None, 40.0, |ui, title| {
-            let count = &mut self.draft.limit_accounts;
-            ui.add(egui::DragValue::new(count).range(1..=MOST_LIMITS))
-                .labelled_by(title);
+            });
         });
-        let highlight = &mut self.draft.highlight_low_limits;
-        switch_row(ui, "Highlight low limits", highlight);
-        let names = &mut self.draft.limit_provider_names;
-        switch_row(ui, "Show provider names for multiple accounts", names);
-        choices(
-            ui,
-            "Trend tooltip tokens",
-            &mut self.draft.show_exact_trend_tokens,
-            &[(false, "Compact"), (true, "Exact")],
-        );
-        let ranges = [
-            (ActiveDaysRange::AllTime, "All time"),
-            (ActiveDaysRange::Last12Months, "Last 12 months"),
-        ];
-        choices(
-            ui,
-            "Active days range",
-            &mut self.draft.active_days_range,
-            &ranges,
-        );
-        let metrics = [(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")];
-        choices(
-            ui,
-            "Heatmap color",
-            &mut self.draft.heatmap_metric,
-            &metrics,
-        );
-        for (title, rows) in [
-            ("Tool rows", &mut self.draft.tool_rows),
-            ("Model rows", &mut self.draft.model_rows),
-            ("Device rows", &mut self.draft.device_rows),
-            ("Session rows", &mut self.draft.session_rows),
-        ] {
-            row(ui, title, None, 40.0, |ui, title| {
-                ui.add(egui::DragValue::new(rows).range(1..=HOME_MAX_ROWS))
-                    .labelled_by(title);
+        let mut movement = None;
+        for (index, section) in self.draft.order.into_iter().enumerate() {
+            let id = ui.make_persistent_id(("home-section", section.label()));
+            ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                let (open, moved) = self.section_row(ui, index, section);
+                movement = moved.or(movement);
+                if open {
+                    let margin = egui::Margin {
+                        left: 8,
+                        bottom: 4,
+                        ..egui::Margin::ZERO
+                    };
+                    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                        if self.section_ui(ui, section, &first, providers) {
+                            ui.data_mut(|data| data.insert_temp(page, true));
+                        }
+                    });
+                }
             });
         }
-        note(
-            ui,
-            "Running and waiting sessions are always shown, even beyond this count.",
-        );
-        choices(
-            ui,
-            "Session display",
-            &mut self.draft.detailed_sessions,
-            &[(false, "Compact"), (true, "Detailed")],
-        );
-        ui.add_space(6.0);
-        note(ui, "Visible sections in display order");
-        let labels = self.draft.order.map(Section::label);
-        if let Some((from, to)) = ordered_rows::edit(ui, labels, Some(&mut self.draft.hidden)) {
+        if let Some((from, to)) = movement {
             self.draft.move_row(from, to);
         }
-        if self.draft != previous {
-            self.message = None;
+        if self.draft != self.saved {
+            self.save_draft();
         }
-        ui.add_space(4.0);
-        let mut new_range = None;
-        ui.horizontal_wrapped(|ui| {
-            let save = ui.add_enabled(
-                self.draft != self.saved || self.unreadable,
-                egui::Button::new(phrase(ui, "Save layout")),
-            );
-            if save.clicked() {
-                match self.save_draft() {
-                    Ok(range_changed) => {
-                        new_range = range_changed.then_some(self.saved.default_range);
-                        if !save.clicked_by(egui::PointerButton::Primary) {
-                            range.request_focus();
-                        }
-                    }
-                    Err(_) => self.message = Some("Could not save the Home layout. Try again."),
-                }
-            }
-            if ui.button(phrase(ui, "Reset defaults")).clicked() {
-                self.draft = Layout {
-                    middle_range: self.saved.middle_range,
-                    date_tabs: self.saved.date_tabs.clone(),
-                    show_live_rate: self.saved.show_live_rate,
-                    rate_unit: self.saved.rate_unit,
-                    ..Layout::default()
-                };
-                self.message = None;
-            }
-        });
-        if let Some(message) = self.message.or(self
-            .unreadable
-            .then_some("Home settings could not be read. Save a layout to replace them."))
-        {
+        if let Some(message) = self.message {
             note(ui, message);
         }
-        new_range
+    }
+
+    /// What the row of a section says about its options, if it has any.
+    fn section_summary(&self, ui: &Ui, section: Section) -> Option<String> {
+        let rows = |count: u8| Some(fill(ui, "{n} items", &[("n", &count)]));
+        let draft = &self.draft;
+        let name = match section {
+            Section::Limits => draft.limit_display.label(),
+            Section::Tools => return rows(draft.tool_rows),
+            Section::Models => return rows(draft.model_rows),
+            Section::Devices => return rows(draft.device_rows),
+            Section::Sessions => return rows(draft.session_rows),
+            Section::Activity if draft.heatmap_metric == Metric::Tokens => "Tokens",
+            Section::Activity => "Cost",
+            Section::Trends if draft.show_exact_trend_tokens => "Exact",
+            Section::Trends => "Compact",
+            Section::Subscriptions => return None,
+        };
+        Some(phrase(ui, name).to_owned())
+    }
+
+    /// Returns whether the options of the section are open, and where it moves.
+    fn section_row(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        section: Section,
+    ) -> (bool, Option<(usize, usize)>) {
+        let look = Look::of(ui);
+        let name = phrase(ui, section.label());
+        let summary = self.section_summary(ui, section);
+        let id = ui.scope_id().with("open");
+        let mut open = summary.is_some() && ui.data(|data| data.get_temp(id)).unwrap_or(false);
+        let size = egui::vec2(ui.available_width(), 36.0);
+        let (row, whole) = ui.allocate_exact_size(size, egui::Sense::hover());
+        if index > 0 {
+            let line = egui::Stroke::new(1.0, look.line(0.08));
+            ui.painter().hline(row.x_range(), row.top(), line);
+        }
+        let head = row.with_max_x(row.right() - 60.0);
+        if summary.is_some() {
+            let press = ui.interact(head, id.with("press"), egui::Sense::click());
+            press.widget_info(|| {
+                let role = egui::Role::DisclosureTriangle;
+                egui::WidgetInfo::labeled(role, true, name)
+            });
+            if press.clicked() {
+                open = !open;
+                ui.data_mut(|data| data.insert_temp(id, open));
+            }
+            ui.ctx()
+                .accesskit_node_builder(press.id, |node| node.set_expanded(open));
+            if press.has_focus() {
+                let line = egui::Stroke::new(1.0, look.tint(look.accent, 0.72));
+                let inside = egui::StrokeKind::Inside;
+                ui.painter().rect_stroke(head, 6, line, inside);
+            }
+            press.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        let shown = !self.draft.hidden[index];
+        let line = if summary.is_some() { -6.0 } else { 0.0 };
+        let text = |offset: f32, text: egui::RichText| {
+            let galley = egui::WidgetText::from(text).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                head.width() - 14.0,
+                egui::TextStyle::Body,
+            );
+            let top = row.center().y + offset - galley.size().y / 2.0;
+            let at = egui::pos2(row.left() + 14.0, top);
+            ui.painter().galley(at, galley, look.text);
+        };
+        let color = look.text.gamma_multiply(if shown { 1.0 } else { 0.72 });
+        text(line, bold(ui, name).color(color));
+        if let Some(summary) = &summary {
+            let small = egui::RichText::new(summary).size(scaled(ui, 9.0));
+            text(7.0, small.color(look.muted));
+            let icon = if open {
+                icons::CHEVRON_DOWN
+            } else {
+                icons::CHEVRON_RIGHT
+            };
+            let at = egui::pos2(row.left() + 4.5, row.center().y + line);
+            let at = egui::Rect::from_center_size(at, egui::Vec2::splat(9.0));
+            paint(ui.painter(), icon, at, look.muted);
+        }
+
+        let end = row.with_min_x(row.right() - 34.0);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let place = egui::UiBuilder::new().max_rect(end).layout(layout);
+        let mut on = shown;
+        ui.scope_builder(place, |ui| switch(ui, section.label(), &mut on));
+        self.draft.hidden[index] = !on;
+
+        let handle = egui::Rect::from_center_size(
+            egui::pos2(row.right() - 47.0, row.center().y),
+            egui::vec2(22.0, 28.0),
+        );
+        let label = fill(ui, "Reorder {name}", &[("name", &name)]);
+        let handle = ordered_rows::quiet_grip(ui, row, handle, &label);
+        handle.dnd_set_drag_payload(section);
+        let order = &self.draft.order;
+        let keys = ordered_rows::keys(ui, &handle, index, order.len() - 1);
+        let dropped = ordered_rows::drop(ui, &whole, section, index, order);
+        let dropped = dropped.and_then(|(section, to)| {
+            let from = order.iter().position(|&other| other == section)?;
+            Some((from, to))
+        });
+        (open, keys.map(|to| (index, to)).or(dropped))
+    }
+
+    /// The options of a section. Returns whether to open the list of providers.
+    fn section_ui(
+        &mut self,
+        ui: &mut Ui,
+        section: Section,
+        first: &Layout,
+        providers: &Providers,
+    ) -> bool {
+        let draft = &mut self.draft;
+        let (count, first_count) = match section {
+            Section::Limits => {
+                let modes = LimitDisplay::ALL.map(|mode| (mode, mode.label()));
+                let display = &mut draft.limit_display;
+                undo_choices(ui, "Limit display", display, &modes, first.limit_display);
+                let highlight = &mut draft.highlight_low_limits;
+                let label = "Highlight low limits";
+                undo_switch(ui, label, highlight, first.highlight_low_limits);
+                let names = &mut draft.limit_provider_names;
+                let label = "Show provider names for multiple accounts";
+                undo_switch(ui, label, names, first.limit_provider_names);
+                let count = &mut draft.limit_accounts;
+                let most = 1..=MOST_LIMITS;
+                undo_number(ui, "Accounts shown", count, most, first.limit_accounts);
+                let entries = providers.shown_in(Place::Home);
+                let count = entries.iter().filter(|entry| providers.on_home(entry.id));
+                let count = count.count().to_string();
+                let mut open = false;
+                row(ui, "Home limit providers", None, 50.0, |ui, _| {
+                    let label = phrase(ui, "Home limit providers");
+                    open = named_icon_button(ui, icons::CHEVRON_RIGHT, label).clicked();
+                    ui.colored_label(Look::of(ui).muted, count);
+                });
+                return open;
+            }
+            Section::Activity => {
+                let metrics = [(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")];
+                let metric = &mut draft.heatmap_metric;
+                undo_choices(ui, "Heatmap color", metric, &metrics, first.heatmap_metric);
+                let ranges = [
+                    (ActiveDaysRange::AllTime, "All time"),
+                    (ActiveDaysRange::Last12Months, "Last 12 months"),
+                ];
+                let range = &mut draft.active_days_range;
+                let label = "Active days range";
+                undo_choices(ui, label, range, &ranges, first.active_days_range);
+                return false;
+            }
+            Section::Trends => {
+                let exact = &mut draft.show_exact_trend_tokens;
+                let choices = [(false, "Compact"), (true, "Exact")];
+                let label = "Trend tooltip tokens";
+                undo_choices(ui, label, exact, &choices, first.show_exact_trend_tokens);
+                return false;
+            }
+            Section::Tools => (&mut draft.tool_rows, first.tool_rows),
+            Section::Models => (&mut draft.model_rows, first.model_rows),
+            Section::Devices => (&mut draft.device_rows, first.device_rows),
+            Section::Sessions => (&mut draft.session_rows, first.session_rows),
+            Section::Subscriptions => return false,
+        };
+        undo_number(ui, "Items shown", count, 1..=HOME_MAX_ROWS, first_count);
+        if section == Section::Sessions {
+            note(
+                ui,
+                "Running and waiting sessions are always shown, even beyond this count.",
+            );
+            let detailed = &mut draft.detailed_sessions;
+            let choices = [(false, "Compact"), (true, "Detailed")];
+            undo_choices(
+                ui,
+                "Session display",
+                detailed,
+                &choices,
+                first.detailed_sessions,
+            );
+        }
+        false
+    }
+
+    /// The range a new start opens with. Returns it when it was changed.
+    pub(super) fn start_range_ui(&mut self, ui: &mut Ui) -> Option<Period> {
+        let range = &mut self.draft.default_range;
+        let first = Layout::default().default_range;
+        let label = "Range at start";
+        let changed = undo_menu(ui, label, range, Period::HOME, Period::label, first);
+        if changed {
+            self.save_draft();
+        }
+        changed.then(|| self.visible_range(self.saved.default_range))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_look::rows::clicked_all as clicks;
     use std::fs;
+
+    #[test]
+    fn the_modules_open_reset_and_save_each_change_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || Settings::open(root.path());
+        let mut providers = Providers::open(root.path(), Default::default(), None);
+        let mut press = |home: &mut Settings, names: &[&str]| {
+            clicks(names, |ui| home.ui(ui, &mut providers));
+            assert_eq!(home.message, None);
+        };
+
+        let mut home = open();
+        let first = home.saved.clone();
+        press(&mut home, &["Limits", "Highlight low limits"]);
+        let limits = first.order.iter().position(|&row| row == Section::Limits);
+        assert_eq!(limits, Some(0));
+        assert_ne!(
+            open().saved.highlight_low_limits,
+            first.highlight_low_limits
+        );
+        press(
+            &mut home,
+            &["Limits", "Reset Highlight low limits to default"],
+        );
+        assert_eq!(open().saved, first);
+
+        // The list of providers takes the place of the modules until the way back.
+        press(
+            &mut home,
+            &["Limits", "Home limit providers", "Home", "Limits"],
+        );
+
+        home.draft.move_row(0, 3);
+        home.draft.hidden[3] = true;
+        home.save_draft();
+        assert_eq!(home.saved.order[..3], first.order[1..4]);
+        press(&mut home, &["Reset order"]);
+        assert_eq!(open().saved.order, first.order);
+        assert!(open().saved.hidden[0]);
+    }
 
     #[test]
     fn home_row_counts_clamp_without_resetting_the_layout() {
@@ -1334,8 +1536,8 @@ mod tests {
             reopened.sections().collect::<Vec<_>>(),
             [
                 Section::Activity,
-                Section::Models,
                 Section::Limits,
+                Section::Trends,
                 Section::Tools,
                 Section::Devices,
                 Section::Subscriptions
@@ -1355,7 +1557,7 @@ mod tests {
         assert!(malformed.remember_middle_range(Period::Last30).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{} malformed");
         malformed.draft.model_rows = 9;
-        assert!(!malformed.save_draft().unwrap());
+        malformed.save_draft();
         let kept = path.with_extension("unreadable-1.json");
         assert_eq!(fs::read(&kept).unwrap(), b"{} malformed");
         assert_eq!(Settings::open(&root).saved, malformed.draft);

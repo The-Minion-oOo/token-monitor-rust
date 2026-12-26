@@ -42,12 +42,16 @@ mod dashboard_window;
 mod dashboard_work;
 mod date_control;
 mod detail_tokens;
+mod device_icons;
 mod device_work;
 mod devices;
+mod display_options;
 mod edge_dock;
 mod export;
 pub(crate) mod file_picker;
+mod font_settings;
 mod footer;
+mod glass;
 mod home;
 mod http;
 mod hub_receiver;
@@ -65,6 +69,7 @@ mod model_intelligence;
 mod model_settings;
 mod models_view;
 mod motion;
+mod number_roll;
 mod ordered_rows;
 mod outgoing;
 mod overflow_text;
@@ -82,6 +87,7 @@ mod release_check;
 mod reset_forecast;
 mod search_field;
 mod secret_clipboard;
+mod service_icon;
 mod session_settings;
 mod sessions;
 mod settings;
@@ -96,6 +102,7 @@ mod surface_facts;
 mod sync_settings;
 mod theme;
 mod token_rate;
+mod tool_details;
 mod tool_limits;
 mod tool_list;
 mod tools_usage;
@@ -2283,6 +2290,8 @@ struct TrayApp {
     recap_desk: recap::Desk,
     device_desk: device_work::Desk,
     appearance: appearance::Settings,
+    display: display_options::Settings,
+    last_view: display_options::Last,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
     collection_settings: collection_settings::Settings,
@@ -2392,6 +2401,8 @@ impl TrayApp {
         let advanced_settings =
             advanced_settings::Settings::new(options.config.scanner.clone(), state_root.clone());
         let appearance = appearance::Settings::open(&state_root, &ctx);
+        let display = display_options::Settings::open(&state_root, &ctx, options.new_profile);
+        device_icons::open(&state_root, &ctx);
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root, options.new_profile)?;
         tray.sync_window_mode(chrome.window_mode());
@@ -2416,7 +2427,8 @@ impl TrayApp {
         }
         let wake = ctx.clone();
         let home_settings = home::Settings::open(&state_root);
-        let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
+        let model_settings = model_settings::Settings::open(&state_root, &options.config.cache)
+            .with_catalogs(options.config.clone());
         let currency = currency::Settings::open(&state_root);
         let export = export::Settings::new(&state_root);
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
@@ -2555,6 +2567,8 @@ impl TrayApp {
             device_desk: device_work::Desk::default(),
             session_settings,
             appearance,
+            display,
+            last_view: display_options::Last::open(&state_root),
             model_settings,
             currency,
             collection_settings,
@@ -2643,7 +2657,12 @@ impl TrayApp {
         if !options.benchmark {
             thread::spawn(tool_limits::clean_up);
         }
-        app.show_page(app.workspace_views.first(), &ctx);
+        let (page, period) = app
+            .last_view
+            .view(&ctx)
+            .unwrap_or((app.workspace_views.first(), app.period));
+        app.period = app.home_settings.visible_range(period);
+        app.show_page(app.workspace_views.return_view(page), &ctx);
         if app.setup.is_due() {
             app.open_setup(&ctx);
         }
@@ -2875,7 +2894,7 @@ impl TrayApp {
         let connected = states.iter().filter(|state| state.quota.is_some());
         self.edge_dock
             .connect(connected.map(|state| state.provider));
-        limit_readings::current(states, Utc::now())
+        limit_readings::running(limits_view::owned(&self.limit_accounts), Utc::now())
     }
 
     fn usage_freshness(&self) -> export::Freshness {
@@ -3017,6 +3036,7 @@ impl TrayApp {
     fn quit(&mut self, ctx: &Context) {
         self.dashboard_window.close(ctx, self.benchmark);
         self.quitting = true;
+        self.currency.settle();
         self.configure_limits();
         self.collection_settings.stop_cursor_sync();
         self.codex_limits.close();
@@ -3415,10 +3435,12 @@ impl TrayApp {
                 let usage = read(&scope, local);
                 let own = scope.local_usage().then_some(device_work::Device {
                     name: None,
+                    kind: crate::device_kind::host(),
                     usage: local,
                 });
                 let peers = scope.peers().map(|peer| device_work::Device {
                     name: Some((peer.id.clone(), peer.name.clone())),
+                    kind: peer.kind,
                     usage: read(&scope.alone(&peer.id), Default::default()),
                 });
                 let devices = own.into_iter().chain(peers).collect();
@@ -3897,6 +3919,63 @@ impl TrayApp {
         }
     }
 
+    /// What a page shows below its total.
+    fn page_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame, page: Page) {
+        match page {
+            Page::Settings => self.settings_ui(ui, frame),
+            Page::Sessions => {
+                self.session_history_ui(ui);
+            }
+            Page::Tools => {
+                self.tools_usage_ui(ui);
+            }
+            Page::Models => {
+                self.model_usage_ui(ui);
+            }
+            Page::Limits => {
+                self.limits_page(ui);
+            }
+            Page::ProviderStatus => {
+                self.provider_status.icons = display_options::Options::of(ui.ctx()).tool_icons;
+                self.provider_status.page(ui);
+            }
+            Page::Plugins => match self.plugins.page(ui) {
+                Some(PluginPageAction::Settings) => self.open_plugin_settings(ui.ctx()),
+                Some(PluginPageAction::Choose) => {
+                    if let Some(path) =
+                        desktop_plugins::choose_windows(frame_window(frame).unwrap_or_default())
+                    {
+                        self.plugins.review(path, ui.ctx());
+                    }
+                }
+                None => {}
+            },
+            Page::Devices => {
+                self.devices_ui(ui);
+            }
+            Page::Trends => {
+                self.trends_ui(ui);
+            }
+            Page::Dashboard => {
+                self.dashboard_ui(ui);
+            }
+            Page::Projects => {
+                self.projects_ui(ui);
+            }
+            Page::Subscriptions | Page::TopUps => {
+                let kind = if page == Page::TopUps {
+                    subscriptions::Kind::TopUp
+                } else {
+                    subscriptions::Kind::Subscription
+                };
+                let frame = self.billing_frame();
+                let mut billing = self.billing.lock().expect("Billing");
+                billing.page(ui, frame, kind);
+            }
+            Page::Usage => self.home_ui(ui),
+        }
+    }
+
     fn home_ui(&mut self, ui: &mut Ui) {
         if self.home_settings.shows(home::Section::Devices) {
             self.read_devices(ui.ctx());
@@ -4359,6 +4438,9 @@ impl eframe::App for TrayApp {
 
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.appearance.poll(ctx);
+        if !self.benchmark {
+            self.last_view.follow(ctx, self.page, self.period);
+        }
         self.follow_week_start(ctx);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
@@ -4386,7 +4468,13 @@ impl eframe::App for TrayApp {
             Palette::active(ctx).dark,
             self.appearance.glass_tint_alpha(),
         );
-        self.currency.poll(ctx);
+        let billing = self.billing.lock().expect("Billing");
+        let billed = !self.benchmark && billing.in_another_currency();
+        drop(billing);
+        self.currency.poll(ctx, billed);
+        if self.page != Page::Settings || !self.settings.is_main() || !self.visible {
+            self.currency.settle();
+        }
         let wake = ctx.clone();
         let next_sync = self.collection_settings.sync_cursor(
             &self.limit_credentials,
@@ -5420,77 +5508,12 @@ impl eframe::App for TrayApp {
                         return;
                     }
                 }
-                match self.page {
-                    Page::Settings => {
-                        self.settings_ui(ui, frame);
-                        return;
-                    }
-                    Page::Sessions => {
-                        self.session_history_ui(ui);
-                        return;
-                    }
-                    Page::Tools => {
-                        self.tools_usage_ui(ui);
-                        return;
-                    }
-                    Page::Models => {
-                        self.model_usage_ui(ui);
-                        return;
-                    }
-                    Page::Limits => {
-                        self.limits_page(ui);
-                        return;
-                    }
-                    Page::ProviderStatus => {
-                        self.provider_status.page(ui);
-                        return;
-                    }
-                    Page::Plugins => {
-                        match self.plugins.page(ui) {
-                            Some(PluginPageAction::Settings) => self.open_plugin_settings(ui.ctx()),
-                            Some(PluginPageAction::Choose) => {
-                                if let Some(path) = desktop_plugins::choose_windows(
-                                    frame_window(frame).unwrap_or_default(),
-                                ) {
-                                    self.plugins.review(path, ui.ctx());
-                                }
-                            }
-                            None => {}
-                        }
-                        return;
-                    }
-                    Page::Devices => {
-                        self.devices_ui(ui);
-                        return;
-                    }
-                    Page::Trends => {
-                        self.trends_ui(ui);
-                        return;
-                    }
-                    Page::Dashboard => {
-                        self.dashboard_ui(ui);
-                        return;
-                    }
-                    Page::Projects => {
-                        self.projects_ui(ui);
-                        return;
-                    }
-                    Page::Subscriptions | Page::TopUps => {
-                        let kind = if self.page == Page::TopUps {
-                            subscriptions::Kind::TopUp
-                        } else {
-                            subscriptions::Kind::Subscription
-                        };
-                        let frame = self.billing_frame();
-                        let mut billing = self.billing.lock().expect("Billing");
-                        billing.page(ui, frame, kind);
-                        return;
-                    }
-                    Page::Usage => (),
-                }
-                self.home_ui(ui);
+                self.page_ui(ui, frame, page);
             });
         detail_tokens::finish_frame(ui.ctx());
+        if free_escape(ui.ctx()) && self.bubble.shown() && !self.shortcuts.is_recording() {
+            self.set_visible(ui.ctx(), false);
+        }
         if self.chrome.window_mode() != previous_mode {
             self.tray.sync_window_mode(self.chrome.window_mode());
         }
@@ -5498,6 +5521,17 @@ impl eframe::App for TrayApp {
             self.report_plugins();
         }
     }
+}
+
+/// Whether Escape was pressed without anything open or focused that it closes first.
+fn free_escape(ctx: &Context) -> bool {
+    let open = egui::Popup::is_any_open(ctx)
+        || ctx.memory(|memory| memory.focused().is_some() || memory.top_modal_layer().is_some());
+    let before = ctx.data_mut(|data| {
+        let last = data.get_temp_mut_or(egui::Id::unique("escape"), false);
+        std::mem::replace(last, open)
+    });
+    !before && !open && ctx.input(|input| input.key_pressed(egui::Key::Escape))
 }
 
 fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
@@ -5525,9 +5559,14 @@ fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
 
 fn data_card_frame(ui: &Ui) -> egui::Frame {
     let look = Look::of(ui);
+    let (fill, line) = if ui.visuals().dark_mode {
+        (0.0117, 0.068)
+    } else {
+        (0.0208, 0.085)
+    };
     egui::Frame::new()
-        .fill(look.overlay(0.0208))
-        .stroke(egui::Stroke::new(1.0, look.line(0.085)))
+        .fill(look.overlay(fill))
+        .stroke(egui::Stroke::new(1.0, look.line(line)))
         .corner_radius(14)
         .inner_margin(egui::Margin::symmetric(
             if ui.ctx().viewport_rect().width() > 420.0 {
@@ -6646,6 +6685,49 @@ mod tests {
         );
         assert!(view.search.open && view.search.query.is_empty());
         assert_eq!(view.matches, [0, 1]);
+    }
+
+    #[test]
+    fn escape_is_free_only_without_anything_to_close() {
+        let ctx = Context::default();
+        let mut text = String::new();
+        let mut frame = |events, focus, used| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut free = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                let field = ui.text_edit_singleline(&mut text);
+                if focus {
+                    field.request_focus();
+                }
+                if used {
+                    ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    });
+                }
+                free = free_escape(ui.ctx());
+            });
+            output.textures_delta.clear();
+            free
+        };
+        let escape = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        assert!(!frame(vec![], false, false));
+        assert!(frame(escape(), false, false));
+        assert!(!frame(escape(), false, true));
+        assert!(!frame(vec![], true, false));
+        // The first one leaves the field.
+        assert!(!frame(escape(), false, false));
+        assert!(frame(escape(), false, false));
     }
 
     #[test]

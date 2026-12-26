@@ -1,7 +1,7 @@
 use super::*;
+use crate::desktop_look::rows::clicked as draw;
 use crate::hub::{Hub, HubSettings};
 use crate::hub_client::{Connection, Endpoint, Status};
-use crate::windows::collection_settings::tests::frame as draw;
 use crate::windows::currency;
 use crate::windows::subscriptions::tests::{period, record, shared as service};
 use serde_json::json;

@@ -1,9 +1,9 @@
 use super::super::appearance::text_that_does_not_fit;
 use super::super::billing_editor::Armed;
-use super::super::collection_settings::tests::frame as draw;
 use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
 use super::super::{billing_calendar, dashboard_attribution, model_settings, subscriptions};
 use super::*;
+use crate::desktop_look::rows::clicked as draw;
 use crate::usage::{Tool, parse_lifetime};
 use serde_json::json;
 use std::fs;
@@ -258,8 +258,12 @@ fn a_custom_service_looks_the_same_on_every_record() {
     let shown = billing.records()[1].clone();
     let mut restyled = shown.clone();
     restyled.custom_color = "#f43f5e".into();
+    restyled.custom_icon = "an icon".into();
+    restyled.custom_icon_monochrome = true;
     billing.put(Some(&shown), restyled, true).unwrap();
-    assert_eq!(billing.records()[0].custom_color, "#f43f5e");
+    let other = &billing.records()[0];
+    assert_eq!(other.custom_color, "#f43f5e");
+    assert!(other.custom_icon == "an icon" && other.custom_icon_monochrome);
 }
 
 /// A lifetime report for three tools, all of it this year.

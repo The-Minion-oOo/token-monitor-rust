@@ -1,9 +1,9 @@
 use super::appearance::Palette;
-use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::{Look, bold, icons, outlined, rows};
+use crate::desktop_locale::phrase;
+use crate::desktop_look::{Look, bold, outlined, rows};
 use eframe::egui::{
-    self, Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, vec2,
+    self, Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Stroke, Ui,
+    Vec2, vec2,
 };
 
 pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
@@ -26,6 +26,31 @@ pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), description)
     });
     response.on_hover_cursor(egui::CursorIcon::Grab)
+}
+
+/// A [`grip`] at `place` that shows only while the pointer is on its row or it has the focus.
+pub(super) fn quiet_grip(ui: &mut Ui, row: Rect, place: Rect, description: &str) -> Response {
+    let id = ui.scope_id().with("grip");
+    let focused = ui.data(|data| data.get_temp(id)).unwrap_or(false);
+    let shown = focused || ui.rect_contains_pointer(row);
+    let place = egui::UiBuilder::new().scope_id(id).max_rect(place);
+    let handle = ui
+        .scope_builder(place, |ui| {
+            if !shown {
+                ui.set_opacity(0.0);
+            }
+            grip(ui, description)
+        })
+        .inner;
+    if handle.clicked() {
+        handle.request_focus();
+    }
+    let focus = handle.has_focus();
+    if focus != focused {
+        ui.data_mut(|data| data.insert_temp(id, focus));
+        ui.ctx().request_repaint();
+    }
+    handle
 }
 
 /// Where the arrow, Home and End keys move the row whose control has the focus.
@@ -81,50 +106,6 @@ pub(super) fn drop<T: Copy + PartialEq + Send + Sync + 'static>(
         .map(|_| (dragged, boundary - usize::from(source < boundary)))
 }
 
-pub(super) fn edit<const N: usize>(
-    ui: &mut Ui,
-    labels: [&'static str; N],
-    mut hidden: Option<&mut [bool; N]>,
-) -> Option<(usize, usize)> {
-    let mut movement = None;
-    for (index, label) in labels.into_iter().enumerate() {
-        ui.push_id(label, |ui| {
-            let mut buttons = |ui: &mut Ui| {
-                for (icon, name, enabled, target) in [
-                    (icons::CHEVRON_DOWN, "Down", index + 1 < N, index + 1),
-                    (icons::CHEVRON_UP, "Up", index > 0, index.wrapping_sub(1)),
-                ] {
-                    let tooltip = if name == "Up" {
-                        "Move {name} up"
-                    } else {
-                        "Move {name} down"
-                    };
-                    let tooltip = fill(ui, tooltip, &[("name", &phrase(ui, label))]);
-                    let button = ui
-                        .add_enabled_ui(enabled, |ui| rows::named_icon_button(ui, icon, name))
-                        .inner
-                        .on_hover_text(tooltip);
-                    if button.clicked() {
-                        movement = Some((index, target));
-                    }
-                }
-            };
-            let width = 80.0;
-            if let Some(hidden) = &mut hidden {
-                let mut shown = !hidden[index];
-                rows::row(ui, label, None, width, |ui, _| {
-                    rows::switch(ui, label, &mut shown);
-                    buttons(ui);
-                });
-                hidden[index] = !shown;
-            } else {
-                rows::row(ui, label, None, width, |ui, _| buttons(ui));
-            }
-        });
-    }
-    movement
-}
-
 /// How an item looks in a composer.
 pub(super) enum Mark {
     Text(&'static str),
@@ -166,6 +147,12 @@ pub(super) struct Composer<'a> {
     pub(super) marks: Vec<Mark>,
 }
 
+/// A button beside the name of the chosen item.
+enum Press {
+    Remove,
+    Duplicate,
+}
+
 impl Composer<'_> {
     /// `add` lists what can be added and returns the choice. Returns whether Reset was pressed.
     pub(super) fn show<T>(
@@ -173,6 +160,19 @@ impl Composer<'_> {
         ui: &mut Ui,
         items: &mut Vec<T>,
         name: impl Fn(&T) -> &'static str,
+        options: impl FnOnce(&mut Ui, &mut T),
+        add: impl FnOnce(&mut Ui) -> Option<T>,
+    ) -> bool {
+        self.show_with(ui, items, name, None, options, add)
+    }
+
+    /// `copy` makes the second of two equal items, where a list can have them.
+    pub(super) fn show_with<T>(
+        &self,
+        ui: &mut Ui,
+        items: &mut Vec<T>,
+        name: impl Fn(&T) -> &'static str,
+        copy: Option<fn(&T) -> T>,
         options: impl FnOnce(&mut Ui, &mut T),
         add: impl FnOnce(&mut Ui) -> Option<T>,
     ) -> bool {
@@ -195,11 +195,19 @@ impl Composer<'_> {
                 }
             }
             Some(Open::Item(index)) => rows::frame(ui, |ui| {
-                if self.head(ui, index, names[index]) {
-                    items.remove(index);
-                    *open = None;
-                } else {
-                    ui.push_id(index, |ui| options(ui, &mut items[index]));
+                let copy = copy.filter(|_| items.len() < self.limit);
+                match self.head(ui, index, names[index], copy.is_some()) {
+                    Some(Press::Remove) => {
+                        items.remove(index);
+                        *open = None;
+                    }
+                    Some(Press::Duplicate) => {
+                        items.extend(copy.map(|copy| copy(&items[index])));
+                        *open = Some(Open::Item(items.len() - 1));
+                    }
+                    None => {
+                        ui.push_id(index, |ui| options(ui, &mut items[index]));
+                    }
                 }
             }),
             None if self.down => rows::frame(ui, |ui| rows::note(ui, self.empty)),
@@ -278,12 +286,16 @@ impl Composer<'_> {
         pressed
     }
 
-    /// The name of the chosen item. Returns whether Remove was pressed.
-    fn head(&self, ui: &mut Ui, index: usize, name: &str) -> bool {
+    /// The name of the chosen item and its buttons.
+    fn head(&self, ui: &mut Ui, index: usize, name: &str, copies: bool) -> Option<Press> {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let color = Palette::active(ui.ctx()).error;
-                let pressed = small_button(ui, "Remove", color);
+                let mut pressed = small_button(ui, "Remove", color).then_some(Press::Remove);
+                let accent = Look::of(ui).accent;
+                if copies && small_button(ui, "Duplicate", accent) {
+                    pressed = Some(Press::Duplicate);
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if self.down
                         && let Some(Mark::Picture(texture, _)) = self.marks.get(index)
@@ -470,7 +482,7 @@ impl Composer<'_> {
         } else {
             (6, Color32::TRANSPARENT, Stroke::NONE)
         };
-        painter.rect(rect, radius, fill, line, StrokeKind::Inside);
+        crate::desktop_look::bordered(painter, rect, radius, fill, line);
         match mark {
             Some(Mark::Picture(texture, size)) => {
                 let rect = Rect::from_center_size(rect.center(), *size);
@@ -527,7 +539,7 @@ impl Composer<'_> {
                 painter.circle_filled(rect.center(), 13.0, fill);
                 rows::dashed_ring(painter, rect.center(), 12.5, line);
             } else {
-                painter.rect(rect, 7, fill, line, StrokeKind::Inside);
+                crate::desktop_look::bordered(painter, rect, 7, fill, line);
             }
             for arm in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
                 let center = rect.center();

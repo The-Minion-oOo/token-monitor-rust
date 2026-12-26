@@ -287,6 +287,9 @@ impl Ribbon {
             ui.add_space(8.0);
         }
         let single_row = if self.standalone { 560.0 } else { 510.0 };
+        if self.standalone {
+            ui.spacing_mut().interact_size.y = 16.0;
+        }
         let anatomy = if ui.available_width() > single_row {
             ui.horizontal(|ui| {
                 labels(ui);

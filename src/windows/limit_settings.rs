@@ -2,11 +2,12 @@
 
 use super::limit_checks::burn_rate::BASE;
 use super::profile_json::{self, Stored};
-use crate::desktop_locale::{self, Language, phrase};
-use crate::desktop_look::rows::{card, choices, menu_with, note, switch_row};
+use crate::desktop_locale::{self, Language};
+use crate::desktop_look::rows::{card, note, switch_row, undo_choices, undo_menu, undo_switch};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io;
 use std::path::Path;
@@ -15,6 +16,24 @@ use std::time::Duration;
 const FILE_LIMIT: u64 = 4096;
 const REFRESH_MINUTES: [u64; 5] = [1, 2, 5, 15, 30];
 const DEFAULT_REFRESH_MINUTES: u64 = 5;
+
+/// How a card opens the history of a quota.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum QuotaHistory {
+    #[default]
+    Hover,
+    Click,
+    Off,
+}
+
+impl QuotaHistory {
+    pub(super) const ALL: [(Self, &str); 3] = [
+        (Self::Hover, "On hover"),
+        (Self::Click, "On click"),
+        (Self::Off, "Off"),
+    ];
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
@@ -31,6 +50,8 @@ pub(super) struct Saved {
     /// Estimates the limits of OpenCode Go from its messages on this computer.
     pub(super) opencode_local: bool,
     workbuddy_total: bool,
+    /// How the Limits page opens the history of an account.
+    pub(super) history: QuotaHistory,
 }
 
 impl Default for Saved {
@@ -46,6 +67,7 @@ impl Default for Saved {
             reset_forecast: false,
             opencode_local: false,
             workbuddy_total: false,
+            history: QuotaHistory::default(),
         }
     }
 }
@@ -73,8 +95,19 @@ fn minutes_label(language: Language, minutes: u64) -> String {
     language.fill("{minutes} min", &[("minutes", &minutes)])
 }
 
+/// The window each provider's history showed last.
+type Shown = BTreeMap<String, String>;
+
 pub(super) struct Settings {
     saved: Stored<Saved>,
+    shown: Stored<Shown>,
+}
+
+fn load_shown(path: &Path) -> io::Result<Shown> {
+    match profile_json::read_limited(path, FILE_LIMIT) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Shown::new()),
+        result => result,
+    }
 }
 
 fn load(path: &Path) -> io::Result<Saved> {
@@ -92,6 +125,22 @@ impl Settings {
     pub(super) fn open(state_root: &Path) -> Self {
         Self {
             saved: Stored::open(state_root.join("limits.json"), load),
+            shown: Stored::open(state_root.join("limit-history-windows.json"), load_shown),
+        }
+    }
+
+    /// Keeps the windows chosen in the history of the Limits page.
+    pub(super) fn keep_history_windows(&mut self, ctx: &Context) {
+        let chosen = ctx.data(|data| data.get_temp::<Shown>(shared_id()));
+        match chosen {
+            None => {
+                let shown = self.shown.value.clone();
+                _ = ctx.data_mut(|data| data.insert_temp(shared_id(), shown));
+            }
+            Some(chosen) if chosen != self.shown.value && self.shown.message.is_none() => {
+                _ = self.shown.save(chosen, load_shown);
+            }
+            Some(_) => (),
         }
     }
 
@@ -143,19 +192,18 @@ impl Settings {
         let mut next = saved;
         card(ui, "Updates", |ui| {
             let language = desktop_locale::language(ui);
-            menu_with(ui, "Refresh", &next.refresh_label(language), |ui| {
-                ui.selectable_value(&mut next.adaptive, true, phrase(ui, "Adaptive"));
-                for minutes in REFRESH_MINUTES {
-                    let selected = !next.adaptive && next.refresh_minutes == minutes;
-                    if ui
-                        .selectable_label(selected, minutes_label(language, minutes))
-                        .clicked()
-                    {
-                        next.adaptive = false;
-                        next.refresh_minutes = minutes;
-                    }
-                }
-            });
+            let first = Saved::default().refresh_minutes;
+            let mut chosen = (!next.adaptive).then_some(next.refresh_minutes);
+            let every = REFRESH_MINUTES.map(Some);
+            let name = |minutes: Option<u64>| match minutes {
+                Some(minutes) => minutes_label(language, minutes),
+                None => language.phrase("Adaptive").to_owned(),
+            };
+            let options = [None].into_iter().chain(every);
+            if undo_menu(ui, "Refresh", &mut chosen, options, name, Some(first)) {
+                next.adaptive = chosen.is_none();
+                next.refresh_minutes = chosen.unwrap_or(next.refresh_minutes);
+            }
             if next.adaptive {
                 note(
                     ui,
@@ -164,10 +212,14 @@ impl Settings {
             }
         });
         card(ui, "Display", |ui| {
-            switch_row(ui, "Show Source", &mut next.show_source);
+            let first = Saved::default();
+            undo_switch(ui, "Show Source", &mut next.show_source, first.show_source);
             switch_row(ui, "Mask account emails", &mut next.mask_emails);
             let bars = [(false, "Remaining"), (true, "Used")];
-            choices(ui, "Bars show", &mut next.show_used, &bars);
+            let used = &mut next.show_used;
+            undo_choices(ui, "Bars show", used, &bars, first.show_used);
+            let opens = &QuotaHistory::ALL;
+            undo_choices(ui, "History card", &mut next.history, opens, first.history);
         });
         let changed = self.saved.save(next, load);
         if let Some(message) = self.saved.message {
@@ -206,6 +258,24 @@ pub(super) fn reset_forecast(ctx: &Context) -> bool {
     shared(ctx).reset_forecast
 }
 
+/// How the Limits page opens the history of an account.
+pub(super) fn history_card(ctx: &Context) -> QuotaHistory {
+    shared(ctx).history
+}
+
+/// The window the history of a provider showed last.
+pub(super) fn history_window(ctx: &Context, provider: &str) -> Option<String> {
+    ctx.data(|data| data.get_temp::<Shown>(shared_id()))?
+        .remove(provider)
+}
+
+pub(super) fn set_history_window(ctx: &Context, provider: &str, window: &str) {
+    ctx.data_mut(|data| {
+        let shown = data.get_temp_mut_or_default::<Shown>(shared_id());
+        shown.insert(provider.to_owned(), window.to_owned());
+    });
+}
+
 /// Whether a reading names where it comes from.
 pub(super) fn show_source(ctx: &Context) -> bool {
     shared(ctx).show_source
@@ -213,11 +283,15 @@ pub(super) fn show_source(ctx: &Context) -> bool {
 
 /// An account label, with its email masked when that setting is on.
 pub(super) fn account_label<'a>(ctx: &Context, label: &'a str) -> Cow<'a, str> {
-    if shared(ctx).mask_emails {
+    if masks_emails(ctx) {
         mask_emails(label).into()
     } else {
         label.into()
     }
+}
+
+pub(super) fn masks_emails(ctx: &Context) -> bool {
+    shared(ctx).mask_emails
 }
 
 /// The percentage to show and the word after it.
@@ -231,7 +305,7 @@ pub(super) fn shown(used_percent: f64, show_used: bool) -> (f64, &'static str) {
 
 /// Keeps the first and last character before each @ and leaves other text as it is. Those would
 /// be all of a name with one or two characters.
-fn mask_emails(label: &str) -> String {
+pub(super) fn mask_emails(label: &str) -> String {
     let words: Vec<_> = label.split(' ').map(mask_email).collect();
     words.join(" ")
 }
@@ -266,6 +340,11 @@ pub(super) mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    pub(in crate::windows) fn open_history(ctx: &Context, history: QuotaHistory) {
+        let saved = shared(ctx);
+        share(ctx, Saved { history, ..saved });
     }
 
     /// Also names the source of each reading.
@@ -324,10 +403,11 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut expected = Saved::default();
         type Edit = fn(&mut Saved);
-        let edits: [(&str, Edit); 3] = [
+        let edits: [(&str, Edit); 4] = [
             ("Show Source", |saved| saved.show_source = true),
             ("Mask account emails", |saved| saved.mask_emails = true),
             ("Used", |saved| saved.show_used = true),
+            ("On click", |saved| saved.history = QuotaHistory::Click),
         ];
         for (control, edit) in edits {
             let mut settings = Settings::open(root.path());
@@ -367,6 +447,23 @@ pub(super) mod tests {
         }
         let mut settings = Settings::open(tempfile::tempdir().unwrap().path());
         assert!(!click_frame(None, |ui| settings.provider_ui(ui, "kimi")));
+    }
+
+    #[test]
+    fn the_window_chosen_in_a_history_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        let ctx = Context::default();
+        settings.keep_history_windows(&ctx);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        set_history_window(&ctx, "claude", "5h");
+        settings.keep_history_windows(&ctx);
+
+        let mut settings = Settings::open(root.path());
+        let ctx = Context::default();
+        settings.keep_history_windows(&ctx);
+        assert_eq!(history_window(&ctx, "claude").as_deref(), Some("5h"));
+        assert_eq!(history_window(&ctx, "codex"), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Cards, rows and controls shared by the settings pages.
 
 use super::{Look, bold, icons, icons::Icon, paint};
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{Text, fill, phrase};
 use eframe::egui::{
     self, Align, Color32, Id, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke,
     StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, vec2,
@@ -38,13 +38,28 @@ fn divider_id() -> Id {
     Id::unique("settings-row-divider")
 }
 
+/// Whether the rows are in a [`sheet`].
+fn sheet_id() -> Id {
+    Id::unique("rows-in-a-sheet")
+}
+
+fn in_sheet(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp(sheet_id()).unwrap_or(false))
+}
+
 /// Draws a hairline above every row of a card but the first.
-fn divider(ui: &mut Ui) {
+pub(crate) fn divider(ui: &mut Ui) {
     let follows = ui.data_mut(|data| *data.get_temp_mut_or(divider_id(), false)) && ui.is_visible();
     ui.data_mut(|data| data.insert_temp(divider_id(), true));
     if follows {
-        let color = Look::of(ui).line(0.08);
+        let (strength, wider) = if in_sheet(ui) {
+            (0.14, 10.0)
+        } else {
+            (0.08, 0.0)
+        };
+        let color = Look::of(ui).line(strength);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        let rect = rect.expand2(vec2(wider, 0.0));
         ui.painter().rect_filled(rect, 0, color);
     }
 }
@@ -130,7 +145,7 @@ pub(crate) fn tag(
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
     let line = Stroke::new(1.0, line);
     let painter = ui.painter();
-    painter.rect(rect, radius, fill, line, StrokeKind::Inside);
+    super::bordered(painter, rect, radius, fill, line);
     painter.galley(rect.min + vec2(6.0, 1.5), galley, color);
 }
 
@@ -208,7 +223,19 @@ pub(crate) fn sheet_with<R>(
     line: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    frame_with(ui, [10, 3, 3], line, add)
+    ui.data_mut(|data| data.insert_temp(sheet_id(), true));
+    let result = frame_with(ui, [10, 3, 4], line, |ui| {
+        // The text of a panel is a little larger than in a card.
+        let body = TextStyle::Body.resolve(ui.style()).size;
+        for style in [TextStyle::Body, TextStyle::Button] {
+            if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
+                font.size = body * 12.0 / 11.0;
+            }
+        }
+        add(ui)
+    });
+    ui.data_mut(|data| data.insert_temp(sheet_id(), false));
+    result
 }
 
 /// A card with more room around it.
@@ -236,10 +263,15 @@ fn frame_with<R>(
     };
     let outer = ui.data(|data| data.get_temp::<bool>(divider_id()));
     ui.data_mut(|data| data.insert_temp(divider_id(), false));
+    let (fill, radius) = if in_sheet(ui) {
+        (look.overlay(0.02), 10)
+    } else {
+        (look.surface(0.22), 12)
+    };
     let result = egui::Frame::new()
-        .fill(look.surface(0.22))
+        .fill(fill)
         .stroke(Stroke::new(1.0, look.line(line)))
-        .corner_radius(12)
+        .corner_radius(radius)
         .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -318,7 +350,7 @@ pub(crate) fn switch_response(ui: &mut Ui, name: &str, on: &mut bool) -> Respons
         Stroke::new(1.0, line)
     };
     let painter = ui.painter();
-    painter.rect(rect, 10, fill, border, StrokeKind::Inside);
+    super::bordered(painter, rect, 10, fill, border);
     let x = if *on {
         rect.right() - 10.0
     } else {
@@ -362,6 +394,99 @@ pub(crate) fn switch_row_named(ui: &mut Ui, label: &str, name: &str, on: &mut bo
     split(ui, ROW, title, |ui| switch(ui, name, on))
 }
 
+/// A switch with a button that takes it back to its first value. Returns whether the button
+/// was pressed.
+pub(crate) fn switch_row_with_reset(
+    ui: &mut Ui,
+    label: &str,
+    undo: Option<&str>,
+    on: &mut bool,
+) -> bool {
+    row(ui, label, undo, 34.0, |ui, _| {
+        switch(ui, label, on);
+    })
+}
+
+/// What the button says that takes a changed setting back to its first value.
+pub(crate) fn undo(ui: &Ui, setting: &str, changed: bool) -> Option<String> {
+    changed.then(|| {
+        let text = crate::desktop_locale::text(ui, Text::ResetSetting);
+        text.replace("{setting}", phrase(ui, setting))
+    })
+}
+
+/// A [`switch_row`] that can go back to its `first` value.
+pub(crate) fn undo_switch(ui: &mut Ui, label: &str, on: &mut bool, first: bool) {
+    let undo = undo(ui, label, *on != first);
+    if switch_row_with_reset(ui, label, undo.as_deref(), on) {
+        *on = first;
+    }
+}
+
+/// [`choices`] that can go back to the `first` value.
+pub(crate) fn undo_choices<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    first: T,
+) -> bool {
+    let undo = undo(ui, label, *value != first);
+    let (chosen, reset) = choices_with_reset(ui, label, undo.as_deref(), value, options);
+    if reset {
+        *value = first;
+    }
+    chosen || reset
+}
+
+/// A menu that can go back to the `first` value. `name` says what each of the `options` is.
+pub(crate) fn undo_menu<T: Copy + PartialEq, N: AsRef<str>>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    options: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> N,
+    first: T,
+) -> bool {
+    let before = *value;
+    let undo = undo(ui, label, before != first);
+    let named = name(before);
+    let selected = phrase(ui, named.as_ref());
+    let width = menu_width(ui, selected);
+    let reset = row(ui, label, undo.as_deref(), width, |ui, title| {
+        let menu = combo(label, selected).width(width).truncate();
+        let menu = menu.show_ui(ui, |ui| {
+            for option in options {
+                let name = name(option);
+                ui.selectable_value(value, option, phrase(ui, name.as_ref()));
+            }
+        });
+        _ = menu.response.labelled_by(title);
+    });
+    if reset {
+        *value = first;
+    }
+    *value != before
+}
+
+/// A number that can go back to its `first` value.
+pub(crate) fn undo_number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    first: u8,
+) {
+    let undo = undo(ui, label, *value != first);
+    let reset = row(ui, label, undo.as_deref(), 40.0, |ui, title| {
+        ui.add(egui::DragValue::new(value).range(range))
+            .labelled_by(title);
+    });
+    if reset {
+        *value = first;
+    }
+}
+
 /// A setting with its control at the right, or underneath when both do not fit. Returns
 /// whether its reset button was pressed. The control's contents run right to left. It also
 /// gets the title's id, for [`Response::labelled_by`].
@@ -373,6 +498,31 @@ pub(crate) fn row(
     control: impl FnOnce(&mut Ui, Id),
 ) -> bool {
     row_as(ui, title, title, undo, width, control)
+}
+
+/// A [`row`] with a note right below its title, beside the control when there is room.
+pub(crate) fn note_row(
+    ui: &mut Ui,
+    title: &str,
+    text: &str,
+    width: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    let widest = text_width(ui, phrase(ui, title)).max(text_width(ui, phrase(ui, text)));
+    if widest + 32.0 + width > ui.available_width() {
+        row(ui, title, None, width, |ui, _| control(ui));
+        note(ui, text);
+        return;
+    }
+    divider(ui);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(phrase(ui, title));
+            note(ui, text);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
 }
 
 /// A [`row`] whose title changes. `id` stays the same, so its control keeps the focus.
@@ -392,7 +542,9 @@ fn row_as(
     };
     let title = phrase(ui, title);
     let heading = |ui: &mut Ui| {
-        let title = ui.label(title).id;
+        let quiet = in_sheet(ui).then(|| Look::of(ui).muted);
+        let color = quiet.unwrap_or_else(|| ui.visuals().text_color());
+        let title = ui.colored_label(color, title).id;
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         (title, pressed)
     };
@@ -488,7 +640,7 @@ pub(crate) fn field_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
         visuals.bg_stroke
     };
     let painter = ui.painter();
-    painter.rect(rect, 7, visuals.weak_bg_fill, border, StrokeKind::Inside);
+    super::bordered(painter, rect, 7, visuals.weak_bg_fill, border);
     paint(painter, icon, rect.shrink(8.0), Look::of(ui).text);
     response
 }
@@ -559,7 +711,7 @@ fn labeled_button(
     let painter = ui.painter();
     if let Some((fill, line)) = frame {
         let line = Stroke::new(1.0, line);
-        painter.rect(rect, 8, fill, line, StrokeKind::Inside);
+        super::bordered(painter, rect, 8, fill, line);
     }
     if response.hovered() {
         painter.rect_filled(rect, 6, look.overlay(0.07));
@@ -674,9 +826,9 @@ pub(crate) fn segment_width(ui: &Ui, size: f32, name: &str) -> f32 {
         ui,
         Some(TextWrapMode::Extend),
         f32::INFINITY,
-        super::font(ui, size),
+        super::bold_font(ui, size),
     );
-    galley.size().x.ceil() + 2.0 * segment(size).0
+    galley.size().x.ceil() + 2.0 * segment(size).0 + 2.0
 }
 
 /// The strip behind [`segment_button`]s.
@@ -684,7 +836,7 @@ pub(crate) fn segment_strip(ui: &Ui, rect: Rect) {
     let look = Look::of(ui);
     let line = Stroke::new(1.0, look.line(0.085));
     let painter = ui.painter();
-    painter.rect(rect, 9, look.overlay(0.045), line, StrokeKind::Inside);
+    super::bordered(painter, rect, 9, look.overlay(0.045), line);
 }
 
 /// One button of a strip, at most `width` wide.
@@ -703,7 +855,8 @@ pub(crate) fn segment_button(
         let painter = ui.painter();
         if selected {
             let line = Stroke::new(1.0, look.line(0.13));
-            painter.rect(rect, 6, look.overlay(0.11), line, StrokeKind::Inside);
+            super::bordered(painter, rect, 6, look.overlay(0.11), line);
+            painter.add(look.inset(rect, 6.0, 0.08));
         }
         if response.has_focus() {
             let line = Stroke::new(1.5, look.accent);
@@ -715,7 +868,9 @@ pub(crate) fn segment_button(
             _ => 0.62,
         };
         let color = look.text.gamma_multiply(strength);
-        let text = RichText::new(name).font(super::font(ui, size)).color(color);
+        let text = RichText::new(name)
+            .font(super::bold_font(ui, size))
+            .color(color);
         let galley = WidgetText::from(text).into_galley(
             ui,
             Some(TextWrapMode::Truncate),
@@ -935,7 +1090,7 @@ pub(crate) fn value(ui: &mut Ui, text: &str, width: f32) {
     let line = ui.visuals().widgets.inactive.bg_stroke;
     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
     let fill = ui.visuals().extreme_bg_color;
-    ui.painter().rect(rect, 7, fill, line, StrokeKind::Inside);
+    super::bordered(ui.painter(), rect, 7, fill, line);
     let inside = egui::UiBuilder::new()
         .max_rect(rect.shrink2(vec2(8.0, 0.0)))
         .layout(Layout::left_to_right(Align::Center));
@@ -991,7 +1146,6 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
                 let number = egui::DragValue::new(value)
                     .range(range.clone())
                     .speed(step)
-                    .suffix("%")
                     .clamp_existing_to_range(false)
                     .update_while_editing(false);
                 ui.add(number)
@@ -999,7 +1153,8 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
             .inner;
         let track = ui
             .scope(|ui| {
-                ui.spacing_mut().slider_width = width;
+                // The handle stays inside the track.
+                ui.spacing_mut().slider_width = width + 11.0;
                 ui.spacing_mut().interact_size.y = 16.0;
                 let widgets = &mut ui.visuals_mut().widgets;
                 for state in [
@@ -1234,7 +1389,13 @@ pub(crate) fn fold_row(
 
 /// Draws one frame, or clicks the topmost control with that name and draws the next one.
 #[cfg(test)]
-pub(crate) fn clicked<T>(click: Option<&str>, mut add: impl FnMut(&mut Ui) -> T) -> T {
+pub(crate) fn clicked<T>(click: Option<&str>, add: impl FnMut(&mut Ui) -> T) -> T {
+    clicked_all(click.as_slice(), add)
+}
+
+/// Like [`clicked`] for several clicks in the same window.
+#[cfg(test)]
+pub(crate) fn clicked_all<T>(names: &[&str], mut add: impl FnMut(&mut Ui) -> T) -> T {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut draw = |events| {
@@ -1254,31 +1415,31 @@ pub(crate) fn clicked<T>(click: Option<&str>, mut add: impl FnMut(&mut Ui) -> T)
         let tree = output.platform_output.accesskit_update.unwrap();
         (result.unwrap(), tree)
     };
-    let (result, _) = draw(Vec::new());
-    let Some(name) = click else {
-        return result;
-    };
-    // A drawer is only measured in its first frame.
-    let (_, tree) = draw(Vec::new());
-    let (target, node) = tree
-        .nodes
-        .iter()
-        .filter(|(_, node)| {
-            node.label() == Some(name) && node.role() != egui::accesskit::Role::Label
-        })
-        .min_by(|(_, a), (_, b)| {
-            let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
-            top(a).total_cmp(&top(b))
-        })
-        .unwrap_or_else(|| panic!("no control named {name}"));
-    assert!(!node.is_disabled(), "{name} is disabled");
-    let click = egui::accesskit::ActionRequest {
-        action: egui::accesskit::Action::Click,
-        target_tree: egui::accesskit::TreeId::ROOT,
-        target_node: *target,
-        data: None,
-    };
-    draw(vec![egui::Event::AccessKitActionRequest(click)]).0
+    let (mut result, _) = draw(Vec::new());
+    for name in names {
+        // A drawer is only measured in its first frame.
+        let (_, tree) = draw(Vec::new());
+        let (target, node) = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label() == Some(*name) && node.role() != egui::accesskit::Role::Label
+            })
+            .min_by(|(_, a), (_, b)| {
+                let top = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |rect| rect.y0);
+                top(a).total_cmp(&top(b))
+            })
+            .unwrap_or_else(|| panic!("no control named {name}"));
+        assert!(!node.is_disabled(), "{name} is disabled");
+        let click = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *target,
+            data: None,
+        };
+        result = draw(vec![egui::Event::AccessKitActionRequest(click)]).0;
+    }
+    result
 }
 
 /// The labels drawn by a settings panel and whether each one is enabled.

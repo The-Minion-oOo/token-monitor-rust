@@ -245,7 +245,20 @@ impl View {
                 .map(|(index, _)| *index)
                 .find(|index| groups[*index].key == *key)
         });
-        draw_bars(ui, data, months, self.mode, highlighted, &stacked);
+        // The service that costs the most in the range is at the bottom.
+        let mut bars = stacked.clone();
+        bars.sort_by(|(a, _), (b, _)| {
+            let total = |index: usize| {
+                months
+                    .iter()
+                    .map(|month| month.amortized[index])
+                    .sum::<f64>()
+            };
+            total(*b)
+                .total_cmp(&total(*a))
+                .then_with(|| groups[*a].key.cmp(&groups[*b].key))
+        });
+        draw_bars(ui, data, months, self.mode, highlighted, &bars);
         ui.add_space(12.0);
         if self.mode == Mode::Cashflow {
             // As tall as one line of the legend, so the page stays where it is.
@@ -259,7 +272,7 @@ impl View {
     }
 }
 
-/// The services in as many even columns as fit. Returns the pressed one.
+/// The services in columns that share the free width. Returns the pressed one.
 fn legend(
     ui: &mut Ui,
     data: Data<'_>,
@@ -272,7 +285,6 @@ fn legend(
     let width = ui.available_width();
     let steps = [200.0, 320.0, 440.0, 560.0, 680.0];
     let columns = 1 + steps.iter().filter(|&&step| width >= step).count();
-    let columns = columns.min(stacked.len()).max(1);
     let small = font(ui, 10.5);
     let names: Vec<_> = stacked
         .iter()
@@ -400,13 +412,10 @@ fn draw_bars(
         let bar = |bottom: &mut f32, amount: f64, color| {
             if amount > 0.0 {
                 let next = (*bottom - (amount / peak) as f32 * plot.height()).max(plot.top());
-                // The highest part has round corners. The others leave a gap to the next one.
-                let highest = next < top + 0.5;
-                let (corner, gap) = if highest { (3, 0.0) } else { (0, 1.0) };
-                let part = Rect::from_min_max(
-                    pos2(x - width / 2.0, (next + gap).min(*bottom)),
-                    pos2(x + width / 2.0, *bottom),
-                );
+                // The highest part has round corners.
+                let corner = if next < top + 0.5 { 3 } else { 0 };
+                let part =
+                    Rect::from_min_max(pos2(x - width / 2.0, next), pos2(x + width / 2.0, *bottom));
                 let corners = egui::CornerRadius {
                     nw: corner,
                     ne: corner,

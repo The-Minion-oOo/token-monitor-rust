@@ -476,10 +476,8 @@ impl List {
             None => ("", Level::Quiet),
         };
         let mut changed = false;
-        ui.label(crate::windows::limit_settings::account_label(
-            ui.ctx(),
-            name,
-        ));
+        let shown = crate::windows::limit_settings::account_label(ui.ctx(), name);
+        ui.label(crate::desktop_look::bold(ui, shown));
         if named && let Some((_, label)) = tool_limits::provider(check) {
             ui.label(RichText::new(label).small().color(look.muted));
         }
@@ -645,18 +643,21 @@ fn movable(
     add: impl FnOnce(&mut Ui),
 ) -> Option<(u64, usize)> {
     let slot = slots[index];
+    rows::divider(ui);
+    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 32.0);
     let line = ui.horizontal_wrapped(|ui| {
-        let handle = (slots.len() > 1).then(|| {
-            let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
-            let name = crate::windows::limit_settings::account_label(ui.ctx(), name);
-            let handle = ordered_rows::grip(ui, &label.replace("{name}", &name));
-            handle.dnd_set_drag_payload(slot);
-            handle
-        });
+        let grip =
+            (slots.len() > 1).then(|| ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover()).0);
+        ui.spacing_mut().interact_size.y = height;
         add(ui);
-        handle
+        grip
     });
-    let handle = line.inner?;
+    ui.spacing_mut().interact_size.y = height;
+    let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
+    let name = crate::windows::limit_settings::account_label(ui.ctx(), name);
+    let label = label.replace("{name}", &name);
+    let handle = ordered_rows::quiet_grip(ui, line.response.rect, line.inner?, &label);
+    handle.dnd_set_drag_payload(slot);
     let keys = ordered_rows::keys(ui, &handle, index, slots.len() - 1);
     let row = ui.scope_id().with("row");
     let row = ui.interact(line.response.rect, row, Sense::hover());
@@ -885,8 +886,6 @@ pub(in crate::windows) fn home_order(ui: &mut Ui, providers: &mut Providers) {
     if entries.is_empty() {
         return;
     }
-    ui.add_space(6.0);
-    ui.label(phrase(ui, "Home limit providers"));
     note(
         ui,
         "Choose which limit providers appear on Home. Default is least remaining first; drag here to use a custom order.",

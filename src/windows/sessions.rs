@@ -1,5 +1,6 @@
 use super::appearance::Palette;
 use super::currency;
+use super::display_options::{Options, list_mark};
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
 use super::session_settings;
@@ -813,7 +814,7 @@ impl SessionView {
         let title = group_title(ui, &index.rows[head], group, aliases);
         let back = session_detail_heading(ui, &title, "Sessions", None);
         let mut opened = None;
-        let closed = back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let closed = back.clicked() || escape(ui);
         ui.horizontal(|ui| {
             let count = group.members.len();
             let caption = match kind {
@@ -932,7 +933,7 @@ impl SessionView {
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
         }
-        if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if back.clicked() || escape(ui) {
             if !back.clicked_by(egui::PointerButton::Primary) {
                 self.focus_result = Some((process_tool(id), id.clone()));
             }
@@ -1009,7 +1010,7 @@ impl SessionView {
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
         }
-        if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if back.clicked() || escape(ui) {
             if !back.clicked_by(egui::PointerButton::Primary) {
                 self.focus_result = Some((row.session.tool, row.session.id.clone()));
             }
@@ -1110,6 +1111,11 @@ impl SessionView {
             }
         }
     }
+}
+
+/// Whether Escape closes the details. Nothing else reacts to it then.
+fn escape(ui: &mut Ui) -> bool {
+    ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
 fn session_detail_heading(
@@ -1421,30 +1427,31 @@ struct SessionRowLayout {
 }
 
 impl SessionRowLayout {
-    const TOP: f32 = 4.0;
     /// The space after the numbers and the bar.
     const END: f32 = 2.0;
-    const BAR_GAP: f32 = 5.0;
+    const BAR_GAP: f32 = 4.0;
     const BAR_HEIGHT: f32 = 5.0;
-    const FOOTER: f32 = 11.0;
+    const FOOTER: f32 = 12.0;
 
     fn new(ui: &Ui) -> Self {
         let size = egui::TextStyle::Small.resolve(ui.style()).size;
         let title = egui::FontId::monospace(size * 1.2);
         let detail = egui::FontId::monospace(size);
-        let (title_height, detail_height) =
-            ui.fonts_mut(|fonts| (fonts.row_height(&title), fonts.row_height(&detail)));
         Self {
             title,
             detail,
-            title_height: title_height.ceil(),
-            detail_height: detail_height.ceil(),
+            title_height: (size * 1.5).round(),
+            detail_height: (size * 1.3).round(),
         }
     }
 
+    /// The space behind a row that the pointer or the keyboard is on.
+    fn around(area: egui::Rect) -> egui::Rect {
+        area.with_min_y(area.top() - 4.0).shrink(1.0)
+    }
+
     fn height(&self) -> f32 {
-        Self::TOP
-            + self.title_height
+        self.title_height
             + 2.0 * self.detail_height
             + Self::BAR_GAP
             + Self::BAR_HEIGHT
@@ -1505,17 +1512,18 @@ fn claude_process_row(
     let name = format!("{title} · {status} · {tokens}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     if response.hovered() {
-        ui.painter().rect_filled(area, 8, palette.card);
+        ui.painter()
+            .rect_filled(SessionRowLayout::around(area), 8, palette.card);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
-            area.shrink(1.0),
+            SessionRowLayout::around(area),
             8,
             egui::Stroke::new(1.0, palette.warning),
             egui::StrokeKind::Inside,
         );
     }
-    let top = area.top() + SessionRowLayout::TOP;
+    let top = area.top();
     let left = area.left() + 17.0;
     let right = area.right() - SessionRowLayout::END;
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
@@ -1849,7 +1857,8 @@ fn row_text(
             && group.kind == GroupKind::Reviews
         {
             let mode = detail_tokens::Mode::read(ui);
-            let newest = mode.count(newest.min(tokens), desktop_locale::language(ui));
+            let newest =
+                mode.compact_count(newest.min(tokens).into(), desktop_locale::language(ui));
             let _ = write!(latest, " · {newest}");
         }
         let count = group_count(ui, group.kind, group.members.len());
@@ -1896,7 +1905,8 @@ fn row_text(
         };
     };
     // The tool's own mark already says Claude Code or Codex.
-    let named = matches!(row.session.tool, Tool::Claude | Tool::Codex);
+    let named =
+        matches!(row.session.tool, Tool::Claude | Tool::Codex) && Options::of(ui.ctx()).tool_icons;
     let line = if named && !model.is_empty() {
         model
     } else {
@@ -2102,7 +2112,7 @@ fn session_row(
     let (_, area) = ui.allocate_space(egui::vec2(width, layout.height() + id_height));
     let left = area.left() + 17.0;
     let right = area.right() - SessionRowLayout::END;
-    let top = area.top() + SessionRowLayout::TOP;
+    let top = area.top();
     let line_tops = [
         top + layout.title_height,
         top + layout.title_height + layout.detail_height,
@@ -2201,18 +2211,21 @@ fn session_row(
             .on_hover_text(mode.hint(ui));
     }
     if response.hovered() {
-        ui.painter().rect_filled(area, 8, palette.card);
+        ui.painter()
+            .rect_filled(SessionRowLayout::around(area), 8, palette.card);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
-            area.shrink(1.0),
+            SessionRowLayout::around(area),
             8,
             egui::Stroke::new(1.0, color),
             egui::StrokeKind::Inside,
         );
     }
     let mark = egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0);
-    marks::paint(ui, Mark::Tool(row.session.tool), mark, 11.0, palette.text);
+    let tool = row.session.tool;
+    let colors = [palette.text, palette.tool_color(tool)];
+    list_mark(ui, Mark::Tool(tool), mark, 11.0, colors);
     paint_state(ui, mark, live, palette);
     ui.painter().galley(amount_pos, amount, palette.text);
     if let Some(price) = price {

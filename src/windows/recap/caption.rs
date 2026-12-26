@@ -7,6 +7,7 @@ use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold_font, font, scaled};
 use crate::recap::Chapter;
 use crate::windows::motion;
+use eframe::egui::epaint::TextShape;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     Align2, Color32, FontId, Galley, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
@@ -215,7 +216,7 @@ pub(super) fn button(ui: &mut Ui, rect: Rect, id: Id, words: &str, primary: bool
         (fill, look.line(0.16), look.text)
     };
     let painter = ui.painter();
-    painter.rect(rect, 9, fill, Stroke::new(1.0, line), StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, rect, 9, fill, Stroke::new(1.0, line));
     if response.has_focus() {
         let line = Stroke::new(2.0, look.tint(look.accent, 0.8));
         painter.rect_stroke(rect.expand(3.0), 11, line, StrokeKind::Inside);
@@ -440,7 +441,11 @@ impl Page {
                         ui.interact(Rect::from_min_size(at, words.size()), id, Sense::empty());
                     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, words.text()));
                     let next = at + vec2(0.0, words.size().y);
-                    ui.painter().galley(at, words, film.theme.text);
+                    // They come into focus as they appear.
+                    motion::draw_soft(5.0 * (1.0 - ui.opacity()), |offset, strength| {
+                        let shape = TextShape::new(at + offset, words.clone(), film.theme.text);
+                        ui.painter().add(shape.with_opacity_factor(strength));
+                    });
                     at = next;
                 }
             }

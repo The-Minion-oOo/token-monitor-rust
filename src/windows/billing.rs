@@ -280,6 +280,8 @@ impl Billing {
             if restyled {
                 for other in others {
                     other.custom_color.clone_from(&record.custom_color);
+                    other.custom_icon.clone_from(&record.custom_icon);
+                    other.custom_icon_monochrome = record.custom_icon_monochrome;
                 }
             } else if let Some(other) = others.next() {
                 // A record joining a service takes on how it looks.
@@ -650,6 +652,7 @@ impl Billing {
             subtitle: &subtitle,
             tall: true,
             form: step == Step::Form,
+            sheet: true,
         };
         // Holding Escape asks and doesn't answer.
         let held_down = ui.input(|input| {
@@ -785,6 +788,12 @@ impl Billing {
             };
         }
         self.replay_pending = true;
+    }
+
+    /// Whether a record is in another currency than dollars.
+    pub(super) fn in_another_currency(&self) -> bool {
+        let mut records = self.records().iter();
+        records.any(|record| record.terms.currency != "USD")
     }
 
     /// How many records cost something now, and what they add up to for the month.

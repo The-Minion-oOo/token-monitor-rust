@@ -12,8 +12,8 @@ use eframe::egui::emath::TSTransform;
 use eframe::egui::epaint::TextShape;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Id, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, FontId, Galley, Id, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -398,7 +398,7 @@ pub(super) fn draw_day(ui: &Ui, film: &mut Film, hide_names: bool, view: &View) 
     let look = crate::desktop_look::Look::of(ui);
     let line = Stroke::new(1.0, look.line(0.14).gamma_multiply(shows));
     let fill = theme.panel.gamma_multiply(shows);
-    ui.painter().rect(rect, 8, fill, line, StrokeKind::Inside);
+    crate::desktop_look::bordered(ui.painter(), rect, 8, fill, line);
     let at = rect.min + vec2(10.0, 6.0);
     ui.painter().add(faded(at, galley, shows));
 }

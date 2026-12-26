@@ -11,12 +11,13 @@ use super::{
 };
 use crate::desktop_locale::{Language, Text, language_of, phrase};
 use crate::desktop_look::marks;
-use crate::desktop_look::rows::{self, card, choices, hero, menu, note, surface, switch_row};
+use crate::desktop_look::rows::{self, card, choices, hero, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
 use eframe::egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::fmt::Write;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -398,7 +399,11 @@ impl Settings {
         let previous = (self.saved, self.items.clone());
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
-        if let Some(index) = menu(ui, "Tray text", self.label(), DISPLAY_LABELS.into_iter()) {
+        let preset = |layout: Layout| layout.display_preset().unwrap_or(DISPLAY_PRESETS.len());
+        let (mut index, first) = (preset(self.saved), preset(Layout::default()));
+        let name = |index: usize| DISPLAY_LABELS[index];
+        let all = 0..DISPLAY_LABELS.len();
+        if rows::undo_menu(ui, "Tray text", &mut index, all, name, first) {
             chosen = true;
             next = DISPLAY_PRESETS.get(index).map_or(
                 Layout {
@@ -531,6 +536,7 @@ struct MenuCommands {
     refresh: MenuItem,
     views: Submenu,
     /// Shown for a season, with the year.
+    dashboard: MenuItem,
     recap: (MenuItem, Option<i32>),
     display: Submenu,
     displays: Vec<CheckMenuItem>,
@@ -539,9 +545,15 @@ struct MenuCommands {
     window_checks: Vec<(CheckMenuItem, Option<WindowMode>)>,
     dock: Submenu,
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
+    version: MenuItem,
     settings: MenuItem,
     quit: MenuItem,
+    /// The menu that the icon has now.
+    root: RefCell<Option<Menu>>,
 }
+
+/// The place of the recap, after the Dashboard.
+const RECAP: usize = 3;
 
 enum MenuAction {
     Route(fn() -> Action),
@@ -576,9 +588,12 @@ impl MenuCommands {
         let settings = item(Phrase("Settings…"), || Action::Settings);
         let quit = item(Phrase("Quit Token Monitor"), || Action::Quit);
         let recap = item(Phrase("{year} Recap"), || Action::Recap);
+        let dashboard = item(Page(Text::Dashboard), || Action::Dashboard);
+        // It only says which version runs.
+        let version = item(Phrase("Version {version}"), || Action::Settings);
+        version.set_enabled(false);
         let pages = [
             item(Page(Text::Home), || Action::Show),
-            item(Page(Text::Dashboard), || Action::Dashboard),
             item(Page(Text::Projects), || {
                 Action::Projects(ProjectRange::Today)
             }),
@@ -596,7 +611,10 @@ impl MenuCommands {
         let mut commands = Self {
             refresh,
             views: submenu(Phrase("Open View")),
+            dashboard,
             recap: (recap, None),
+            root: RefCell::default(),
+            version,
             display: submenu(Phrase("Tray Display")),
             displays: Vec::new(),
             window: submenu(Phrase("Window Presentation")),
@@ -662,6 +680,7 @@ impl MenuCommands {
             .map_or_else(String::new, |year| year.to_string());
         for (item, label) in &self.labels {
             let text = label.text(language).replace("{year}", &year);
+            let text = text.replace("{version}", env!("CARGO_PKG_VERSION"));
             match item {
                 MenuItemKind::MenuItem(item) => item.set_text(text),
                 MenuItemKind::Submenu(menu) => menu.set_text(text),
@@ -699,14 +718,16 @@ impl MenuCommands {
         }
     }
 
-    /// Puts the season's recap after the Dashboard. Returns whether it needs its text.
+    /// Puts the season's recap after the Dashboard in the open menu. Returns whether it needs its text.
     fn sync_recap(&mut self, year: Option<i32>) -> bool {
         let (item, shown) = &mut self.recap;
         let previous = std::mem::replace(shown, year);
-        match (previous, year) {
-            (None, Some(_)) => _ = self.views.insert(item, 2),
-            (Some(_), None) => _ = self.views.remove(item),
-            _ => (),
+        if let Some(root) = &*self.root.borrow() {
+            match (previous, year) {
+                (None, Some(_)) => _ = root.insert(item, RECAP),
+                (Some(_), None) => _ = root.remove(item),
+                _ => (),
+            }
         }
         previous != year
     }
@@ -715,6 +736,11 @@ impl MenuCommands {
         let menu = Menu::new();
         menu.append(&self.refresh)?;
         menu.append(&self.views)?;
+        menu.append(&self.dashboard)?;
+        if self.recap.1.is_some() {
+            menu.append(&self.recap.0)?;
+        }
+        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&self.display)?;
         menu.append(&self.window)?;
         menu.append(&self.dock)?;
@@ -725,8 +751,10 @@ impl MenuCommands {
         if !rows.is_empty() {
             menu.append(&PredefinedMenuItem::separator())?;
         }
+        menu.append(&self.version)?;
         menu.append(&self.settings)?;
         menu.append(&self.quit)?;
+        self.root.replace(Some(menu.clone()));
         Ok(menu)
     }
 }
@@ -1236,42 +1264,46 @@ mod tests {
             let submenu = unsafe { GetSubMenu(root, 1) };
             assert_eq!(unsafe { GetMenuItemCount(root) }, expected_count);
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
-            (0..8)
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
+            (0..7)
                 .map(|index| unsafe { GetMenuItemID(submenu, index) })
                 .collect::<Vec<_>>()
         };
         let (mut commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
-        let original_ids = view_ids(&initial, 8);
+        let original_ids = view_ids(&initial, 11);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
         assert_eq!(
             original_ids
                 .iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            8
+            7
         );
         let rows = (1..=5)
             .map(|index| MenuItem::new(format!("Readout {index}"), false, None))
             .collect::<Vec<_>>();
         let expanded = commands.menu(&rows).unwrap();
         drop(initial);
-        assert_eq!(view_ids(&expanded, 14), original_ids);
+        assert_eq!(view_ids(&expanded, 17), original_ids);
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
-        assert_eq!(view_ids(&collapsed, 8), original_ids);
+        assert_eq!(view_ids(&collapsed, 11), original_ids);
 
         assert!(commands.sync_recap(Some(2025)));
         assert!(commands.sync_recap(Some(2026)));
         assert!(!commands.sync_recap(Some(2026)));
         commands.translate(Language::English, false);
-        let item = &commands.views.items()[2];
+        let items = collapsed.items();
+        let item = &items[RECAP];
         let text = item.as_menuitem().unwrap().text();
         assert_eq!(text, "2026 Recap");
         let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
         assert!(matches!(action.action(), Action::Recap));
         assert!(commands.sync_recap(None));
+        assert_eq!(collapsed.items().len(), 11);
+        let version = collapsed.items()[8].as_menuitem().unwrap().text();
+        assert_eq!(version, format!("Version {}", env!("CARGO_PKG_VERSION")));
 
         let mut names = Vec::new();
         for item in commands.views.items() {
@@ -1284,7 +1316,6 @@ mod tests {
                 matches!(
                     (name.as_str(), action.action()),
                     ("Home", Action::Show)
-                        | ("Dashboard", Action::Dashboard)
                         | ("Projects", Action::Projects(ProjectRange::Today))
                         | ("Sessions", Action::Sessions)
                         | ("Limits", Action::Limits)
@@ -1299,14 +1330,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Home",
-                "Dashboard",
-                "Projects",
-                "Sessions",
-                "Limits",
-                "Devices",
-                "Trends",
-                "Status"
+                "Home", "Projects", "Sessions", "Limits", "Devices", "Trends", "Status"
             ]
         );
     }
@@ -1481,7 +1505,7 @@ mod tests {
 
         let (commands, callbacks) = MenuCommands::new().unwrap();
         let native_items = |menu: &Menu| {
-            let sub = unsafe { GetSubMenu(menu.hpopupmenu() as _, 2) };
+            let sub = unsafe { GetSubMenu(menu.hpopupmenu() as _, 4) };
             assert!(!sub.is_null());
             assert_eq!(unsafe { GetMenuItemCount(sub) }, 17);
             (0..17)
@@ -1557,7 +1581,7 @@ mod tests {
             assert!(matches!(action.action(), Action::TrayWindow(value) if value == *mode));
         }
         let state = |menu: &Menu| {
-            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 3) };
+            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 5) };
             assert!(!submenu.is_null());
             assert_eq!(unsafe { GetMenuItemCount(submenu) }, 4);
             [0, 1, 2, 3].map(|index| {
@@ -1611,7 +1635,7 @@ mod tests {
         let mut dock = edge_dock::Dock::open(root.path(), sender.clone(), true);
         let (commands, callbacks) = MenuCommands::new().unwrap();
         let state = |menu: &Menu| {
-            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 4) };
+            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 6) };
             assert!(!submenu.is_null());
             assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
             [0, 2, 3, 4, 6, 7].map(|index| {

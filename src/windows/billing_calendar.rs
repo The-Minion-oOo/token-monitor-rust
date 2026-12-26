@@ -8,7 +8,7 @@ use super::{
     BenchmarkEvent, currency, dashboard_drawer as drawer, data_card, emit_benchmark, limit_settings,
 };
 use crate::desktop_locale::{self, phrase};
-use crate::desktop_look::{Look, bold, font, icons, rows, scaled};
+use crate::desktop_look::{Look, bold, font, heavy_font, icons, rows, scaled};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde::Serialize;
@@ -83,7 +83,7 @@ impl Calendar {
         data_card(ui, |ui| {
             let language = desktop_locale::language(ui);
             let look = Look::of(ui);
-            let points = scaled(ui, 9.5);
+            let points = scaled(ui, 9.0);
             let muted = |text: String| RichText::new(text).size(points).color(look.muted);
             // The frame has a margin of 15 and an outline above and below.
             let bottom = height.map(|height| ui.cursor().top() + height - 32.0);
@@ -118,17 +118,22 @@ impl Calendar {
             let line = Stroke::new(1.0, drawer::line(ui));
             let across = ui.max_rect().x_range();
             ui.painter().hline(across, ui.cursor().top(), line);
-            ui.add_space(8.0);
+            ui.add_space(10.0);
+            ui.spacing_mut().interact_size.y = 15.0;
 
+            let title = |ui: &Ui, text: &str| {
+                let size = scaled(ui, 10.0);
+                bold(ui, text).size(size).extra_letter_spacing(0.04 * size)
+            };
             let rates = data.key.frame.rates;
             let total = payments_usd(&entries, data.records, rates);
             let upcoming = &data.overview.upcoming;
             ui.horizontal(|ui| match self.selected {
                 Some(day) => {
-                    ui.label(bold(ui, language.date(day)).size(scaled(ui, 11.0)));
+                    ui.label(title(ui, &language.date(day)));
                 }
                 None => {
-                    ui.label(bold(ui, phrase(ui, "Upcoming renewals")).size(scaled(ui, 11.0)));
+                    ui.label(title(ui, phrase(ui, "Upcoming renewals")));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let total = money(language, rates, total);
                         let total = language.fill("This month {total}", &[("total", &total)]);
@@ -136,7 +141,7 @@ impl Calendar {
                     });
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(11.0);
             let left = bottom.map_or(5.0 * scaled(ui, ROW), |bottom| bottom - ui.cursor().top());
             let opened = egui::ScrollArea::vertical()
                 .id_salt("billing-calendar-entries")
@@ -228,7 +233,7 @@ fn month_grid(
         Rect::from_min_size(area.min + from, vec2(width, CELL))
     };
     for (index, name) in language.phrase("M T W T F S S").split(' ').enumerate() {
-        let at = pos2(place(index as u32).center().x, area.top() + 13.0);
+        let at = pos2(place(index as u32).center().x, area.top() + 15.0);
         let small = font(ui, 9.0);
         ui.painter()
             .text(at, Align2::CENTER_CENTER, name, small, look.muted);
@@ -269,9 +274,14 @@ fn month_grid(
         }
         ui.scope(|ui| {
             ui.multiply_opacity(past);
-            let (at, small) = (cell.min + vec2(5.0, 9.0), font(ui, 9.0));
+            let at = cell.min + vec2(5.0, 8.5);
+            let (small, color) = if day == data.key.today {
+                (heavy_font(ui, 9.0), look.text)
+            } else {
+                (font(ui, 9.0), look.readable())
+            };
             ui.painter()
-                .text(at, Align2::LEFT_CENTER, day.day(), small, look.text);
+                .text(at, Align2::LEFT_CENTER, day.day(), small, color);
             let fits = ((width - 4.0) / (TILE + 2.0)) as usize;
             for (index, entry) in due.iter().take(fits.max(1)).enumerate() {
                 let record = &data.records[entry.record];
@@ -280,7 +290,7 @@ fn month_grid(
                 let tile = Rect::from_min_size(at, Vec2::splat(TILE));
                 let color = services::color(record, palette);
                 let name = services::name(record);
-                services::paint_tile(ui, tile, &record.provider, name, color);
+                services::paint_record(ui, tile, record, name, color);
             }
         });
     }
@@ -449,7 +459,7 @@ pub(super) fn paint_payment(
     let color = services::color(record, Palette::workspace(ui));
     let tile = Align2::LEFT_CENTER.anchor_size(rect.left_center(), Vec2::splat(20.0));
     let service = services::shown(language, record);
-    services::paint_tile(ui, tile, &record.provider, service, color);
+    services::paint_record(ui, tile, record, service, color);
     let end = rect.right_center();
     let start = cards::reading(
         ui,

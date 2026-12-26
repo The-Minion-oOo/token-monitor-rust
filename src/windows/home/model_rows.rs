@@ -3,11 +3,9 @@ use super::{
     usage_lines::{Line, empty, heading, percent},
 };
 use crate::desktop_locale::{Text, phrase, text};
-use crate::desktop_look::{
-    icons,
-    marks::{self, Mark},
-};
+use crate::desktop_look::{icons, marks::Mark};
 use crate::usage::{ModelReport, Tokens, Tool};
+use crate::windows::display_options::home_mark;
 use crate::windows::{
     model_settings::{Aliases, label as model_label},
     theme::model_vendor,
@@ -124,8 +122,9 @@ pub(in crate::windows) fn show(
                 quiet: false,
             };
             let mark = model_mark(row.model, row.codex_only);
-            line.show(ui, |ui, center, color| {
-                marks::paint(ui, mark, center, 10.0, color);
+            let color = crate::windows::Palette::workspace(ui).model_color(row.model);
+            line.show(ui, |ui, center, ink| {
+                home_mark(ui, mark, center, ink, color)
             });
         }
     });

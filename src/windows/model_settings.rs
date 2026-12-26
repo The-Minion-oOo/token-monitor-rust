@@ -1,10 +1,9 @@
 use super::profile_json::{read, write};
-use crate::desktop_locale::phrase;
-use crate::desktop_locale::{self, Text};
-use crate::desktop_look::rows;
+use crate::desktop_locale::{self, Language, Text, fill, phrase};
+use crate::desktop_look::{Look, rows};
 use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
-use crate::usage::{ModelReport, OTHER_MODELS, shared_model_label};
-use eframe::egui::{self, Ui};
+use crate::usage::{Config, KnownPrice, ModelReport, OTHER_MODELS, shared_model_label};
+use eframe::egui::{self, RichText, Ui};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, MapAccess, Visitor},
@@ -12,6 +11,8 @@ use serde::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 const RATES: [(&str, &str, &str); 5] = [
     (
@@ -146,6 +147,29 @@ struct Editor {
     alias: String,
     rates: [String; 5],
     original_rates: Option<Value>,
+    /// What the catalogs said about the price.
+    hint: Option<String>,
+}
+
+/// The rates of a model, in the order of [`RATES`].
+type Rates = [Option<f64>; 5];
+
+fn rates_of(row: &Value) -> Rates {
+    RATES.map(|(_, per_m, per_token)| saved_rate(row, per_m, per_token))
+}
+
+fn rates_by_model(pricing: Pricing) -> BTreeMap<String, Rates> {
+    let models = pricing.models.into_iter();
+    models.map(|(model, row)| (model, rates_of(&row))).collect()
+}
+
+/// The rates in one line, as in "Input $3 · Output $15".
+fn summary(ui: &Ui, rates: Rates) -> String {
+    let parts = RATES.iter().zip(rates).filter_map(|((name, ..), rate)| {
+        let rate = rate?;
+        Some(format!("{} ${rate}", phrase(ui, name)))
+    });
+    parts.collect::<Vec<_>>().join(" · ")
 }
 
 pub(super) struct Settings {
@@ -155,7 +179,10 @@ pub(super) struct Settings {
     ranking_path: PathBuf,
     rank_by_cost: bool,
     ranking_error: Option<&'static str>,
-    saved_models: Option<BTreeSet<String>>,
+    saved_models: Option<BTreeMap<String, Rates>>,
+    /// Where the scanner and its catalogs are.
+    catalogs: Option<Config>,
+    lookup: Option<Receiver<Option<KnownPrice>>>,
     model: String,
     editor: Option<Editor>,
     message: Option<&'static str>,
@@ -252,7 +279,7 @@ impl Settings {
                 }
                 write(&self.pricing_path, &pricing)
                     .map_err(|_| "Could not save the Windows rates.")?;
-                self.saved_models = Some(pricing.models.into_keys().collect());
+                self.saved_models = Some(rates_by_model(pricing));
                 Ok(Change::Price)
             }
             SharedKind::LimitAccountPresentation => Err("Account labels are edited on the Hub."),
@@ -276,10 +303,18 @@ impl Settings {
             rank_by_cost,
             ranking_error,
             saved_models: None,
+            catalogs: None,
+            lookup: None,
             model: String::new(),
             editor: None,
             message: None,
         }
+    }
+
+    /// Looks up the price of a chosen model in the catalogs of `config`.
+    pub(super) fn with_catalogs(self, config: Config) -> Self {
+        let catalogs = Some(config);
+        Self { catalogs, ..self }
     }
 
     pub(super) fn ranks_by_cost(&self) -> bool {
@@ -338,18 +373,113 @@ impl Settings {
         let pricing: Pricing =
             read(&self.pricing_path).map_err(|_| "Could not read custom rates.")?;
         let saved = pricing.key(model).and_then(|key| pricing.models.get(key));
-        let rates = RATES.map(|(_, per_m, per_token)| {
-            saved
-                .and_then(|row| saved_rate(row, per_m, per_token))
-                .map_or_else(String::new, |value| value.to_string())
-        });
+        let rates = saved.map_or_else(Default::default, rates_of);
+        let rates = rates.map(|rate| rate.map_or_else(String::new, |rate| rate.to_string()));
         self.editor = Some(Editor {
             model: model.to_owned(),
             alias: self.aliases.get(model).cloned().unwrap_or_default(),
             rates,
             original_rates: saved.cloned(),
+            hint: None,
         });
         Ok(())
+    }
+
+    /// Loads the model and asks the catalogs for its price when it has no custom rates.
+    fn choose(&mut self, ctx: &egui::Context) {
+        self.lookup = None;
+        self.message = self.load_model().err();
+        let new = |editor: &Editor| editor.original_rates.is_none();
+        let Some(editor) = self.editor.as_mut().filter(|editor| new(editor)) else {
+            return;
+        };
+        let Some(config) = self.catalogs.clone() else {
+            return;
+        };
+        let (answer, lookup) = mpsc::channel();
+        let (model, ctx) = (editor.model.clone(), ctx.clone());
+        let ask = move || {
+            _ = answer.send(KnownPrice::find(&config, &model));
+            ctx.request_repaint();
+        };
+        let started = std::thread::Builder::new().name("price".into()).spawn(ask);
+        if started.is_ok() {
+            self.lookup = Some(lookup);
+        }
+    }
+
+    /// Fills the rates that are still blank with the prices found.
+    fn fill_rates(&mut self, language: Language) {
+        let found = match self.lookup.as_ref().map(Receiver::try_recv) {
+            Some(Ok(found)) => found,
+            // The lookup ended without an answer.
+            Some(Err(TryRecvError::Disconnected)) => None,
+            Some(Err(TryRecvError::Empty)) | None => return,
+        };
+        self.lookup = None;
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let Some(found) = found.filter(|found| found.per_million().iter().any(Option::is_some))
+        else {
+            let none = "No current price found; enter the vendor price.";
+            editor.hint = Some(language.phrase(none).to_owned());
+            return;
+        };
+        for (field, rate) in editor.rates.iter_mut().zip(found.per_million()) {
+            if let Some(rate) = rate.filter(|_| field.is_empty()) {
+                *field = rate.to_string();
+            }
+        }
+        let key = match found.matched_key.as_str() {
+            "" => &editor.model,
+            key => key,
+        };
+        let text =
+            "Available prices pre-filled ({key}, {source}). Review blank fields before saving.";
+        let gaps: [(&str, &dyn std::fmt::Display); 2] = [("key", &key), ("source", &found.source)];
+        editor.hint = Some(language.fill(text, &gaps));
+    }
+
+    /// Every model with custom rates. Returns the one to open and whether to remove its rates.
+    fn saved_list(&self, ui: &mut Ui) -> Option<(String, bool)> {
+        let look = Look::of(ui);
+        let saved = self.saved_models.as_ref()?;
+        let count = match saved.len() {
+            0 => phrase(ui, "None").to_owned(),
+            count => fill(ui, "{count} override(s)", &[("count", &count)]),
+        };
+        let width = rows::text_width(ui, &count) + 2.0;
+        rows::row(ui, "Custom model pricing", None, width, |ui, _| {
+            ui.add_space(2.0);
+            ui.add(egui::Label::new(RichText::new(count).color(look.muted)).extend());
+        });
+        if saved.is_empty() {
+            rows::note(ui, "No overrides yet.");
+            return None;
+        }
+        let mut chosen = None;
+        for (model, rates) in saved {
+            ui.push_id(model, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 34.0).max(0.0));
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(egui::Label::new(model).truncate());
+                        rows::note(ui, summary(ui, *rates));
+                    });
+                    let label = fill(ui, "Actions for {model}", &[("model", model)]);
+                    rows::more_menu(ui, &label, |ui| {
+                        for (name, remove) in [("Edit", false), ("Remove", true)] {
+                            if ui.button(phrase(ui, name)).clicked() {
+                                chosen = Some((model.clone(), remove));
+                            }
+                        }
+                    });
+                });
+            });
+        }
+        chosen
     }
 
     fn save_alias(&mut self) -> Result<&'static str, &'static str> {
@@ -400,7 +530,7 @@ impl Settings {
             .key(&editor.model)
             .and_then(|key| pricing.models.get(key))
             .cloned();
-        self.saved_models = Some(pricing.models.into_keys().collect());
+        self.saved_models = Some(rates_by_model(pricing));
         if clear {
             editor.rates = Default::default();
         }
@@ -416,15 +546,20 @@ impl Settings {
         ui: &mut Ui,
         reports: impl Iterator<Item = &'a ModelReport>,
     ) -> Change {
-        let saved = self.saved_models.get_or_insert_with(|| {
-            read::<Pricing>(&self.pricing_path)
-                .map(|pricing| pricing.models.into_keys().collect())
-                .unwrap_or_default()
-        });
+        if self.saved_models.is_none() {
+            let pricing = read::<Pricing>(&self.pricing_path);
+            self.saved_models = Some(pricing.map(rates_by_model).unwrap_or_default());
+        }
+        let listed = self.saved_list(ui);
         let suggestions: BTreeSet<_> = reports
             .flat_map(|report| report.models.values().flat_map(BTreeMap::keys))
             .map(String::as_str)
-            .chain(saved.iter().map(String::as_str))
+            .chain(
+                self.saved_models
+                    .iter()
+                    .flat_map(BTreeMap::keys)
+                    .map(String::as_str),
+            )
             .chain(self.aliases.keys().map(String::as_str))
             .filter(|model| *model != OTHER_MODELS && shared_model_label(model) == *model)
             .collect();
@@ -438,8 +573,9 @@ impl Settings {
         });
         if let Some(model) = select {
             self.model = model;
-            self.message = self.load_model().err();
+            self.choose(ui.ctx());
         }
+        self.fill_rates(desktop_locale::language(ui));
         let model_label = ui.label(phrase(ui, "Model ID"));
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -456,7 +592,7 @@ impl Settings {
                 self.message = None;
             }
             if ui.button(phrase(ui, "Load model")).clicked() {
-                self.message = self.load_model().err();
+                self.choose(ui.ctx());
             }
         });
         let mut alias = false;
@@ -489,6 +625,12 @@ impl Settings {
                         ui.end_row();
                     }
                 });
+            if self.lookup.is_some() {
+                rows::note(ui, "Looking up current price…");
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            } else if let Some(hint) = &editor.hint {
+                rows::note(ui, hint);
+            }
             rows::note(ui, "Blank uses Tokscale’s default behavior. Zero is free.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button(phrase(ui, "Save rates")).clicked() {
@@ -504,6 +646,13 @@ impl Settings {
                     rates = Some(true);
                 }
             });
+        }
+        if let Some((model, remove)) = listed {
+            self.model = model;
+            self.choose(ui.ctx());
+            if remove && self.editor.is_some() {
+                rates = Some(true);
+            }
         }
         let (change, result) = if alias {
             (Change::Alias, Some(self.save_alias()))
@@ -670,6 +819,45 @@ mod tests {
         fs::remove_file(settings.pricing_path).unwrap();
         fs::remove_file(settings.alias_path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn a_price_from_the_catalogs_fills_only_blank_rates() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(temp.path(), temp.path());
+        settings.edit("gpt-5.4");
+        settings.editor.as_mut().unwrap().rates[1] = "9".into();
+        let answer = |settings: &mut Settings, found| {
+            let (sender, lookup) = mpsc::channel();
+            settings.lookup = Some(lookup);
+            settings.fill_rates(Language::English);
+            assert!(settings.lookup.is_some());
+            sender.send(found).unwrap();
+            settings.fill_rates(Language::English);
+            assert!(settings.lookup.is_none());
+            let editor = settings.editor.as_ref().unwrap();
+            (editor.rates.clone(), editor.hint.clone().unwrap())
+        };
+        let found = json!({"matchedKey": "openai/gpt-5.4", "source": "LiteLLM", "pricing": {
+            "inputCostPerToken": 0.0000025, "outputCostPerToken": 0.000015,
+            "cacheReadInputTokenCost": 2.5e-7, "cacheCreationInputTokenCost": null
+        }});
+        let found = serde_json::from_value(found).unwrap();
+        let (rates, hint) = answer(&mut settings, Some(found));
+        assert_eq!(rates, ["2.5", "9", "0.25", "", ""]);
+        assert!(hint.contains("(openai/gpt-5.4, LiteLLM)"));
+        let (rates, hint) = answer(&mut settings, None);
+        assert_eq!(rates[0], "2.5");
+        assert!(hint.starts_with("No current price found"));
+        settings.editor.as_mut().unwrap().hint = None;
+        settings.lookup = Some(mpsc::channel().1);
+        settings.fill_rates(Language::English);
+        let hint = settings.editor.as_ref().unwrap().hint.as_ref().unwrap();
+        assert!(settings.lookup.is_none() && hint.starts_with("No current price found"));
+
+        settings.save_rates(false).unwrap();
+        let saved = settings.saved_models.as_ref().unwrap();
+        assert_eq!(saved["gpt-5.4"][..3], [Some(2.5), Some(9.0), Some(0.25)]);
     }
 
     #[test]

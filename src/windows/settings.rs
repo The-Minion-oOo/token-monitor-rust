@@ -1,14 +1,15 @@
 use super::appearance::Palette;
 use super::{
-    BenchmarkEvent, Page, PluginPageAction, TrayApp, UsageView, collection_settings::Change,
-    emit_benchmark, frame_window, limits_view, model_settings,
+    BenchmarkEvent, Page, Period, PluginPageAction, TrayApp, UsageView,
+    collection_settings::Change, emit_benchmark, frame_window, limits_view, model_settings,
+    tool_details,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
-use crate::desktop_look::{Look, bold, icons, marks, scaled};
+use crate::desktop_look::{Look, bold, bold_font, icons, marks, scaled};
 use crate::desktop_plugins;
-use crate::usage::{Tool, snapshot_totals};
+use crate::usage::{ModelReport, Snapshot, Tool, snapshot_totals};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
@@ -85,6 +86,10 @@ impl Navigation {
         self.section == Some(Section::Plugins)
     }
 
+    pub(super) fn is_main(&self) -> bool {
+        self.section == Some(Section::Main)
+    }
+
     pub(super) fn open_general(&mut self) {
         self.section = Some(Section::General);
         self.scroll_to = self.section;
@@ -113,6 +118,17 @@ impl Navigation {
     }
 }
 
+fn has_usage<'a>(
+    snapshot: Option<&Snapshot>,
+    lifetime: Option<&'a ModelReport>,
+) -> impl Fn(Tool) -> bool + use<'a> {
+    let totals = snapshot.map(snapshot_totals);
+    move |tool| {
+        totals.is_some_and(|totals| totals[tool.index()] > 0)
+            || lifetime.is_some_and(|report| report.tools.contains_key(&tool))
+    }
+}
+
 impl TrayApp {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let language = desktop_locale::language(ui);
@@ -130,6 +146,12 @@ impl TrayApp {
             .settings_summary(self.currency.billing_rates(), language);
         let sync = self.sync_summary(language);
         let plugins = self.plugins.summary(language);
+        self.collection_settings.look(ui);
+        let collection = self.collection_settings.summary(
+            language,
+            &self.tool_list,
+            has_usage(self.snapshot.as_ref(), self.lifetime.as_ref()),
+        );
         let sections = [
             (
                 Section::General,
@@ -150,7 +172,7 @@ impl TrayApp {
             (
                 Section::Collection,
                 language.text(Text::Collection),
-                "Sources, models and export",
+                collection.as_str(),
             ),
             (
                 Section::Limits,
@@ -174,6 +196,7 @@ impl TrayApp {
                 "Token Monitor settings and usage",
             ),
         ];
+        ui.add_space(3.0);
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
             .auto_shrink([false, true])
@@ -250,7 +273,12 @@ impl TrayApp {
             });
         if ui.available_height() > 90.0 {
             ui.add_space(8.0);
-            self.headline_ui(ui, self.shown_view());
+            let view = self.shown_view();
+            self.headline_ui(ui, view);
+            // The page stays in sight below the sections, as far as there is room.
+            if ui.available_height() > 60.0 {
+                self.page_ui(ui, frame, view);
+            }
         }
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {
@@ -330,10 +358,8 @@ impl TrayApp {
                     } else if view == Page::Sessions {
                         titles_changed = self.session_settings.ui(ui);
                     } else {
-                        if let Some(range) = self.home_settings.ui(ui) {
-                            self.period = self.home_settings.visible_range(range);
-                        }
-                        limits_view::list::home_order(ui, &mut self.limit_providers);
+                        self.home_settings.ui(ui, &mut self.limit_providers);
+                        self.display.home_ui(ui);
                     }
                 });
                 if titles_changed {
@@ -341,6 +367,11 @@ impl TrayApp {
                 }
                 card(ui, "Stats & currency", |ui| {
                     self.home_settings.date_tab_settings(ui, &mut self.period);
+                    if !self.display.reopen_ui(ui)
+                        && let Some(range) = self.home_settings.start_range_ui(ui)
+                    {
+                        self.period = range;
+                    }
                     self.currency.ui(ui);
                 });
                 if had_limits != self.home_settings.show_limits() {
@@ -390,8 +421,9 @@ impl TrayApp {
             }
             Section::Appearance => {
                 let owner = super::frame_window(frame).unwrap_or_default();
-                self.appearance
-                    .ui(ui, owner, |ui| self.home_settings.live_rate_setting(ui));
+                self.appearance.ui(ui, owner, &mut self.display, |ui| {
+                    self.home_settings.live_rate_setting(ui);
+                });
             }
             Section::Collection => {
                 self.collection_ui(ui, frame);
@@ -468,6 +500,7 @@ impl TrayApp {
             marks::paint_app(ui, rect.shrink(2.0));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(4.0);
                 ui.label(bold(ui, "Token Monitor Rust").size(scaled(ui, 12.0)));
                 let about = concat!(
                     "v",
@@ -478,20 +511,20 @@ impl TrayApp {
                 rows::note(ui, about);
             });
         });
+        let about = "One live dashboard for every AI coding tool, synced across every machine.";
+        rows::note(ui, phrase(ui, about));
+        ui.add_space(2.0);
+        if star_button(ui).clicked() {
+            let url = egui::OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY"));
+            ui.ctx().open_url(url);
+        }
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            for (icon, name, page) in [
-                (icons::GLOBE, "GitHub", ""),
-                (
-                    icons::BUG,
-                    language.text(Text::ReportIssue),
-                    "/issues/new/choose",
-                ),
-            ] {
-                if ui.add(rows::link(icon, name)).clicked() {
-                    let url = env!("CARGO_PKG_REPOSITORY").to_owned() + page;
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
+            let report = rows::link(icons::BUG, language.text(Text::ReportIssue));
+            if ui.add(report).clicked() {
+                let url = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new/choose");
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
             self.support_report.toggle(ui);
         });
@@ -500,26 +533,52 @@ impl TrayApp {
     }
 
     fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let totals = self.snapshot.as_ref().map(snapshot_totals);
-        let lifetime = self.lifetime.as_ref();
-        let used = |tool: Tool| {
-            totals.is_some_and(|totals| totals[tool.index()] > 0)
-                || lifetime.is_some_and(|report| report.tools.contains_key(&tool))
+        let language = desktop_locale::language(ui);
+        let display = self.currency.display();
+        let compact = super::detail_tokens::compact(ui.ctx());
+        let view = UsageView::current(
+            Local::now().date_naive(),
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let usage = |tool: Tool| {
+            let period = |period| {
+                let range = view.for_period(period);
+                let tokens = range.totals?[tool.index()];
+                let price = range.pricing.and_then(|report| report.tools.get(&tool));
+                let cost = price.filter(|_| tokens > 0).map(|price| {
+                    let unpriced = price.unpriced_tokens.into();
+                    display.reported_cost(language, price.cost_usd, tokens, unpriced)
+                });
+                Some((compact.count(tokens), cost))
+            };
+            let index = tool.index();
+            let today = view.snapshot.map(snapshot_totals);
+            let last_day = match today {
+                Some(tokens) if tokens[index] > 0 => Some(view.today),
+                _ => view.history.and_then(|history| {
+                    let mut days = history.days.iter().rev();
+                    days.find(|day| day.tokens[index] > 0).map(|day| day.day)
+                }),
+            };
+            tool_details::Usage {
+                periods: [Period::Today, Period::Month, Period::AllTime].map(period),
+                last_day,
+            }
         };
-        let change = self.collection_settings.ui(ui, &mut self.tool_list, used);
-        self.change_collection(change, ui.ctx());
+        let used = has_usage(self.snapshot.as_ref(), self.lifetime.as_ref());
+        let change = self
+            .collection_settings
+            .ui(ui, &mut self.tool_list, used, usage);
         self.export.ui(
             ui,
             super::frame_window(frame).unwrap_or_default(),
-            UsageView::current(
-                Local::now().date_naive(),
-                self.snapshot.as_ref(),
-                self.history.as_ref(),
-                self.recent_models.as_ref(),
-                self.lifetime.as_ref(),
-            ),
+            view,
             (self.lifetime_overview.as_ref()).and_then(|all| all.days.as_ref()),
         );
+        self.change_collection(change, ui.ctx());
     }
 
     pub(super) fn change_collection(&mut self, change: Change, ctx: &egui::Context) {
@@ -528,6 +587,7 @@ impl TrayApp {
             Change::Restart => self.restart_collection(ctx, false),
             Change::FullScan => self.collector.full_scan(),
             Change::ClearArchive => self.restart_collection(ctx, true),
+            Change::SeparateQoder(separate) => self.display.separate_qoder(ctx, separate),
         }
     }
 
@@ -554,7 +614,45 @@ impl TrayApp {
     }
 }
 
-/// `surfaces` marks the optional surfaces and whether each one is on.
+/// Opens the project's page. It doesn't show how many stars there are, which only GitHub knows.
+fn star_button(ui: &mut Ui) -> egui::Response {
+    let look = Look::of(ui);
+    let name = phrase(ui, "Star on GitHub");
+    let size = egui::vec2(ui.available_width(), scaled(ui, 32.0));
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, name));
+    let lit = if button.hovered() || button.has_focus() {
+        1.5
+    } else {
+        1.0
+    };
+    let tint = |strength: f32| look.accent.gamma_multiply(strength * lit);
+    // The fill gets weaker toward the bottom, one line at a time inside the round corners.
+    const RADIUS: f32 = 9.0;
+    let lines = rect.height().round().max(1.0);
+    for line in 0..lines as usize {
+        let y = line as f32 + 0.5;
+        let corner = (RADIUS - y.min(lines - y)).max(0.0);
+        let inset = RADIUS - (RADIUS * RADIUS - corner * corner).max(0.0).sqrt();
+        let color = tint(egui::lerp(0.14..=0.04, y / lines));
+        let across = rect.x_range().shrink(inset);
+        ui.painter().hline(across, rect.top() + y, (1.0, color));
+    }
+    let inside = egui::StrokeKind::Inside;
+    ui.painter()
+        .rect_stroke(rect, RADIUS, (1.0, tint(0.5)), inside);
+    let font = bold_font(ui, 11.0);
+    let text = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, look.accent);
+    let start = rect.center().x - (text.size().x + 20.0) / 2.0;
+    let mark = egui::pos2(start + 6.5, rect.center().y);
+    marks::paint_named(ui, "github", mark, 13.0, look.accent);
+    let at = egui::pos2(start + 20.0, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, look.accent);
+    button.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]) -> WindowSection {
     use egui::{Align, EventFilter, FocusDirection, Key, Layout, Modifiers, Role, UiBuilder};
 
@@ -677,7 +775,7 @@ fn paint_window_tab(
     } else {
         Stroke::new(1.0, border)
     };
-    painter.rect(rect, 10, fill, border, StrokeKind::Inside);
+    crate::desktop_look::bordered(&painter, rect, 10, fill, border);
     let display = Rect::from_min_size(rect.center_top() + vec2(-17.0, 8.0), vec2(34.0, 22.0));
     let taskbar = Rect::from_min_max(pos2(display.left(), display.bottom() - 4.0), display.max);
     painter.rect_filled(display, 4, look.line(0.06));

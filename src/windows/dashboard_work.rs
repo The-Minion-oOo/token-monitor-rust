@@ -575,7 +575,7 @@ impl View {
     fn device_row(&self, ui: &mut Ui, data: &Data<'_>) -> Option<(Item, egui::Id)> {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
-        let name = language.text(Text::DashboardThisDevice);
+        let name = super::devices::computer_name();
         let you = language.text(Text::DashboardYou);
         let active = self.rows.active;
         let workspace = data

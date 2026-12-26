@@ -1,16 +1,19 @@
 use super::cursor_sync::Sync;
+use super::display_options::Options;
 use super::installed_tools::Finder;
 use super::limit_credentials::Credentials;
 use super::profile_json::{self, Stored};
+use super::tool_details::{Details, Press, Usage};
 use super::tool_list::{self, Found, SavedTool};
 use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
-use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{
     button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
+    undo_menu,
 };
 use crate::usage::{Config, FullScan, Tool, codex_work};
-use chrono::Utc;
+use chrono::{Local, Utc};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -261,6 +264,8 @@ pub(super) enum Change {
     Restart,
     FullScan,
     ClearArchive,
+    /// Whether the Tools list keeps the two versions of Qoder apart.
+    SeparateQoder(bool),
 }
 
 impl Settings {
@@ -458,46 +463,119 @@ impl Settings {
         }
     }
 
-    /// `used` tells which tools have usage.
+    /// Looks for the tools' folders when the settings open.
+    pub(super) fn look(&mut self, ui: &Ui) {
+        if self.installed.is_due(ui) {
+            let config = self.config();
+            self.installed.start(ui, config);
+        }
+    }
+
+    fn found(&self, tool: Tool, used: bool) -> Found {
+        let sources = self.installed.found();
+        let source = sources.map(|sources| {
+            let mut sources = sources.get(&tool).into_iter().flatten();
+            sources.any(|source| source.exists) || self.wsl.tools().any(|inside| inside == tool)
+        });
+        Found { used, source }
+    }
+
+    pub(super) fn summary(
+        &self,
+        language: Language,
+        tools: &tool_list::Settings,
+        used: impl Fn(Tool) -> bool,
+    ) -> String {
+        let untracked = self.saved.value.untracked();
+        tools.summary(language, &untracked, |tool| self.found(tool, used(tool)))
+    }
+
+    /// `used` tells which tools have usage, and `usage` how much one has.
     pub(super) fn ui(
         &mut self,
         ui: &mut Ui,
         tools: &mut tool_list::Settings,
         used: impl Fn(Tool) -> bool,
+        usage: impl Fn(Tool) -> Usage,
     ) -> Change {
         let mut change = Change::None;
         let shown = self.saved.value.clone();
         let mut next = shown.clone();
         let mut untracked = next.untracked();
-        if self.installed.is_due(ui) {
-            let config = self.config();
-            self.installed.start(ui, config);
+        self.look(ui);
+        let mut press = None;
+        let details = |ui: &mut Ui, tool: Tool| {
+            let sources = self.installed.found().and_then(|found| found.get(&tool));
+            let tracked = !shown.untracked().contains(&tool);
+            let added = shown.extra_roots.get(&SavedTool::Known(tool));
+            let details = Details {
+                sources: sources.map_or(&[], Vec::as_slice),
+                home: &self.base.scanner_home,
+                added: added.map_or(&[], Vec::as_slice),
+                in_wsl: self.wsl.tools().any(|inside| inside == tool),
+                tracked,
+                collection: if !tracked {
+                    "Not tracked"
+                } else if tool == Tool::Cursor && shown.cursor_source == CursorSource::Sync {
+                    CursorSource::Sync.label()
+                } else {
+                    "Read directly from local data"
+                },
+                usage: usage(tool),
+                today: Local::now().date_naive(),
+                scanning: self.scan == Scan::Running,
+                separate: matches!(tool, Tool::Qoder | Tool::QoderCn)
+                    .then(|| Options::of(ui.ctx()).separate_qoder),
+            };
+            press = details.ui(ui).map(|press| (tool, press)).or(press.take());
+        };
+        tools.ui(
+            ui,
+            &mut untracked,
+            |tool| self.found(tool, used(tool)),
+            details,
+        );
+        match press {
+            Some((_, Press::Scan)) => {
+                self.scan = Scan::Running;
+                change = Change::FullScan;
+            }
+            Some((_, Press::Separate(separate))) => change = Change::SeparateQoder(separate),
+            Some((_, Press::Reveal(path))) => {
+                super::advanced_settings::open_folder(&path);
+            }
+            Some((tool, Press::Remove(path))) => {
+                if let Some(folders) = next.extra_roots.get_mut(&SavedTool::Known(tool)) {
+                    folders.retain(|folder| *folder != path);
+                }
+                next.extra_roots.retain(|_, folders| !folders.is_empty());
+            }
+            None => {}
         }
-        let found = self.installed.found();
-        let inside: BTreeSet<_> = self.wsl.tools().collect();
-        let found = |tool| Some(found?.contains(&tool) || inside.contains(&tool));
-        tools.ui(ui, &mut untracked, |tool| Found {
-            used: used(tool),
-            source: found(tool),
-        });
         next.set_untracked(untracked);
         card(ui, "Usage collection", |ui| {
-            let cadence = next.cadence.label();
-            menu_with(ui, "Collection frequency", cadence, |ui| {
-                for cadence in Cadence::CHOICES {
-                    ui.selectable_value(&mut next.cadence, cadence, phrase(ui, cadence.label()))
-                        .on_hover_text(phrase(ui, cadence.description()));
-                }
-            });
+            let (value, first) = (&mut next.cadence, Cadence::Live);
+            let all = Cadence::CHOICES;
+            undo_menu(
+                ui,
+                "Collection frequency",
+                value,
+                all,
+                Cadence::label,
+                first,
+            );
             note(ui, next.cadence.description());
             let language = desktop_locale::language(ui);
             let label = |minutes| language.fill("{n}m", &[("n", &minutes)]);
-            let interval = label(next.trend_minutes);
-            menu_with(ui, "Trend scan interval", &interval, |ui| {
-                for minutes in TREND_MINUTES {
-                    ui.selectable_value(&mut next.trend_minutes, minutes, label(minutes));
-                }
-            });
+            let (value, first) = (&mut next.trend_minutes, DEFAULT_TREND_MINUTES);
+            undo_menu(
+                ui,
+                "Trend scan interval",
+                value,
+                TREND_MINUTES,
+                label,
+                first,
+            );
             let running = self.scan == Scan::Running;
             let label = if running { "Scanning…" } else { "Start scan" };
             if button_row(ui, "Full scan", label, !running).clicked() {
@@ -888,13 +966,17 @@ pub(super) mod tests {
     fn drawn(settings: &mut Settings) -> BTreeMap<String, bool> {
         let root = settings.base.state_root();
         let mut tools = tool_list::Settings::open(&root);
-        crate::desktop_look::rows::drawn(|ui| settings.ui(ui, &mut tools, |_| false))
+        crate::desktop_look::rows::drawn(|ui| {
+            settings.ui(ui, &mut tools, |_| false, |_| Usage::default())
+        })
     }
 
     fn draw(settings: &mut Settings, click: Option<&str>) -> Change {
         let root = settings.base.state_root();
         let mut tools = tool_list::Settings::open(&root);
-        frame(click, |ui| settings.ui(ui, &mut tools, |_| false))
+        frame(click, |ui| {
+            settings.ui(ui, &mut tools, |_| false, |_| Usage::default())
+        })
     }
 
     #[test]

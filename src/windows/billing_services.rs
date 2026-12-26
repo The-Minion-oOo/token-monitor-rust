@@ -1,6 +1,8 @@
 //! The services a subscription can be recorded for, and the accounts it can be bound to.
 
 use super::appearance::Palette;
+use super::display_options::Options;
+use super::service_icon;
 use super::subscriptions::{Binding, Record};
 use super::theme;
 use crate::desktop_locale::{self, Language};
@@ -126,45 +128,73 @@ pub(super) fn color(record: &Record, palette: Palette) -> Color32 {
 
 pub(super) fn service_color(id: &str, palette: Palette) -> Color32 {
     match id {
-        "factory" => palette.vendor("droid"),
+        // As in Javis, whose colors don't know it by this name.
+        "factory" => automatic(id),
         _ if index(id).is_some() => palette.vendor(id),
         _ => automatic(id),
     }
 }
 
-/// The colour a service fills shapes with. One as black or white as the text uses softer ink.
+/// The colour a service fills shapes with. A black brand uses soft ink instead.
 pub(super) fn fill(ui: &Ui, color: Color32) -> Color32 {
-    let text = Palette::workspace(ui).text;
-    let gray = color.r().abs_diff(color.b()) < 8 && color.r().abs_diff(color.g()) < 8;
-    if gray && (color.intensity() - text.intensity()).abs() < 0.2 {
-        Look::of(ui).overlay(0.5)
+    ink_or(ui, color, 0.5)
+}
+
+/// `color`, or soft ink instead of one that is nearly black.
+pub(super) fn ink_or(ui: &Ui, color: Color32, ink: f32) -> Color32 {
+    let [red, green, blue, _] = egui::Rgba::from(color).to_array();
+    if 0.2126 * red + 0.7152 * green + 0.0722 * blue < 0.045 {
+        Look::of(ui).overlay(ink)
     } else {
         color
     }
 }
 
+/// The tile of a recorded service, with its own icon if one was chosen.
+pub(super) fn paint_record(ui: &Ui, rect: egui::Rect, record: &Record, name: &str, color: Color32) {
+    if !record.is_custom() || record.custom_icon.is_empty() {
+        return paint_tile(ui, rect, &record.provider, name, color);
+    }
+    paint_ground(ui, rect, color);
+    let area = egui::Rect::from_center_size(rect.center(), rect.size() * 0.76);
+    let (icon, flat) = (&record.custom_icon, record.custom_icon_monochrome);
+    if !service_icon::paint(ui, area, icon, flat, Look::of(ui).text) {
+        paint_letter(ui, rect, name);
+    }
+}
+
+fn paint_ground(ui: &Ui, rect: egui::Rect, color: Color32) {
+    let (color, radius) = (ink_or(ui, color, 0.62), rect.height() * 0.28);
+    let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, Look::of(ui).sunken.gamma_multiply(0.42));
+    painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
+    painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
+}
+
+fn paint_letter(ui: &Ui, rect: egui::Rect, name: &str) {
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        name.chars().next().unwrap_or('+').to_uppercase(),
+        egui::FontId::new(rect.height() * 0.46, bold_font(ui, 0.0).family),
+        Look::of(ui).text,
+    );
+}
+
 /// A tile with the service's logo, or the first letter of its name if it has none.
 pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color: Color32) {
     let look = Look::of(ui);
-    let size = rect.height();
-    let (color, radius) = (fill(ui, color), size * 0.28);
-    let line = egui::Stroke::new(1.0, color.gamma_multiply(0.3));
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, look.sunken.gamma_multiply(0.42));
-    painter.rect_filled(rect, radius, color.gamma_multiply(0.24));
-    painter.rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
-    let (logo, glyph) = (marks::Mark::Provider(id), size * 0.56);
-    if index(id).is_some() && logo.logo(glyph * ui.pixels_per_point()).is_ok() {
+    paint_ground(ui, rect, color);
+    // Gemini is billed for its command line here, not for its app.
+    let of = if id == "gemini" { "gemini-cli" } else { id };
+    let (logo, glyph) = (marks::Mark::Provider(of), rect.height() * 0.56);
+    let icons = Options::of(ui.ctx()).tool_icons;
+    if icons && index(id).is_some() && logo.logo().is_ok() {
         let ink = look.text.gamma_multiply(0.78);
         marks::paint(ui, logo, rect.center(), glyph, ink);
     } else {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            name.chars().next().unwrap_or('+').to_uppercase(),
-            egui::FontId::new(size * 0.46, bold_font(ui, 0.0).family),
-            look.text,
-        );
+        paint_letter(ui, rect, name);
     }
 }
 
@@ -365,7 +395,7 @@ mod tests {
             (output.shapes.iter().any(|draw| logo(&draw.shape)), letter)
         };
         assert_eq!(tile("codex", "Codex"), (true, None));
-        assert_eq!(tile("factory", "Factory Droid"), (false, Some("F".into())));
+        assert_eq!(tile("factory", "Factory Droid"), (true, None));
         assert_eq!(tile(CUSTOM, "Harbor AI"), (false, Some("H".into())));
         // A logo of a tool that isn't a service in the list stays out.
         assert_eq!(tile("goose", "Goose"), (false, Some("G".into())));

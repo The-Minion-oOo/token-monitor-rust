@@ -3,7 +3,7 @@ use super::super::token_rate::{amount, reading};
 use super::super::{Palette, dashboard_work, motion, rate_chart};
 use super::status_label;
 use crate::desktop_locale::{self, Text, phrase};
-use crate::desktop_look::{self, Look, bold, bold_font, icons, paint, scaled};
+use crate::desktop_look::{self, Look, bold_font, capitals, icons, paint, scaled};
 use crate::live_rate::{Counters, HISTORY, ModelRate, RateUnit, Velocity};
 use eframe::egui::{self, Pos2, Rect, RichText, Ui, epaint, vec2};
 use std::time::Instant;
@@ -26,13 +26,10 @@ pub(super) fn card(
         .map(|(usage, _)| usage)
         .or(velocity.sampled.then(Counters::default));
     ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().interact_size.y = 15.0;
     ui.horizontal(|ui| {
-        let title = language.text(Text::DashboardLiveVelocity).to_uppercase();
-        ui.label(
-            bold(ui, title)
-                .size(scaled(ui, 11.0))
-                .color(palette.secondary),
-        );
+        let title = language.text(Text::DashboardLiveVelocity);
+        ui.label(capitals(ui, title, 11.0, 0.04).color(palette.secondary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let status = if running > 0 {
                 dashboard_work::active_text(language, running)
@@ -57,12 +54,12 @@ pub(super) fn card(
     });
     ui.add_space(8.0);
     let mut switched = false;
-    let overview = ui.available_width() - 14.0;
-    let chart = (overview * 0.46).max(110.0);
+    let width = ui.available_width();
+    let chart = (width * 0.46).max(110.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.vertical(|ui| {
-            ui.set_width((overview - chart).max(0.0));
+            ui.set_width((width - 14.0 - chart).max(0.0));
             ui.scope(|ui| {
                 if !live {
                     ui.multiply_opacity(0.68);

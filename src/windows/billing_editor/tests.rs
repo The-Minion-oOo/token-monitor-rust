@@ -306,7 +306,7 @@ fn the_total_of_a_ledger_counts_entries_dated_ahead() {
         overview: &Overview::new(records, &key),
         key: &key,
     };
-    let editor = edit(&saved);
+    let mut editor = edit(&saved);
     let ctx = egui::Context::default();
     let (texts, _) = super::super::usage_rows::tests::frame(&ctx, Vec::new(), |ui| {
         editor.head(ui, data);
@@ -315,7 +315,7 @@ fn the_total_of_a_ledger_counts_entries_dated_ahead() {
     let facts = facts.filter(|text| text.contains("Topped up"));
     assert_eq!(
         facts.collect::<Vec<_>>(),
-        ["Since Jan 1 · Topped up $17.50"]
+        ["Since Jan 1, 2026 · Topped up $17.50"]
     );
 }
 
@@ -397,7 +397,7 @@ fn a_date_is_picked_from_a_month_and_clearing_it_means_auto() {
     let nodes = draw(&mut editor, Vec::new());
     assert!(!nodes.iter().any(|(_, node)| node.label() == Some(&next)));
     let field = nodes.iter().filter(|(_, node)| {
-        node.role() == egui::accesskit::Role::TextInput && node.value() == Some("2026-02-23")
+        node.role() == egui::accesskit::Role::TextInput && node.value() == Some("Feb 23, 2026")
     });
     let field = field.map(|(id, _)| *id).next().unwrap();
     let focus = egui::accesskit::ActionRequest {
@@ -432,4 +432,21 @@ fn a_date_is_picked_from_a_month_and_clearing_it_means_auto() {
     let cleared = save(&mut editor).unwrap();
     assert_eq!(cleared.periods[0].terms.next_renewal_override, None);
     assert_eq!(cleared.next_renewal(today), Some(day("2026-02-28")));
+}
+
+#[test]
+fn a_typed_date_follows_the_language() {
+    for language in crate::desktop_locale::Language::CHOICES {
+        let format = language.typed_date();
+        let written = day("2026-02-03").format(format).to_string();
+        assert_eq!(typed_day(&written, format), Some(day("2026-02-03")));
+    }
+    assert_eq!(typed_day("2/3/2026", "%m/%d/%Y"), Some(day("2026-02-03")));
+    assert_eq!(
+        typed_day("2026. 2. 3", "%Y. %m. %d."),
+        Some(day("2026-02-03"))
+    );
+    for text in ["2/3/26", "2/30/2026", "2026-02-03", ""] {
+        assert_eq!(typed_day(text, "%m/%d/%Y"), None, "{text}");
+    }
 }

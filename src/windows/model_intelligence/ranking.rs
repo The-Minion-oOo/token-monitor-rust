@@ -141,7 +141,7 @@ impl List {
             }
             None => Arc::default(),
         };
-        let columns = Arc::new(widths(ui, page, &rows, room));
+        let columns = Arc::new(widths(ui, page, &rows, view.sort, room));
         if let Some(list) = &mut view.list {
             list.widths = Some(Widths {
                 room,
@@ -284,7 +284,7 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
 }
 
 /// The width of every column. Hidden ones have none.
-fn widths(ui: &Ui, page: &Page<'_>, list: &[usize], room: f32) -> [f32; 8] {
+fn widths(ui: &Ui, page: &Page<'_>, list: &[usize], sort: Column, room: f32) -> [f32; 8] {
     let narrow = room <= NARROW - 36.0;
     let padding = match room {
         ..444.0 => 8.0,
@@ -300,10 +300,11 @@ fn widths(ui: &Ui, page: &Page<'_>, list: &[usize], room: f32) -> [f32; 8] {
         if narrow && matches!(column, Column::Input | Column::Output) {
             return 0.0;
         }
-        let title = head_text(ui, page.look, &column.title(page), Color32::WHITE)
-            .size()
-            .x
-            + 10.0;
+        let mut title = column.title(page);
+        if sort == column {
+            title.push_str(" ↓");
+        }
+        let title = head_text(ui, page.look, &title, Color32::WHITE).size().x;
         let rows = list.iter().map(|index| &page.rows[*index]);
         padding
             + match column {
@@ -325,7 +326,7 @@ fn widths(ui: &Ui, page: &Page<'_>, list: &[usize], room: f32) -> [f32; 8] {
                     let names = rows.map(name).fold(0.0, f32::max);
                     title.max(names + 21.0 + 14.0 + 48.0)
                 }
-                Column::Score(_) => title.max(widest(&mut ["00000".to_owned()].into_iter())),
+                Column::Score(_) => title.max(score_width(ui)),
                 _ => {
                     let prices = rows.filter_map(|row| column.value(row));
                     title.max(widest(&mut prices.map(|price| page.money(price))))
@@ -340,6 +341,12 @@ fn widths(ui: &Ui, page: &Page<'_>, list: &[usize], room: f32) -> [f32; 8] {
         *width *= spread;
     }
     widths
+}
+
+/// Scores end below each other in a box this wide, which is in the middle of the column.
+fn score_width(ui: &Ui) -> f32 {
+    let zeros = galley(ui, "00000", 12.0, false, Color32::WHITE, f32::INFINITY);
+    zeros.size().x
 }
 
 fn head_text(ui: &Ui, look: Look, title: &str, color: Color32) -> Arc<Galley> {
@@ -479,13 +486,14 @@ fn row(
     painter.rect_filled(rect, 0, look.overlay(shade));
     let middle = rect.center().y;
     let cells = cells(rect, widths);
+    let scores = score_width(ui);
     let paint = |cell: Rect, column: Column, value: String, strong: bool, color: Color32| {
         let value = galley(ui, value, 12.0, strong, color, f32::INFINITY);
-        let at = pos2(
-            start(cell, column, value.size().x),
-            middle - value.size().y / 2.0,
-        );
-        painter.galley(at, value, color);
+        let left = match column {
+            Column::Score(_) => cell.center().x + scores / 2.0 - value.size().x,
+            _ => start(cell, column, value.size().x),
+        };
+        painter.galley(pos2(left, middle - value.size().y / 2.0), value, color);
     };
     let ranks = &page.places[sorted as usize];
     let rank = model.score(sorted);
@@ -608,7 +616,7 @@ fn pin(ui: &mut Ui, page: &Page<'_>, row: &Ranked<'_>, at: egui::Pos2, over: boo
     };
     let line = Stroke::new(1.0, line);
     let painter = ui.painter();
-    painter.rect(rect, 6, look.overlay(0.045), line, StrokeKind::Inside);
+    crate::desktop_look::bordered(painter, rect, 6, look.overlay(0.045), line);
     painter.galley_with_override_text_color(rect.min + vec2(7.0, 2.0), label, color);
     pin.on_hover_text(&name).clicked()
 }

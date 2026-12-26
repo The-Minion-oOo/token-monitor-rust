@@ -10,10 +10,9 @@ use super::appearance::Palette;
 use super::billing_services;
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
-use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Credits, Kind, Provider, Quota, State, Status, Window, reading};
-use super::limit_settings;
+use super::limit_settings::{self, QuotaHistory};
 use super::reset_forecast;
 use super::subscriptions::Binding;
 use super::tool_limits;
@@ -30,6 +29,7 @@ impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
         self.plugins.show_quota_alert(ui);
         self.reset_forecast.follow(ui.ctx());
+        self.limit_settings.keep_history_windows(ui.ctx());
         match page(ui, &self.limit_accounts) {
             Some(CODEX) => {
                 self.codex_limits.refresh(ui.ctx());
@@ -112,6 +112,18 @@ impl Account {
 
     pub(super) fn details(&self) -> Option<&limit_readings::Account> {
         self.quota.as_ref()?.accounts.first()
+    }
+
+    /// The same number after a restart, which doesn't say whose account it is.
+    fn id(&self) -> u64 {
+        use sha2::{Digest, Sha256};
+        let details = self.details();
+        let key = details.and_then(|own| own.key.as_ref().map(|key| key.key.clone()));
+        let key = key.or_else(|| details?.origin.as_ref()?.key.clone());
+        let key = key.unwrap_or_else(|| format!("{:?}", self.slot));
+        let hash = Sha256::digest(key.as_bytes());
+        let (first, _) = hash.split_first_chunk().expect("a hash has 32 bytes");
+        u64::from_be_bytes(*first)
     }
 
     /// What tells it from the other accounts of its provider.
@@ -340,6 +352,20 @@ pub(super) fn billing_accounts(
     named.collect()
 }
 
+/// The readings of the accounts for the surfaces outside the window, which can show one of them.
+pub(super) fn owned(accounts: &[Account]) -> impl Iterator<Item = Quota> {
+    accounts.iter().filter_map(|account| {
+        let mut quota = account.quota.clone()?;
+        let other = |other: &Account| other.provider == account.provider && other.signed_in;
+        quota.owner = limit_readings::Owner {
+            id: account.id(),
+            name: account.name.clone(),
+            away: !account.signed_in && accounts.iter().any(other),
+        };
+        Some(quota)
+    })
+}
+
 /// The text beside a provider without a current reading.
 pub(super) fn status_text(status: Status) -> &'static str {
     match status {
@@ -467,7 +493,7 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
             for (index, own) in accounts.chunk_by(same).enumerate() {
                 let id = own[0].entry().id;
                 let block = ui.push_id(id, |ui| {
-                    ui.add_space(if index == 0 { 0.0 } else { 12.0 });
+                    ui.add_space(if index == 0 { -1.0 } else { 12.0 });
                     let button = provider(ui, own);
                     if id == CODEX {
                         reset_forecast::ui(ui, [&font(ui, 11.0), &font(ui, 9.0)]);
@@ -700,6 +726,8 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let color = account.provider.color(Palette::workspace(ui));
     let value_color = name_color(ui, account);
     let windows = account.windows();
+    let top = ui.cursor().min;
+    let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
     let mut rest = windows.as_slice();
     let mut first = true;
     while let [window, after @ ..] = rest {
@@ -722,21 +750,19 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             let min = egui::pos2(left, rect.top());
             let rect = Rect::from_min_size(min, vec2(width, rect.height()));
             meter(ui, rect, window, color, value_color);
-            let id = ui.scope_id().with(("window", &window.label, window.owner));
-            let response = ui.interact(rect, id, Sense::hover());
-            let past = |quota| Chart::new(quota, window, Utc::now());
-            if window.used.is_some() || window.detail.is_some() {
-                response.on_hover_ui(|ui| {
-                    if let Some(detail) = &window.detail {
-                        ui.label(language(ui).refill(&DETAILS, detail));
-                    }
-                    if let Some(chart) = account.quota.as_ref().and_then(past) {
-                        history::show(ui, &chart, color);
-                    }
-                });
+            // The history of the account says it too.
+            let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
+            if let Some(detail) = &window.detail
+                && !(card && window.used.is_some())
+            {
+                let id = ui.scope_id().with(("window", &window.label, window.owner));
+                let response = ui.interact(rect, id, Sense::hover());
+                response.on_hover_text(language(ui).refill(&DETAILS, detail));
             }
         }
     }
+    let area = area.with_max_y(ui.min_rect().bottom());
+    history::attach(ui, area, account, &windows, color);
 }
 
 fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: Color32) {

@@ -52,6 +52,8 @@ pub(super) enum Item {
         detail: Detail,
     },
     CacheHit,
+    /// A button that does the same as Refresh in the window.
+    Refresh,
     Limits {
         provider: Provider,
         #[serde(default)]
@@ -66,11 +68,12 @@ pub(super) enum Item {
 }
 
 /// Whose quota the rail shows. Only Codex has a current account, so every other provider
-/// shows the one with the least left.
+/// begins with the one that has the least left.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Headline {
     Lowest,
+    One(u64),
     #[default]
     #[serde(other)]
     Active,
@@ -138,6 +141,7 @@ impl Item {
             Self::LiveRate { .. } => "Live rate",
             Self::Sessions { .. } => "Sessions",
             Self::CacheHit => "Cache hit rate",
+            Self::Refresh => "Refresh",
             Self::Limits { provider, .. } => provider.label(),
         }
     }
@@ -155,7 +159,7 @@ impl Item {
             Self::LiveRate { per_minute } => surface_facts::rate_unit(per_minute),
             Self::CacheHit => "Cache",
             Self::Limits { provider, .. } => provider.short_label(),
-            Self::Sessions { .. } => self.name(),
+            Self::Sessions { .. } | Self::Refresh => self.name(),
         }
     }
 
@@ -174,6 +178,7 @@ impl Item {
             Self::LiveRate { .. } => "RATE",
             Self::Sessions { .. } => "SESSIONS",
             Self::CacheHit => "CACHE",
+            Self::Refresh => "REFRESH",
             Self::Limits { provider, .. } => provider.short_label(),
         }
     }
@@ -193,7 +198,7 @@ impl Item {
         matches!(self, Self::Limits { provider, .. } if provider == wanted)
     }
 
-    fn options(&mut self, ui: &mut Ui) {
+    fn options(&mut self, ui: &mut Ui, quotas: &[Quota], hidden: &mut Vec<u64>) {
         match self {
             Self::Usage { show_cost, .. } => {
                 note(
@@ -224,6 +229,7 @@ impl Item {
                 choices(ui, "Rail cell shows", detail, &details);
             }
             Self::CacheHit => note(ui, "Today's input tokens that came from the cache."),
+            Self::Refresh => note(ui, "Refreshes usage and limits without opening the app."),
             Self::Limits {
                 provider,
                 window,
@@ -236,12 +242,43 @@ impl Item {
                     switch_row(ui, "Show recent sessions in card", show_sessions);
                 }
                 pick(ui, "Quota window", window, &Choice::ALL);
-                if *provider == Provider::CODEX {
-                    let accounts = [
-                        (Headline::Active, "Current account"),
-                        (Headline::Lowest, "Lowest remaining"),
-                    ];
+                let own: Vec<_> = quotas
+                    .iter()
+                    .filter(|quota| quota.provider == *provider)
+                    .map(|quota| &quota.owner)
+                    .collect();
+                let one = match *account {
+                    Headline::One(id) => id,
+                    _ => own.first().map_or(0, |owner| owner.id),
+                };
+                let codex = *provider == Provider::CODEX;
+                let mut accounts = vec![(Headline::Lowest, "Lowest remaining")];
+                if codex {
+                    accounts.insert(0, (Headline::Active, "Current account"));
+                } else if *account == Headline::Active {
+                    *account = Headline::Lowest;
+                }
+                if own.len() > 1 || matches!(account, Headline::One(_)) {
+                    accounts.push((Headline::One(one), "Specific account"));
+                }
+                if accounts.len() > 1 {
                     choices(ui, "Rail value", account, &accounts);
+                }
+                if let Headline::One(id) = account {
+                    limit_readings::account_menu(ui, id, &own);
+                }
+                if own.len() > 1 || own.iter().any(|owner| hidden.contains(&owner.id)) {
+                    note(ui, "Accounts shown");
+                    let names = limit_readings::account_names(ui, &own);
+                    for (owner, name) in own.iter().zip(&names) {
+                        let mut on = !hidden.contains(&owner.id);
+                        if switch_row(ui, name, &mut on) {
+                            hidden.retain(|id| *id != owner.id);
+                            if !on {
+                                hidden.push(owner.id);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -265,6 +302,7 @@ pub(super) fn editor(
     items: &[Item],
     automatic: bool,
     quotas: &[Quota],
+    hidden: &mut Vec<u64>,
 ) -> Option<Option<Vec<Item>>> {
     let mut next = items.to_vec();
     let marks = items.iter().map(|item| match item {
@@ -286,7 +324,7 @@ pub(super) fn editor(
         ui,
         &mut next,
         |item| item.name(),
-        |ui, item| item.options(ui),
+        |ui, item| item.options(ui, quotas, hidden),
         |ui| {
             let missing = |choices: Vec<Item>| -> Vec<_> {
                 let missing = |item: &Item| !items.iter().any(|other| other.same(*item));
@@ -308,6 +346,7 @@ pub(super) fn editor(
                 ("Limits", missing(limits.map(Item::limits).collect())),
                 ("Usage", missing(usage.into_iter().chain(rates).collect())),
                 ("Sessions", missing(vec![sessions])),
+                ("Actions", missing(vec![Item::Refresh])),
             ];
             if groups.iter().all(|(_, items)| items.is_empty()) {
                 note(ui, "Everything available is already in the dock.");
@@ -377,6 +416,8 @@ pub(super) struct Cell {
     pub(super) running: bool,
     /// The quota is an old one of another computer, so it warns of nothing.
     pub(super) stale: bool,
+    /// It has the picture of a button in place of a value.
+    pub(super) button: bool,
     pub(super) title: String,
     pub(super) hint: &'static str,
     pub(super) rows: Vec<Line>,
@@ -396,6 +437,11 @@ pub(super) struct Style {
     pub(super) history: bool,
     /// The reset forecast for Codex, while it is on.
     pub(super) forecast: Option<String>,
+    /// The ring of a tool at work turns.
+    pub(super) running: bool,
+    pub(super) mask_emails: bool,
+    /// The accounts that the dock leaves out.
+    pub(super) hidden: Vec<u64>,
 }
 
 pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
@@ -428,6 +474,7 @@ impl Item {
             left: None,
             running: false,
             stale: false,
+            button: false,
             title: language.phrase(self.name()).into(),
             hint: language.phrase("Click to open Home"),
             rows: Vec::new(),
@@ -536,6 +583,12 @@ impl Item {
                     cell.rows.push(text.to_owned().into());
                 }
             }
+            Self::Refresh => {
+                cell.title = language.phrase("Refresh usage and limits").into();
+                cell.hint = language.phrase("Click to refresh");
+                cell.button = true;
+                cell.value = language.phrase("Refresh Now").into();
+            }
             Self::Limits {
                 provider,
                 window,
@@ -549,16 +602,24 @@ impl Item {
                 if style.automatic {
                     cell.label = "Quota";
                 }
-                let own = |quota: &&Quota| quota.provider == provider;
+                let own = |quota: &&Quota| {
+                    quota.provider == provider && !style.hidden.contains(&quota.owner.id)
+                };
                 let own = facts.quotas.iter().filter(own);
                 let accounts = own.clone().count();
                 let current = provider == Provider::CODEX && account == Headline::Active;
-                let lowest = limit_readings::lowest_account(facts.quotas, Some(provider), window);
-                let shown = lowest.map(|(quota, _)| quota).filter(|_| !current);
-                if let Some(quota) = shown.or_else(|| limit_readings::find(facts.quotas, provider))
-                {
+                let lowest = limit_readings::lowest_account(own.clone(), Some(provider), window);
+                let shown = match account {
+                    Headline::One(id) => own.clone().find(|quota| quota.owner.id == id),
+                    _ => lowest.map(|(quota, _)| quota).filter(|_| !current),
+                };
+                if let Some(quota) = shown.or_else(|| limit_readings::find(own.clone(), provider)) {
                     // Another account can be the lowest after any of them changes.
-                    let until = own.map(|quota| quota.until).min().unwrap_or(quota.until);
+                    let until = own
+                        .clone()
+                        .map(|quota| quota.until)
+                        .min()
+                        .unwrap_or(quota.until);
                     let wait = (until - now).to_std().unwrap_or_default();
                     expiry = Some(Instant::now() + wait);
                     if let Some(window) = quota.headline(window) {
@@ -573,21 +634,37 @@ impl Item {
                         let parts = [language.phrase("Stale")].into_iter().chain(device);
                         cell.rows.push(parts.collect::<Vec<_>>().join(" · ").into());
                     }
+                    let name = |quota: &Quota| {
+                        let index = own.clone().position(|other| other == quota);
+                        let index = index.unwrap_or(0);
+                        quota.owner.label(language, index, style.mask_emails)
+                    };
                     if accounts > 1 {
-                        let label = if current {
-                            language.phrase("Current account").into()
-                        } else {
-                            language.fill("Lowest of {count} accounts", &[("count", &accounts)])
+                        let label = match account {
+                            Headline::One(_) => name(quota),
+                            _ if current => language.phrase("Current account").into(),
+                            _ => {
+                                language.fill("Lowest of {count} accounts", &[("count", &accounts)])
+                            }
                         };
                         cell.rows.push(label.into());
                     }
-                    let rows = quota.windows.iter().take(5).map(|window| Line {
-                        tool: None,
-                        text: window.row(language, style.show_used),
-                        meter: meter(window, style),
-                        history: Chart::new(quota, window, now).filter(|_| style.history),
-                    });
-                    cell.rows.extend(rows);
+                    let rows = |quota: &Quota, most| -> Vec<Line> {
+                        let line = |window: &limit_readings::Window| Line {
+                            tool: None,
+                            text: window.row(language, style.show_used),
+                            meter: meter(window, style),
+                            history: Chart::new(quota, window, now).filter(|_| style.history),
+                        };
+                        quota.windows.iter().take(most).map(line).collect()
+                    };
+                    cell.rows
+                        .extend(rows(quota, if accounts > 1 { 2 } else { 5 }));
+                    // The other accounts follow with their names.
+                    for other in own.clone().filter(|other| *other != quota).take(2) {
+                        cell.rows.push(name(other).into());
+                        cell.rows.extend(rows(other, 2));
+                    }
                 } else {
                     let empty = if provider == Provider::CODEX {
                         "No recent local quota reading"
@@ -604,7 +681,7 @@ impl Item {
                 };
                 let sessions = snapshot.map_or(&[][..], |snapshot| &snapshot.sessions);
                 let running = running(sessions, now).filter(|(row, _)| row.tool == tool);
-                for (_, ends) in running {
+                for (_, ends) in running.filter(|_| style.running) {
                     cell.running = true;
                     expiry = [expiry, ends].into_iter().flatten().min();
                 }
@@ -774,6 +851,9 @@ pub(super) mod tests {
             automatic,
             history: true,
             forecast: None,
+            running: true,
+            mask_emails: false,
+            hidden: Vec::new(),
         }
     }
 
@@ -809,8 +889,53 @@ pub(super) mod tests {
                     detail: Detail::Tools,
                 },
                 Item::CacheHit,
+                Item::Refresh,
             ])
             .collect()
+    }
+
+    #[test]
+    fn a_card_lists_the_accounts_that_are_not_hidden() {
+        use crate::windows::limit_readings::{Owner, Window, tests::quota};
+        let account = |id, used| {
+            let mut quota = quota(Provider::CLAUDE, vec![Window::timed(300, used, None)]);
+            quota.owner = Owner {
+                id,
+                name: Some(format!("{id}@example.com")),
+                away: false,
+            };
+            quota
+        };
+        let quotas = [account(1, 30.0), account(2, 80.0), account(3, 50.0)];
+        let read = |account, hidden: &[u64]| {
+            let item = Item::Limits {
+                provider: Provider::CLAUDE,
+                window: Choice::Primary,
+                account,
+                show_usage: false,
+                show_sessions: false,
+            };
+            let mut style = style(false, false);
+            (style.hidden, style.mask_emails) = (hidden.to_vec(), true);
+            with_facts(None, |facts| {
+                let facts = &Facts {
+                    quotas: &quotas,
+                    ..*facts
+                };
+                let (cell, _) = item.cell(facts, &style, Utc::now());
+                let rows: Vec<_> = cell.rows.into_iter().map(|row| row.text).collect();
+                (cell.value, rows.join("|"))
+            })
+        };
+        let (value, rows) = read(Headline::Lowest, &[]);
+        assert_eq!(value, "20%");
+        assert!(rows.starts_with("Lowest of 3 accounts|5h 20% left|***@example.com|5h 70% left"));
+        let (value, rows) = read(Headline::Lowest, &[2]);
+        assert_eq!(value, "50%");
+        assert!(rows.starts_with("Lowest of 2 accounts") && !rows.contains("20%"));
+        assert_eq!(read(Headline::One(1), &[2]).0, "70%");
+        // A hidden choice falls back to one that is shown.
+        assert_eq!(read(Headline::One(2), &[2, 3]).0, "70%");
     }
 
     fn read(item: Item, show_used: bool, automatic: bool) -> (Cell, Option<Instant>) {
@@ -1051,7 +1176,7 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(edited) = editor(ui, items, *automatic, &[]) {
+                if let Some(edited) = editor(ui, items, *automatic, &[], &mut Vec::new()) {
                     *automatic = edited.is_none();
                     *items = edited.unwrap_or_else(|| vec![Item::TODAY, Item::RECENT, Item::QUOTA]);
                 }
@@ -1117,7 +1242,7 @@ pub(super) mod tests {
         assert_eq!(items, [Item::TODAY, Item::RECENT, Item::QUOTA]);
 
         let labels = drawn(|ui| {
-            assert_eq!(editor(ui, &[], false, &[]), None);
+            assert_eq!(editor(ui, &[], false, &[], &mut Vec::new()), None);
         });
         assert!(
             labels
@@ -1141,7 +1266,7 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(Some(edited)) = editor(ui, items, false, &[]) {
+                if let Some(Some(edited)) = editor(ui, items, false, &[], &mut Vec::new()) {
                     *items = edited;
                 }
             });

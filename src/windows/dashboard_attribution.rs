@@ -1,10 +1,10 @@
 use super::activity_stage::Metric;
 use super::appearance::Palette;
 use super::dashboard_details::Item;
-use super::dashboard_drawer::{self as drawer, BarRow, Mark};
+use super::dashboard_drawer::{self as drawer, BarRow, Mark, OVERVIEW_COLUMNS};
 use super::{currency, detail_tokens, model_settings};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{bold, rows as controls, scaled};
+use crate::desktop_look::{bold, capitals, heavy_font, rows as controls, scaled};
 use crate::scanner_report::ModelUsage;
 use crate::usage::{ByTool, ModelReport, Tool, dashboard_token_parts};
 use eframe::egui::{self, RichText, Ui};
@@ -307,8 +307,8 @@ impl View {
         let mut open = None;
         for (index, (heading, rows)) in groups.into_iter().enumerate() {
             ui.add_space(if index == 0 { 10.0 } else { 14.0 });
-            let heading = language.text(heading).to_uppercase();
-            let heading = bold(ui, heading).size(scaled(ui, 10.0));
+            let heading =
+                capitals(ui, language.text(heading), 10.0, 0.06).font(heavy_font(ui, 10.0));
             ui.label(heading.color(palette.secondary));
             ui.add_space(3.0);
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -373,6 +373,7 @@ impl View {
             color,
             value: &value,
             share: &share_text(share),
+            columns: OVERVIEW_COLUMNS,
         };
         bar.button(ui, ("attribution-row", row.key.id()), 30.0)
             .on_hover_text(&row.label)

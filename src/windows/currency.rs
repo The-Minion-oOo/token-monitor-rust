@@ -2,10 +2,11 @@ mod feed;
 
 use super::profile_json;
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
-use crate::desktop_look::rows::{menu_with, note, text_edit};
+use crate::desktop_look::icons;
+use crate::desktop_look::rows::{choices, icon_button, menu_with, note, text_edit};
 use crate::desktop_ui::Compact;
 use chrono::{DateTime, NaiveDate, Utc};
-use eframe::egui::{self, Context, Ui};
+use eframe::egui::{Context, Role, Ui, WidgetInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -395,6 +396,8 @@ pub(super) struct Settings {
     pending: Option<Receiver<Result<RateCache, ()>>>,
     retry_at: Option<Instant>,
     unreadable: bool,
+    /// How the last download went.
+    feed: Option<&'static str>,
     message: Option<&'static str>,
 }
 
@@ -408,6 +411,7 @@ impl Settings {
             pending: None,
             retry_at: None,
             unreadable: false,
+            feed: None,
             message: None,
         };
         if settings.load().is_err() {
@@ -479,17 +483,39 @@ impl Settings {
     /// Saves another currency with the rate it already had. Returns whether it is saved now.
     pub(super) fn choose(&mut self, code: &str) -> bool {
         self.draft = Currency::find(code);
-        let known = self.saved.overrides.get(self.draft.code);
-        self.input = known.map_or_else(String::new, ToString::to_string);
-        self.message = Some(self.save().unwrap_or_else(|error| error));
+        self.input = self.saved_input();
+        self.store();
+        // After a failed save the field belongs to the earlier currency again.
+        self.input = self.saved_input();
         self.saved.currency == code
+    }
+
+    /// Saves a rate whose field closed while it was being typed.
+    pub(super) fn settle(&mut self) {
+        let manual = self.saved.overrides.contains_key(self.draft.code);
+        if manual && self.input.trim() != self.saved_input() {
+            self.store();
+            self.input = self.saved_input();
+        }
+    }
+
+    fn saved_input(&self) -> String {
+        let known = self.saved.overrides.get(self.draft.code);
+        known.map_or_else(String::new, ToString::to_string)
+    }
+
+    /// Saves what is entered. The currency goes back to the saved one when that fails.
+    fn store(&mut self) {
+        self.message = self.save().unwrap_or_else(Some);
+        self.draft = Currency::find(&self.saved.currency);
     }
 
     fn automatic(&self) -> bool {
         self.saved.currency != "USD" && !self.saved.overrides.contains_key(&self.saved.currency)
     }
 
-    fn save(&mut self) -> Result<&'static str, &'static str> {
+    /// Returns what there is to say about a save that worked.
+    fn save(&mut self) -> Result<Option<&'static str>, &'static str> {
         let field = self.input.trim();
         let rate = if self.draft.code == "USD" || field.is_empty() {
             None
@@ -502,18 +528,19 @@ impl Settings {
                     .ok_or("Enter a positive rate or leave the field blank.")?,
             )
         };
-        let mut saved_message = "Currency saved.";
+        let mut saved_message = None;
         if self.unreadable {
             // The file may hold manual rates that never reached this window.
             let path = self.path.clone();
             match profile_json::recover(&path, |_| self.load()) {
                 Ok(Some(())) => {
-                    return Err("Loaded the saved currency settings. Check them and save again.");
+                    return Err("Loaded the saved currency settings. Check them and choose again.");
                 }
                 Ok(None) => {
                     self.unreadable = false;
-                    saved_message =
-                        "Currency saved. The unreadable settings file was kept beside the new one.";
+                    saved_message = Some(
+                        "Currency saved. The unreadable settings file was kept beside the new one.",
+                    );
                 }
                 Err(_) => return Err("Could not read saved currency settings. Try again."),
             }
@@ -547,7 +574,7 @@ impl Settings {
             .is_ok()
         {
             self.pending = Some(receiver);
-            self.message = Some("Refreshing exchange rates…");
+            self.feed = Some("Refreshing exchange rates…");
         } else {
             self.finish(Err(()));
         }
@@ -556,7 +583,7 @@ impl Settings {
     fn finish(&mut self, result: Result<RateCache, ()>) {
         self.pending = None;
         self.retry_at = Some(Instant::now() + RETRY_DELAY);
-        self.message = Some(match result {
+        self.feed = match result {
             Ok(cache)
                 if self
                     .saved
@@ -564,21 +591,24 @@ impl Settings {
                     .as_ref()
                     .is_some_and(|saved| saved.complete() && cache.date < saved.date) =>
             {
-                "The feed returned older rates. Using the last downloaded rate."
+                Some("The feed returned older rates. Using the last downloaded rate.")
             }
             Ok(cache) => {
                 self.saved.cache = Some(cache);
-                if !self.unreadable && profile_json::write(&self.path, &self.saved).is_ok() {
-                    "Exchange rates refreshed."
-                } else {
-                    "Exchange rates refreshed. Could not save them for offline use."
-                }
+                (self.unreadable || profile_json::write(&self.path, &self.saved).is_err())
+                    .then_some("Exchange rates refreshed. Could not save them for offline use.")
             }
-            Err(()) => "Could not refresh exchange rates. Using the available rate.",
-        });
+            Err(()) => Some("Could not refresh exchange rates. Using the available rate."),
+        };
     }
 
-    pub(super) fn poll(&mut self, ctx: &Context) {
+    /// Whether rates are of use: for the shown currency, one that was shown before or a record.
+    fn wanted(&self, billed: bool) -> bool {
+        self.automatic() || billed || self.saved.cache.is_some()
+    }
+
+    /// `billed`: a subscription or a top-up is recorded in another currency than dollars.
+    pub(super) fn poll(&mut self, ctx: &Context, billed: bool) {
         if let Some(job) = &self.pending {
             match job.try_recv() {
                 Ok(result) => self.finish(result),
@@ -587,7 +617,7 @@ impl Settings {
             }
         }
         if self.pending.is_none()
-            && self.automatic()
+            && self.wanted(billed)
             && self.retry_at.is_none_or(|next| Instant::now() >= next)
             && self
                 .saved
@@ -600,56 +630,69 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        let previous = self.draft.code;
+        let mut chosen = self.draft;
         menu_with(ui, "Currency", self.draft.label, |ui| {
             for currency in CURRENCIES {
                 let label = phrase(ui, currency.label);
-                ui.selectable_value(&mut self.draft, currency, label);
+                ui.selectable_value(&mut chosen, currency, label);
             }
         });
-        if self.draft.code != previous {
-            self.input = self
-                .saved
-                .overrides
-                .get(self.draft.code)
-                .map_or_else(String::new, ToString::to_string);
+        if chosen != self.draft {
+            self.choose(chosen.code);
         }
-        if self.draft.code != "USD" {
-            let rate_label = ui.label(fill(
-                ui,
-                "Manual exchange rate to {currency}",
-                &[("currency", &self.draft.code)],
-            ));
-            ui.horizontal(|ui| {
-                ui.label("1 USD =");
-                ui.add(
-                    text_edit(&mut self.input)
-                        .hint_text(phrase(ui, "Automatic"))
+        let code = self.draft.code;
+        if code != "USD" {
+            let was = self.saved.overrides.contains_key(code);
+            let mut manual = was;
+            let modes = [(false, "Auto"), (true, "Manual")];
+            choices(ui, "Exchange rate", &mut manual, &modes);
+            if manual != was {
+                // A rate of one's own starts at the one in use.
+                self.input = if manual {
+                    self.display_for(code).rate.to_string()
+                } else {
+                    String::new()
+                };
+                self.store();
+                self.input = self.saved_input();
+            }
+            if manual {
+                ui.horizontal(|ui| {
+                    note(ui, "1 USD =");
+                    let name = fill(
+                        ui,
+                        "Manual exchange rate to {currency}",
+                        &[("currency", &code)],
+                    );
+                    let field = text_edit(&mut self.input)
                         .desired_width(115.0)
-                        .char_limit(32),
-                )
-                .labelled_by(rate_label.id);
-                ui.label(self.draft.code);
-            });
+                        .char_limit(32);
+                    let field = ui.add(field);
+                    let enabled = field.enabled();
+                    field.widget_info(|| WidgetInfo::labeled(Role::TextInput, enabled, &name));
+                    note(ui, code);
+                    if field.lost_focus() && self.input.trim() != self.saved_input() {
+                        self.store();
+                    }
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    note(
+                        ui,
+                        self.display().source_label(desktop_locale::language(ui)),
+                    );
+                    if self.pending.is_none() {
+                        let refresh = icon_button(ui, icons::REFRESH, phrase(ui, "Refresh rates"));
+                        if refresh.clicked() {
+                            self.refresh(ui.ctx());
+                        }
+                    }
+                });
+                if let Some(message) = self.feed {
+                    note(ui, message);
+                }
+            }
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(phrase(ui, "Save currency")).clicked() {
-                self.message = Some(self.save().unwrap_or_else(|error| error));
-            }
-            if ui
-                .add_enabled(
-                    self.automatic() && self.pending.is_none(),
-                    egui::Button::new(phrase(ui, "Refresh rates")),
-                )
-                .clicked()
-            {
-                self.refresh(ui.ctx());
-            }
-        });
-        note(
-            ui,
-            self.display().source_label(desktop_locale::language(ui)),
-        );
         if let Some(message) = self.message {
             note(ui, message);
         }
@@ -706,6 +749,50 @@ mod tests {
         }
         let spanish = view("USD", 1.0).hidden_amount(Language::Spanish, 0.00001);
         assert_eq!(spanish.unwrap(), "$0,000010");
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_rate_with_its_own_currency() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        for (code, rate) in [("JPY", "150"), ("EUR", "0.9")] {
+            assert!(settings.choose(code));
+            settings.input = rate.into();
+            settings.store();
+        }
+        let file = settings.path.clone();
+        settings.path = root.path().join("missing").join("display-currency.json");
+        fs::write(root.path().join("missing"), "").unwrap();
+        assert!(!settings.choose("JPY"));
+        assert_eq!((settings.code(), &*settings.input), ("EUR", "0.9"));
+        settings.path = file;
+        settings.settle();
+        assert_eq!(settings.saved.overrides["EUR"], 0.9);
+        assert_eq!(settings.saved.overrides["JPY"], 150.0);
+    }
+
+    #[test]
+    fn a_typed_rate_is_saved_when_its_field_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        settings.choose("EUR");
+        settings.input = "0.8".into();
+        // The rate is automatic, so the field isn't there.
+        settings.settle();
+        assert!(settings.automatic());
+        settings.store();
+        settings.input = " 0.85 ".into();
+        settings.settle();
+        let rate = |settings: &Settings| settings.saved.overrides.get("EUR").copied();
+        assert_eq!(rate(&Settings::open(root.path())), Some(0.85));
+        // What isn't a rate leaves the saved one.
+        settings.input = "abc".into();
+        settings.settle();
+        assert_eq!((rate(&settings), &*settings.input), (Some(0.85), "0.85"));
+        // An empty field means the automatic rate, as in Javis.
+        settings.input.clear();
+        settings.settle();
+        assert!(settings.automatic());
     }
 
     #[test]
@@ -781,6 +868,10 @@ mod tests {
         let mut settings = Settings::open(&root);
         assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70");
         assert!(!settings.automatic());
+        // Rates that were in use once stay up to date, also while dollars are shown.
+        assert!(settings.wanted(false));
+        let fresh = Settings::open(&root.join("new"));
+        assert!(!fresh.wanted(false) && fresh.wanted(true));
         settings.input = "NaN".into();
         assert!(settings.save().is_err());
         settings.input.clear();

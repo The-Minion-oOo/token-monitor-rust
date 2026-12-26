@@ -1253,13 +1253,7 @@ fn reset_button(ui: &mut Ui, name: &str) -> egui::Response {
     } else {
         look.line(0.085)
     };
-    ui.painter().rect(
-        rect,
-        7,
-        look.overlay(shade),
-        (1.0, edge),
-        egui::StrokeKind::Inside,
-    );
+    crate::desktop_look::bordered(ui.painter(), rect, 7, look.overlay(shade), (1.0, edge));
     icons::paint(ui.painter(), icons::RESET, rect.shrink(6.0), color);
     reset.on_hover_text(name)
 }

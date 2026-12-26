@@ -110,6 +110,8 @@ pub(crate) struct Status {
     previous: Option<Instant>,
     report: Option<Report>,
     unavailable: bool,
+    /// Whether each service has its logo.
+    pub(crate) icons: bool,
 }
 
 impl Status {
@@ -135,6 +137,7 @@ impl Status {
             previous: None,
             report: None,
             unavailable: false,
+            icons: true,
         }
     }
 
@@ -365,8 +368,15 @@ impl Status {
         }
         #[cfg(not(windows))]
         self.check_row(ui);
-        if self.report.is_some() {
-            ui.ctx().request_repaint_after(AGE_REFRESH);
+        if let Some(report) = &self.report {
+            // The seconds only count on while the window is in use.
+            let recent = Utc::now() - report.checked < chrono::TimeDelta::minutes(1);
+            let wait = if recent && ui.input(|input| input.focused) {
+                Duration::from_secs(1)
+            } else {
+                AGE_REFRESH
+            };
+            ui.ctx().request_repaint_after(wait);
         }
         egui::ScrollArea::vertical()
             .id_salt("provider-status")
@@ -374,7 +384,7 @@ impl Status {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for index in sources {
-                    provider_row(ui, &PROVIDERS[index], self.row(ui, index));
+                    provider_row(ui, &PROVIDERS[index], self.row(ui, index), self.icons);
                 }
             });
     }
@@ -417,7 +427,13 @@ impl Status {
                 ..Row::default()
             };
         };
-        let age = desktop_locale::language(ui).age(report.checked, Utc::now());
+        let now = Utc::now();
+        let seconds = (now - report.checked).num_seconds().max(0);
+        let age = if seconds < 60 {
+            fill(ui, "{seconds}s ago", &[("seconds", &seconds)])
+        } else {
+            desktop_locale::language(ui).age(report.checked, now)
+        };
         let Some(reading) = reading else {
             return Row {
                 headline: phrase(ui, "Status check failed").to_owned(),
@@ -433,8 +449,7 @@ impl Status {
                 phrase(ui, "Maintenance in progress").to_owned()
             }
             None if healthy => phrase(ui, "All systems operational").to_owned(),
-            None if affected.is_empty() => phrase(ui, reading.health.label()).to_owned(),
-            None => affected.clone(),
+            None => phrase(ui, reading.summary()).to_owned(),
         };
         let maintenance = reading.scheduled_maintenance + usize::from(reading.maintenance_active);
         let mut about: Vec<_> = [
@@ -509,7 +524,7 @@ fn provider_logo(provider: &Provider) -> Mark<'static> {
 }
 
 /// The whole row opens the provider's own status page.
-fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
+fn provider_row(ui: &mut Ui, provider: &Provider, row: Row, icons: bool) {
     let look = Look::of(ui);
     let body = TextStyle::Body.resolve(ui.style()).size;
     let size = |points: f32| body * points / 11.0;
@@ -558,9 +573,12 @@ fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
         };
         paint.rect_stroke(shape, 6, Stroke::new(1.0, edge), StrokeKind::Inside);
         paint.galley(shape.min + vec2(7.0, 2.0), pill, color);
-        let center = pos2(rect.left() + 7.0, middle);
-        marks::paint(ui, provider_logo(provider), center, 14.0, look.text);
-        let left = rect.left() + 20.0;
+        let mut left = rect.left();
+        if icons {
+            let center = pos2(left + 7.0, middle);
+            marks::paint(ui, provider_logo(provider), center, 14.0, look.text);
+            left += 20.0;
+        }
         let name = bold(ui, provider.label).size(size(12.0)).color(look.text);
         let name = galley(name, shape.left() - 8.0 - left);
         paint.galley(pos2(left, middle - name.size().y / 2.0), name, look.text);
@@ -856,12 +874,10 @@ mod tests {
     }
 
     #[test]
-    fn every_provider_has_a_logo_except_the_two_without_clear_terms() {
-        let missing = PROVIDERS
-            .iter()
-            .filter(|provider| provider_logo(provider).logo(14.0).is_err());
-        let missing: Vec<_> = missing.map(|provider| provider.id).collect();
-        assert_eq!(missing, ["factory", "zed"]);
+    fn every_provider_has_a_logo() {
+        for provider in &PROVIDERS {
+            assert!(provider_logo(provider).logo().is_ok(), "{}", provider.id);
+        }
     }
 
     #[test]

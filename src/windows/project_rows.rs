@@ -1,4 +1,7 @@
-use super::{detail_tokens, motion, overflow_text, project_shares::Share};
+use super::{
+    detail_tokens, device_icons, display_options::Options, motion, overflow_text,
+    project_shares::Share,
+};
 use crate::desktop_look::{Look, icons, outlined, scaled};
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
@@ -42,7 +45,8 @@ pub(super) fn paint_badge(ui: &Ui, at: egui::Pos2, badge: Arc<egui::Galley>, loo
 
 /// A row with a mark, a name, tokens, a cost and a bar, for one project or one device.
 pub(super) struct Row<'a> {
-    pub(super) icon: icons::Icon,
+    /// The operating system of a device. A project has none and shows a folder.
+    pub(super) system: Option<&'a str>,
     pub(super) title: &'a str,
     /// A short tag after the name.
     pub(super) badge: Option<&'a str>,
@@ -80,8 +84,10 @@ impl Row<'_> {
         };
         let metrics_width =
             (measure(ui, count.clone()).max(measure(ui, cost.clone())) + 4.0).min(width * 0.5);
-        let (head, _) =
-            ui.allocate_exact_size(egui::vec2(width, heading_height(ui)), egui::Sense::hover());
+        // A device sits two pixels closer to its bar than a project.
+        let closer = if self.system.is_some() { 2.0 } else { 0.0 };
+        let height = heading_height(ui) - closer;
+        let (head, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let (track, _) =
             ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), egui::Sense::hover());
         let id = ui.scope_id().with(("breakdown-row", &key));
@@ -101,7 +107,16 @@ impl Row<'_> {
             head.left_center() + egui::vec2(6.0, 0.0),
             egui::Vec2::splat(12.0),
         );
-        icons::paint(ui.painter(), self.icon, mark, main);
+        match self.system {
+            Some(_) if !Options::of(ui.ctx()).tool_icons => {
+                ui.painter().circle_filled(mark.center(), 4.0, look.accent);
+            }
+            Some(system) => {
+                let center = mark.center() - egui::vec2(1.0, 0.0);
+                device_icons::paint_system(ui, system, center, 10.0, main);
+            }
+            None => icons::paint(ui.painter(), icons::PROJECTS, mark, main),
+        }
         let metrics_left = head.right() - metrics_width;
         let badge = self.badge.map(|text| badge(ui, text));
         let tag = badge.as_ref().map_or(0.0, |badge| badge.size().x + 18.0);
@@ -114,7 +129,10 @@ impl Row<'_> {
             paint_badge(ui, egui::pos2(left, head.center().y), badge, look);
         }
 
-        let metrics_rect = Rect::from_min_max(egui::pos2(metrics_left, head.top() + 2.0), head.max);
+        let metrics_rect = Rect::from_min_max(
+            egui::pos2(metrics_left, head.top() + 2.0 - closer / 2.0),
+            head.max,
+        );
         let mut metrics = ui.new_child(
             egui::UiBuilder::new()
                 .scope_id(id.with("metrics"))
@@ -169,7 +187,7 @@ pub(super) fn show(
     let tokens = project.tokens.total();
     let sessions = project.session_count();
     Row {
-        icon: icons::PROJECTS,
+        system: None,
         title,
         badge: None,
         tokens: Some(tokens),
