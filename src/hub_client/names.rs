@@ -99,18 +99,28 @@ async fn remove(client: &Client, job: &Job) -> Outcome {
     let Some(summary) = &job.summary else {
         return Outcome::Waiting;
     };
-    // An agent under the same ID can have sent newer totals, which took the place of the names.
+    // An agent under the same ID can have sent newer totals, which took the place of the names. A
+    // late upload of this app can have brought them back.
     let time = |device: &Value| {
         let time = device["updatedAt"].as_str()?;
         DateTime::parse_from_rfc3339(time).ok()
     };
     let known = serde_json::from_slice(summary).ok().as_ref().and_then(time);
-    if (time(device).zip(known)).is_some_and(|(there, kept)| there > kept) {
-        return Outcome::Cleared;
+    let mut bytes = summary.clone();
+    if let Some(there) = time(device).filter(|there| known.is_some_and(|known| *there > known)) {
+        if !has_names(device) {
+            return Outcome::Cleared;
+        }
+        let Ok(mut newer) = serde_json::from_slice::<Value>(summary) else {
+            return Outcome::Waiting;
+        };
+        let after = there + chrono::TimeDelta::milliseconds(1);
+        newer["updatedAt"] = Value::from(after.to_rfc3339());
+        bytes = newer.to_string().into();
     }
     let upload = Upload {
         device: job.device.as_str().into(),
-        bytes: summary.clone(),
+        bytes,
         daily_bytes: None,
         expires: Utc::now(),
         session_pages: SessionPages::Disabled,
@@ -122,6 +132,15 @@ async fn remove(client: &Client, job: &Job) -> Outcome {
         Ok(_) => Outcome::Cleared,
         Err(_) => Outcome::Waiting,
     }
+}
+
+/// Whether a Hub lists projects or sessions for a device.
+fn has_names(device: &Value) -> bool {
+    let named = |(key, value): (&String, &Value)| {
+        let list = matches!(key.as_str(), "projects" | "sessions");
+        (list && (value.as_object()).is_some_and(|list| !list.is_empty())) || has_names(value)
+    };
+    device.as_object().is_some_and(|all| all.iter().any(named))
 }
 
 #[cfg(all(test, windows))]
@@ -220,6 +239,19 @@ mod tests {
         let kept = runtime.block_on(super::remove(&client, &job(old.to_string().into())));
         assert_eq!(kept, Outcome::Cleared);
         assert_eq!(device()["periods"]["allTime"]["totalTokens"], 90);
+
+        // An upload that was still on its way brought the names back after the last totals.
+        let mut late: Value = serde_json::from_slice(&summary(true)).unwrap();
+        late["updatedAt"] = json!(Utc::now() + chrono::TimeDelta::seconds(5));
+        let upload = Upload {
+            bytes: late.to_string().into(),
+            ..upload
+        };
+        let sent = deliver(&client, &named.endpoint, &upload, false);
+        assert!(runtime.block_on(sent).is_ok());
+        assert!(device().to_string().contains("Shop"));
+        assert_eq!(remove(), Outcome::Cleared);
+        assert!(!device().to_string().contains("Shop"));
 
         // Under an earlier ID the whole device goes, and the next look confirms it.
         let old = Job {

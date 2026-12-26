@@ -97,15 +97,35 @@ impl Pending {
         self.names.is_empty() && self.titles.is_empty()
     }
 
-    fn read(path: &Path) -> Self {
-        match profile_json::read::<Self>(path) {
-            Ok(pending) if pending.version == VERSION => pending,
+    /// Reads what is saved and tells where to save it from now on. The file of another version,
+    /// or one that can't be read now, stays as it is, and this version uses one beside it.
+    fn open(root: &Path) -> (PathBuf, Self) {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Header {
+            version: Option<u64>,
+        }
+        let path = root.join("hub-cleanup.json");
+        let beside = root.join(format!("hub-cleanup.v{VERSION}.json"));
+        let read = |path: &Path| match profile_json::read::<Self>(path) {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 let _ = profile_json::set_aside(path);
                 Self::default()
             }
-            _ => Self::default(),
+            result => result.unwrap_or_default(),
+        };
+        let mut held = read(&beside);
+        let other = match profile_json::read::<Header>(&path) {
+            Ok(header) => (header.version).is_some_and(|version| version != u64::from(VERSION)),
+            Err(error) => error.kind() != std::io::ErrorKind::InvalidData,
+        };
+        if other {
+            return (beside, held);
         }
+        let Self { names, titles, .. } = read(&path);
+        held.names.extend(names);
+        held.titles.extend(titles);
+        (path, held)
     }
 
     fn write(&self, path: &Path) -> std::io::Result<()> {
@@ -118,24 +138,38 @@ impl Pending {
         }
     }
 
-    /// Puts back what is missing in the other file.
+    /// Puts back what is missing in the other file. Each entry is looked at alone, so one that
+    /// can't be used doesn't take the others with it.
     fn restore(self, file: &mut ProfileFile) {
-        let mut next = file.clone();
-        for job in self.names {
-            if next.name_cleanup.iter().all(|known| known.key != job.key) {
-                next.name_cleanup.push(job);
+        fn add(file: &mut ProfileFile, id: u64, change: impl FnOnce(&mut ProfileFile)) {
+            let mut next = file.clone();
+            // An earlier version can have saved the other file without this Hub's number.
+            next.next_id = next.next_id.max(id.saturating_add(1));
+            change(&mut next);
+            if next.valid() {
+                *file = next;
             }
+        }
+        for mut job in self.names {
+            let mut known = file.name_cleanup.iter();
+            if known.any(|known| known.key == job.key && known.address == job.address) {
+                continue;
+            }
+            // The key only tells the entries apart.
+            if !valid_uuid(&job.key) || file.uses(&job.key) {
+                job.key = new_uuid();
+            }
+            add(file, job.id, |file| file.name_cleanup.push(job));
         }
         for job in self.titles {
-            let mut known = next.title_cleanup.iter_mut();
-            match known.find(|known| known.owner == job.owner) {
-                Some(known) => known.chosen = job.chosen,
-                // An earlier version cleaned up under the random ID, where nothing was.
-                None => next.title_cleanup.push(job),
-            }
-        }
-        if next.valid() {
-            *file = next;
+            add(file, job.id, |file| {
+                let mut known = file.title_cleanup.iter_mut();
+                match known.find(|known| known.owner == job.owner) {
+                    Some(known) => known.chosen = job.chosen,
+                    // An earlier version cleaned up under the random ID, where nothing was.
+                    None => file.title_cleanup.push(job),
+                }
+            });
         }
     }
 }
@@ -240,6 +274,15 @@ impl ProfileFile {
             chosen,
             owner,
         });
+    }
+
+    /// Whether this key belongs to an entry or to the titles that a Hub has.
+    fn uses(&self, key: &str) -> bool {
+        let names = self.name_cleanup.iter().map(|job| &job.key);
+        let titles = self.title_cleanup.iter().map(|job| &job.owner);
+        let grants = self.hubs.iter().filter_map(|hub| hub.title_grant.as_ref());
+        let mut keys = names.chain(titles).chain(grants.map(|grant| &grant.owner));
+        keys.any(|known| known == key)
     }
 
     fn valid(&self) -> bool {
@@ -411,9 +454,9 @@ impl Profiles {
         let mut file = profile_json::read::<ProfileFile>(&path)
             .ok()
             .filter(ProfileFile::valid);
-        let pending = root.join("hub-cleanup.json");
+        let (pending, saved) = Pending::open(root);
         if let Some(file) = &mut file {
-            Pending::read(&pending).restore(file);
+            saved.restore(file);
         }
         // An earlier version leaves out the chosen ID when it saves this file.
         if let Some(file) = &mut file
@@ -433,7 +476,10 @@ impl Profiles {
         if let Some(file) = &mut file {
             // An ID that is in use again stays.
             (file.name_cleanup).retain(|job| !job.removes || job.device != computer);
-            let _ = Pending::of(file).write(&pending);
+            let beside = root.join(format!("hub-cleanup.v{VERSION}.json"));
+            if Pending::of(file).write(&pending).is_ok() && beside != pending {
+                let _ = std::fs::remove_file(beside);
+            }
         }
         // Without that file, only an agent can't know the ID.
         let random = file.as_ref().and_then(|file| file.producer_id.as_deref());
@@ -1073,7 +1119,12 @@ mod tests {
 
     impl Drop for TempRoot {
         fn drop(&mut self) {
-            for name in ["hub-profiles.json", "hub-cleanup.json", "hub-device.json"] {
+            for name in [
+                "hub-profiles.json",
+                "hub-cleanup.json",
+                "hub-cleanup.v1.json",
+                "hub-device.json",
+            ] {
                 let _ = fs::remove_file(self.0.join(name));
             }
             let _ = fs::remove_dir(self.0.join("blocked"));
@@ -1310,6 +1361,62 @@ mod tests {
         profiles.choose_id("").unwrap();
         profiles.retire_random(id, listed.into_iter()).unwrap();
         assert!(!profiles.removes_device(&random));
+    }
+
+    #[test]
+    fn each_saved_cleanup_is_judged_alone() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        for address in [FIRST, SECOND] {
+            profiles.save(None, "Hub", address, "secret").unwrap();
+        }
+        let mut next = profiles.file.clone().unwrap();
+        let device = next.own_id().cloned().unwrap_or_else(new_uuid);
+        next.clean_up(0, device.clone(), false);
+        next.clean_up(1, device.clone(), true);
+        profiles.install(next.clone()).unwrap();
+        let path = root.0.join("hub-cleanup.json");
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let names = || saved["names"].as_array().unwrap().clone();
+        let change = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut saved = saved.clone();
+            change(&mut saved);
+            fs::write(&path, saved.to_string()).unwrap();
+            let file = Profiles::open(&root.0).file.unwrap();
+            assert!(file.valid());
+            file
+        };
+        // One that can't be used doesn't take the other one with it.
+        let file = change(&|saved| saved["names"][0]["address"] = "nowhere".into());
+        assert_eq!(file.name_cleanup.len(), 1);
+        assert!(file.name_cleanup[0].address.starts_with(SECOND));
+        // An earlier version gave the number of a removed Hub to no other one yet.
+        let file = change(&|saved| saved["names"][1]["id"] = 9.into());
+        assert_eq!((file.name_cleanup.len(), file.next_id), (2, 10));
+        assert_eq!(file.name_cleanup[1].id, 9);
+        // Two entries with one key both stay.
+        let file = change(&|saved| {
+            let key = saved["names"][0]["key"].clone();
+            saved["names"][1]["key"] = key;
+        });
+        assert_eq!(file.name_cleanup.len(), 2);
+
+        // The file of a newer version is left alone, and what this one adds is kept beside it.
+        let newer = serde_json::json!({"version": 2, "names": {"new": "form"}}).to_string();
+        fs::write(&path, &newer).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.file.as_ref().unwrap().name_cleanup.is_empty());
+        let mut next = profiles.file.clone().unwrap();
+        next.clean_up(0, device, false);
+        profiles.install(next).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        let known = || Profiles::open(&root.0).file.unwrap().name_cleanup.len();
+        assert_eq!((known(), known()), (1, 1));
+        // Without the other file, everything is in the usual one again.
+        fs::remove_file(&path).unwrap();
+        assert_eq!((known(), known()), (1, 1));
+        assert!(path.exists() && !root.0.join("hub-cleanup.v1.json").exists());
+        assert_eq!(names().len(), 2);
     }
 
     #[test]
