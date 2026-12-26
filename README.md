@@ -1,105 +1,139 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.webp">
-    <img src="docs/assets/readme/banner-light.webp" alt="Token Monitor Rust. Know what your AI coding uses. The Windows app shows token totals, limits, models and activity, and the Android companion shows the same totals. All of it is made-up data." width="100%">
-  </picture>
-</p>
-
-<h1 align="center">Token Monitor Rust</h1>
-
-<p align="center">
-  <b>See what your AI coding tools use, what it costs and how much is left.</b><br>
-  A small native app for your desktop, with the same totals on your phone.
+  <img src="docs/assets/studio/token-monitor-rust.webp" width="100%" alt="Token Monitor Rust. Know what your AI coding uses. Tokens, estimated cost and limits, on your desktop and on your phone.">
 </p>
 
 <p align="center">
-  <a href="https://github.com/The-Minion-oOo/token-monitor-rust/releases"><img src="docs/assets/readme/download-desktop.png" alt="Download for desktop: Windows, macOS and Linux" width="300"></a>
-  <a href="https://github.com/The-Minion-oOo/token-monitor-android/releases/latest"><img src="docs/assets/readme/download-android.png" alt="Get the Android app: Android 8 or newer" width="300"></a>
+  <a href="https://github.com/The-Minion-oOo/token-monitor-rust/releases"><img src="docs/assets/studio/desktop.png" width="314" alt="Download the desktop preview for Windows, macOS or Linux"></a>
+  <a href="https://github.com/The-Minion-oOo/token-monitor-android/releases/latest"><img src="docs/assets/studio/phone.png" width="285" alt="Get the companion app for Android 8 and up"></a>
 </p>
 
 <p align="center">
-  <a href="#why-try-it">Why try it</a> ·
-  <a href="#small-and-quick">Speed and memory</a> ·
-  <a href="#on-your-phone">Android app</a> ·
-  <a href="#one-phone-app-for-all-your-trackers">Coming next</a> ·
   <a href="#get-started">Get started</a> ·
-  <a href="#thank-you-javis">Credits</a>
+  <a href="#supported-tools">Supported tools</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#android">Android</a> ·
+  <a href="#one-phone-app-for-all-your-trackers">All your trackers</a> ·
+  <a href="#privacy">Privacy</a> ·
+  <a href="#documentation">Docs</a>
 </p>
 
-> [!NOTE]
-> This is a preview. Windows is the furthest along, and macOS and Linux builds are ready to try. It keeps its own data, so you can run it next to the original Token Monitor.
-
-## Why try it
-
-<table>
-  <tr>
-    <td valign="top" width="33%"><b>Know today’s total</b><br>Tokens and estimated cost for today, this month and all time, by tool and by model.</td>
-    <td valign="top" width="33%"><b>See limits before you hit them</b><br>See what’s left and when it resets. Codex and Claude Code use their own sign-ins. You can add other providers in Settings.</td>
-    <td valign="top" width="33%"><b>Find what used the most</b><br>Search your sessions, then open one to see the tokens behind each reply.</td>
-  </tr>
-  <tr>
-    <td valign="top" width="33%"><b>Glance, don’t dig</b><br>Keep usage in the Windows tray, on the edge of the screen or in a floating bubble.</td>
-    <td valign="top" width="33%"><b>Keep your history</b><br>Daily totals are saved on your computer for up to 400 days, so your trends can outlast a tool’s old logs.</td>
-    <td valign="top" width="33%"><b>Private by default</b><br>Your logs are read on your computer. Phone sharing is off until you turn it on, and it sends totals, model names, plans and limits, not prompts or code. A Hub shares my subscriptions only after I agree, and it passes on account emails if the original desktop app sends them. Session titles are shared only if you turn that on, and on Windows you can hide them in the app too. Limit checks send a saved key or sign-in to its own provider.</td>
-  </tr>
-</table>
+**Token Monitor Rust** reads the usage logs on your computer. Check today’s total in the Windows tray, see when a limit resets, or find the session behind a spike in usage.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/desktop-dark.webp">
-  <img src="docs/assets/readme/desktop-light.webp" alt="Three Windows app screens with made-up data: Home with today’s total, limits and activity, Sessions with tokens per session, and Trends with the last 7 days of usage." width="100%">
+  <img src="docs/assets/readme/desktop-light.webp" width="100%" alt="Three Windows app screens with sample data. Home shows 3,474,544 tokens, an estimated cost and the Codex limits that are left. Sessions lists individual tasks. Trends compares the last seven days.">
 </picture>
 
-<p align="center"><sub>Every picture on this page uses made-up data. The desktop pictures show the current development build, which is newer than Preview 5.</sub></p>
+<p align="center"><sub>Every picture on this page uses sample data.</sub></p>
 
-**Works with 46 AI coding tools on Windows,** including Codex, Claude Code, Gemini CLI, GitHub Copilot, OpenCode, Cline, Kiro, Kimi, Qwen, Zed and Goose. The macOS and Linux builds from source count the same tools, but I’ve checked the totals of each tool only on Windows. On Windows you can also count tools that run inside WSL. That setting starts off. [Every tool and what I tested](docs/PROVIDER_COVERAGE.md)
+- **[Home](docs/WINDOWS_HOME.md)** shows tokens and estimated cost for today, this month or all time. Keep the total in the tray, at the edge of the screen or in a floating bubble.
+- **[Sessions](docs/WINDOWS_SESSIONS_VISUAL.md)** lets you search by title and see the usage of a single reply, when the tool records it.
+- **[Trends](docs/WINDOWS_DASHBOARD.md)** shows how your usage changes from day to day. When a tool deletes its old logs, the app [keeps the usage it already counted](docs/WINDOWS_HISTORY.md#usage-of-deleted-logs).
 
-## Small and quick
+> [!NOTE]
+> **This is a preview.** Windows has the most features, and macOS and Linux builds are ready to try. This page shows the newest development build. Some of it, such as Live Flow, is **coming soon** to the download. The app keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
 
-I ran the original Token Monitor v0.109.0 and a Rust build from December 24, 2026 on the same Windows PC, with the same 3,160 made-up sessions.
+## Supported tools
 
-| Windows | Token Monitor v0.109.0 | Rust development build |
+<img src="docs/assets/studio/tools.webp" width="100%" alt="Seven of the supported tools, shown as keycaps: Codex, Claude Code, Gemini CLI, Copilot, OpenCode, Kiro and Cline.">
+
+The current Windows build tracks usage from **46 coding tools**, including the seven above, Kimi, Qwen, Zed and Goose. [WSL collection](docs/WINDOWS_WSL_USAGE.md) is off by default. The macOS and Linux builds from source use the same list. So far, I’ve checked each tool’s totals only on Windows.
+
+**Usage, limits and reply details vary by tool.** The current build uses the existing Codex and Claude Code sign-ins to check limits. You can set up other providers in Settings.
+
+[Check coverage for your tool →](docs/PROVIDER_COVERAGE.md)
+
+## Get started
+
+Open [desktop releases](https://github.com/The-Minion-oOo/token-monitor-rust/releases) and look for the filename ending that matches your computer.
+
+- **[Windows](docs/WINDOWS_PORTABLE.md):** Extract the entire `windows-x64.zip` archive and run `token-monitor-rust.exe`.
+- **[Mac](docs/DESKTOP_GUIDE.md#build-the-macos-app):** Choose `macos-arm64.zip` for Apple silicon or `macos-x86_64.zip` for Intel. Move the app to Applications and open it.
+- **[Linux](docs/DESKTOP_GUIDE.md#build-the-linux-app):** Make `linux-x86_64.AppImage` executable and run it.
+
+The app finds your local logs and shows today’s total. You don’t need a Token Monitor account. You can [pair a phone](#android) later.
+
+The preview packages are unsigned. Windows or macOS may warn you on first launch. Each download has a matching SHA-256 file. [Package details and checksums](docs/DESKTOP_PACKAGES.md)
+
+## Where did your tokens go?
+
+**Live Flow** follows your usage from your computer to each workspace and session. In this example, *mobile-companion* used 1.6 million of the day’s 3.5 million tokens, and *Draft the release notes* was the largest session still running.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/studio/live-flow-dark.webp">
+  <img src="docs/assets/studio/live-flow-light.webp" width="100%" alt="The Windows Dashboard with sample data. Live Flow links My PC, with 3.5M tokens, to three workspaces: mobile-companion with 1.6M, research-workspace with 1.5M and automation-lab with 393.5K. Each workspace links to its sessions.">
+</picture>
+
+<p align="center"><sub><b>Coming soon.</b> Live Flow is in the development build and will be in the next download.</sub></p>
+
+Open **Dashboard → Live Flow** and point to a workspace to highlight its sessions. When a tool doesn’t provide session details, the Dashboard groups usage by tool and model instead.
+
+## Performance
+
+I ran Token Monitor v0.109.0 and the December 24, 2026 Rust development build on the **same Windows PC with 3,160 sample sessions**. Rust used less memory and reopened sooner. It spent more CPU time in the first minute reading the full history.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/studio/windows-dark.webp">
+  <img src="docs/assets/studio/windows-light.webp" width="100%" alt="Rust versus the original on Windows. Memory while open was 152 versus 572 MiB. Reopening took 0.2 versus 2.1 seconds. CPU time in the first minute was 4.7 versus 1.0 seconds.">
+</picture>
+
+<p align="center"><sub>Lower is better. Each pair of bars has its own scale. These measurements apply to the builds tested.</sub></p>
+
+<details open>
+<summary><b>All Windows measurements and test conditions</b></summary>
+
+| Measurement | Original v0.109.0 | Rust development build |
 | --- | ---: | ---: |
-| Memory with the window open | 572 MiB | **152 MiB** |
-| Memory with the window hidden | 626 MiB | **154 MiB** |
-| Reopening the app to today’s total | 2.1 s | **0.2 s** |
+| Memory with window open | 572 MiB | **152 MiB** |
+| Memory with window hidden | 626 MiB | **154 MiB** |
+| Reopen to today’s total | 2.1 s | **0.2 s** |
 | First launch to today’s total | 5.1 s | **3.4 s** |
 | New reply to updated total | 2.9 s | **2.2 s** |
-| CPU time per minute with the window hidden | 0.77 s | **0.03 s** |
-| CPU time in the first minute after launch | **1.0 s** | 4.7 s |
+| CPU time per minute with window hidden | 0.77 s | **0.03 s** |
+| CPU time in the first minute | **1.0 s** | 4.7 s |
 
-These are small samples: the median of three launches of each kind, two new replies, and one minute for each memory and CPU value. The open window was Home in Rust and the Dashboard in the original. Rust works harder right after a first launch, because it reads your whole history then. Raw results: [original](benchmarks/windows_december_2026_javis.json) · [Rust](benchmarks/windows_december_2026_rust.json)
+I measured each kind of launch three times and used the median. The update test covered two replies. Each memory and CPU measurement covered one minute, with Home open in Rust and Dashboard open in the original for the visible-window test.
 
-On macOS and Linux, I compared Desktop Preview 5. It also opened sooner and used less memory, but it checked for new usage once a minute, so live updates took longer than the original’s. The current code watches the files instead. I haven’t measured it yet. [Results for all three systems](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
+Raw measurements for [Token Monitor](benchmarks/windows_december_2026_javis.json) and [Rust](benchmarks/windows_december_2026_rust.json).
 
-I also compared the Dashboard’s Live Flow view with v0.109.0. I used a development build from after Preview 5, and the app has changed since, so the next preview may differ.
+</details>
 
-| Windows, Live Flow open | Token Monitor v0.109.0 | Rust development build |
+<details open>
+<summary><b>Live Flow on Windows</b></summary>
+
+| With Live Flow open | Original v0.109.0 | Rust development build |
 | --- | ---: | ---: |
-| CPU, share of one core | 36.5% | **3.5%** |
+| CPU as a share of one core | 36.5% | **3.5%** |
 | Memory | 365–389 MiB | **106–114 MiB** |
 
-Both apps had the same made-up usage, the same window size, three running sessions and motion on. CPU is the median of 60-second runs, four for Rust and three for the original, which was set to keep drawing on the test desktop.
+Both windows were the same size, with identical sample usage, three active sessions and motion on. I set the original to keep drawing on the test desktop. The CPU numbers are medians of 60-second runs, four for Rust and three for the original. This was a separate test, and the code has changed since then.
 
-## On your phone
+</details>
 
-<a href="https://github.com/The-Minion-oOo/token-monitor-android">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/android-dark.webp">
-    <img src="docs/assets/readme/android-light.webp" alt="Token Monitor for Android with made-up data: the Home, Limits and Trends screens and the home-screen widget. The pictures come from the original Token Monitor." width="100%">
-  </picture>
-</a>
+<details open>
+<summary><b>macOS and Linux results</b></summary>
 
-<p align="center"><sub>These pictures come from the original Token Monitor. The Rust version sends limits now too, but I haven’t checked them on a phone yet.</sub></p>
+The [current download](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) opened sooner and used less memory than the original on both systems. Its one-minute polling interval made live updates slower. The development build watches files for changes. I haven’t measured that version yet.
 
-[**Token Monitor for Android**](https://github.com/The-Minion-oOo/token-monitor-android) is my free companion app. Leave a long task running, walk away, and check on it from your phone.
+</details>
 
-- **Live totals and trends** from your own computer, over home Wi-Fi or Tailscale.
-- **Limits** of the providers you turned on, with what’s left and when it resets.
-- **Home-screen widgets** for usage, models, activity and limits.
-- **Read-only.** The phone can’t change anything on your computer. There are no ads or analytics.
-- **Twelve languages,** on Android 8 or newer.
+## Android
 
-It works with the original Token Monitor and with this Rust version. [Get the APK](https://github.com/The-Minion-oOo/token-monitor-android/releases/latest) · [See more screens](https://github.com/The-Minion-oOo/token-monitor-android#readme)
+Leave a coding task running and check its progress from your phone. [Token Monitor for Android](https://github.com/The-Minion-oOo/token-monitor-android) shows totals, models, trends and available limits over home Wi-Fi or Tailscale. Widgets put those numbers on your home screen.
+
+<img src="docs/assets/studio/android.webp" width="100%" alt="Android Home, Trends and two home-screen widgets showing sample totals and remaining limits from the original Token Monitor.">
+
+<p align="center"><sub>Sample screens from the original Token Monitor. Rust pairing passed in an emulator. <a href="https://github.com/The-Minion-oOo/token-monitor-rust/issues/165">Physical-phone verification</a>, including limits, is pending.</sub></p>
+
+The free companion is read-only and supports twelve languages on Android 8 and up. It has no ads or analytics.
+
+### Pair with Windows
+
+1. Open **Settings → Multi-device Sync**. In the development build, set **Sync method** to **Host hub on this device**.
+2. Choose your Tailscale or trusted home network address and select **Save**. In today’s download, choose the address and select **Start sharing**.
+3. On Android, open **Settings → Connection → Add Hub**. Enter the address and secret shown on the PC.
+
+[Get the APK](https://github.com/The-Minion-oOo/token-monitor-android/releases/latest) · [Pairing guide](docs/ANDROID_HUB.md#pair-from-windows-settings) · [More Android screens](https://github.com/The-Minion-oOo/token-monitor-android#readme)
 
 ## One phone app for all your trackers
 
@@ -108,32 +142,26 @@ People track AI usage with different tools. I’m growing the Android app so one
 | Usage tracker | On Android |
 | --- | --- |
 | [Token Monitor](https://github.com/Javis603/token-monitor) by Javis | Ready |
-| Token Monitor Rust | Ready to try. It shares totals, costs, models, trends and limits. Pairing passed in an emulator, and the [check on a real phone](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) is still open |
+| Token Monitor Rust | Ready to try, with totals, costs, models, trends and limits. The [check on a real phone](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) is still open. |
 | [Tokscale](https://github.com/junhoyeo/tokscale) by Junho Yeo | **Coming.** I’m testing it on my phone now. [Follow the discussion](https://github.com/junhoyeo/tokscale/issues/1846) |
 | More trackers | Planned. [Tell me which one you use](https://github.com/The-Minion-oOo/token-monitor-android/issues/new) |
 
 The Android app is my own project and isn’t an official app of these trackers.
 
-## Get started
+## Privacy
 
-1. **Download** the newest preview from [Releases](https://github.com/The-Minion-oOo/token-monitor-rust/releases).
+**Phone sharing is off by default.** If you enable it, the Hub shares totals, costs, model names, plans and limits. Your raw logs, prompts and source code stay on your computer.
 
-   | Your computer | File to get | Then |
-   | --- | --- | --- |
-   | Windows | `windows-x64.zip` | Extract the whole ZIP and open `token-monitor-rust.exe`. [Windows setup](docs/WINDOWS_PORTABLE.md) |
-   | Mac | `macos-arm64.zip` for Apple silicon, `macos-x86_64.zip` for Intel | Move the app to Applications and open it. [Mac guide](docs/DESKTOP_GUIDE.md#build-the-macos-app) |
-   | Linux | `linux-x86_64.AppImage` | Make it executable and open it. [Linux guide](docs/DESKTOP_GUIDE.md#build-the-linux-app) |
+- **Optional sharing.** Session titles, session usage, session details and project names have separate controls. You can also hide titles in the Windows app. The Hub asks before sharing your subscriptions.
+- **Accounts.** A Hub can forward account emails received from the original desktop app. Limit checks use your saved key or sign-in with the corresponding provider.
 
-2. **Open it.** There’s no account to create. It finds your usage logs and shows today’s total.
-3. **Add your phone (optional).** On Windows, open **Settings → Multi-device Sync** and set **Sync method** to **Host hub on this device**. Pick your Tailscale or home network address and choose **Save**. In Preview 5, choose **Start sharing** instead. Then enter the address and secret in the Android app. [Pairing steps](docs/ANDROID_HUB.md#pair-from-windows-settings)
+[What the Hub shares](docs/ANDROID_HUB.md) · [How it combines devices](docs/WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 
-The previews aren’t signed by a verified publisher yet, so Windows or macOS may warn you the first time. Each download has a SHA-256 file to check it against. [Package details](docs/DESKTOP_PACKAGES.md)
+## Documentation
 
-## Where it stands
+I’m rebuilding the original features one at a time. The [parity checklist](docs/PARITY_CHECKLIST.md) tracks progress. If something looks wrong, [open an issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues).
 
-I’m rebuilding the original’s features one at a time and checking each one against it. The [parity checklist](docs/PARITY_CHECKLIST.md) shows what works and what’s left. If something looks wrong, [open an issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues) and I’ll look into it.
-
-| Use it | Look deeper | Run it elsewhere |
+| Desktop | Development | Other setups |
 | --- | --- | --- |
 | [Desktop guide](docs/DESKTOP_GUIDE.md) | [Desktop parity](docs/DESKTOP_PARITY.md) | [Standalone Hub](docs/STANDALONE_HUB.md) |
 | [Windows Home](docs/WINDOWS_HOME.md) | [Tool coverage](docs/PROVIDER_COVERAGE.md) | [Headless agent](docs/HEADLESS_AGENT.md) |
@@ -141,14 +169,16 @@ I’m rebuilding the original’s features one at a time and checking each one a
 
 ## Thank you, Javis
 
-This project exists because of [**Token Monitor by Javis**](https://github.com/Javis603/token-monitor). I love it and use it every day. Its design, features and Hub are what I’m following here, and it’s the more complete app today. If you want the full experience on your desktop, start there and give it a star.
+This project exists because of [**Token Monitor by Javis**](https://github.com/Javis603/token-monitor). I love it and use it every day. Its design, features and Hub guide this rebuild, and it’s still the most complete desktop experience. If you find it useful, please give Javis a star.
 
 I started the Rust version to see how light the same app could be, and the Android app so I could check my usage away from my desk. I maintain both on my own.
 
-Thanks also to [Tokscale](https://github.com/junhoyeo/tokscale) by Junho Yeo. Its scanner reads the usage logs, through [Javis’s build](https://github.com/Javis603/tokscale).
+Thanks also to [Tokscale](https://github.com/junhoyeo/tokscale) by Junho Yeo. The app reads usage logs with [Javis’s build of its scanner](https://github.com/Javis603/tokscale).
 
 ## License
 
 Copyright © 2026 The-Minion-oOo
 
-Token Monitor Rust is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Parts I reused from Token Monitor stay under [its MIT license](scripts/packaging/licenses/token-monitor-MIT.txt). Fonts, icons and libraries keep their own licenses. Each desktop download lists them in `THIRD-PARTY-NOTICES.txt`. [Third-party notices in this repository](scripts/packaging/licenses)
+Token Monitor Rust is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Code reused from Token Monitor retains [its MIT license](scripts/packaging/licenses/token-monitor-MIT.txt). Fonts, icons and libraries retain their own licenses. Each desktop package includes `THIRD-PARTY-NOTICES.txt`.
+
+[Third-party notices](scripts/packaging/licenses) · [README artwork credits](docs/assets/studio/CREDITS.md) · [Back to top ↑](#readme)
