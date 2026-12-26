@@ -374,6 +374,7 @@ impl TrayApp {
             notes.insert(0, phrase(ui, "Showing saved usage for today.").to_owned());
         }
         notes.extend(self.collection_notice.clone());
+        notes.extend(self.archive_notice.map(|note| phrase(ui, note).to_owned()));
         if headline.tokens.is_none() && range_error.is_none() {
             let usage = self.current_usage();
             let missing = usage.history.map(|_| {

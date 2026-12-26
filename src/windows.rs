@@ -2379,6 +2379,7 @@ struct TrayApp {
     history: Option<History>,
     history_error: Option<&'static str>,
     collection_notice: Option<String>,
+    archive_notice: Option<&'static str>,
     history_reconciled: bool,
     retained_history_days: Vec<NaiveDate>,
     recent_reconciled: bool,
@@ -2651,6 +2652,7 @@ impl TrayApp {
             history: None,
             history_error: None,
             collection_notice: None,
+            archive_notice: None,
             history_reconciled: false,
             retained_history_days: Vec::new(),
             recent_reconciled: false,
@@ -4292,6 +4294,7 @@ impl TrayApp {
         self.history = None;
         self.history_error = None;
         self.collection_notice = None;
+        self.archive_notice = None;
         self.history_reconciled = false;
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
@@ -4624,7 +4627,9 @@ impl eframe::App for TrayApp {
                     self.history_error = Some(message);
                     publish_hub |= self.hub_session_days.take().is_some();
                 }
-                Update::Notice(notice) => self.collection_notice = notice,
+                Update::Notice(collection, archive) => {
+                    (self.collection_notice, self.archive_notice) = (collection, archive);
+                }
                 Update::FullScan(outcome) => {
                     self.collection_settings.scan_finished(outcome);
                     if self.benchmark {

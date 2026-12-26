@@ -19,8 +19,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const FILE: &str = "kept-sessions.json";
 const VERSION: u8 = 1;
@@ -37,6 +38,13 @@ const MAX_WINDOWS: usize = 365;
 const LAST_READS: u8 = 5;
 const EVERYTHING: &str = "all";
 pub(super) const SAVE_ERROR: &str = "Could not save the usage of the sessions.";
+/// A look stopped between two blocks of days, so that newer usage doesn't wait.
+pub(super) const PAUSED: &str = "The look at the logs goes on later.";
+/// How long a look can hold up the report that asked for it.
+const REPORT_WAIT: Duration = super::wait_millis(10_000);
+const UNREADABLE: &str = "Could not read the saved usage of deleted logs, so totals may be low.";
+const NEWER: &str =
+    "Another app version saved the usage of deleted logs, so it isn’t counted here.";
 
 type Key = (Tool, String);
 type Stopped = Result<(), &'static str>;
@@ -92,6 +100,8 @@ struct Kept {
     parent: Option<String>,
     /// The folder it came from, for a tool whose folder can hold another account.
     source: Option<Arc<str>>,
+    /// Whether only WSL has its log. Unknown when that couldn't be read.
+    wsl: Option<bool>,
     /// No log has it any more.
     gone: bool,
     rows: Vec<Row>,
@@ -126,6 +136,8 @@ struct SavedSession {
     parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wsl: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     gone: bool,
     rows: Vec<SavedRow>,
@@ -161,13 +173,17 @@ impl Sources {
         let mut chosen: BTreeMap<Tool, BTreeSet<String>> = (tools.iter())
             .map(|&tool| (tool, BTreeSet::from([home.clone()])))
             .collect();
-        for (tool, path) in config.roots() {
+        for (tool, path) in config.source_roots() {
             if let Some(chosen) = chosen.get_mut(&tool) {
                 chosen.insert(text(&path));
             }
         }
         let mut read = super::source_paths::reachable(config);
         read.retain(|tool, _| tools.contains(tool));
+        // The recorded work of ChatGPT follows its own choice, and none of it is saved here.
+        if let Some(read) = read.get_mut(&Tool::Codex) {
+            read.remove(&text(&super::codex_work::logs(config)));
+        }
         Self {
             chosen,
             read,
@@ -176,16 +192,16 @@ impl Sources {
         }
     }
 
-    /// Whether `now` leaves out a folder that this tool was read from. Its logs are still there.
-    fn taken_out(&self, now: &Self, tool: Tool) -> bool {
+    /// Whether `now` leaves out the folder of this session. Its log is still there.
+    fn taken_out(&self, now: &Self, tool: Tool, kept: &Kept) -> bool {
         let less = !within(self.chosen.get(&tool), now.chosen.get(&tool));
-        less || (self.wsl && !now.wsl)
+        less || (self.wsl && !now.wsl && kept.wsl == Some(true))
     }
 
     /// Whether a folder can't be read now, as when its drive isn't connected, or a distribution
     /// was stopped. That takes the logs with it.
     fn away(&self, now: &Self, tool: Tool) -> bool {
-        let stopped = !self.distributions.is_subset(&now.distributions);
+        let stopped = now.wsl && !self.distributions.is_subset(&now.distributions);
         stopped || !within(self.read.get(&tool), now.read.get(&tool))
     }
 
@@ -212,10 +228,17 @@ fn within(some: Option<&BTreeSet<String>>, all: Option<&BTreeSet<String>>) -> bo
     some.is_none_or(|some| some.is_empty() || all.is_some_and(|all| some.is_subset(all)))
 }
 
+/// When the file was written, and its size.
+type Stamp = (SystemTime, u64);
+
 #[derive(Clone, Default)]
 struct State {
     /// Whether this run of the collector uses the file.
     open: bool,
+    /// Why it can't be used, although it should be.
+    failed: Option<&'static str>,
+    /// The file as this run last read or wrote it.
+    stamp: Option<Stamp>,
     /// Nil until this run has read or written a file.
     revision: uuid::Uuid,
     zone: String,
@@ -245,7 +268,13 @@ pub(crate) struct Archive {
     state: Mutex<State>,
     /// Locked by the one look at the logs that can run at a time.
     looking: Mutex<()>,
+    /// Different for every run of the collector and after clearing. A look that began before
+    /// changes nothing.
+    run: AtomicU64,
     progress: Mutex<Option<Progress>>,
+    /// The folders that could be read, for the graphs until the next look. A dead network folder
+    /// can take long to answer.
+    folders: Mutex<Option<(Instant, Sources)>>,
     /// The most days that one scan has to read, for the tests.
     #[cfg(test)]
     slow_from: Mutex<Option<usize>>,
@@ -496,7 +525,8 @@ impl Completed for io::Result<Vec<u8>> {
         let Ok(mut graph) = serde_json::from_slice::<Value>(bytes) else {
             return;
         };
-        let Some(contributions) = graph["contributions"].as_array_mut() else {
+        let contributions = graph.get_mut("contributions");
+        let Some(contributions) = contributions.and_then(Value::as_array_mut) else {
             return;
         };
         for (day, mut rows) in days {
@@ -819,6 +849,8 @@ struct Scan<'a, C> {
     config: &'a Config,
     zone: &'a str,
     cancelled: &'a C,
+    /// Whether something else waits for the look, which then stops between two blocks of days.
+    waiting: &'a dyn Fn() -> bool,
 }
 
 impl<C: Fn() -> bool> Scan<'_, C> {
@@ -947,48 +979,99 @@ impl Archive {
 
     /// Reads the file, or stops using it when deleted usage isn't kept.
     pub(super) fn open(&self, config: &Config) {
+        let mut state = self.start_over();
+        if config.preserve_deleted {
+            state.open(config);
+        }
+    }
+
+    /// Forgets everything until it is opened again. For the time before the file is deleted.
+    pub(super) fn close(&self) {
+        drop(self.start_over());
+    }
+
+    fn start_over(&self) -> MutexGuard<'_, State> {
         let mut state = self.lock();
+        self.run.fetch_add(1, Ordering::Relaxed);
         *state = State::default();
-        if !config.preserve_deleted {
+        *self.lock_folders() = None;
+        state
+    }
+
+    fn lock_folders(&self) -> MutexGuard<'_, Option<(Instant, Sources)>> {
+        let folders = self.folders.lock();
+        folders.unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Whether the saved usage counts. A file that couldn't be read is tried again.
+    fn is_ready(&self, config: &Config) -> bool {
+        let mut state = self.lock();
+        if state.failed == Some(UNREADABLE) {
+            state.open(config);
+        }
+        state.open
+    }
+
+    /// Why the saved usage doesn't count, although it should.
+    pub(super) fn notice(&self) -> Option<&'static str> {
+        self.lock().failed
+    }
+
+    /// Notices that another running app cleared the usage or saved it again after that.
+    fn heed_others(&self, root: &Path) {
+        let (revision, stamp) = {
+            let state = self.lock();
+            if !state.open || state.revision.is_nil() {
+                return;
+            }
+            (state.revision, state.stamp)
+        };
+        let Ok(now) = written(root) else { return };
+        if now == stamp {
             return;
         }
-        let path = config.state_root().join(FILE);
-        let saved = match load(&path) {
-            Ok(saved) => saved,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Saved::default(),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                if profile_json::set_aside(&path).is_err() {
-                    return;
+        let saved = now.map(|_| load(&root.join(FILE))).transpose();
+        let mut state = self.lock();
+        // A look can have saved it in the meantime.
+        if state.revision != revision || state.stamp != stamp {
+            return;
+        }
+        match saved {
+            Ok(Some(saved)) => {
+                if saved.revision != revision {
+                    state.take(saved);
                 }
-                Saved::default()
+                state.stamp = now;
             }
-            // Another version wrote it, or it can't be read now. It stays as it is.
-            Err(_) => return,
-        };
-        state.take(saved);
-        state.open = true;
-        let tracked = &state.tracked;
-        state.leaving = (tracked.iter().copied())
-            .filter(|&tool| !config.tracks(tool))
-            .collect();
+            Ok(None) => {
+                *state = State {
+                    open: true,
+                    ..Default::default()
+                }
+            }
+            Err(_) => (),
+        }
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        self.lock().open
-    }
-
-    /// Saves the usage of the sessions as the logs have it now.
+    /// Saves the usage of the sessions as the logs have it now. It stops with `PAUSED` between
+    /// two blocks of days while something is `waiting`, and the next one goes on from there.
     pub(super) fn update(
         &self,
         config: &Config,
         zone: &str,
         cancelled: impl Fn() -> bool,
+        waiting: impl Fn() -> bool,
     ) -> Stopped {
         let scan = Scan {
             config,
             zone,
             cancelled: &cancelled,
+            waiting: &waiting,
         };
+        if !self.is_ready(config) {
+            let failed = self.notice().filter(|failed| *failed == UNREADABLE);
+            return failed.map_or(Ok(()), Err);
+        }
         let looking = self.looking.lock();
         let _looking = looking.unwrap_or_else(|error| error.into_inner());
         self.look(&scan, Local::now().date_naive())
@@ -997,12 +1080,21 @@ impl Archive {
     /// Looks at the logs with a copy of the state, which the reports use until it is done. Only
     /// for the holder of `looking`.
     fn look(&self, scan: &Scan<'_, impl Fn() -> bool>, today: NaiveDate) -> Stopped {
-        let mut next = self.lock().clone();
+        let (mut next, run) = {
+            let state = self.lock();
+            (state.clone(), self.run.load(Ordering::Relaxed))
+        };
         if !next.open {
             return Ok(());
         }
-        let result = next.look(scan, today, &self.progress);
-        *self.lock() = next;
+        let current = || self.run.load(Ordering::Relaxed) == run;
+        let result = next.look(scan, today, &self.progress, &current);
+        let mut state = self.lock();
+        if !current() {
+            return Err(super::STOPPED);
+        }
+        *state = next;
+        *self.lock_folders() = None;
         result
     }
 
@@ -1026,6 +1118,7 @@ impl Archive {
         request: &Request,
         seen: Option<Seen<'_>>,
     ) -> Result<Vec<Addition>, &'static str> {
+        self.heed_others(&scan.config.state_root());
         let tools = scanned(scan.config);
         let current = Current::read(scan.config);
         // A session that is missing can also have moved to another day, so look once.
@@ -1043,7 +1136,7 @@ impl Archive {
                 return Ok(Vec::new());
             }
             if let Some(seen) = &seen {
-                state.note(seen);
+                self.note(&mut state, seen);
             }
             // A graph names no sessions, so the first one of a run needs a look too.
             let new = request.graph && state.looked_at.is_none() && !state.sessions.is_empty();
@@ -1078,7 +1171,7 @@ impl Archive {
         }
         let mut state = self.lock();
         if let Some(seen) = &seen {
-            state.note(seen);
+            self.note(&mut state, seen);
             // What has just been looked for and isn't there counts from here too, also for a graph.
             let missing = state.missing(request, seen, &tools, &current);
             let missing: Vec<_> = missing.map(|(tool, id)| (tool, id.to_owned())).collect();
@@ -1133,6 +1226,13 @@ impl Archive {
         Ok(additions)
     }
 
+    fn note(&self, state: &mut State, seen: &Seen<'_>) {
+        if state.note(seen) {
+            // A folder can be back.
+            *self.lock_folders() = None;
+        }
+    }
+
     /// Asks for the sessions of a graph when a folder or a distribution is back. The graph has
     /// their usage again, but doesn't name them.
     fn check_return(
@@ -1154,7 +1254,11 @@ impl Archive {
         if !counts(&self.lock()) {
             return Ok(());
         }
-        let now = Sources::of(scan.config, tools);
+        let known = self.lock_folders().clone();
+        let known = known.filter(|(at, _)| at.elapsed() < INTERVAL);
+        // Not locked meanwhile, since this can take long.
+        let (at, now) = known.unwrap_or_else(|| (Instant::now(), Sources::of(scan.config, tools)));
+        *self.lock_folders() = Some((at, now.clone()));
         if !self.lock().sources.is_back(&now) {
             return Ok(());
         }
@@ -1162,7 +1266,8 @@ impl Archive {
             let bytes = scan.sessions(*first, *last)?;
             let report: SessionReports<'_> =
                 serde_json::from_slice(&bytes).map_err(|_| super::UNREADABLE_OUTPUT)?;
-            self.lock().note(&report.seen());
+            let mut state = self.lock();
+            self.note(&mut state, &report.seen());
         }
         Ok(())
     }
@@ -1175,6 +1280,7 @@ impl Kept {
             last_ms: self.last_ms,
             parent: self.parent.clone(),
             source: self.source.clone(),
+            wsl: self.wsl,
             gone: self.gone,
             rows: Vec::new(),
         }
@@ -1323,19 +1429,31 @@ impl Gained {
         }
     }
 
-    /// What is left of a deleted session and of the gains without the usage that both have. A
-    /// session that is related to it, or began at the same time in the same project, can have only
-    /// the first part. Any other one has to have all of it.
-    fn without(&self, id: &str, deleted: &Kept) -> Option<(Vec<Row>, BTreeMap<Place, Tokens>)> {
-        let related = self.parent.as_deref() == Some(id)
-            || deleted.parent.as_ref() == Some(&self.id)
-            || (deleted.parent.is_some() && deleted.parent == self.parent);
-        // A fork without the ID of its origin still begins with the same message.
+    /// What is left of a deleted session and of the gains without the usage that both have. When
+    /// one of them is a fork of the other, it can have only the first part. Any other session has
+    /// to have all of it. `begun` are the sessions that already had a log and still have one.
+    fn without(
+        &self,
+        id: &str,
+        deleted: &Kept,
+        begun: &[(String, i64)],
+    ) -> Option<(Vec<Row>, BTreeMap<Place, Tokens>)> {
+        let related =
+            self.parent.as_deref() == Some(id) || deleted.parent.as_ref() == Some(&self.id);
+        // A fork begins with the same message as its origin, also when it doesn't name it.
         let same_start = self.first_ms.is_some() && self.first_ms == deleted.first_ms;
         if !same_start && !self.can_have(deleted) {
             return None;
         }
-        let partly = related || same_start;
+        // Two forks have only the messages of their origin in common, and those count there.
+        let siblings = deleted.parent.is_some() && deleted.parent == self.parent;
+        let counts_elsewhere = (begun.iter())
+            .any(|(other, first)| *other != self.id && Some(*first) == deleted.first_ms);
+        if !related && ((siblings && same_start) || counts_elsewhere) {
+            return None;
+        }
+        let nameless = self.parent.is_none() && deleted.parent.is_none();
+        let partly = same_start && (related || nameless);
         let mut more = self.more.clone();
         let mut rows = deleted.rows.clone();
         rows.sort_by_key(|row| (row.day.is_none(), row.day));
@@ -1382,6 +1500,37 @@ fn take(from: &mut Tokens, wanted: Tokens) -> Tokens {
 }
 
 impl State {
+    fn open(&mut self, config: &Config) {
+        let root = config.state_root();
+        let path = root.join(FILE);
+        let stamp = written(&root).ok().flatten();
+        self.failed = None;
+        let saved = match load(&path) {
+            Ok(saved) => saved,
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotFound => Saved::default(),
+                io::ErrorKind::InvalidData if profile_json::set_aside(&path).is_ok() => {
+                    Saved::default()
+                }
+                // It stays as it is.
+                io::ErrorKind::Unsupported => {
+                    self.failed = Some(NEWER);
+                    return;
+                }
+                _ => {
+                    self.failed = Some(UNREADABLE);
+                    return;
+                }
+            },
+        };
+        self.stamp = stamp.filter(|_| !saved.revision.is_nil());
+        self.take(saved);
+        self.open = true;
+        self.leaving = (self.tracked.iter().copied())
+            .filter(|&tool| !config.tracks(tool))
+            .collect();
+    }
+
     fn take(&mut self, saved: Saved) {
         self.revision = saved.revision;
         self.zone = saved.zone;
@@ -1401,6 +1550,7 @@ impl State {
                 last_ms: session.last,
                 parent: session.parent,
                 source: session.source.and_then(name),
+                wsl: session.wsl,
                 gone: session.gone,
                 rows: rows
                     .filter_map(|(day, workspace, model, tokens, cost, price, messages)| {
@@ -1428,16 +1578,22 @@ impl State {
         }
     }
 
-    /// Takes over which sessions a report has. They count from their logs.
-    fn note(&mut self, seen: &Seen<'_>) {
+    /// Takes over which sessions a report has. They count from their logs. Returns whether a
+    /// log is back.
+    fn note(&mut self, seen: &Seen<'_>) -> bool {
         let seen_now =
             |(tool, id): &Key| (seen.get(tool)).is_some_and(|ids| ids.contains(id.as_str()));
         self.unseen.retain(|key| !seen_now(key));
+        let mut back = false;
         for (tool, ids) in seen {
             for (id, kept) in self.sessions.get_mut(tool).into_iter().flatten() {
-                kept.gone &= !ids.contains(id.as_str());
+                if kept.gone && ids.contains(id.as_str()) {
+                    kept.gone = false;
+                    back = true;
+                }
             }
         }
+        back
     }
 
     /// The sessions that had a log at the last look, but aren't in this report.
@@ -1470,6 +1626,7 @@ impl State {
         scan: &Scan<'_, impl Fn() -> bool>,
         today: NaiveDate,
         progress: &Mutex<Option<Progress>>,
+        current: &dyn Fn() -> bool,
     ) -> Stopped {
         if !self.leaving.is_empty() && self.not_read < LAST_READS {
             let config = scan.only(&self.leaving);
@@ -1485,7 +1642,7 @@ impl State {
                     (self.zone, self.through) = (zone, through);
                     self.leaving.clear();
                 }
-                Err(error) if (scan.cancelled)() => return Err(error),
+                Err(error) if (scan.cancelled)() || error == PAUSED => return Err(error),
                 // It is tried again, also by the next run. Until then, what was saved counts.
                 Err(_) => self.not_read += 1,
             }
@@ -1494,7 +1651,8 @@ impl State {
         self.look_at(scan, &tools, today, progress)?;
         self.tracked = &tools | &self.leaving;
         self.looked_at = Some(Instant::now());
-        self.save(&scan.config.state_root()).map_err(|_| SAVE_ERROR)
+        self.save(&scan.config.state_root(), current)
+            .map_err(|_| SAVE_ERROR)
     }
 
     /// Looks at some tools. Nothing changes when it fails.
@@ -1571,6 +1729,13 @@ impl State {
             kept.source = source(scan.config, key.0);
         }
         self.price(scan, &mut live, &mut found, &recent)?;
+        let in_wsl = self.in_wsl(scan, &live);
+        for (key, kept) in &mut live {
+            kept.wsl = (in_wsl.get(key).copied()).or(known(key).and_then(|old| old.wsl));
+        }
+        if (scan.cancelled)() {
+            return Err(super::STOPPED);
+        }
 
         // From here on nothing can fail any more.
         let mut gained = Vec::new();
@@ -1582,23 +1747,28 @@ impl State {
         }
         let claimed = Claimed::read(scan.config);
         let elsewhere = |id: &str| live.keys().any(|(_, other)| other == id);
+        let mut begun = BTreeMap::<Tool, Vec<_>>::new();
+        for (key, kept) in live.iter().filter(|(key, _)| known(key).is_some()) {
+            let start = kept.first_ms.map(|first| (key.1.clone(), first));
+            begun.entry(key.0).or_default().extend(start);
+        }
         let sources = Sources::of(scan.config, tools);
         for (tool, id) in missing {
             let superseded = id.len() >= 16 && elsewhere(&id);
             let Some(sessions) = self.sessions.get_mut(&tool) else {
                 continue;
             };
+            let Some(kept) = sessions.get_mut(&id) else {
+                continue;
+            };
             if id.is_empty()
                 || superseded
                 || claimed.has(tool, &id, &live)
-                || self.sources.taken_out(&sources, tool)
+                || self.sources.taken_out(&sources, tool, kept)
             {
                 sessions.remove(&id);
                 continue;
             }
-            let Some(kept) = sessions.get_mut(&id) else {
-                continue;
-            };
             kept.gone = true;
             // Its log can still be there, so no other session took over its messages.
             if self.sources.away(&sources, tool) {
@@ -1607,7 +1777,8 @@ impl State {
             // One other log can have a copy of these messages, which counts there from now on.
             let copies = gained.iter_mut().filter(|(other, _)| *other == tool);
             let copies = copies.filter_map(|(_, gained)| {
-                let (rows, more) = gained.without(&id, kept)?;
+                let begun = begun.get(&tool).map_or(&[][..], Vec::as_slice);
+                let (rows, more) = gained.without(&id, kept, begun)?;
                 let left: u128 = rows.iter().map(|row| u128::from(row.tokens.total())).sum();
                 Some((left, rows, more, gained))
             });
@@ -1629,6 +1800,45 @@ impl State {
         self.zone = scan.zone.to_owned();
         self.through = Some(today);
         Ok(())
+    }
+
+    /// Which of these sessions only WSL has a log of. Only those that nothing is known about yet
+    /// have to be looked for.
+    fn in_wsl(
+        &self,
+        scan: &Scan<'_, impl Fn() -> bool>,
+        live: &BTreeMap<Key, Kept>,
+    ) -> BTreeMap<Key, bool> {
+        let known = |(tool, id): &Key| self.sessions.get(tool)?.get(id)?.wsl;
+        let new: Vec<_> = (live.iter())
+            .filter(|(key, _)| !key.1.is_empty() && known(key).is_none())
+            .collect();
+        let used = cfg!(test) || !scan.config.wsl_sources.mounted().is_empty();
+        if !scan.config.scan_wsl || !used || new.is_empty() {
+            return new
+                .into_iter()
+                .map(|(key, _)| (key.clone(), false))
+                .collect();
+        }
+        let mut config = scan.config.clone();
+        config.scan_wsl = false;
+        let windows = Scan {
+            config: &config,
+            ..*scan
+        };
+        let first = new
+            .iter()
+            .flat_map(|(_, kept)| kept.rows.iter().map(|row| row.day));
+        // Nothing comes before a missing day.
+        let bytes = windows.sessions(first.min().flatten(), None).ok();
+        let report = (bytes.as_deref())
+            .and_then(|bytes| serde_json::from_slice::<SessionReports<'_>>(bytes).ok());
+        let Some(report) = report else {
+            return BTreeMap::new();
+        };
+        let seen = report.seen();
+        let here = |(tool, id): &Key| (seen.get(tool)).is_some_and(|ids| ids.contains(&**id));
+        (new.into_iter().map(|(key, _)| (key.clone(), !here(key)))).collect()
     }
 
     /// Notes where the prices of new usage came from.
@@ -1688,13 +1898,30 @@ impl State {
         Ok(())
     }
 
-    fn save(&mut self, root: &Path) -> io::Result<()> {
-        self.save_within(root, FILE_LIMIT)
+    fn save(&mut self, root: &Path, current: &dyn Fn() -> bool) -> io::Result<()> {
+        self.save_within(root, FILE_LIMIT, current)
     }
 
-    fn save_within(&mut self, root: &Path, limit: u64) -> io::Result<()> {
+    /// Writes the file, unless a clear made this look out of date.
+    fn save_within(
+        &mut self,
+        root: &Path,
+        limit: u64,
+        current: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        let reached = root.is_dir();
         std::fs::create_dir_all(root)?;
         let _lock = history::lock(root)?;
+        if !current() {
+            return Ok(());
+        }
+        let result = self.write(root, limit, reached);
+        self.stamp = written(root).ok().flatten();
+        result
+    }
+
+    /// `reached` tells whether the folder was there before.
+    fn write(&mut self, root: &Path, limit: u64, reached: bool) -> io::Result<()> {
         let path = root.join(FILE);
         match load(&path) {
             // Another running app saved more. What it has is as new as this.
@@ -1706,7 +1933,7 @@ impl State {
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Another running app cleared it, so only what the logs have is left.
-                if !self.revision.is_nil() {
+                if reached && !self.revision.is_nil() {
                     let tracked = &self.tracked;
                     self.sessions.retain(|tool, _| tracked.contains(tool));
                     for sessions in self.sessions.values_mut() {
@@ -1768,6 +1995,7 @@ impl State {
                     last: kept.last_ms,
                     parent: kept.parent.clone(),
                     source: kept.source.as_ref().map(&mut name),
+                    wsl: kept.wsl,
                     gone: kept.gone,
                     rows: (kept.rows.iter())
                         .map(|row| {
@@ -1917,7 +2145,13 @@ fn read_all(
     while at < days.len() {
         let block = &days[at..days.len().min(at + read.block)];
         match only.windows(block, false, &mut read.found) {
-            Ok(()) => at += block.len(),
+            Ok(()) => {
+                at += block.len();
+                if at < days.len() && (scan.waiting)() {
+                    *held = Some(read);
+                    return Err(PAUSED);
+                }
+            }
             Err(_) if block.len() > 1 && !(scan.cancelled)() => {
                 read.block = block.len().div_ceil(4)
             }
@@ -1970,6 +2204,17 @@ impl Claimed {
     }
 }
 
+/// When the file was written, or nothing when it isn't there. A folder that can't be reached is an
+/// error.
+fn written(root: &Path) -> io::Result<Option<Stamp>> {
+    match root.join(FILE).metadata() {
+        Ok(file) => Ok(Some((file.modified()?, file.len()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => root.read_dir().map(|_| None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `Unsupported` is the error for a file that this version can't use.
 fn load(path: &Path) -> io::Result<Saved> {
     #[derive(Deserialize)]
     struct Version {
@@ -1979,12 +2224,12 @@ fn load(path: &Path) -> io::Result<Saved> {
     let file = std::fs::File::open(path)?;
     file.take(FILE_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > FILE_LIMIT {
-        return Err(io::Error::other("The kept usage is too large"));
+        return Err(io::ErrorKind::Unsupported.into());
     }
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let version: Version = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if version.version != VERSION {
-        return Err(io::Error::other("The kept usage has another format"));
+        return Err(io::ErrorKind::Unsupported.into());
     }
     serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
@@ -1998,14 +2243,17 @@ pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
     cancelled: &impl Fn() -> bool,
 ) -> Result<T, &'static str> {
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
-    let request = Request::read(&arguments).filter(|_| config.kept.is_open());
+    let request = Request::read(&arguments).filter(|_| config.kept.is_ready(config));
     let Some(request) = request else {
         return read_live(config, command, limit, read, cancelled);
     };
+    let started = Instant::now();
+    let waiting = || started.elapsed() >= REPORT_WAIT;
     let scan = Scan {
         config,
         zone: &request.zone,
         cancelled,
+        waiting: &waiting,
     };
     if !request.by_model {
         let mut report = read_live(config, command, limit, read, cancelled)?;
@@ -2062,6 +2310,7 @@ pub(super) struct Log {
     /// The minute of the day of the first message.
     at: Option<u32>,
     parent: Option<&'static str>,
+    wsl: bool,
 }
 
 #[cfg(test)]
@@ -2069,7 +2318,7 @@ impl Archive {
     pub(super) fn generated(&self, config: &Config, arguments: &[OsString]) -> Option<Vec<u8>> {
         let logs = self.logs.lock().unwrap();
         let logs: Vec<_> = (logs.as_ref()?.iter())
-            .filter(|log| config.tracks(log.tool))
+            .filter(|log| config.tracks(log.tool) && (config.scan_wsl || !log.wsl))
             .collect();
         self.scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2223,7 +2472,7 @@ mod tests {
 
         fn save(&self) {
             let kept = &self.config.kept;
-            kept.update(&self.config, &self.calendar.zone, || false)
+            kept.update(&self.config, &self.calendar.zone, || false, || false)
                 .unwrap();
         }
 
@@ -2234,6 +2483,20 @@ mod tests {
             self.config.kept = Arc::default();
             self.set(logs);
             self.config.kept.open(&self.config);
+        }
+
+        /// Another running app with the same profile and logs.
+        fn second(&self) -> Self {
+            let mut config = self.config.clone();
+            config.kept = Arc::default();
+            let second = Self {
+                _root: tempfile::tempdir().unwrap(),
+                config,
+                calendar: Calendar::read().unwrap(),
+            };
+            second.set(self.logs());
+            second.config.kept.open(&second.config);
+            second
         }
 
         /// Today, this month and all time, which also have to agree with the other reports.
@@ -2286,6 +2549,7 @@ mod tests {
                 cost,
                 at: None,
                 parent: None,
+                wsl: false,
             }
         }
 
@@ -2617,7 +2881,7 @@ mod tests {
             let progress = kept.progress.lock().unwrap();
             progress.as_ref().map(|read| read.found.days.len())
         };
-        assert!(kept.update(&fixture.config, zone, stopped).is_err());
+        assert!((kept.update(&fixture.config, zone, stopped, || false)).is_err());
         let first = read().unwrap();
         assert!((1..99).contains(&first), "{first}");
         kept.scans.store(0, Ordering::Relaxed);
@@ -2628,6 +2892,24 @@ mod tests {
         fixture.set(Vec::new());
         assert_eq!(fixture.all().0, 5050);
         fixture.restart(|_| ());
+        assert_eq!(fixture.all().0, 5050);
+    }
+
+    #[test]
+    fn a_long_look_makes_way_between_two_blocks() {
+        let fixture = Fixture::new();
+        let logs = (0..100).map(|ago| fixture.log("long", ago, 1 + ago, 0.0));
+        fixture.set(logs.collect());
+        let kept = &fixture.config.kept;
+        *kept.slow_from.lock().unwrap() = Some(25);
+        let zone = &fixture.calendar.zone;
+        let look = || kept.update(&fixture.config, zone, || false, || true);
+        // Each one reads some of the days, so it ends although something always waits.
+        let looks = (0..)
+            .map(|_| look())
+            .take_while(|look| *look == Err(PAUSED));
+        assert_eq!(looks.count(), 3);
+        fixture.set(Vec::new());
         assert_eq!(fixture.all().0, 5050);
     }
 
@@ -2661,6 +2943,7 @@ mod tests {
                 config,
                 zone,
                 cancelled: &cancelled,
+                waiting: &cancelled,
             };
             config.kept.look(&scan, day(today)).unwrap();
         };
@@ -2728,6 +3011,7 @@ mod tests {
         fixture.restart(|_| ());
         fixture.save();
         assert_eq!(std::fs::read(&path).unwrap(), newer);
+        assert_eq!(fixture.config.kept.notice(), Some(NEWER));
         history::clear(&fixture.config.state_root()).unwrap();
         assert!(!path.exists());
     }
@@ -2736,11 +3020,7 @@ mod tests {
     fn a_second_running_app_and_a_full_file_lose_nothing_else() {
         let fixture = fixture();
         fixture.save();
-        let mut second = Fixture::new();
-        second.config = fixture.config.clone();
-        second.config.kept = Arc::default();
-        second.set(fixture.logs());
-        second.config.kept.open(&second.config);
+        let second = fixture.second();
         second.add(fixture.log("seen", 0, 4, 0.0));
         second.save();
         // This one never saw the session, but the file has it.
@@ -2770,17 +3050,165 @@ mod tests {
 
     #[test]
     fn clearing_holds_with_a_second_running_app() {
-        let fixture = fixture();
+        // The one that cleared can have saved again before the other one looks.
+        for saved_again in [false, true] {
+            let fixture = fixture();
+            fixture.save();
+            fixture.without("old");
+            fixture.save();
+            let second = fixture.second();
+            assert_eq!((fixture.all().0, second.all().0), (197, 197));
+            let root = fixture.config.state_root();
+            // A profile folder that can't be reached isn't a cleared one.
+            let away = root.with_extension("away");
+            std::fs::rename(&root, &away).unwrap();
+            assert_eq!(second.all().0, 197);
+            std::fs::rename(&away, &root).unwrap();
+
+            history::clear(&root).unwrap();
+            fixture.config.kept.open(&fixture.config);
+            if saved_again {
+                fixture.save();
+            }
+            assert_eq!(second.sums()[2].0, 77);
+            assert_eq!((second.gone(), fixture.all().0), (0, 77));
+            second.save();
+            fixture.save();
+            assert_eq!((second.all().0, fixture.all().0), (77, 77));
+            let saved = std::fs::read_to_string(root.join(FILE)).unwrap();
+            assert!(saved.contains("\"both\"") && !saved.contains("\"old\""));
+        }
+    }
+
+    #[test]
+    fn a_look_that_ends_after_a_clear_brings_nothing_back() {
+        for keep in [false, true] {
+            let mut fixture = fixture();
+            fixture.save();
+            fixture.without("old");
+            fixture.save();
+            let root = fixture.config.state_root();
+            let mut next = fixture.config.clone();
+            next.preserve_deleted = keep;
+            let cleared = std::cell::Cell::new(false);
+            // Everything here happens while the scanner of the look still runs.
+            let hang = || {
+                if !cleared.replace(true) {
+                    next.kept.close();
+                    history::clear(&root).unwrap();
+                    next.kept.open(&next);
+                }
+                false
+            };
+            let zone = &fixture.calendar.zone;
+            let _ = (fixture.config.kept).update(&fixture.config, zone, hang, || false);
+            assert!(cleared.get() && !root.join(FILE).exists());
+            assert_eq!((fixture.gone(), next.kept.lock().open), (0, keep));
+            fixture.config = next;
+            assert_eq!(fixture.all().0, 77);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_for_a_moment_is_read_later() {
+        let mut fixture = fixture();
         fixture.save();
         fixture.without("old");
         fixture.save();
-        let root = fixture.config.state_root();
-        history::clear(&root).unwrap();
-        // This one didn't clear it, and still knows the deleted session.
-        fixture.save();
+        let path = fixture.config.state_root().join(FILE);
+        let away = path.with_extension("away");
+        std::fs::rename(&path, &away).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        fixture.restart(|_| ());
         assert_eq!(fixture.all().0, 77);
-        let saved = std::fs::read_to_string(root.join(FILE)).unwrap();
-        assert!(saved.contains("\"both\"") && !saved.contains("\"old\""));
+        assert_eq!(fixture.config.kept.notice(), Some(UNREADABLE));
+        let zone = &fixture.calendar.zone;
+        let update = || (fixture.config.kept).update(&fixture.config, zone, || false, || false);
+        assert_eq!(update(), Err(UNREADABLE));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        assert_eq!(fixture.all().0, 197);
+        assert_eq!((fixture.config.kept.notice(), update()), (None, Ok(())));
+    }
+
+    #[test]
+    fn a_graph_that_is_not_an_object_stays_as_it_is() {
+        for bytes in ["[]", "3", "null", "{}", r#"{"contributions":3}"#] {
+            let fixture = fixture();
+            fixture.save();
+            let sessions = std::mem::take(&mut fixture.config.kept.lock().sessions);
+            let rows = sessions
+                .into_iter()
+                .flat_map(|(tool, all)| all.into_iter().map(move |(id, kept)| ((tool, id), kept)));
+            let addition = Addition {
+                sessions: rows.collect(),
+                ..Default::default()
+            };
+            let mut graph: io::Result<Vec<u8>> = Ok(bytes.into());
+            Completed::add(&mut graph, vec![addition]);
+            assert_eq!(graph.unwrap(), bytes.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_hidden_source_takes_only_its_own_sessions() {
+        // The recorded work of ChatGPT is hidden.
+        let mut fixture = fixture();
+        let recorded = super::super::codex_work::logs(&fixture.config);
+        std::fs::create_dir_all(recorded).unwrap();
+        fixture.restart(|config| config.codex_work.show = true);
+        fixture.save();
+        let before = fixture.sums();
+        fixture.without("today");
+        fixture.restart(|config| config.codex_work.show = false);
+        assert_eq!(fixture.sums(), before);
+        fixture.save();
+        assert_eq!((fixture.sums(), fixture.gone()), (before, 1));
+
+        // WSL is switched off.
+        fixture.restart(|config| config.scan_wsl = true);
+        let linux = |id, tokens| Log {
+            wsl: true,
+            ..fixture.log(id, 1, tokens, 0.0)
+        };
+        let logs = [linux("linux", 1000), linux("deleted", 2000)];
+        logs.into_iter().for_each(|log| fixture.add(log));
+        fixture.save();
+        fixture.without("deleted");
+        fixture.save();
+        assert_eq!(fixture.all().0, before[2].0 + 3000);
+        fixture.without("both");
+        fixture.restart(|config| config.scan_wsl = false);
+        fixture.save();
+        assert_eq!((fixture.all().0, fixture.gone()), (before[2].0 + 2000, 3));
+        // Its logs are back, and nothing counts twice.
+        fixture.restart(|config| config.scan_wsl = true);
+        assert_eq!(fixture.all().0, before[2].0 + 3000);
+    }
+
+    #[test]
+    fn a_new_fork_takes_nothing_from_another_one_of_the_same_session() {
+        // The scanner counts the messages that all of them have in the first session only.
+        for (parent, original_too) in [(Some("first"), false), (None, false), (Some("first"), true)]
+        {
+            let fixture = Fixture::new();
+            let log = |id, tokens, parent| Log {
+                parent,
+                at: Some(600),
+                ..fixture.log(id, 0, tokens, 0.0)
+            };
+            fixture.set(vec![log("first", 100, None), log("deleted", 20, parent)]);
+            fixture.save();
+            fixture.without("deleted");
+            let mut fork = log("fork", 50, parent);
+            if original_too {
+                fixture.without("first");
+                fork.tokens += 100;
+            }
+            fixture.add(fork);
+            fixture.save();
+            assert_eq!(fixture.all().0, 170, "{parent:?} {original_too}");
+        }
     }
 
     #[test]
@@ -2795,7 +3223,12 @@ mod tests {
         fixture.config.kept.lock().looked_at = None;
         let before = fixture.all().0;
         fixture.config.kept.lock().through = None;
-        (fixture.config.kept.lock().save_within(&root, whole - 1)).unwrap();
+        (fixture
+            .config
+            .kept
+            .lock()
+            .save_within(&root, whole - 1, &|| true))
+        .unwrap();
         assert!(std::fs::metadata(root.join(FILE)).unwrap().len() < whole);
         assert_eq!(fixture.all().0, before);
         fixture.restart(|_| ());
@@ -2805,7 +3238,8 @@ mod tests {
         std::fs::create_dir(root.join(FILE)).unwrap();
         let kept = &fixture.config.kept;
         kept.lock().revision = uuid::Uuid::nil();
-        let result = kept.update(&fixture.config, &fixture.calendar.zone, || false);
+        let zone = &fixture.calendar.zone;
+        let result = kept.update(&fixture.config, zone, || false, || false);
         assert_eq!(result, Err(SAVE_ERROR));
     }
 
@@ -2824,7 +3258,8 @@ mod tests {
             // Without generated logs, the scanner itself has to run, and there is none.
             *fixture.config.kept.logs.lock().unwrap() = None;
             let kept = &fixture.config.kept;
-            assert!((kept.update(&fixture.config, &fixture.calendar.zone, || false)).is_err());
+            let zone = &fixture.calendar.zone;
+            assert!((kept.update(&fixture.config, zone, || false, || false)).is_err());
             assert_eq!(fixture.gone(), 0);
             fixture.set(logs.clone());
         }
@@ -2858,6 +3293,7 @@ mod tests {
             fixture.restart(|config| {
                 let added = drive.clone().filter(|_| tool == Tool::Claude);
                 config.extra_roots.insert(tool, added.into_iter().collect());
+                config.scan_wsl = drive.is_none();
             });
             let log = |fixture: &Fixture, id, ago, tokens, cost| Log {
                 tool,
@@ -2875,16 +3311,23 @@ mod tests {
                 }
             }
             fixture.without("both");
-            // The other session goes on in the same project with the same model.
+            // The other session goes on in the same project with the same model, and a new one
+            // has all that the missing one has.
             fixture.add(log(&fixture, "here", 0, 25, 0.25));
+            fixture.add(log(&fixture, "new", 1, 30, 0.25));
+            fixture.add(log(&fixture, "new", 0, 40, 0.5));
             fixture.save();
-            let more = |(tokens, cost, unpriced): Sum| (tokens + 25, cost + 25, unpriced);
+            let more = |(tokens, cost, unpriced): Sum, new: (u64, i64)| {
+                (tokens + 25 + new.0, cost + 25 + new.1, unpriced)
+            };
+            let today = more(today, (40, 50));
+            let all = more(all, (70, 75));
             for restart in [false, true] {
                 if restart {
                     fixture.restart(|_| ());
                 }
                 let sums = fixture.sums();
-                assert_eq!((sums[0], sums[2]), (more(today), more(all)), "{tool:?}");
+                assert_eq!((sums[0], sums[2]), (today, all), "{tool:?}");
             }
             // It is back, with what was used on it in the meantime.
             if let Some(drive) = &drive {
@@ -2893,7 +3336,7 @@ mod tests {
             fixture.add(log(&fixture, "both", 1, 30, 0.25));
             fixture.add(log(&fixture, "both", 0, 41, 0.51));
             for _ in 0..2 {
-                let (tokens, cost, unpriced) = more(all);
+                let (tokens, cost, unpriced) = all;
                 assert_eq!(fixture.all(), (tokens + 1, cost + 1, unpriced));
                 fixture.save();
             }

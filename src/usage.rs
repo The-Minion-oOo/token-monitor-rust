@@ -959,14 +959,17 @@ impl Config {
     }
 
     pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
-        self.default_roots()
-            .into_iter()
-            .chain(
-                self.extra_roots
-                    .iter()
-                    .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
-            )
-            .chain(self.codex_work_logs().map(|path| (Tool::Codex, path)))
+        let recorded = self.codex_work_logs().map(|path| (Tool::Codex, path));
+        self.source_roots().chain(recorded)
+    }
+
+    /// The folders of the tools themselves, without what this app recorded.
+    fn source_roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
+        self.default_roots().into_iter().chain(
+            self.extra_roots
+                .iter()
+                .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
+        )
     }
 
     /// The recorded tasks of ChatGPT, once there are any.
@@ -2375,7 +2378,8 @@ pub enum Update {
     },
     HistoryError(&'static str),
     /// Usage that couldn't be collected although the scan finished.
-    Notice(Option<String>),
+    /// What the totals are missing from WSL, and of the saved usage.
+    Notice(Option<String>, Option<&'static str>),
     HubSessionDays(
         NaiveDate,
         Result<history::SharedDays, history::SessionDayError>,
@@ -2481,6 +2485,10 @@ impl Collector {
                     // A settings change must finish the old scans before loading the new scope.
                     worker.finish(STOP_WAIT);
                     let clear = clear_archive.then(|| config.state_root());
+                    if clear.is_some() {
+                        // An old look that still hangs can't bring anything back after this.
+                        config.kept.close();
+                    }
                     if let Some(cleared) = finish_clear(&updates, clear) {
                         let _ = publish.send(Update::ArchiveCleared(cleared));
                         wake();
@@ -2599,7 +2607,7 @@ impl Collector {
                 let mut next_history = Some(next_today);
                 let mut history_scanned: Option<Instant> = None;
                 let mut full_scan = FullScanProgress::default();
-                let mut notice = None;
+                let mut notice = (None, None);
                 let mut history_waiting: Option<Instant> = None;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
@@ -2634,10 +2642,18 @@ impl Collector {
                     }
                 };
                 while !stop_worker.load(Ordering::Relaxed) {
-                    let latest = config.wsl_sources.notice();
+                    let latest = (config.wsl_sources.notice(), config.kept.notice());
                     if notice != latest {
+                        if notice.1.is_some() && latest.1.is_none() {
+                            // The saved usage counts again, so every report changes.
+                            next_today = Instant::now();
+                            force_today = true;
+                            next_history = Some(next_today);
+                            next_lifetime = Some(next_today);
+                            next_recent = next_lifetime;
+                        }
                         notice.clone_from(&latest);
-                        send(Update::Notice(latest));
+                        send(Update::Notice(latest.0, latest.1));
                     }
                     let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
@@ -3323,7 +3339,10 @@ impl Collector {
                         && !background_cancelled(kept_overdue)
                     {
                         let cancelled = || background_cancelled(kept_overdue);
-                        let saved = config.kept.update(&config, &calendar.zone, cancelled);
+                        let waiting =
+                            || pending.load(Ordering::Relaxed) || Instant::now() >= next_today;
+                        let saved =
+                            (config.kept).update(&config, &calendar.zone, cancelled, waiting);
                         if saved == Err(kept::SAVE_ERROR) {
                             send(Update::HistoryError(
                                 "Could not save usage to the local history.",
@@ -3332,7 +3351,7 @@ impl Collector {
                         next_kept = if saved.is_ok() {
                             (kept_failures, kept_waiting) = (0, None);
                             None
-                        } else if cancelled() {
+                        } else if cancelled() || saved == Err(kept::PAUSED) {
                             Some(Instant::now() + HISTORY_QUIET)
                         } else {
                             kept_failures += 1;

@@ -1431,7 +1431,7 @@ fn kept_usage_stands_for_a_stopped_distribution_and_never_counts_twice() {
     };
     fixture.config.kept.open(&fixture.config);
     let kept = &fixture.config.kept;
-    kept.update(&fixture.config, &calendar.zone, || false)
+    kept.update(&fixture.config, &calendar.zone, || false, || false)
         .unwrap();
     assert_eq!(scan(&fixture), (630, 630));
     fixture.run(&[]);
