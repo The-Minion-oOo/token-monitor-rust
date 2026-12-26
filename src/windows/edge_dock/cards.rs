@@ -25,7 +25,7 @@ use crate::windows::{
     sessions::{cache_hit_label, context_color},
     surface_facts::Facts,
 };
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use eframe::egui::{Color32, Pos2};
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -35,7 +35,6 @@ use std::time::{Duration, Instant};
 
 /// The curve of the live rate is as tall as so many rows.
 pub(super) const CURVE_LINES: usize = 3;
-const RUNNING_FOR: TimeDelta = TimeDelta::minutes(10);
 
 /// One row of a card.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -190,7 +189,7 @@ pub(super) struct Shown {
 
 /// A session from the usage alone, without what its log says.
 fn plain(facts: &Facts<'_>, session: &Session) -> HomeSession {
-    let mut row = HomeSession::new(session);
+    let mut row = HomeSession::from_usage(session);
     row.title = row.title.filter(|_| facts.details.titles);
     row
 }
@@ -228,20 +227,6 @@ pub(super) fn sessions(facts: &Facts<'_>, now: DateTime<Utc>) -> Vec<Shown> {
                 };
             }
         };
-        let mut state = state;
-        let mut changes = session.settles_after(now);
-        // Usage alone, and the logs of some tools, say nothing about the state.
-        if (details.sessions.is_empty() || !session.key.0.records_activity())
-            && let Some(at) = session.last_active_ms
-            && let Some(at) = DateTime::from_timestamp_millis(at).filter(|at| *at <= now)
-            && let Ok(left) = (at + RUNNING_FOR - now).to_std()
-        {
-            state = State::Running;
-            changes = [changes, Some(left + Duration::from_millis(1))]
-                .into_iter()
-                .flatten()
-                .min();
-        }
         Shown {
             tool: session.key.0,
             id: session.key.1.clone(),
@@ -255,7 +240,7 @@ pub(super) fn sessions(facts: &Facts<'_>, now: DateTime<Utc>) -> Vec<Shown> {
             context: session.context(now),
             cache_ends_ms: session.cache_ends_ms(),
             members: Vec::new(),
-            changes,
+            changes: session.settles_after(now),
         }
     });
     folded(rows.collect())
@@ -589,6 +574,7 @@ mod tests {
     use crate::usage::{ClaudeProcessSession, Snapshot};
     use crate::windows::limit_readings::Provider;
     use crate::windows::surface_facts::{Details, tests::with_facts};
+    use chrono::TimeDelta;
 
     fn session(tool: Tool, id: &str, minutes: i64, live: Live) -> HomeSession {
         let at = Utc::now() - TimeDelta::minutes(minutes);

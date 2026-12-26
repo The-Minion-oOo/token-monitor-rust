@@ -23,6 +23,11 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    /// The session runs or waits for an answer.
+    pub(super) fn active(self, now_ms: i64) -> bool {
+        self.state != State::Idle && self.expires_after(now_ms).is_some()
+    }
+
     pub(super) fn new(state: State, observed_ms: i64) -> Self {
         Self { state, observed_ms }
     }

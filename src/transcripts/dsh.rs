@@ -2,6 +2,7 @@ use super::{
     Backing, Operation, Room, Sources, Transcript, Turn, TurnParser, Turns, clean_title,
     finish_turns, for_reader, image_marker, model_name, open_local, ordinary, preview, read_error,
 };
+use crate::session_activity::Context;
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, dsh_sessions};
 use chrono::DateTime;
@@ -65,6 +66,52 @@ fn header_id(path: &Path) -> Option<String> {
     (header["type"] == "session")
         .then(|| header["id"].as_str().map(str::to_owned))
         .flatten()
+}
+
+/// How full the context window was at the last request, and whether the last turn is over.
+#[derive(Default)]
+pub(super) struct Progress {
+    window: u64,
+    tokens: u64,
+    pub(super) ended: Option<bool>,
+}
+
+impl Progress {
+    pub(super) fn context(&self) -> Option<Context> {
+        Context::new(self.tokens, self.window)
+    }
+
+    pub(super) fn observe(&mut self, line: &[u8]) {
+        // The other lines are long, and there are many.
+        let mut words = line.split(|&byte| byte == b'"');
+        let telling: [&[u8]; 4] = [b"turn/start", b"turn/end", b"request/context", b"usage"];
+        if !words.any(|word| telling.contains(&word)) {
+            return;
+        }
+        let Some(event) = parse_line(line) else {
+            return;
+        };
+        let data = &event["data"];
+        match event["type"].as_str() {
+            Some("turn/start") => self.ended = Some(false),
+            Some("turn/end") => self.ended = Some(true),
+            Some("request/context") => {
+                // The model changed, so the old size says nothing about the new window.
+                self.window = data["contextWindow"].as_u64().unwrap_or(0);
+                self.tokens = 0;
+            }
+            _ if data["chunk"]["type"] == "usage" => {
+                let usage = &data["chunk"]["usage"];
+                let counts = ["inputTokens", "outputTokens"];
+                let tokens = counts.map(|name| usage[name].as_u64().unwrap_or(0));
+                let tokens = tokens[0].saturating_add(tokens[1]);
+                if tokens > 0 {
+                    self.tokens = tokens;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn parse_line(line: &[u8]) -> Option<Value> {

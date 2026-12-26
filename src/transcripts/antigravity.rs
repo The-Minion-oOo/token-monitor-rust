@@ -1,6 +1,7 @@
 use super::{
     Backing, DatabaseRevision, LINE_LIMIT, Operation, Room, Sources, Transcript, Turn, TurnParser,
     Turns, clean_title, finish_turns, is_conversation_uuid, ordinary, sqlite::Database,
+    sqlite::beside,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tool, shared_model_label};
@@ -78,9 +79,7 @@ fn transcript(folder: &Path, name: &str, session: &Session) -> Option<Transcript
         return None;
     }
     let path = path.canonicalize().ok()?;
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push("-wal");
-    let wal = fs::metadata(wal).ok();
+    let wal = fs::metadata(beside(&path, "-wal")).ok();
     Some(Transcript {
         tool: Tool::Antigravity,
         root: folder.to_owned(),

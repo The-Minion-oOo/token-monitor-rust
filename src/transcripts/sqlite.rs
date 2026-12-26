@@ -1,7 +1,10 @@
+use super::ordinary;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use zeroize::Zeroizing;
 
@@ -9,6 +12,14 @@ use zeroize::Zeroizing;
 use libsqlite3_sys as _;
 
 const READ_ONLY: c_int = 0x01;
+const URI: c_int = 0x40;
+/// Everything else in a path would mean something in an address.
+const PATH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b':')
+    .remove(b'.')
+    .remove(b'-')
+    .remove(b'_');
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 const INTEGER: c_int = 1;
@@ -56,17 +67,118 @@ unsafe extern "C" {
         callback: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
         context: *mut c_void,
     );
+    fn sqlite3_set_authorizer(
+        db: *mut c_void,
+        callback: Option<Authorizer>,
+        context: *mut c_void,
+    ) -> c_int;
+}
+
+type Authorizer = unsafe extern "C" fn(
+    *mut c_void,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+) -> c_int;
+
+/// SQLite asks this about every table and column while it prepares a query.
+unsafe extern "C" fn only_these_tables(
+    tables: *mut c_void,
+    action: c_int,
+    table: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+) -> c_int {
+    const READ: c_int = 20;
+    const SELECT: c_int = 21;
+    const FUNCTION: c_int = 31;
+    // The list outlives the database, and SQLite names the table with a read.
+    let listed = || unsafe {
+        let tables = &*tables.cast::<&[&str]>();
+        !table.is_null()
+            && tables
+                .iter()
+                .any(|name| name.as_bytes() == CStr::from_ptr(table).to_bytes())
+    };
+    i32::from(!(matches!(action, SELECT | FUNCTION) || (action == READ && listed())))
+}
+
+/// A file that SQLite keeps next to a database.
+pub(super) fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
+/// Reads another app's database, but only these tables. The app never has to wait for it: with a
+/// write-ahead log readers block nobody, and without one the file is read without a lock.
+/// `None` while the app is writing, after `stop`, or if anything can't be read.
+pub(super) fn read_store<T>(
+    path: &Path,
+    tables: &[&str],
+    stop: impl Fn() -> bool,
+    read: impl FnOnce(&Database) -> Option<T>,
+) -> Option<T> {
+    let stamp = || {
+        let meta = fs::symlink_metadata(path).ok()?;
+        (meta.is_file() && ordinary(&meta)).then(|| (meta.modified().ok(), meta.len()))
+    };
+    let before = stamp()?;
+    let is_logged = || fs::metadata(beside(path, "-wal")).is_ok_and(|log| log.len() > 0);
+    let logged = is_logged();
+    if !logged && beside(path, "-journal").exists() {
+        return None;
+    }
+    let db = if logged {
+        Database::open(path)
+    } else {
+        Database::open_unlocked(path)
+    }?;
+    let context = ptr::from_ref(&tables).cast_mut().cast();
+    if unsafe { sqlite3_set_authorizer(db.0.as_ptr(), Some(only_these_tables), context) } != 0 {
+        return None;
+    }
+    let found = db.with_progress(&stop, || read(&db))?;
+    // Without a lock, what was read is only sure if nothing was written meanwhile.
+    (logged || (stamp() == Some(before) && !is_logged())).then_some(found)
 }
 
 pub(super) struct Database(NonNull<c_void>);
 
 impl Database {
     pub(super) fn open(path: &Path) -> Option<Self> {
-        let filename = CString::new(path.to_str()?).ok()?;
-        let mut db = ptr::null_mut();
         // A provider may be running while we read its local history.
-        let opened = unsafe { sqlite3_open_v2(filename.as_ptr(), &mut db, READ_ONLY, ptr::null()) };
+        Self::open_as(path.to_str()?, READ_ONLY)
+    }
+
+    /// Takes no lock and leaves no file behind, but doesn't notice when the file changes.
+    fn open_unlocked(path: &Path) -> Option<Self> {
+        let path = path.to_str()?;
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        };
+        let root = if path.starts_with('/') { "" } else { "/" };
+        let path = utf8_percent_encode(&path, PATH);
+        Self::open_as(&format!("file://{root}{path}?immutable=1"), READ_ONLY | URI)
+    }
+
+    fn open_as(name: &str, flags: c_int) -> Option<Self> {
+        let name = CString::new(name).ok()?;
+        let mut db = ptr::null_mut();
+        let opened = unsafe { sqlite3_open_v2(name.as_ptr(), &mut db, flags, ptr::null()) };
         NonNull::new(db).map(Self).filter(|_| opened == 0)
+    }
+
+    /// The name of a column, or `NULL` for an older table that doesn't have it.
+    pub(super) fn column<'a>(&self, table: &str, column: &'a str) -> &'a str {
+        let sql = CString::new(format!("SELECT {column} FROM {table}")).ok();
+        let known = sql.is_some_and(|sql| self.prepare(&sql).is_some());
+        if known { column } else { "NULL" }
     }
 
     pub(super) fn prepare(&self, sql: &CStr) -> Option<Statement<'_>> {
@@ -473,10 +585,6 @@ pub(super) fn threads(
     let Some(db) = Database::open(path) else {
         return;
     };
-    let query = |columns: &str| {
-        let sql = CString::new(format!("SELECT {columns} FROM threads WHERE id = ?1")).ok()?;
-        db.prepare(&sql)
-    };
     let columns = [
         "name",
         "title",
@@ -485,8 +593,10 @@ pub(super) fn threads(
         "model",
         "reasoning_effort",
     ]
-    .map(|column| query(column).map_or("NULL", |_| column));
-    let Some(mut statement) = query(&columns.join(", ")) else {
+    .map(|column| db.column("threads", column))
+    .join(", ");
+    let sql = CString::new(format!("SELECT {columns} FROM threads WHERE id = ?1")).ok();
+    let Some(mut statement) = sql.and_then(|sql| db.prepare(&sql)) else {
         return;
     };
     for id in ids.iter().take_while(|_| !cancelled()) {
@@ -514,7 +624,6 @@ pub(crate) use fixture::{Sqlite, write_fixture};
 #[cfg(test)]
 mod fixture {
     use super::*;
-    use std::fs;
 
     unsafe extern "C" {
         fn sqlite3_exec(
@@ -600,5 +709,96 @@ mod fixture {
         fn drop(&mut self) {
             unsafe { sqlite3_close(self.0) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_only_gives_the_tables_that_were_asked_for() {
+        let root = tempfile::tempdir().unwrap();
+        // Characters that mean something in an address.
+        let path = root.path().join("a #1%20&ä");
+        fs::create_dir(&path).unwrap();
+        let path = path.join("state.vscdb");
+        write_fixture(
+            &path,
+            &[
+                "CREATE TABLE ItemTable (key TEXT, value TEXT)",
+                "INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', 'secret')",
+                "CREATE TABLE composerHeaders (composerId TEXT, value TEXT)",
+                "INSERT INTO composerHeaders VALUES ('a', 'Title')",
+            ],
+        );
+        let refused = [
+            c"SELECT value FROM ItemTable",
+            c"SELECT 1 FROM ItemTable",
+            c"SELECT h.value FROM composerHeaders h JOIN ItemTable i ON i.key = h.composerId",
+            c"SELECT (SELECT value FROM ItemTable) FROM composerHeaders",
+            c"SELECT name FROM sqlite_master",
+            c"PRAGMA table_info(ItemTable)",
+            c"DELETE FROM composerHeaders",
+            c"ATTACH 'other' AS other",
+        ];
+        let read = |db: &Database| {
+            for sql in refused {
+                assert!(db.prepare(sql).is_none(), "{sql:?}");
+            }
+            assert_eq!(db.column("ItemTable", "value"), "NULL");
+            let mut found = None;
+            let mut query =
+                db.prepare(c"SELECT value FROM composerHeaders WHERE composerId = ?1")?;
+            query.scan("a", |row| {
+                found = row.text(0).map(str::to_owned);
+                true
+            });
+            found
+        };
+        let look = || read_store(&path, &["composerHeaders"], || false, read);
+        assert_eq!(look().as_deref(), Some("Title"));
+        // The same while the app keeps a write-ahead log.
+        let app = Sqlite::wal(&path);
+        app.run("UPDATE composerHeaders SET value = 'New title'");
+        assert_eq!(look().as_deref(), Some("New title"));
+    }
+
+    #[test]
+    fn a_store_can_be_written_while_it_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.vscdb");
+        write_fixture(
+            &path,
+            &["CREATE TABLE t (id TEXT)", "INSERT INTO t VALUES ('a')"],
+        );
+        let app = Sqlite::open(&path, 2);
+        let found = read_store(
+            &path,
+            &["t"],
+            || false,
+            |db| {
+                let mut rows = db.prepare(c"SELECT id FROM t")?;
+                rows.rows(|_| {
+                    // This fails if the app has to wait.
+                    app.run("INSERT INTO t VALUES (zeroblob(100000))");
+                    true
+                });
+                Some(())
+            },
+        );
+        // What was read can be a mix of old and new, so it doesn't count.
+        assert_eq!(found, None);
+        assert_eq!(read_store(&path, &["t"], || false, |_| Some(())), Some(()));
+        let stopped = read_store(
+            &path,
+            &["t"],
+            || true,
+            |db| {
+                let mut long = db.prepare(c"SELECT count(*) FROM t a, t b, t c, t d, t e, t f, t g, t h, t i, t j, t k, t l")?;
+                long.rows(|_| true).then_some(())
+            },
+        );
+        assert_eq!(stopped, None);
     }
 }

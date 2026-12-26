@@ -7,10 +7,12 @@ mod opencode;
 mod pi;
 mod reasonix;
 mod sqlite;
+mod stores;
+pub(crate) mod t3;
 
 pub(crate) use crate::platform::ordinary;
 use crate::platform::{is_at, open_ordinary, same_directory};
-use crate::session_activity::{Reading, Setup, claude_setup, effort};
+use crate::session_activity::{Context, Reading, Setup, claude_setup, effort};
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tokens, Tool, buddy_roots, codex_work, shared_model_label};
 use chrono::{DateTime, Utc};
@@ -197,6 +199,13 @@ pub struct SessionSource {
     pub setup: Setup,
     /// Codex started this session itself to review another one.
     pub review: bool,
+    /// The title is only the first prompt, for want of a better one.
+    pub(crate) prompted: bool,
+    /// The session that started it as a subagent, if the usage doesn't say it.
+    pub(crate) parent: Option<String>,
+    pub(crate) context: Option<Context>,
+    /// Whether the last turn is over, for a tool that writes it down.
+    pub(crate) ended: Option<bool>,
 }
 
 pub type Sources = BTreeMap<(Tool, String), SessionSource>;
@@ -218,6 +227,7 @@ struct ClaudeTitle {
     custom: Option<String>,
     generated: Option<String>,
     setup: Setup,
+    progress: dsh::Progress,
 }
 
 impl ClaudeTitle {
@@ -229,6 +239,11 @@ impl ClaudeTitle {
     fn fill(&self, source: &mut SessionSource) {
         source.title = self.custom.clone().or_else(|| self.generated.clone());
         source.setup = self.setup.clone();
+        // An earlier part of the log says nothing about now.
+        if self.done {
+            source.context = self.progress.context();
+            source.ended = self.progress.ended;
+        }
     }
 }
 
@@ -241,6 +256,7 @@ pub struct TitleCache {
     dsh: BTreeMap<String, PathBuf>,
     desktop: claude_desktop::Store,
     home: HomeWalk,
+    stores: stores::Stores,
     folders: BTreeMap<(Tool, String), (Transcript, Option<String>)>,
     /// Sessions that had no transcript when their folder was looked for.
     without_transcript: BTreeSet<(Tool, String)>,
@@ -474,6 +490,8 @@ impl TitleCache {
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
         self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
+        self.stores
+            .add(config, &mut catalog.sources, false, &running, &cancelled);
         catalog
     }
 
@@ -485,6 +503,7 @@ impl TitleCache {
         cancelled: impl Fn() -> bool,
     ) -> Sources {
         let mut retained = Sources::new();
+        let running = RunningDistributions::default();
         if codex_title_source_is_local(config) {
             retained.extend(
                 retained_codex
@@ -497,10 +516,12 @@ impl TitleCache {
             &config.codex_home,
             &mut catalog.sources,
             &mut retained,
-            &RunningDistributions::default(),
-            cancelled,
+            &running,
+            &cancelled,
         );
         codex_work::add_titles(config, &mut catalog.sources);
+        self.stores
+            .add_t3(config, &mut catalog.sources, &running, &cancelled);
         retained
     }
 
@@ -535,8 +556,22 @@ impl TitleCache {
             &cancelled,
         );
         catalog.more_titles |= !complete;
-        self.add_desktop_titles(config, &mut catalog.sources, &cancelled);
+        let sources = &mut catalog.sources;
+        self.add_desktop_titles(config, sources, &cancelled);
+        self.stores.add(config, sources, true, running, &cancelled);
+        self.stores.add_t3(config, sources, running, &cancelled);
         catalog
+    }
+
+    /// Adds the names that T3 Code gave to sessions without usage yet.
+    pub(crate) fn add_t3(
+        &mut self,
+        config: &Config,
+        sources: &mut Sources,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        self.stores.add_t3(config, sources, running, cancelled);
     }
 
     fn add_dsh(
@@ -622,10 +657,13 @@ impl TitleCache {
             }
             sources.insert(key, source);
         }
-        // The logs of DeepSeek Harness are in none of these roots.
+        // The logs of DeepSeek Harness are in none of these roots, and those of most other tools
+        // aren't looked for on Home.
+        let listed =
+            |tool: Tool| tool != Tool::Dsh && (purpose != Walk::Home || tool.records_activity());
         let mut remaining = sources
             .iter()
-            .filter(|((tool, _), source)| *tool != Tool::Dsh && source.transcript.is_none())
+            .filter(|((tool, _), source)| listed(*tool) && source.transcript.is_none())
             .count();
         let mut scanned = walk.visited;
         'roots: for (tool, dir) in roots.filter(|(_, dir)| running.reaches(dir)) {
@@ -860,6 +898,9 @@ impl TitleCache {
                     state.next,
                     || Instant::now() >= deadline || cancelled(),
                     |line| {
+                        if source.tool == Tool::Dsh {
+                            state.progress.observe(line);
+                        }
                         // Skip ordinary message records without parsing their content.
                         let kind = claude_line(line);
                         if kind == ClaudeLine::Reply {
@@ -954,6 +995,7 @@ struct CodexThread {
     live: bool,
     seen: bool,
     title: Option<String>,
+    prompted: bool,
     setup: Setup,
     review: bool,
 }
@@ -1101,10 +1143,11 @@ impl CodexTitles {
                         return;
                     };
                     if thread.title.is_none() {
-                        thread.title = [row.name, row.title]
-                            .into_iter()
-                            .flatten()
-                            .find_map(thread_title);
+                        thread.title = row.name.and_then(thread_title);
+                        thread.prompted = thread.title.is_none();
+                        if thread.prompted {
+                            thread.title = row.title.and_then(thread_title);
+                        }
                     }
                     if !std::mem::replace(&mut thread.seen, true) {
                         thread.review = match row.thread_source {
@@ -1128,6 +1171,7 @@ impl CodexTitles {
                 && let Some(thread) = ids.get(transcript_id(*tool, id))
             {
                 source.title.clone_from(&thread.title);
+                source.prompted = thread.prompted;
                 source.setup = thread.setup.clone();
                 source.review = thread.review;
             }

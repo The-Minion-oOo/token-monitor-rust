@@ -42,9 +42,7 @@ pub(super) fn add_sources(
         let Some(db) = Database::open(&path) else {
             continue;
         };
-        let mut wal = path.as_os_str().to_os_string();
-        wal.push("-wal");
-        let wal = fs::metadata(wal)
+        let wal = fs::metadata(super::sqlite::beside(&path, "-wal"))
             .ok()
             .map(|meta| (meta.modified().ok(), meta.len()));
         db.with_progress(&stop, || {

@@ -67,7 +67,8 @@ pub(crate) use agent_sources::pi_header;
 #[cfg(windows)]
 pub(crate) use source_paths::personal;
 pub(crate) use source_paths::{
-    ToolSource, buddy_roots, codebuddy_extension_roots, dsh_sessions, reasonix_state, tool_sources,
+    ToolSource, buddy_roots, codebuddy_extension_roots, dsh_sessions, reasonix_state,
+    session_stores, t3_databases, tool_sources,
 };
 
 /// The worker's waits. Its tests run them 100 times faster.

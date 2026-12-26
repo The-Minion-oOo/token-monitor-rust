@@ -76,6 +76,8 @@ type RangeUsage = [Option<Box<Session>>; 6];
 
 impl IndexedSession {
     fn new(mut session: Session, source: SessionSource) -> Self {
+        let parent = session.metadata.parent.take();
+        session.metadata.parent = parent.or(source.parent);
         let day = local_day(&session);
         let activity = local_time(&session)
             .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
@@ -812,8 +814,20 @@ mod tests {
                 make("orphan", None, Some("missing")),
                 make("loop-a", Some("First loop"), Some("loop-b")),
                 make("loop-b", Some("Second loop"), Some("loop-a")),
+                make("stored", Some("Pack boxes"), None),
             ],
-            [((Tool::Codex, "root".into()), source)].into(),
+            [
+                ((Tool::Codex, "root".into()), source),
+                // Only the store of the tool knows who started this one.
+                (
+                    (Tool::Codex, "stored".into()),
+                    SessionSource {
+                        parent: Some("orphan".into()),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
         );
         assert_eq!(index.rows[0].title, "Native title");
         assert_eq!(index.rows[1].title, "Explore parser");
@@ -824,6 +838,7 @@ mod tests {
         assert_eq!(find("fixtures"), [0, 1, 2]);
         assert_eq!(find("first loop"), [4, 5]);
         assert_eq!(find("orphan"), [3]);
+        assert_eq!(find("pack boxes"), [3, 6]);
     }
 
     #[test]

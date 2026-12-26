@@ -84,7 +84,7 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    fn new(tokens: u64, window: u64) -> Option<Self> {
+    pub(crate) fn new(tokens: u64, window: u64) -> Option<Self> {
         (tokens > 0 && window > 0).then_some(Self { tokens, window })
     }
 
@@ -424,7 +424,7 @@ fn read_codex_tail(file: File, len: u64, now: DateTime<Utc>) -> io::Result<Turn>
     Ok(turn)
 }
 
-fn read_tail(mut file: File, len: u64) -> io::Result<(Vec<u8>, bool)> {
+pub(crate) fn read_tail(mut file: File, len: u64) -> io::Result<(Vec<u8>, bool)> {
     let offset = len.saturating_sub(TAIL_BYTES);
     file.seek(SeekFrom::Start(offset.saturating_sub(1)))?;
     let mut bytes = Vec::new();
@@ -432,7 +432,7 @@ fn read_tail(mut file: File, len: u64) -> io::Result<(Vec<u8>, bool)> {
     Ok((bytes, offset > 0))
 }
 
-fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item = &[u8]> {
     bytes
         .split_inclusive(|&byte| byte == b'\n')
         .skip(usize::from(partial))
