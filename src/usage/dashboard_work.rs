@@ -23,19 +23,29 @@ pub struct WorkReport {
     pub(super) more_titles: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Row {
     pub(crate) session: Session,
     pub(crate) title: String,
+    /// The reporting device. No owner means the session came from this computer.
+    pub(crate) owner: Option<Arc<str>>,
 }
 
 impl Row {
     /// The title the session was given, or nothing when it goes by its project or ID.
     pub(crate) fn recorded_title(&self) -> &str {
-        if self.title == untitled(&self.session) {
+        if self.title == untitled(&self.session, self.owner.is_some()) {
             ""
         } else {
             &self.title
         }
+    }
+
+    pub(super) fn set_owner(&mut self, owner: Arc<str>) {
+        if self.recorded_title().is_empty() {
+            self.title = untitled(&self.session, true);
+        }
+        self.owner = Some(owner);
     }
 }
 
@@ -68,8 +78,15 @@ impl WorkReport {
                 let parent = session.metadata.parent.take();
                 session.metadata.parent = parent.or(source.parent);
                 let title = source.title.or_else(|| session.metadata.title.take());
-                let title = title.unwrap_or_else(|| untitled(&session));
-                (Row { session, title }, (source.setup, source.review))
+                let title = title.unwrap_or_else(|| untitled(&session, false));
+                (
+                    Row {
+                        session,
+                        title,
+                        owner: None,
+                    },
+                    (source.setup, source.review),
+                )
             })
             .unzip();
         let rows = sessions.iter().map(|row| &row.session);
@@ -105,6 +122,16 @@ impl WorkReport {
     pub(crate) fn tokens(&self, entry: &Entry) -> u64 {
         let members = entry.members.iter();
         members.map(|&row| self.sessions[row].session.total()).sum()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn entry_device(&self, entry: &Entry) -> Option<Option<&str>> {
+        let mut owners = entry
+            .members
+            .iter()
+            .map(|&row| self.sessions[row].owner.as_deref());
+        let first = owners.next()?;
+        owners.all(|owner| owner == first).then_some(first)
     }
 
     /// The project of a session, or of a group whose sessions share one.
@@ -164,10 +191,15 @@ pub(super) fn scan(
 }
 
 /// A session without a title goes by its project, or the end of its ID.
-fn untitled(session: &Session) -> String {
+fn untitled(session: &Session, peer: bool) -> String {
     session.projects.first().cloned().unwrap_or_else(|| {
-        let id = session.id.rsplit(['/', '\\']).next();
-        id.unwrap_or(&session.id).to_owned()
+        let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
+        let hash = peer && id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if hash {
+            id[..12].to_owned()
+        } else {
+            id.to_owned()
+        }
     })
 }
 

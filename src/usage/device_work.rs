@@ -1,7 +1,7 @@
 //! The sessions and projects of other devices as the lists of the Dashboard and the recap show
 //! them, with or without the ones of this computer.
 
-use super::dashboard_work::{Entry, Row, WorkReport};
+use super::dashboard_work::{Entry, WorkReport};
 use super::{Session, SessionCost, SessionMetadata, Tokens, Tool, empty_tool_counts};
 use crate::hub::projects::Project as SharedProject;
 use crate::hub_client::work::DeviceWork;
@@ -10,9 +10,6 @@ use chrono::{DateTime, NaiveDate};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// The start of an ID that is only a long hash. The rest says nothing to a person.
-const SHORT_ID: usize = 12;
 
 pub(crate) struct DevicesWork {
     pub report: Arc<WorkReport>,
@@ -31,12 +28,17 @@ impl DevicesWork {
         // A device sends its sessions of this month at most.
         let mut partial = range == ProjectRange::AllTime && !devices.is_empty();
         let mut sessions = Vec::new();
+        let mut owners = Vec::new();
         let mut shared = Projects::default();
         for work in devices {
+            let owner = Arc::<str>::from(work.device.as_str());
             partial |= work.incomplete || work.projects.incomplete;
             for row in work.sessions.values() {
                 match read_session(&work.device, row) {
-                    Some(session) => sessions.push(session),
+                    Some(session) => {
+                        sessions.push(session);
+                        owners.push(Arc::clone(&owner));
+                    }
                     None => partial = true,
                 }
             }
@@ -56,6 +58,9 @@ impl DevicesWork {
         rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
         let projects = ProjectReport::new(day, range, rows, totals);
         let mut report = WorkReport::new(projects, sessions, Default::default(), false);
+        for (row, owner) in report.sessions.iter_mut().zip(owners) {
+            row.set_owner(owner);
+        }
         if let Some(local) = local {
             report.add(local);
         }
@@ -70,10 +75,7 @@ impl WorkReport {
     /// Adds the sessions of another report.
     fn add(&mut self, other: &Self) {
         let first = self.sessions.len();
-        self.sessions.extend(other.sessions.iter().map(|row| Row {
-            session: row.session.clone(),
-            title: row.title.clone(),
-        }));
+        self.sessions.extend(other.sessions.iter().cloned());
         self.setups.extend(other.setups.iter().cloned());
         self.entries.extend(other.entries.iter().map(|entry| Entry {
             members: entry.members.iter().map(|row| first + row).collect(),
@@ -158,9 +160,8 @@ fn read_session(device: &str, row: &Value) -> Option<Session> {
     let tool = read_tool(row["client"].as_str()?)?;
     let id = |value: &Value| {
         let id = value.as_str().filter(|id| !id.is_empty())?;
-        let hash = id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let id = if hash { &id[..SHORT_ID] } else { id };
-        Some(format!("{device}/{id}"))
+        // Prefix the owner's length so embedded slashes cannot make two keys equal.
+        Some(format!("{}:{device}/{id}", device.len()))
     };
     let time = |value: &Value| {
         let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
@@ -207,4 +208,56 @@ fn read_session(device: &str, row: &Value) -> Option<Session> {
             ..SessionMetadata::default()
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shared_sessions_keep_full_ids_while_labels_stay_short() {
+        let first = "a".repeat(64);
+        let second = format!("{}{}", "a".repeat(12), "b".repeat(52));
+        let other = "c".repeat(64);
+        let row = |id: &str, parent: Option<&str>| json!({"sessionId": id, "parentSessionId": parent, "client": "codex", "totalTokens": 10});
+        let peer = |device: &str, sessions| {
+            Arc::new(DeviceWork {
+                device: device.to_owned(),
+                sessions,
+                projects: Default::default(),
+                incomplete: false,
+            })
+        };
+        let devices = [
+            peer(
+                "one",
+                BTreeMap::from([
+                    (first.clone(), row(&first, None)),
+                    (second.clone(), row(&second, None)),
+                    (other.clone(), row(&other, Some(&second))),
+                ]),
+            ),
+            peer("two", BTreeMap::from([(first.clone(), row(&first, None))])),
+        ];
+        let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let work = DevicesWork::new(None, &devices, ProjectRange::AllTime, day);
+        let [first, second, child, other] = work.report.sessions.as_slice() else {
+            panic!("missing shared sessions");
+        };
+        assert_eq!(first.title, second.title);
+        assert_ne!(first.session.id, second.session.id);
+        assert_ne!(first.session.id, other.session.id);
+        assert_eq!(first.owner.as_deref(), Some("one"));
+        assert_eq!(other.owner.as_deref(), Some("two"));
+        assert_eq!(
+            child.session.metadata.parent.as_deref(),
+            Some(second.session.id.as_str())
+        );
+        assert_eq!(first.recorded_title(), "");
+        assert_ne!(
+            read_session("a", &row("b/c", None)).unwrap().id,
+            read_session("a/b", &row("c", None)).unwrap().id,
+        );
+    }
 }

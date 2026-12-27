@@ -67,6 +67,16 @@ impl Data<'_> {
         let rate = self.rate.filter(|rate| *rate > 0.0)?;
         Some(format!("{} tok/s", token_rate::amount(ui, rate)))
     }
+
+    pub(super) fn device_name(&self, owner: Option<&str>) -> Option<&str> {
+        match owner {
+            None => Some(super::devices::computer_name()),
+            Some(owner) => self.devices?.iter().find_map(|device| {
+                let (id, name) = device.name.as_ref()?;
+                (id == owner).then_some(name.as_str())
+            }),
+        }
+    }
 }
 
 /// What the rows came from, with each live item's state and whether it finished.
@@ -134,6 +144,9 @@ impl Rows {
         let sessions = report.sessions.iter().enumerate();
         let live: BTreeMap<_, _> = sessions
             .filter_map(|(row, data)| {
+                if data.owner.is_some() {
+                    return None;
+                }
                 let key = (data.session.tool, data.session.id.as_str());
                 Some((row, *positions.get(&key)?))
             })
@@ -397,8 +410,7 @@ impl View {
         ui.add_space(6.0);
         if self.mode == Mode::Devices {
             if let Some(devices) = data.devices {
-                device_work::device_rows(ui, devices, data.display);
-                return None;
+                return device_work::device_rows(ui, devices, data.display);
             }
             return self.device_row(ui, data);
         }
@@ -458,8 +470,16 @@ impl View {
         let usage = report.usage(entry);
         let title = entry_title(language, report, entry);
         let (live, model) = self.rows.describe(ui, data, report, entry);
-        let sub = [report.project(entry).unwrap_or_default(), &model];
-        let sub: Vec<_> = sub.into_iter().filter(|part| !part.is_empty()).collect();
+        let owner = report
+            .entry_device(entry)
+            .flatten()
+            .and_then(|id| data.device_name(Some(id)));
+        let sub = [report.project(entry), Some(model.as_str()), owner];
+        let sub: Vec<_> = sub
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect();
         let sub = sub.join(" · ");
         let badge = badge(language, entry);
         let context = live.and_then(|live| live.context);
