@@ -59,6 +59,25 @@ impl SessionKey {
 }
 
 impl Item {
+    pub(super) fn local_session(tool: Tool, id: String) -> Self {
+        Self::Session(SessionKey {
+            tool,
+            id,
+            owner: None,
+        })
+    }
+
+    pub(super) fn local_group(kind: GroupKind, tool: Tool, id: String) -> Self {
+        Self::Group(
+            kind,
+            SessionKey {
+                tool,
+                id,
+                owner: None,
+            },
+        )
+    }
+
     pub(super) fn entry(report: &WorkReport, entry: &WorkEntry) -> Self {
         let session = SessionKey::of(&report.sessions[entry.members[0]]);
         match entry.kind {
@@ -1171,16 +1190,33 @@ mod tests {
         page.devices = Some(vec![linux, windows]);
         let list = page.click("Devices");
         let row = node(&list, "Workstation · 530 · $0.25");
-        let opened = page.click("Workstation · 530 · $0.25");
+        let focused = page.draw(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: row,
+            data: None,
+        })]);
+        assert_eq!(focused.focus, row);
+        page.draw(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        let opened = page.draw(Vec::new());
         assert_eq!(opened.focus, node(&opened, "Close"));
         for text in ["Linux · Stale", "By tool", "430", "$0.25 + ?"] {
             assert!(page.shows(text), "{text}: {:?}", page.painted);
         }
         assert!(!page.shows("42 tok/s"));
         assert!(!page.shows("$1.28 + ?"));
-        page.devices.as_mut().unwrap().swap(0, 1);
+        let linux = &mut page.devices.as_mut().unwrap()[0];
+        linux.usage = DeviceUsage::from_local(Some(900), Some((0.50, 900, 0)), None, None);
         page.draw(Vec::new());
         assert!(page.shows("Linux · Stale"));
+        assert!(page.shows("$0.50"));
+        assert!(!page.shows("$0.25 + ?"));
         assert_eq!(page.escape().focus, row);
 
         page.click("Workstation · 810 · —");
@@ -1202,6 +1238,11 @@ mod tests {
         for row in &mut shared_report.sessions {
             row.owner = Some(Arc::from("remote-id"));
         }
+        let row = &shared_report.sessions[0];
+        let key = SessionKey::of(row);
+        let mut local = row.clone();
+        local.owner = None;
+        assert!(!key.matches(&local));
         let mut page = Page::new(shared);
         page.devices = Some(vec![peer(
             "remote-id",
@@ -1213,6 +1254,9 @@ mod tests {
         assert!(page.shows("Codex · shop · 1 subagents · Lab PC"));
         page.click("Check the totals · ");
         assert!(page.shows("Codex · shop · Lab PC"));
+        page.devices.as_mut().unwrap()[0].name.as_mut().unwrap().1 = "Lab Laptop".to_owned();
+        page.draw(Vec::new());
+        assert!(page.shows("Codex · shop · Lab Laptop"));
         page.devices = Some(Vec::new());
         page.draw(Vec::new());
         assert!(page.shows("Codex · shop"));

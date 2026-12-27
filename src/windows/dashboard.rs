@@ -719,8 +719,10 @@ impl OverviewFrame {
                                 let item = match key {
                                     Key::Device => Some(Item::Device),
                                     Key::Workspace(key) => Some(Item::Workspace(key)),
-                                    Key::Session(tool, id) => Some(Item::Session(tool, id)),
-                                    Key::Group(kind, tool, id) => Some(Item::Group(kind, tool, id)),
+                                    Key::Session(tool, id) => Some(Item::local_session(tool, id)),
+                                    Key::Group(kind, tool, id) => {
+                                        Some(Item::local_group(kind, tool, id))
+                                    }
                                     Key::Tool(tool) => Some(Item::Tool(tool)),
                                     Key::Model(model) => Some(Item::Model(model)),
                                     Key::Unclassified => None,
