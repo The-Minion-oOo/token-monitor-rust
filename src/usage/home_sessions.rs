@@ -532,17 +532,37 @@ impl HomeSessions {
     pub(super) fn history(&mut self, days: &[Snapshot], today: NaiveDate) {
         self.previous_tokens.clear();
         let mut recent = BTreeMap::<Key, HomeSession>::new();
-        for day in days
+        let month = days
             .iter()
-            .filter(|day| (month_start(today)..today).contains(&day.day))
-        {
-            for session in &day.sessions {
+            .filter(|day| (month_start(today)..today).contains(&day.day));
+        let parents: BTreeSet<_> = month
+            .clone()
+            .flat_map(|day| &day.sessions)
+            .map(session_link)
+            .chain(
+                self.today
+                    .iter()
+                    .chain(&self.extra_live_today)
+                    .map(home_link),
+            )
+            .filter_map(|(tool, _, parent)| parent.map(|parent| (tool, parent)))
+            .collect();
+        let limit = usize::from(HOME_MAX_ROWS);
+        for day in month {
+            let selected = group_roots(day.sessions.iter().map(session_link))
+                .map(|roots| group_members(&roots, limit, |_| false));
+            for (index, session) in day.sessions.iter().enumerate() {
                 *self
                     .previous_tokens
                     .entry((session.tool, session.id.clone()))
                     .or_default() += u128::from(session.total());
-            }
-            for session in day.sessions.iter().take(usize::from(HOME_MAX_ROWS)) {
+                let visible = selected.as_ref().map_or(index < limit, |rows| rows[index]);
+                if !visible
+                    && session.metadata.parent.is_none()
+                    && !parents.contains(&(session.tool, session.id.as_str()))
+                {
+                    continue;
+                }
                 let row = HomeSession::new(session);
                 let key = row.key.clone();
                 if recent
@@ -556,7 +576,29 @@ impl HomeSessions {
         self.previous_recent = recent.into_values().collect();
         self.previous_recent
             .sort_unstable_by(|a, b| a.order().cmp(&b.order()));
-        self.previous_recent.truncate(usize::from(HOME_MAX_ROWS));
+        let linked_from_today: BTreeSet<_> = self
+            .today
+            .iter()
+            .chain(&self.extra_live_today)
+            .map(home_link)
+            .filter_map(|(tool, _, parent)| parent.map(|parent| (tool, parent)))
+            .collect();
+        let selected = group_roots(self.previous_recent.iter().map(home_link)).map(|roots| {
+            group_members(&roots, limit, |index| {
+                let (tool, id, _) = home_link(&self.previous_recent[index]);
+                linked_from_today.contains(&(tool, id))
+            })
+        });
+        let mut index = 0;
+        self.previous_recent.retain(|row| {
+            let (tool, id, _) = home_link(row);
+            let keep = selected.as_ref().map_or_else(
+                || index < limit || linked_from_today.contains(&(tool, id)),
+                |rows| rows[index],
+            );
+            index += 1;
+            keep
+        });
     }
 
     pub(super) fn update(
@@ -896,12 +938,35 @@ impl HomeSessions {
             })
             .collect();
         let today_keys: BTreeSet<_> = rows.iter().map(|row| row.key.clone()).collect();
+        let previous = self
+            .previous_recent
+            .iter()
+            .filter(|row| !today_keys.contains(&row.key));
+        let selected =
+            group_roots(rows.iter().chain(previous.clone()).map(home_link)).map(|roots| {
+                let (today, previous) = roots.split_at(rows.len());
+                let recent: BTreeSet<_> = today.iter().copied().collect();
+                let mut older = BTreeSet::new();
+                for &root in previous.iter().filter(|&&root| !recent.contains(&root)) {
+                    if older.len() == limit {
+                        break;
+                    }
+                    older.insert(root);
+                }
+                previous
+                    .iter()
+                    .map(|root| recent.contains(root) || older.contains(root))
+                    .collect::<Vec<_>>()
+            });
         rows.extend(
-            self.previous_recent
-                .iter()
-                .filter(|row| !today_keys.contains(&row.key))
-                .take(limit)
-                .cloned(),
+            previous
+                .enumerate()
+                .filter(|(index, _)| {
+                    selected
+                        .as_ref()
+                        .map_or(*index < limit, |rows| rows[*index])
+                })
+                .map(|(_, row)| row.clone()),
         );
         rows.sort_unstable_by(|a, b| a.order().cmp(&b.order()));
         for row in &mut rows {
@@ -1144,6 +1209,66 @@ mod tests {
             row("b", Some("a"), 2, State::Idle),
         ];
         assert!(matches!(with_subagents(&around, now), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_group_stays_complete_across_midnight_and_the_history_caps() {
+        let now = DateTime::parse_from_rfc3339("2026-12-14T01:00:00Z")
+            .unwrap()
+            .to_utc();
+        let yesterday = now.date_naive().pred_opt().unwrap();
+        let session = |id: String, minutes: i64, parent: Option<&str>| Session {
+            id,
+            tool: Tool::Codex,
+            last_active_ms: Some(now.timestamp_millis() - minutes * MINUTE_MS),
+            tokens: super::super::Tokens {
+                input: 100,
+                ..Default::default()
+            },
+            metadata: super::super::SessionMetadata {
+                parent: parent.map(str::to_owned),
+                ..Default::default()
+            },
+            models: BTreeMap::new(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        let mut sessions = vec![session("child".into(), 75, Some("parent"))];
+        for index in 0..HOME_MAX_ROWS {
+            sessions.push(session(
+                format!("other-{index}"),
+                76 + i64::from(index),
+                None,
+            ));
+        }
+        sessions.push(session("parent".into(), 150, None));
+        let mut home = HomeSessions::default();
+        home.history(
+            &[Snapshot {
+                day: yesterday,
+                total: 0,
+                tools: BTreeMap::new(),
+                sessions,
+            }],
+            now.date_naive(),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let previews = home
+            .update(
+                &config,
+                now,
+                1,
+                &Default::default(),
+                |_, _| BTreeMap::new(),
+                || false,
+            )
+            .unwrap();
+        let shown = with_subagents(&previews.recorded, now);
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].key.1.as_str(), shown[0].tokens), ("parent", 200));
     }
 
     #[test]
