@@ -80,9 +80,12 @@ def replay(exe, scanner, root, reference):
         command('plugin-delivery-' + ('on' if setting else 'off'))
         observe(wait, settingsMounted=True, deliveryEnabled=setting)
 
-    def read(command, wait, remaining, accepted, sent, **options):
+    def refresh(command, remaining, **options):
         write(remaining, **options)
         command('codex-limits')
+
+    def read(command, wait, remaining, accepted, sent, **options):
+        refresh(command, remaining, **options)
         return observe(wait, settingsMounted=False, quotaAlerts={
             'accepted': accepted, 'sent': sent,
         })
@@ -104,6 +107,11 @@ def replay(exe, scanner, root, reference):
         read(command, wait, 9, 0, 0)
         assert not ledger.exists()
 
+        # Turning on delivery checks the reading already on screen. Replace the valid low
+        # reading with an expired one and wait for the rendered value before opting in.
+        refresh(command, 9, expired=True)
+        while '\u2014' not in wait(event='codexlimits', status='current')['rows']:
+            pass
         configure(command, wait, True)
         for options in ({'expired': True}, {'weekly_only': True}):
             result = read(command, wait, 9, 0, 0, **options)
@@ -130,16 +138,17 @@ def replay(exe, scanner, root, reference):
         assert not bad_settings['installed'] and bad_settings['settingsError']
         replacement.write_text(original, encoding='utf-8')
         replacement.replace(settings_path)
-        recovered = read(command, wait, 9, 1, 0)
-        assert recovered['installed'] and not recovered['settingsError']
+        refresh(command, 9)
+        observe(wait, installed=True, settingsError=False, quotaAlerts={'sent': 0, 'last': None})
         edited = json.loads(original)
         edited.update(quotaNotifications=False, revision=edited['revision'] + 1)
         replacement.write_text(json.dumps(edited), encoding='utf-8')
         replacement.replace(settings_path)
-        opted_out = read(command, wait, 9, 1, 0)
-        assert not opted_out['deliveryEnabled']
+        refresh(command, 9)
+        observe(wait, deliveryEnabled=False, quotaAlerts={'sent': 0})
         configure(command, wait, True)
-        read(command, wait, 9, 2, 1)
+        refresh(command, 9)
+        observe(wait, settingsMounted=False, quotaAlerts={'sent': 1, 'last': 'low'})
         command('plugins')
         command('plugin-remove')
         observe(wait, installed=False, deliveryEnabled=False)
