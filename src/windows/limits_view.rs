@@ -454,6 +454,7 @@ fn billing_account(account: &Account, computer: &str) -> Option<billing_services
             ..Binding::default()
         },
         shown: account.name.clone(),
+        plan: account.plan().map(str::to_owned),
         own,
         only_money: balance.is_some() && windows.clone().all(|window| window.money.is_some()),
         balance: balance.map(|(_, balance)| balance),

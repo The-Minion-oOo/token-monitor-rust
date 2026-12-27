@@ -19,6 +19,7 @@ const CHOICES: Choices = Choices {
     accent: Some(0),
     cadence: Cadence::Live,
     login: Some(false),
+    updates: false,
 };
 
 fn quota(service: Service, accounts: usize, left: &[Option<f64>]) -> Reading {

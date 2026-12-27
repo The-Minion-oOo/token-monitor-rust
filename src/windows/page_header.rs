@@ -258,7 +258,7 @@ impl TrayApp {
     }
 
     pub(super) fn title_bar(&mut self, ui: &mut Ui) {
-        self.chrome.rate = self.average_rate(ui);
+        self.chrome.rate = self.average_rate();
         self.title_and_dates(ui);
         if self.chrome.rate_clicked {
             self.home_settings.switch_rate_unit();

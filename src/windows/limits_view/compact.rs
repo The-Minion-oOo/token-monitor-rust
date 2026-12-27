@@ -52,7 +52,8 @@ pub(in crate::windows) fn home(ui: &mut Ui, accounts: &[Account], options: Optio
     let section = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.5;
         heading_line(ui, |ui| {
-            ui.label(bold(ui, text(ui, Text::Limits).to_uppercase()).color(look.muted));
+            let title = bold(ui, text(ui, Text::Limits).to_uppercase());
+            ui.label(title.color(ui.visuals().strong_text_color()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 jump_mark(ui, icons::LIMITS, look.muted);
                 let waiting = |own: &Account| own.status == Status::Pending;
@@ -178,9 +179,10 @@ impl Row {
     }
 }
 
-/// The current windows of an account, the shortest first and extra pools last.
+/// The windows of an account that haven't reset, the shortest first and extra pools last. An
+/// old reading keeps them with a mark at its name.
 fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec<Row> {
-    let current = account.quota.as_ref().and_then(|quota| quota.current(now));
+    let current = account.quota.as_ref().and_then(|quota| quota.kept(now));
     let Some(current) = current else {
         return Vec::new();
     };
@@ -322,8 +324,16 @@ impl<'a> Panel<'a> {
         let galley = ui
             .painter()
             .layout_no_wrap(name.clone(), body.clone(), look.text);
-        let plan = account.plan().unwrap_or_default();
-        let ends = [(name.as_str(), &body, look.text), (plan, small, look.muted)];
+        let aged = super::is_stale(account).then_some(account.quota.as_ref());
+        let aged = aged.flatten().map(|quota| {
+            let age = language(ui).age(quota.checked, Utc::now());
+            format!("{} · {age}", phrase(ui, "Stale"))
+        });
+        let end = aged.as_deref().or(account.plan()).unwrap_or_default();
+        let ends = [
+            (name.as_str(), &body, super::name_color(ui, account)),
+            (end, small, look.muted),
+        ];
         super::ends(ui, head, INDENT, ends);
         let now = Utc::now();
         let count = account.details().and_then(|account| account.reset_credits);
@@ -378,7 +388,9 @@ impl<'a> Panel<'a> {
         let palette = Palette::workspace(ui);
         let warning = warning(row.left, self.options.highlight);
         let untouched = row.left.is_some_and(|left| left >= 99.5);
+        let stale = super::is_stale(account);
         let color = match warning {
+            _ if stale => look.muted,
             Warning::None if untouched => look.muted,
             Warning::None => look.text,
             Warning::Low => look.text.lerp_to_gamma(LOW, 0.62),
@@ -438,7 +450,11 @@ impl<'a> Panel<'a> {
         if self.options.display == LimitDisplay::Text || !track.is_positive() {
             return;
         }
-        let opacity = if untouched { 0.72 } else { 1.0 };
+        let opacity = match (stale, untouched) {
+            (true, _) => 0.45,
+            (_, true) => 0.72,
+            _ => 1.0,
+        };
         let fill = match warning {
             _ if self.options.dashboard => account.provider.color(palette),
             Warning::None if lit || Display::of(ui.ctx()).home_vendor_colors => {

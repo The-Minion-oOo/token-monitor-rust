@@ -10,8 +10,8 @@ use crate::desktop_look::{Look, bold, outlined, rows};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{
-    self, Align, Color32, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind,
-    TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, Align, Color32, Key, Layout, Modifiers, Rect, Response, RichText, Role, Sense, Stroke,
+    StrokeKind, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
@@ -247,8 +247,8 @@ fn load(path: &Path) -> io::Result<Saved> {
 pub(super) struct Settings {
     saved: Stored<Saved>,
     query: String,
-    /// Whether the tools that aren't tracked are listed.
-    open: bool,
+    /// Whether the tools that aren't found and those that aren't tracked are listed.
+    open: [bool; 2],
     /// The tool that shows its details.
     detailed: Option<Tool>,
 }
@@ -261,6 +261,8 @@ pub(super) struct Found {
     pub(super) source: Option<bool>,
     /// Whether some of its records could not be read.
     pub(super) unread: bool,
+    /// Whether the app fetches its usage and the last try failed.
+    pub(super) failing: bool,
 }
 
 const REVIEW: &str = "Needs review";
@@ -271,14 +273,19 @@ impl Found {
         let unknown = matches!(tool, Tool::Cursor | Tool::Antigravity);
         match (tracked, self.used) {
             (true, _) if self.unread => Some(REVIEW),
+            // Usage from before the failure would hide it.
+            (true, _) if self.failing => Some(ATTENTION),
             (true, true) => Some("Tracked"),
             (false, true) => Some("Has data"),
-            (true, false) if self.source == Some(false) && !unknown => Some("Not installed"),
+            (true, false) if self.source == Some(false) && !unknown => Some(MISSING),
             (true, false) => Some("Waiting for data"),
             (false, false) => (self.source == Some(true)).then_some("Detected"),
         }
     }
 }
+
+const ATTENTION: &str = "Needs attention";
+const MISSING: &str = "Not installed";
 
 enum Edit {
     Open(Tool),
@@ -298,7 +305,7 @@ impl Settings {
         Self {
             saved,
             query: String::new(),
-            open: false,
+            open: [false; 2],
             detailed: None,
         }
     }
@@ -339,8 +346,11 @@ impl Settings {
             "Healthy {healthy} · Review {review} · Not installed {unavailable}",
             &[
                 ("healthy", &count("Tracked")),
-                ("review", &(count("Waiting for data") + count(REVIEW))),
-                ("unavailable", &count("Not installed")),
+                (
+                    "review",
+                    &(count("Waiting for data") + count(ATTENTION) + count(REVIEW)),
+                ),
+                ("unavailable", &count(MISSING)),
             ],
         )
     }
@@ -393,16 +403,32 @@ impl Settings {
         });
         ui.add_space(2.0);
         let hint = phrase(ui, "Search tools");
-        let search = rows::text_edit(&mut self.query)
-            .margin(egui::Margin {
+        let search = |query| {
+            let margin = egui::Margin {
                 left: 24,
                 right: 8,
                 top: 5,
                 bottom: 5,
-            })
-            .hint_text(hint)
-            .char_limit(64);
-        let search = ui.add(search.desired_width(f32::INFINITY));
+            };
+            rows::text_edit(query)
+                .margin(margin)
+                .hint_text(hint)
+                .char_limit(64)
+                .desired_width(f32::INFINITY)
+        };
+        let id = ui.make_persistent_id("tool-search");
+        let focused = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
+        // Escape clears the search first, and only then leaves the settings.
+        let clear = focused
+            && !self.query.is_empty()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if clear {
+            self.query.clear();
+        }
+        let search = ui.add(search(&mut self.query).id(id));
+        if clear {
+            search.request_focus();
+        }
         search
             .widget_info(|| WidgetInfo::text_edit(ui.is_enabled(), &self.query, &self.query, hint));
         let center = search.rect.left_center() + vec2(13.0, 0.0);
@@ -410,57 +436,64 @@ impl Settings {
         paint(ui.painter(), icons::SEARCH, glass, Look::of(ui).muted);
 
         let all = next.all();
-        let count = all.iter().filter(|tool| untracked.contains(tool)).count();
+        let (off, tracked): (Vec<_>, Vec<_>) =
+            all.iter().partition(|&tool| untracked.contains(tool));
+        let last_one = tracked.len() == 1;
+        // A tool that isn't found stays tracked. It only leaves the first list.
+        let (missing, shown): (Vec<Tool>, Vec<Tool>) = tracked
+            .into_iter()
+            .partition(|&tool| found(tool).state(tool, true) == Some(MISSING));
+        let row = |tool| {
+            let tracks = !untracked.contains(&tool);
+            Row {
+                tool,
+                state: found(tool).state(tool, tracks),
+                tracked: tracks.then_some(last_one),
+                order: None,
+                open: detailed == Some(tool),
+            }
+        };
         let query = self.query.trim().to_lowercase();
         let mut edit = None;
         if query.is_empty() {
-            let tracked: Vec<_> = all
-                .iter()
-                .copied()
-                .filter(|tool| !untracked.contains(tool))
-                .collect();
-            let label = fill(ui, "Tracked · {count}", &[("count", &tracked.len())]);
+            let label = fill(ui, "Tracked · {count}", &[("count", &shown.len())]);
             ui.add_space(6.0);
             ui.label(group_label(ui, label));
             ui.add_space(2.0);
-            for (index, &tool) in tracked.iter().enumerate() {
-                let last_one = tracked.len() == 1;
+            for (index, &tool) in shown.iter().enumerate() {
                 let row = Row {
-                    tool,
-                    state: found(tool).state(tool, true),
-                    tracked: Some(last_one),
-                    order: Some((index, &tracked)),
-                    open: detailed == Some(tool),
+                    order: Some((index, &shown)),
+                    ..row(tool)
                 };
                 edit = row.show(ui, &next, &mut details).or(edit);
             }
-            if count > 0 {
-                self.group(ui, &all, untracked, count);
-            }
-        }
-        if !query.is_empty() || self.open {
-            let mut listed = false;
-            for &tool in &all {
-                let tracks = !untracked.contains(&tool);
-                let matches = [tool.search_name(), tool.id()]
-                    .iter()
-                    .any(|name| name.to_lowercase().contains(&query));
-                if (query.is_empty() && tracks) || !matches {
+            let groups = [
+                ("Not found · {count}", &missing),
+                ("Not tracked · {count}", &off),
+            ];
+            for (open, (name, tools)) in self.open.iter_mut().zip(groups) {
+                if tools.is_empty() {
                     continue;
                 }
-                listed = true;
-                let last_one = Tool::ALL.len() - count == 1;
-                let row = Row {
-                    tool,
-                    state: found(tool).state(tool, tracks),
-                    tracked: tracks.then_some(last_one),
-                    order: None,
-                    open: detailed == Some(tool),
-                };
-                edit = row.show(ui, &next, &mut details).or(edit);
+                group(ui, name, tools, open);
+                if *open {
+                    for &tool in tools {
+                        edit = row(tool).show(ui, &next, &mut details).or(edit);
+                    }
+                }
             }
-            if !listed {
+        } else {
+            let matches = all.iter().filter(|tool| {
+                let names = [tool.search_name(), tool.id()];
+                names
+                    .iter()
+                    .any(|name| name.to_lowercase().contains(&query))
+            });
+            if matches.clone().next().is_none() {
                 rows::note(ui, "No matching tools");
+            }
+            for &tool in matches {
+                edit = row(tool).show(ui, &next, &mut details).or(edit);
             }
         }
         ui.add_space(4.0);
@@ -480,13 +513,7 @@ impl Settings {
                 }
             }
             Some(Edit::Pin(tool)) => next.pin(tool),
-            Some(Edit::Move(tool, target)) => {
-                let shown: Vec<_> = all
-                    .into_iter()
-                    .filter(|tool| !untracked.contains(tool))
-                    .collect();
-                next.move_to(tool, target, &shown);
-            }
+            Some(Edit::Move(tool, target)) => next.move_to(tool, target, &shown),
             None => {}
         }
         self.saved.save(next, load);
@@ -494,67 +521,61 @@ impl Settings {
             rows::note(ui, message);
         }
     }
+}
 
-    /// The line that opens the tools that aren't tracked, with the marks of the first ones.
-    fn group(&mut self, ui: &mut Ui, all: &[Tool], untracked: &BTreeSet<Tool>, count: usize) {
-        let look = Look::of(ui);
-        let name = fill(ui, "Not tracked · {count}", &[("count", &count)]);
-        let size = vec2(ui.available_width(), 28.0);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-        if response.clicked() {
-            self.open = !self.open;
+/// The line that opens a group of tools, with the marks of the first ones.
+fn group(ui: &mut Ui, name: &str, tools: &[Tool], open: &mut bool) {
+    let look = Look::of(ui);
+    let name = fill(ui, name, &[("count", &tools.len())]);
+    let size = vec2(ui.available_width(), 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *open = !*open;
+    }
+    let open = *open;
+    response.widget_info(|| WidgetInfo::labeled(Role::DisclosureTriangle, ui.is_enabled(), &name));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_expanded(open));
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 6, look.overlay(0.05));
+    }
+    focus_ring(ui, rect, &response);
+    let lay = |text: RichText| {
+        egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Small,
+        )
+    };
+    let middle = rect.center().y;
+    let title = lay(group_label(ui, name.clone()));
+    let action = phrase(ui, if open { "Collapse" } else { "Show all" });
+    let action = lay(RichText::new(action).small().color(look.muted));
+    let chevron = Rect::from_center_size(pos2(rect.right() - 6.0, middle), vec2(12.0, 12.0));
+    let icon = if open {
+        icons::CHEVRON_UP
+    } else {
+        icons::CHEVRON_DOWN
+    };
+    paint(painter, icon, chevron, look.muted);
+    let right = chevron.left() - 8.0 - action.size().x;
+    let left = rect.left() + title.size().x + 17.0;
+    let top = |galley: &egui::Galley| middle - galley.size().y / 2.0;
+    painter.galley(pos2(rect.left(), top(&title)), title, look.text);
+    painter.galley(pos2(right, top(&action)), action, look.muted);
+    if open {
+        return;
+    }
+    for (index, &tool) in tools.iter().take(5).enumerate() {
+        let center = pos2(left + 14.0 * index as f32, middle);
+        if center.x + 9.0 > right {
+            break;
         }
-        let open = self.open;
-        response
-            .widget_info(|| WidgetInfo::labeled(Role::DisclosureTriangle, ui.is_enabled(), &name));
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_expanded(open));
-        let painter = ui.painter();
-        if response.hovered() {
-            painter.rect_filled(rect, 6, look.overlay(0.05));
-        }
-        focus_ring(ui, rect, &response);
-        let lay = |text: RichText| {
-            egui::WidgetText::from(text).into_galley(
-                ui,
-                Some(TextWrapMode::Extend),
-                f32::INFINITY,
-                TextStyle::Small,
-            )
-        };
-        let middle = rect.center().y;
-        let title = lay(group_label(ui, name.clone()));
-        let action = phrase(ui, if open { "Collapse" } else { "Show all" });
-        let action = lay(RichText::new(action).small().color(look.muted));
-        let chevron = Rect::from_center_size(pos2(rect.right() - 6.0, middle), vec2(12.0, 12.0));
-        let icon = if open {
-            icons::CHEVRON_UP
-        } else {
-            icons::CHEVRON_DOWN
-        };
-        paint(painter, icon, chevron, look.muted);
-        let right = chevron.left() - 8.0 - action.size().x;
-        let left = rect.left() + title.size().x + 17.0;
-        let top = |galley: &egui::Galley| middle - galley.size().y / 2.0;
-        painter.galley(pos2(rect.left(), top(&title)), title, look.text);
-        painter.galley(pos2(right, top(&action)), action, look.muted);
-        if open {
-            return;
-        }
-        for (index, &tool) in all
-            .iter()
-            .filter(|tool| untracked.contains(tool))
-            .take(5)
-            .enumerate()
-        {
-            let center = pos2(left + 14.0 * index as f32, middle);
-            if center.x + 9.0 > right {
-                break;
-            }
-            let line = Stroke::new(1.0, look.line(0.16));
-            painter.circle(center, 9.0, look.panel, line);
-            marks::paint(ui, Mark::Tool(tool), center, 10.0, look.muted);
-        }
+        let line = Stroke::new(1.0, look.line(0.16));
+        painter.circle(center, 9.0, look.panel, line);
+        marks::paint(ui, Mark::Tool(tool), center, 10.0, look.muted);
     }
 }
 
@@ -730,16 +751,22 @@ impl Row<'_> {
 fn status(ui: &mut Ui, state: &str, room: f32) {
     let look = Look::of(ui);
     let used = state == "Tracked";
+    let (text_color, dot) = if state == ATTENTION {
+        let orange = ui.visuals().warn_fg_color;
+        (orange, orange)
+    } else {
+        (look.muted, look.line(0.4))
+    };
     let text = phrase(ui, state);
     if !used && rows::text_width(ui, text) + 10.0 <= room {
-        ui.label(RichText::new(text).small().color(look.muted));
+        ui.label(RichText::new(text).small().color(text_color));
         let (rect, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.0, look.muted);
+        ui.painter().circle_filled(rect.center(), 3.0, text_color);
         return;
     }
     let (rect, response) = ui.allocate_exact_size(vec2(10.0, 20.0), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
-    let color = if used { look.success } else { look.line(0.4) };
+    let color = if used { look.success } else { dot };
     ui.painter().circle_filled(rect.center(), 3.0, color);
     response.on_hover_text(text);
 }
@@ -771,11 +798,13 @@ mod tests {
         used: true,
         source: None,
         unread: false,
+        failing: false,
     };
     const UNUSED: Found = Found {
         used: false,
         source: None,
         unread: false,
+        failing: false,
     };
 
     #[test]
@@ -785,6 +814,7 @@ mod tests {
                 used,
                 source,
                 unread: false,
+                failing: false,
             };
             found.state(tool, tracked)
         };
@@ -811,6 +841,13 @@ mod tests {
             let off = found.state(Tool::Grok, false);
             assert_eq!(unread.state(Tool::Grok, false), off);
         }
+        // A failed fetch shows in spite of earlier usage, but only while the tool is tracked.
+        let failed = Found {
+            failing: true,
+            ..USED
+        };
+        assert_eq!(failed.state(Tool::Cursor, true), Some("Needs attention"));
+        assert_eq!(failed.state(Tool::Cursor, false), Some("Has data"));
     }
 
     fn totals(usage: &[(Tool, u128)]) -> ByTool<u128> {
@@ -848,10 +885,39 @@ mod tests {
         click(&mut list, "Reset order");
         click(&mut list, "Show Claude in the Tools list");
         assert!(list.saved.value == Saved::default());
-        assert!(!list.open);
+        assert_eq!(list.open, [false; 2]);
         click(&mut list, "Not tracked · 2");
-        assert!(list.open);
+        assert_eq!(list.open, [false, true]);
         assert_eq!(click(&mut list, "Track CatPaw"), [Tool::Amp].into());
+    }
+
+    #[test]
+    fn tools_that_are_not_found_are_folded_and_stay_tracked() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut list = Settings::open(folder.path());
+        let mut untracked = BTreeSet::from([Tool::CatPaw]);
+        let found = |tool| Found {
+            source: Some(false),
+            used: matches!(tool, Tool::Codex | Tool::Claude),
+            unread: false,
+            failing: false,
+        };
+        let mut click = |list: &mut Settings, name: &str| {
+            frame(Some(name), |ui| {
+                list.ui(ui, &mut untracked, found, |_, _| {});
+            });
+            untracked.clone()
+        };
+        // Codex, Claude, and Cursor and Antigravity, which nothing here can look for.
+        let missing = format!("Not found · {}", Tool::ALL.len() - 5);
+        assert_eq!(click(&mut list, &missing), [Tool::CatPaw].into());
+        assert_eq!(list.open, [true, false]);
+        assert!(list.saved.value == Saved::default());
+        let off = click(&mut list, "Track Amp");
+        assert_eq!(off, [Tool::Amp, Tool::CatPaw].into());
+        let missing = format!("Not found · {}", Tool::ALL.len() - 6);
+        click(&mut list, &missing);
+        assert_eq!(list.open, [false; 2]);
     }
 
     #[test]
@@ -978,6 +1044,43 @@ mod tests {
             let both = Settings::open(folder.path()).first_two();
             assert_eq!(both, [Tool::Claude, Tool::Codex]);
         }
+    }
+
+    #[test]
+    fn escape_clears_the_search_and_then_goes_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut list = Settings::open(folder.path());
+        list.query = "claude".into();
+        let ctx = egui::Context::default();
+        let mut untracked = BTreeSet::new();
+        let mut frame = |list: &mut Settings, key: Option<Key>, focus: bool| {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut left = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                if focus {
+                    let id = ui.make_persistent_id("tool-search");
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                list.ui(ui, &mut untracked, |_| UNUSED, |_, _| {});
+                left = ui.input(|input| input.key_pressed(Key::Escape));
+            });
+            output.textures_delta.clear();
+            left
+        };
+        frame(&mut list, None, true);
+        assert!(!frame(&mut list, Some(Key::Escape), false));
+        assert_eq!(list.query, "");
+        assert!(frame(&mut list, Some(Key::Escape), false));
     }
 
     #[test]

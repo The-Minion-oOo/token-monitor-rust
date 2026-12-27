@@ -1,6 +1,6 @@
 //! The Trends view: usage over time as bars, above four readings for the date range.
 
-use super::activity_home::chart_key_delta;
+use super::activity_home::{centered, chart_key_delta, chart_tooltip};
 use super::{ChartDay, Period, TrayApp, dashboard, detail_tokens, home, motion, overflow_text};
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{Look, bold};
@@ -266,21 +266,11 @@ impl Trends {
         }
         if let Some(index) = active {
             let tokens = detail_tokens::Mode::read(ui).compact_count(total, language);
-            let tooltip = |ui: &mut Ui| {
-                ui.label(bold(ui, tokens));
-                ui.small(RichText::new(date).color(look.muted));
-            };
-            if response.hovered() {
-                response.clone().on_hover_ui_at_pointer(tooltip);
-            } else {
-                let bar = pos2(chart.left() + slot * (index as f32 + 0.5), top);
-                let mut place = egui::Tooltip::for_widget(&response);
-                place.popup = place
-                    .popup
-                    .anchor(Rect::from_center_size(bar, vec2(1.0, 1.0)));
-                place.popup = place.popup.align(egui::RectAlign::TOP);
-                place.show(tooltip);
-            }
+            let bar = pos2(chart.left() + slot * (index as f32 + 0.5), top);
+            chart_tooltip(&response, bar, |ui| {
+                let date = RichText::new(date).color(look.muted).small();
+                centered(ui, [bold(ui, tokens).into(), date.into()].into_iter());
+            });
         }
         response.clicked()
     }

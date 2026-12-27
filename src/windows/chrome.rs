@@ -4,10 +4,12 @@ pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::display_options::Options;
 use super::motion;
+use super::token_rate::{self, Boost};
 use super::tray::Presence;
 use crate::desktop_locale::{self, Text, fill, phrase, text};
 use crate::desktop_look::rows::{menu, note, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
+use crate::live_rate::RateUnit;
 use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
 use std::io;
@@ -97,7 +99,8 @@ pub(super) struct Chrome {
     /// Whether the totals are live, for the dot beside the title mark.
     pub(super) connected: bool,
     /// The average rate, which appears beside the title mark under the pointer.
-    pub(super) rate: Option<String>,
+    pub(super) rate: Option<(f64, RateUnit)>,
+    boost: Boost,
     /// Whether the mark was clicked while it had a rate.
     pub(super) rate_clicked: bool,
     mark_right: f32,
@@ -360,6 +363,11 @@ impl Chrome {
             .map_or(Background::Solid, Presentation::applied_background)
     }
 
+    /// Whether Windows offers no Accent Blur, so Acrylic takes its place.
+    pub(super) fn accent_missing(&self) -> bool {
+        self.backdrop.is_some_and(Presentation::accent_missing)
+    }
+
     pub(super) fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
@@ -465,7 +473,8 @@ impl Chrome {
     fn average_rate(&mut self, ui: &Ui, mark: Option<Rect>, right: f32) {
         self.rate_clicked = false;
         self.mark_right = 0.0;
-        let (Some(rate), Some(mark)) = (&self.rate, mark) else {
+        let (Some((rate, unit)), Some(mark)) = (self.rate, mark) else {
+            self.boost = Boost::Rest;
             return;
         };
         let target = mark.expand2(egui::vec2(7.0, 0.0));
@@ -473,19 +482,30 @@ impl Chrome {
         let response = ui
             .interact(target, ui.scope_id().with("average-rate"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let name = fill(ui, "Average rate: {value}", &[("value", rate)]);
+        let value = token_rate::title_text(ui, (rate, unit));
+        let name = fill(ui, "Average rate: {value}", &[("value", &value)]);
         let action = phrase(ui, "Switch tok/s and TPM");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_description(action);
         });
-        self.rate_clicked = response.clicked();
+        let held = response.is_pointer_button_down_on() && motion::allowed();
+        let now = ui.input(|input| input.time);
+        let (rate, long) = self.boost.step(held, rate, now);
+        let racing = self.boost != Boost::Rest;
+        let value = if racing {
+            ui.ctx().request_repaint();
+            token_rate::title_text(ui, (rate, unit))
+        } else {
+            value
+        };
+        self.rate_clicked = response.clicked() && !long;
         if response.has_focus() {
             let ring = egui::Stroke::new(1.5, Look::of(ui).accent);
             ui.painter()
                 .rect_stroke(target, 6, ring, egui::StrokeKind::Inside);
         }
-        let hovered = response.contains_pointer() || response.has_focus();
+        let hovered = response.contains_pointer() || response.has_focus() || racing;
         let shown = motion::fade(ui, response.id, hovered, motion::allowed());
         let start = mark.right() + 6.0;
         if shown == 0.0 || right <= start {
@@ -493,7 +513,7 @@ impl Chrome {
         }
         let size = egui::TextStyle::Body.resolve(ui.style()).size * 10.0 / 11.0;
         let color = Look::of(ui).text.gamma_multiply(0.82 * shown);
-        let text = egui::RichText::new(rate).size(size).color(color);
+        let text = egui::RichText::new(value).size(size).color(color);
         let text = egui::WidgetText::from(text).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
@@ -862,7 +882,7 @@ mod tests {
         let ctx = Context::default();
         ctx.enable_accesskit();
         let mut chrome = Chrome::open(root.path(), &ctx);
-        chrome.rate = Some("≈ 42 tok/s".into());
+        chrome.rate = Some((42.0, RateUnit::TokensPerSecond));
         let mut frame = |events| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
@@ -909,7 +929,7 @@ mod tests {
             super::super::display_options::Settings::open(root.path(), &ctx, false);
             let mut chrome = Chrome::default();
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                chrome.rate = Some("≈ 42 tok/s".into());
+                chrome.rate = Some((42.0, RateUnit::TokensPerSecond));
                 let mark = chrome.mark(ui, width, width);
                 chrome.average_rate(ui, mark, width);
             });

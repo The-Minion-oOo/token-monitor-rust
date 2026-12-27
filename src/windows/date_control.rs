@@ -16,8 +16,8 @@ pub(super) fn label(period: Period, language: Language) -> String {
         Period::Today => language.text(Text::Day).to_uppercase(),
         Period::Month => language.text(Text::Month).to_uppercase(),
         Period::AllTime => language.text(Text::Total).to_uppercase(),
-        Period::Yesterday => "YDAY".into(),
-        Period::Week => "WEEK".into(),
+        Period::Yesterday => language.text(Text::DashboardRangeYesterday).into(),
+        Period::Week => language.text(Text::DashboardRangeWeek).into(),
         Period::Last7 => "7D".into(),
         Period::Last30 => "30D".into(),
     }

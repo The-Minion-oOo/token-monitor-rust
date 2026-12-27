@@ -1,6 +1,6 @@
 # Collection and retention on Windows
 
-Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. [Tool list](WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
+Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. Tools without data on this computer are folded under **Not found**. They stay tracked. [Tool list](WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
 
 Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose a tool, paste the full path to an extra log folder, and click **Add folder**. The menu lists the tools that support extra folders. Their default locations still count. A folder and its children count once, including when a link points to the same folder. Collection reads up to 16 extra folders per tool and 64 in all.
 

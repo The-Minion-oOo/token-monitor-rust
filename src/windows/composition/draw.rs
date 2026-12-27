@@ -23,6 +23,8 @@ pub(in crate::windows) struct Look {
     pub artwork: bool,
     /// The light or shade around the logos, and how strong it is.
     pub halo: Option<(Color32, f32)>,
+    /// The mark of the app in the corner of each provider's logo.
+    pub badge: bool,
     pub palette: Palette,
 }
 
@@ -35,7 +37,15 @@ impl Look {
             track: 0.22,
             artwork: false,
             halo: None,
+            badge: false,
             palette,
+        }
+    }
+
+    pub fn badged_card(palette: Palette) -> Self {
+        Self {
+            badge: true,
+            ..Self::on_card(palette)
         }
     }
 
@@ -63,6 +73,7 @@ impl Look {
             track: 0.32,
             artwork: true,
             halo: None,
+            badge: false,
             palette,
         }
     }
@@ -189,6 +200,42 @@ impl Picture {
                 let distance = (center_x - near_x).hypot(center_y - near_y);
                 let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
                 self.blend(x, y, rgb(color), alpha * cover);
+            }
+        }
+    }
+
+    /// The mark of the app in the lower right corner. Its Σ is cut out of the square, so what
+    /// is behind the icon shows through.
+    fn badge(&mut self, ink: Color32) {
+        let whole = self.height as f32;
+        let size = (whole * 0.43).round();
+        let border = (whole * 0.045).round().max(1.0);
+        let from = whole - size - (border / 2.0).ceil();
+        let radius = (size * 0.28).round();
+        let at = |x: f32, y: f32| [from + size * x, from + size * y];
+        let sigma = [
+            at(0.72, 0.27),
+            at(0.29, 0.27),
+            at(0.56, 0.5),
+            at(0.29, 0.73),
+            at(0.72, 0.73),
+        ];
+        let thin = (size * 0.13).max(1.0);
+        let first = (from - border).floor().max(0.0) as i32;
+        for y in first..self.height {
+            for x in first..self.width {
+                let place = [x as f32 + 0.5, y as f32 + 0.5];
+                let near = place.map(|value| value.clamp(from + radius, from + size - radius));
+                let distance = (place[0] - near[0]).hypot(place[1] - near[1]);
+                let cover = (radius + border / 2.0 + 0.5 - distance).clamp(0.0, 1.0);
+                self.blend(x, y, rgb(ink), cover);
+                let line = sigma
+                    .windows(2)
+                    .map(|ends| to_segment(place, [ends[0], ends[1]]))
+                    .fold(f32::INFINITY, f32::min);
+                let cut = (thin / 2.0 + 0.5 - line).clamp(0.0, 1.0);
+                let alpha = &mut self.pixels[(y * self.width + x) as usize][3];
+                *alpha = (f32::from(*alpha) * (1.0 - cut)).round() as u8;
             }
         }
     }
@@ -470,11 +517,15 @@ fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
     };
     // Claude Code's wide one has the room it needs.
     let share = if logo.0 == "tray-claude" { 1.0 } else { share };
+    let share = if look.badge { share * 0.86 } else { share };
     let logo = shape(logo, scaled(height, share * side(logo, look)).max(1), look);
     let [left, top, right, bottom] = logo.bounds();
     let mut picture = Picture::new(height, height);
     let middle = |start: i32, end: i32| (height - start - end).div_euclid(2);
     picture.put(&logo, middle(left, right), middle(top, bottom));
+    if look.badge {
+        picture.badge(look.ink);
+    }
     match look.halo {
         Some(halo) => picture.with_halo(halo),
         None => picture,

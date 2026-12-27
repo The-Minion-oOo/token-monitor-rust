@@ -654,6 +654,7 @@ impl View {
             tall: true,
             form: false,
             sheet: false,
+            below: false,
         };
         let shown = self.drawer.show(ui, head, |ui| {
             let days = day::details(day, frame.trends.as_deref(), &frame.aliases, palette);

@@ -15,7 +15,7 @@ use super::{currency, dashboard_drawer as drawer, file_picker, limit_settings, s
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::rows::{self, note};
-use crate::desktop_look::{Look, bold, bold_font, font, paint, scaled};
+use crate::desktop_look::{Look, bold, bold_font, font, outlined, paint, scaled};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::ops::RangeInclusive;
@@ -283,9 +283,9 @@ impl Plan {
         if self.custom_cycle {
             let units = [(Interval::Month, "Month"), (Interval::Year, "Year")];
             let units = units.map(|(unit, name)| (unit, phrase(ui, name)));
-            let strip = rows::segments_width(ui, 11.0, units.iter().map(|(_, name)| *name));
+            let strip = rows::segments_width(ui, 10.0, units.iter().map(|(_, name)| *name));
             rows::row(ui, "Every", None, strip + 50.0, |ui, title| {
-                rows::segments(ui, 11.0, &mut terms.interval, &units);
+                rows::segments(ui, 10.0, &mut terms.interval, &units);
                 ui.add(egui::DragValue::new(&mut terms.interval_count).range(1..=24))
                     .labelled_by(title);
             });
@@ -444,6 +444,8 @@ pub(super) struct Editor {
     step: Step,
     /// The service was chosen here, so the form can go back to the picker.
     picked: bool,
+    /// The room that its first row leaves at the right, for a button of what holds it.
+    pub(super) beside: f32,
     search: String,
     choosing_account: bool,
     /// The chosen file while it is read.
@@ -471,6 +473,7 @@ impl Editor {
             step: if picked { Step::Picker } else { Step::Form },
             picked,
             kind: picked.then_some(record.kind),
+            beside: 0.0,
             ..Self::with(record, vec![plan], None, today)
         }
     }
@@ -504,6 +507,7 @@ impl Editor {
             entry,
             step: Step::Form,
             picked: false,
+            beside: 0.0,
             search: String::new(),
             choosing_account: false,
             kind: None,
@@ -604,15 +608,16 @@ impl Editor {
         let look = Look::of(ui);
         let language = desktop_locale::language(ui);
         let hint = language.phrase("Search services");
+        ui.visuals_mut().text_edit_bg_color = Some(look.tint(look.sunken, 0.48));
         let search = rows::text_edit(&mut self.search)
             .margin(egui::Margin {
                 left: 25,
                 right: 8,
-                top: 5,
-                bottom: 5,
+                top: 3,
+                bottom: 3,
             })
             .hint_text(hint)
-            .desired_width(f32::INFINITY);
+            .desired_width(ui.available_width() - self.beside);
         let search = ui.add(search);
         ui.ctx()
             .accesskit_node_builder(search.id, |node| node.set_label(hint));
@@ -634,7 +639,7 @@ impl Editor {
         found.push((CUSTOM, language.phrase("Custom"), 0));
         let palette = Palette::workspace(ui);
         const GAP: f32 = 6.0;
-        const HEIGHT: f32 = 64.0;
+        const HEIGHT: f32 = 62.0;
         for (heading, signed_in) in [("Signed-in accounts", true), ("All services", false)] {
             let listed: Vec<_> = found
                 .iter()
@@ -713,7 +718,8 @@ impl Editor {
         let look = Look::of(ui);
         let mut name = services::shown(language, &self.record).to_owned();
         let color = services::color(&self.record, Palette::workspace(ui));
-        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 36.0));
+        let width = ui.available_width() - self.beside;
+        let (_, rect) = ui.allocate_space(vec2(width, 36.0));
         let tile = Rect::from_min_size(rect.min, Vec2::splat(36.0));
         services::paint_record(ui, tile, &self.record, &name, color);
         if self.step == Step::Form && self.record.is_custom() {
@@ -929,6 +935,10 @@ impl Editor {
                         kind: other,
                         binding_mode: Some(BindingMode::Account),
                         binding: held.binding.clone(),
+                        terms: Terms {
+                            plan_name: held.plan.clone().unwrap_or_default(),
+                            ..Terms::default()
+                        },
                         ..Record::default()
                     }))
                 });
@@ -1089,9 +1099,10 @@ impl Editor {
             if kinds(ui, &mut self.record.kind) {
                 self.kind = None;
             }
-            ui.add_space(9.0);
+            ui.add_space(11.0);
         }
-        let outcome = rows::sheet(ui, |ui| self.account(ui, data));
+        rows::sheet(ui, |ui| self.account(ui, data));
+        let outcome = self.accounts(ui, data);
         let today = data.key.today;
         match self.record.kind {
             Kind::Subscription => self.plans_ui(ui, today),
@@ -1113,70 +1124,30 @@ impl Editor {
     }
 
     /// The account the record is bound to, or a name typed for it.
-    fn account(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
-        let mut outcome = None;
+    fn account(&mut self, ui: &mut Ui, data: Data<'_>) {
         if !self.record.is_custom() {
             let choices = services::choices(data.records, data.accounts);
-            let held = services::matched(&self.record, &choices).cloned();
-            let mine: Vec<_> = choices
-                .iter()
-                .filter(|choice| choice.service == self.record.provider)
-                .collect();
-            let masked = |ui: &Ui, account: &Account| {
-                limit_settings::account_label(ui.ctx(), &account.label(ui)).into_owned()
-            };
-            let name = match &held {
-                Some(held) => masked(ui, held),
+            let name = match services::matched(&self.record, &choices) {
+                Some(held) => {
+                    let [name, facts] = held.named(ui, &choices);
+                    let facts = held.shown.is_none().then_some(facts);
+                    let facts = facts.filter(|facts| !facts.is_empty());
+                    [name]
+                        .into_iter()
+                        .chain(facts)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                }
                 None if self.record.bound() => phrase(ui, "Account unspecified").into(),
                 None => phrase(ui, "Not bound").into(),
             };
             let name = RichText::new(name).color(Look::of(ui).muted);
-            let change = !mine.is_empty() || self.record.bound();
-            if fact(
-                ui,
-                "Account",
-                name,
-                change.then_some((icons::SWITCH, "Change")),
-            ) {
+            let known = choices
+                .iter()
+                .any(|choice| choice.service == self.record.provider);
+            let change = (known || self.record.bound()).then_some((icons::SWITCH, "Change"));
+            if fact(ui, "Account", name, change) {
                 self.choosing_account = !self.choosing_account;
-            }
-            if self.choosing_account {
-                let id = self.saved.as_ref().map(|record| record.id.as_str());
-                for choice in mine {
-                    let kind = self.kind_for(choice);
-                    let holder = taken(data, &choices, choice, kind, id);
-                    let selected = held.as_ref() == Some(choice);
-                    let mut name = masked(ui, choice);
-                    if let Some(holder) = holder {
-                        let state = if self.asks(&holder.id) {
-                            DISCARD
-                        } else {
-                            "Already recorded"
-                        };
-                        name = format!("{name} · {}", phrase(ui, state));
-                    }
-                    if ui.selectable_label(selected, name).clicked() {
-                        if let Some(holder) = holder {
-                            outcome = Some(Outcome::Open(holder.id.clone()));
-                            continue;
-                        }
-                        if !selected {
-                            self.record.kind = kind;
-                            self.record.binding = choice.binding.clone();
-                            self.record.binding_mode = Some(BindingMode::Account);
-                        }
-                        self.choosing_account = false;
-                    }
-                }
-                let unbound = !self.record.bound();
-                if ui
-                    .selectable_label(unbound, phrase(ui, "Not bound to an account"))
-                    .clicked()
-                {
-                    self.record.binding = Binding::default();
-                    self.record.binding_mode = Some(BindingMode::None);
-                    self.choosing_account = false;
-                }
             }
         }
         if !self.record.bound() {
@@ -1188,7 +1159,77 @@ impl Editor {
                 hint,
             );
         }
+    }
+
+    /// The accounts to choose from: the free ones, those that lead to the record they already
+    /// have, and none.
+    fn accounts(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        if !self.choosing_account || self.record.is_custom() {
+            return None;
+        }
+        let choices = services::choices(data.records, data.accounts);
+        let held = services::matched(&self.record, &choices).cloned();
+        let id = self.saved.as_ref().map(|record| record.id.as_str());
+        let mine = choices
+            .iter()
+            .filter(|choice| choice.service == self.record.provider);
+        let mut mine: Vec<_> = mine
+            .map(|choice| {
+                let kind = self.kind_for(choice);
+                (choice, kind, taken(data, &choices, choice, kind, id))
+            })
+            .collect();
+        mine.sort_by_key(|(_, _, holder)| holder.is_some());
+        let mut outcome = None;
+        for (choice, kind, holder) in mine {
+            let [name, mut facts] = choice.named(ui, &choices);
+            if let Some(holder) = holder {
+                let asks = self.asks(&holder.id);
+                let state = if asks { DISCARD } else { "Already recorded" };
+                let apart = if facts.is_empty() { "" } else { " · " };
+                facts = format!("{facts}{apart}{}", phrase(ui, state));
+            }
+            ui.add_space(1.0);
+            let chosen = holder.is_none().then_some(held.as_ref() == Some(choice));
+            if !account_row(ui, Some(&choice.service), [&name, &facts], chosen) {
+                continue;
+            }
+            if let Some(holder) = holder {
+                outcome = Some(Outcome::Open(holder.id.clone()));
+                continue;
+            }
+            if chosen == Some(false) {
+                self.record.kind = kind;
+                self.record.binding = choice.binding.clone();
+                self.record.binding_mode = Some(BindingMode::Account);
+                self.suggest_plan(held.as_ref(), choice);
+            }
+            self.choosing_account = false;
+        }
+        ui.add_space(1.0);
+        let none = [phrase(ui, "Not bound to an account"), ""];
+        if account_row(ui, None, none, Some(!self.record.bound())) {
+            self.record.binding = Binding::default();
+            self.record.binding_mode = Some(BindingMode::None);
+            self.choosing_account = false;
+        }
         outcome
+    }
+
+    /// The plan an account reported is nearly always the one it is paid for. A name that was
+    /// typed stays.
+    fn suggest_plan(&mut self, before: Option<&Account>, account: &Account) {
+        if self.record.kind != Kind::Subscription {
+            return;
+        }
+        let Some(plan) = self.plans.get_mut(self.open) else {
+            return;
+        };
+        let name = &mut plan.period.terms.plan_name;
+        let suggested = before.and_then(|before| before.plan.as_deref());
+        if name.trim().is_empty() || Some(name.trim()) == suggested {
+            *name = account.plan.clone().unwrap_or_default();
+        }
     }
 
     fn plans_ui(&mut self, ui: &mut Ui, today: NaiveDate) {
@@ -1387,6 +1428,11 @@ impl Editor {
             ui.disable();
         }
         style(ui);
+        ui.spacing_mut().interact_size.y = 26.0;
+        let small = font(ui, 10.0);
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Button, small.clone());
         let asks = self.asks(CLOSE);
         let cancel = |ui: &mut Ui| {
             let mut text = RichText::new(phrase(ui, if asks { DISCARD } else { "Cancel" }));
@@ -1414,7 +1460,7 @@ impl Editor {
             let layout = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(layout, |ui| {
                 let mut primary = |icon, label| {
-                    let font = font(ui, 11.5);
+                    let font = small.clone();
                     // A chosen icon that is still read would be missing from the record.
                     ui.add_enabled_ui(ready, |ui| {
                         rows::outlined_button(ui, icon, label, font, Some(accent)).clicked()
@@ -1584,10 +1630,78 @@ fn taken<'a>(
     })
 }
 
+/// One account to choose, or none without a `service`. One that is neither chosen nor free leads to
+/// the record it already has.
+fn account_row(
+    ui: &mut Ui,
+    service: Option<&str>,
+    [name, facts]: [&str; 2],
+    chosen: Option<bool>,
+) -> bool {
+    let look = Look::of(ui);
+    let height = scaled(ui, if service.is_some() { 32.0 } else { 25.0 });
+    let size = vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let label = format!("{name} {facts}");
+    response.widget_info(|| {
+        let (label, enabled) = (label.trim_end(), ui.is_enabled());
+        match chosen {
+            Some(chosen) => {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, chosen, label)
+            }
+            None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
+        }
+    });
+    let picked = chosen == Some(true);
+    let fill = match (response.hovered() || picked, chosen, service) {
+        (true, ..) => 0.06,
+        (_, Some(_), Some(_)) => 0.025,
+        _ => 0.0,
+    };
+    let line = if outlined(&response) {
+        look.accent
+    } else {
+        look.line(if picked { 0.45 } else { 0.08 })
+    };
+    let line = Stroke::new(1.0, line);
+    crate::desktop_look::bordered(ui.painter(), rect, 8, look.overlay(fill), line);
+    let (middle, mut left) = (rect.center().y, rect.left() + 8.0);
+    if let Some(service) = service {
+        let tile = Rect::from_center_size(pos2(left + 10.0, middle), Vec2::splat(20.0));
+        let color = services::service_color(service, Palette::workspace(ui));
+        services::paint_tile(ui, tile, service, name, color);
+        left = tile.right() + 8.0;
+    }
+    let mark = Rect::from_center_size(pos2(rect.right() - 14.0, middle), Vec2::splat(12.0));
+    match chosen {
+        None => paint(ui.painter(), icons::CHEVRON_RIGHT, mark, look.muted),
+        Some(chosen) => {
+            let (radius, line) = if chosen {
+                (4.0, Stroke::new(4.0, look.text))
+            } else {
+                (5.25, Stroke::new(1.5, look.line(0.35)))
+            };
+            ui.painter().circle_stroke(mark.center(), radius, line);
+        }
+    }
+    let free = service.is_some() && chosen.is_some();
+    let ink = if free { look.text } else { look.muted };
+    let at = Align2::LEFT_CENTER;
+    let start = pos2(left, middle);
+    let room = mark.left() - 8.0 - left;
+    let title = drawer::text(ui, start, at, name, font(ui, 11.0), ink, room);
+    let start = pos2(title.right() + 8.0, middle);
+    let room = mark.left() - 8.0 - start.x;
+    if !facts.is_empty() && room > 20.0 {
+        drawer::text(ui, start, at, facts, font(ui, 9.0), look.muted, room);
+    }
+    response.clicked()
+}
+
 /// The settings look, with rows as tall as Javis gives a form.
 fn style(ui: &mut Ui) {
     rows::style(ui);
-    ui.spacing_mut().interact_size.y = 31.0;
+    ui.spacing_mut().interact_size.y = 29.0;
 }
 
 fn title(ui: &mut Ui, text: &str) {
@@ -1600,6 +1714,10 @@ fn link(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
     let color = Look::of(ui).muted;
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 20.0;
+        let small = font(ui, 10.0);
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Body, small);
         rows::text_button(ui, icon, rows::Side::Left, label, color)
     })
     .inner
@@ -1607,20 +1725,20 @@ fn link(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
 
 /// The two kinds of record as halves of one strip. Returns whether one was chosen.
 fn kinds(ui: &mut Ui, kind: &mut Kind) -> bool {
-    let (_, strip) = ui.allocate_space(vec2(ui.available_width(), 31.0));
+    let (_, strip) = ui.allocate_space(vec2(ui.available_width(), 26.0));
     rows::segment_strip(ui, strip);
-    let inside = egui::UiBuilder::new().max_rect(strip.shrink(3.0));
+    let inside = egui::UiBuilder::new().max_rect(strip.shrink(2.0));
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     let mut ui = ui.new_child(inside.layout(layout));
     ui.spacing_mut().item_spacing.x = 2.0;
-    let half = (strip.width() - 8.0) / 2.0;
+    let half = (strip.width() - 6.0) / 2.0;
     let mut chosen = false;
     for (value, name) in [
         (Kind::Subscription, "Subscription"),
         (Kind::TopUp, "Top-ups"),
     ] {
         let name = phrase(&ui, name);
-        if rows::segment_button(&mut ui, 11.0, name, *kind == value, half).clicked() {
+        if rows::segment_button(&mut ui, 10.0, name, *kind == value, half).clicked() {
             *kind = value;
             chosen = true;
         }

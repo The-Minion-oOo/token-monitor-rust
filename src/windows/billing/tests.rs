@@ -576,8 +576,7 @@ fn editing(directory: &Path, step: Step, typed: bool) -> Billing {
     billing.start(&Context::default(), editor);
     if typed {
         draw(Some("Stop renewing"), |ui| {
-            let held = billing.overview(ui.ctx(), idle_frame(directory));
-            billing.contents(ui, &held);
+            billing.settings_ui(ui, rates(directory));
         });
         assert!(billing.editor.as_ref().unwrap().changed());
     }
@@ -608,20 +607,29 @@ fn waited(billing: &mut Billing) {
 fn the_drawer_asks_before_it_drops_what_was_typed() {
     let root = tempfile::tempdir().unwrap();
     let frame = idle_frame(root.path());
-    // A drawer without changes closes at once.
-    let mut billing = editing(root.path(), Step::Summary, false);
     let mut view = DashboardView::default();
-    draw(Some("Close"), |ui| {
+    asks_before_it_drops(root.path(), |billing, ui| {
         billing.dashboard(ui, frame, &mut view, false);
     });
+}
+
+#[test]
+fn the_sheet_of_settings_asks_before_it_drops_what_was_typed() {
+    let root = tempfile::tempdir().unwrap();
+    let rates = rates(root.path());
+    asks_before_it_drops(root.path(), |billing, ui| billing.settings_ui(ui, rates));
+}
+
+fn asks_before_it_drops(directory: &Path, mut show: impl FnMut(&mut Billing, &mut Ui)) {
+    // A drawer without changes closes at once.
+    let mut billing = editing(directory, Step::Summary, false);
+    draw(Some("Close"), |ui| show(&mut billing, ui));
     assert!(billing.editor.is_none());
 
     for way in ["Close", "Cancel"] {
-        let mut billing = editing(root.path(), Step::Summary, true);
+        let mut billing = editing(directory, Step::Summary, true);
         let mut click = |billing: &mut Billing, name| {
-            draw(Some(name), |ui| {
-                billing.dashboard(ui, frame, &mut view, false);
-            });
+            draw(Some(name), |ui| show(billing, ui));
         };
         click(&mut billing, way);
         assert!(billing.editor.as_ref().unwrap().changed(), "{way}");
@@ -637,7 +645,7 @@ fn the_drawer_asks_before_it_drops_what_was_typed() {
         assert!(editor.step() == Step::Summary && !editor.changed(), "{way}");
     }
 
-    let mut billing = editing(root.path(), Step::Summary, true);
+    let mut billing = editing(directory, Step::Summary, true);
     let ctx = Context::default();
     let mut escape = |billing: &mut Billing, pressed| {
         let key = |pressed| egui::Event::Key {
@@ -655,9 +663,7 @@ fn the_drawer_asks_before_it_drops_what_was_typed() {
             events: vec![key(pressed)],
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| {
-            billing.dashboard(ui, frame, &mut view, false);
-        });
+        let mut output = ctx.run_ui(input, |ui| show(billing, ui));
         output.textures_delta.clear();
     };
     // A drawer takes the key once it has been drawn.
@@ -692,33 +698,13 @@ fn a_changed_form_waits_where_it_was_left() {
     assert_eq!(billing.records()[0].status(today), Status::Cancelling);
 }
 
-/// The row of the second record of [`editing`].
-const OTHER: &str = "Edit Claude · Unnamed plan Not bound renews Jan 1, 2027 $20 / mo";
-
 #[test]
-fn settings_ask_before_another_record_replaces_a_changed_form() {
+fn a_changed_form_asks_before_another_record_replaces_it() {
     let root = tempfile::tempdir().unwrap();
-    let rates = rates(root.path());
-    let click = |billing: &mut Billing, name: &str| {
-        draw(Some(name), |ui| billing.settings_ui(ui, rates));
-    };
     let shown = |billing: &Billing| {
         let editor = billing.editor.as_ref()?;
         Some(editor.saved.as_ref()?.id.clone())
     };
-    for (way, opened) in [(OTHER, Some("b")), ("Add subscription", None)] {
-        let mut billing = editing(root.path(), Step::Form, false);
-        click(&mut billing, way);
-        assert!(billing.editor.is_some() && shown(&billing).as_deref() == opened);
-
-        let mut billing = editing(root.path(), Step::Summary, true);
-        click(&mut billing, way);
-        assert_eq!(shown(&billing).as_deref(), Some("a"), "{way}");
-        waited(&mut billing);
-        click(&mut billing, "Discard changes?");
-        assert!(billing.editor.is_some() && shown(&billing).as_deref() == opened);
-    }
-
     let mut billing = editing(root.path(), Step::Summary, true);
     let open = |billing: &mut Billing| {
         billing.finish(&Context::default(), Some(Outcome::Open("b".into())));
@@ -781,9 +767,8 @@ fn settings_edit_one_plan_and_delete_on_the_second_click() {
     click(&mut billing, "Update subscription");
     assert!(billing.editor.is_none() && billing.owner.is_none());
 
-    // The open row closes its form again.
     click(&mut billing, row);
-    click(&mut billing, row);
+    click(&mut billing, "Close");
     assert!(billing.editor.is_none() && billing.owner.is_none());
 
     click(&mut billing, row);

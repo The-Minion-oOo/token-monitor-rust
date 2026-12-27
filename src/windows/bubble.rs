@@ -431,7 +431,7 @@ impl Bubble {
                         &next.items(),
                         &self.parts,
                         quotas,
-                        composition::Look::on_bubble,
+                        composition::Look::on_card,
                     )
                 {
                     next.items = Some(items);

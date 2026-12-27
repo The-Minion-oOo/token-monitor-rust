@@ -158,6 +158,7 @@ pub(super) fn edit(
                     .push_id(period.label(), |ui| {
                         ui.add(
                             egui::Button::selectable(visible, text)
+                                .frame_when_inactive(true)
                                 .min_size(egui::vec2(30.0, 24.0))
                                 .sense(egui::Sense::click_and_drag()),
                         )
@@ -215,10 +216,10 @@ pub(super) fn edit(
     Some(next)
 }
 
-/// A row of round chips. The shown ones are filled and share a frame.
+/// A row of round chips with an outline. The shown ones are filled and share a frame.
 fn tab_list(ui: &mut Ui, shown: bool, add: impl FnOnce(&mut Ui)) {
     let look = Look::of(ui);
-    let line = egui::Stroke::new(1.0, look.line);
+    let line = egui::Stroke::new(1.0, look.line(0.14));
     let frame = egui::Frame::new().corner_radius(10);
     let frame = if shown {
         let frame = frame.inner_margin(3).stroke(line);
@@ -234,7 +235,9 @@ fn tab_list(ui: &mut Ui, shown: bool, add: impl FnOnce(&mut Ui)) {
         let visuals = ui.visuals_mut();
         visuals.selection.bg_fill = look.overlay(0.08);
         visuals.selection.stroke = egui::Stroke::new(1.0, look.text);
+        visuals.override_text_color = None;
         let widgets = &mut visuals.widgets;
+        widgets.inactive.fg_stroke.color = look.muted;
         for state in [
             &mut widgets.inactive,
             &mut widgets.hovered,
@@ -242,6 +245,7 @@ fn tab_list(ui: &mut Ui, shown: bool, add: impl FnOnce(&mut Ui)) {
         ] {
             state.corner_radius = 255.into();
             state.bg_stroke = line;
+            state.weak_bg_fill = egui::Color32::TRANSPARENT;
         }
         ui.horizontal_wrapped(add);
     });

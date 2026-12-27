@@ -12,7 +12,7 @@ use std::f32::consts::FRAC_PI_2;
 
 /// Fills an area with a color for each place, from 0 to 1 in both directions. The corners are
 /// round by `top` and `bottom`, and `middle` is where the color changes most.
-fn fill(
+pub(in crate::windows) fn fill(
     painter: &Painter,
     rect: Rect,
     [top, bottom]: [f32; 2],

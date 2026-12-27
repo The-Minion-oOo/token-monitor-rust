@@ -346,6 +346,38 @@ impl Sync {
         self.saved.save(next, load);
     }
 
+    /// The answers for the saved sign-ins.
+    fn answered(&self) -> impl Iterator<Item = (&Account, &Asked)> {
+        self.accounts.iter().filter_map(|account| {
+            let asked = self.saved.value.accounts.get(&account.record.id)?;
+            (asked.mark == account.mark).then_some((account, asked))
+        })
+    }
+
+    fn failed(&self) -> Option<(&Account, &Asked)> {
+        self.answered()
+            .find(|(_, asked)| !matches!(asked.outcome, Outcome::Complete | Outcome::Partial))
+    }
+
+    /// Whether the last sync of an account brought nothing.
+    pub(super) fn needs_attention(&self) -> bool {
+        self.failed().is_some()
+    }
+
+    /// What went wrong and when usage was asked for and came last.
+    pub(super) fn report(&self, language: desktop_locale::Language) -> Vec<String> {
+        let now = Utc::now();
+        let time =
+            |text, at: DateTime<Utc>| language.fill(text, &[("time", &language.age(at, now))]);
+        let failed = self.failed();
+        let problem = failed.map(|(account, asked)| self.status(account, Some(asked), language));
+        let tried = self.answered().map(|(_, asked)| asked.at).max();
+        let synced = self.answered().filter_map(|(_, asked)| asked.synced).max();
+        let tried = tried.map(|at| time("Last tried {time}", at));
+        let synced = synced.map(|at| time("Last succeeded {time}", at));
+        [problem, tried, synced].into_iter().flatten().collect()
+    }
+
     pub(super) fn running(&self) -> bool {
         self.running.is_some()
     }

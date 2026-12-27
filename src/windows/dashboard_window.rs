@@ -12,7 +12,7 @@ use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history, model_intelligence, recap};
+use super::{billing_calendar, billing_history, footer, model_intelligence, recap};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
@@ -33,7 +33,7 @@ pub(super) use devices::{
     Evidence as DeviceEvidence, Feed as DeviceFeed, Mode as DeviceMode, RetainedTrends,
     Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
 };
-pub(super) use header::LayoutEvidence as HeaderLayout;
+pub(super) use header::{LayoutEvidence as HeaderLayout, action_background};
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
 
 const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
@@ -221,6 +221,7 @@ struct WindowContent {
     limit_order: (Vec<&'static Entry>, bool),
     settings_error: bool,
     settings_popup: settings_popup::View,
+    refresh: footer::Refresh,
     caption: Option<dashboard_display_mode::Caption>,
     devices: devices::State,
     reported_scope: Option<DeviceEvidence>,
@@ -262,6 +263,7 @@ impl WindowContent {
             limit_order: Default::default(),
             settings_error: false,
             settings_popup: settings_popup::View::default(),
+            refresh: footer::Refresh::default(),
             caption: None,
             devices: devices::State::default(),
             reported_scope: None,
@@ -430,6 +432,14 @@ impl Window {
             hosted_history: None,
             local_trends: dashboard_trends::scoped::LocalDays::default(),
             scoped_trends: None,
+        }
+    }
+
+    /// Tells the Refresh button in the header what became of a refresh.
+    pub(super) fn refreshing(&self, ctx: &Context, change: impl FnOnce(&mut footer::Refresh)) {
+        change(&mut self.content.lock().expect("Dashboard content").refresh);
+        if self.shown() {
+            ctx.request_repaint_of(id());
         }
     }
 

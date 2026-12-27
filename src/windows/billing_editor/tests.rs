@@ -6,10 +6,9 @@ use serde_json::{Value, json};
 const TODAY: &str = "2026-02-10";
 
 /// Runs the form's save against these records.
-fn build(editor: &mut Editor, records: &[Record], accounts: &[Account]) -> Result<Record, String> {
+fn key_on(today: NaiveDate) -> Key {
     let root = tempfile::tempdir().unwrap();
-    let today = day(TODAY);
-    let key = Key {
+    Key {
         revision: 0,
         today,
         frame: Frame {
@@ -18,7 +17,11 @@ fn build(editor: &mut Editor, records: &[Record], accounts: &[Account]) -> Resul
             month: None,
             year: None,
         },
-    };
+    }
+}
+
+fn build(editor: &mut Editor, records: &[Record], accounts: &[Account]) -> Result<Record, String> {
+    let key = key_on(day(TODAY));
     let data = Data {
         records,
         accounts,
@@ -288,17 +291,7 @@ fn the_total_of_a_ledger_counts_entries_dated_ahead() {
             {"id": "t2", "date": "2026-02-20", "amountMinor": 1250},
         ]),
     ));
-    let root = tempfile::tempdir().unwrap();
-    let key = Key {
-        revision: 0,
-        today: day(TODAY),
-        frame: Frame {
-            day: day(TODAY),
-            rates: currency::Settings::open(root.path()).billing_rates(),
-            month: None,
-            year: None,
-        },
-    };
+    let key = key_on(day(TODAY));
     let records = std::slice::from_ref(&saved);
     let data = Data {
         records,
@@ -361,6 +354,82 @@ fn an_account_holds_one_record_of_each_kind() {
     assert_eq!(edit(&records[0]).kind_for(&topped_up), Kind::Subscription);
     // The record itself does not stand in its own way.
     assert!(build(&mut edit(&records[0]), &records, &accounts).is_ok());
+}
+
+#[test]
+fn an_account_is_chosen_by_what_a_person_knows_about_it() {
+    let account = |key: &str, plan: &str, shown: Option<&str>| Account {
+        service: "codex".into(),
+        binding: Binding {
+            account_key: key.into(),
+            ..Binding::default()
+        },
+        shown: shown.map(str::to_owned),
+        plan: Some(plan.into()),
+        ..Account::default()
+    };
+    let accounts = [
+        account("one", "Plus", None),
+        account("two", "Pro", None),
+        account("three", "Plus", Some("Work")),
+        account("4444", "Pro", None),
+    ];
+    let mut editor = Editor::add(Record::default(), day(TODAY));
+    editor.pick("codex");
+    editor.choosing_account = true;
+    let names = rows::clicked(None, |ui| {
+        let named = accounts
+            .each_ref()
+            .map(|account| account.named(ui, &accounts));
+        named.map(|named| named.join(" "))
+    });
+    let wanted = [
+        "Codex Plus detected",
+        "Codex Pro detected · Account two",
+        "Work Plus detected",
+        "Codex Pro detected · Account 4444",
+    ];
+    assert_eq!(names, wanted);
+    let key = key_on(day(TODAY));
+    let overview = Overview::new(&[], &key);
+    let data = Data {
+        records: &[],
+        accounts: &accounts,
+        overview: &overview,
+        key: &key,
+    };
+    for (name, typed, [chosen, plan]) in [
+        ("Work Plus detected", "", ["three", "Plus"]),
+        ("Codex Pro detected · Account two", "Plus", ["two", "Pro"]),
+        ("Work Plus detected", "Mine", ["three", "Mine"]),
+        ("Not bound to an account", "Mine", ["", "Mine"]),
+    ] {
+        editor.plans[0].period.terms.plan_name = typed.into();
+        editor.choosing_account = true;
+        rows::clicked(Some(name), |ui| {
+            editor.accounts(ui, data);
+        });
+        // Its name stays on this computer.
+        let binding = &editor.record.binding;
+        assert_eq!(
+            (&*binding.account_key, &*binding.profile_name),
+            (chosen, "")
+        );
+        assert_eq!(editor.plans[0].period.terms.plan_name, plan);
+        assert!(!editor.choosing_account);
+    }
+
+    let top_up = Record {
+        provider: "codex".into(),
+        kind: Kind::TopUp,
+        ..Record::default()
+    };
+    let mut editor = edit(&top_up);
+    assert!(editor.plans.is_empty());
+    editor.choosing_account = true;
+    rows::clicked(Some("Work Plus detected"), |ui| editor.accounts(ui, data));
+    assert_eq!(editor.record.binding.account_key, "three");
+    assert_eq!(editor.record.kind, Kind::TopUp);
 }
 
 #[test]

@@ -447,6 +447,12 @@ fn settings_after(ui: &mut Ui, open: bool, before: impl FnOnce(&mut Ui)) -> Resp
 }
 
 impl Refresh {
+    /// Waits for the scan that follows this refresh.
+    pub(super) fn wait_for(&mut self, usage: u64) {
+        self.usage = usage;
+        self.start(Source::Usage);
+    }
+
     fn start(&mut self, source: Source) {
         self.state = State::Busy(source);
         self.since = None;
@@ -530,9 +536,40 @@ impl Refresh {
         self.show(&mut ui.new_child(builder), true, animated)
     }
 
+    /// The button in the header of the Dashboard, with its resting colors from there.
+    pub(super) fn header(&mut self, ui: &mut Ui, side: f32) -> bool {
+        let size = [egui::Vec2::splat(side), egui::Vec2::splat(13.2)];
+        let rest = dashboard_window::action_background;
+        self.draw(ui, true, motion::visible(ui), size, rest)
+    }
+
     /// Returns true when it's time to refresh. `revealed` shows the button while there's
     /// nothing to report.
     fn show(&mut self, ui: &mut Ui, revealed: bool, animated: bool) -> bool {
+        let size = [chrome::FOOTER_CONTROL, egui::Vec2::splat(15.0)];
+        self.draw(ui, revealed, animated, size, |ui, button| {
+            let look = Look::of(ui);
+            let (fill, line) = if button.hovered() || button.has_focus() {
+                (look.overlay(0.072), look.line(0.32))
+            } else {
+                let resting = ui.visuals().widgets.inactive;
+                (resting.weak_bg_fill, resting.bg_stroke.color)
+            };
+            frame(ui, button.rect, fill, line);
+            look.text
+        })
+    }
+
+    /// `rest` draws what is behind the icon while there's nothing to report, and returns
+    /// the icon's color.
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        revealed: bool,
+        animated: bool,
+        [size, spinner]: [egui::Vec2; 2],
+        rest: impl FnOnce(&Ui, &Response) -> egui::Color32,
+    ) -> bool {
         let now = ui.input(|input| input.time);
         if let State::Busy(source) = self.state {
             let rest = LIMIT - (now - *self.since.get_or_insert(now));
@@ -554,7 +591,7 @@ impl Refresh {
             }
         }
         let busy = matches!(self.state, State::Busy(_));
-        let (rect, response) = ui.allocate_exact_size(chrome::FOOTER_CONTROL, Sense::click());
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let name = self.name(ui);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, &name));
         self.focused = response.has_focus();
@@ -563,20 +600,18 @@ impl Refresh {
             return response.clicked();
         }
         let look = Look::of(ui);
-        let (fill, border, color) = match self.state {
-            State::Idle if lit => (look.overlay(0.072), look.line(0.32), look.text),
-            State::Idle => {
-                let resting = ui.visuals().widgets.inactive;
-                (resting.weak_bg_fill, resting.bg_stroke.color, look.text)
+        let color = match self.state {
+            State::Idle => rest(ui, &response),
+            State::Busy(_) => {
+                let (fill, line) = (look.tint(look.accent, 0.1), look.tint(look.accent, 0.58));
+                frame(ui, rect, fill, line);
+                look.accent
             }
-            State::Busy(_) => (
-                look.tint(look.accent, 0.1),
-                look.tint(look.accent, 0.58),
-                look.accent,
-            ),
             State::Settled(true, _) => {
                 let success = Palette::workspace(ui).success();
-                (look.tint(success, 0.12), look.tint(success, 0.64), success)
+                let (fill, line) = (look.tint(success, 0.12), look.tint(success, 0.64));
+                frame(ui, rect, fill, line);
+                success
             }
             State::Settled(false, _) => {
                 let red = egui::Color32::from_rgb(255, 99, 99);
@@ -585,25 +620,29 @@ impl Refresh {
                 } else {
                     ui.visuals().error_fg_color
                 };
-                (look.tint(red, 0.11), look.tint(red, 0.68), icon)
+                frame(ui, rect, look.tint(red, 0.11), look.tint(red, 0.68));
+                icon
             }
         };
         let painter = ui.painter();
-        let stroke = Stroke::new(1.0, border);
-        crate::desktop_look::bordered(painter, rect, 7, fill, stroke);
-        painter.add(look.inset(rect, 7.0, 0.08));
         if outlined(&response) {
             let ring = Stroke::new(1.5, look.accent);
             painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);
         }
         if busy {
-            motion::spinner(ui, rect.center(), 15.0, color, animated);
+            motion::spinner(ui, rect.center(), spinner.x, color, animated);
         } else {
             let mark = Rect::from_center_size(rect.center(), egui::Vec2::splat(8.3));
             paint(painter, icons::REFRESH, mark, color);
         }
         response.on_hover_text(name).clicked() && !busy
     }
+}
+
+fn frame(ui: &Ui, rect: Rect, fill: egui::Color32, line: egui::Color32) {
+    let painter = ui.painter();
+    crate::desktop_look::bordered(painter, rect, 7, fill, Stroke::new(1.0, line));
+    painter.add(Look::of(ui).inset(rect, 7.0, 0.08));
 }
 
 impl TrayApp {
@@ -668,6 +707,8 @@ impl TrayApp {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.utility_buttons(ui, current, tool_switch);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        self.release_check.notice(ui);
                         if breakdown && !stacked {
                             self.project_view.breakdown.show(ui, picker);
                         }

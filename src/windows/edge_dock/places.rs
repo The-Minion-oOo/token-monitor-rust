@@ -32,8 +32,17 @@ impl Layout {
             .unwrap_or(self.edge)
     }
 
-    /// The single dock and the docks on all displays each keep their own edge.
+    /// Whether the single dock hangs on no edge.
+    pub(super) fn floats(&self) -> bool {
+        !self.all_displays && self.across.is_some()
+    }
+
+    /// The single dock and the docks on all displays each keep their own edge. A floating
+    /// single dock hangs on it again.
     pub(super) fn set_edge(&mut self, edge: Edge) {
+        if !self.all_displays {
+            self.across = None;
+        }
         if edge == self.edge() {
             return;
         }
@@ -65,6 +74,7 @@ impl Layout {
             let place = Place {
                 edge: self.edge,
                 offset: self.offset,
+                across: self.across,
             };
             return Some(Spot { display, place });
         };
@@ -94,6 +104,7 @@ impl Layout {
         }
         self.edge = moved.place.edge;
         self.offset = moved.place.offset;
+        self.across = moved.place.across;
         if moved.display.is_some() {
             self.display.clone_from(&moved.display);
         }
@@ -135,6 +146,14 @@ pub(super) fn read_offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
     Ok(offset.map_or(OFFSET, |offset| offset.min(10_000)))
 }
 
+pub(super) fn read_across<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u16>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let across = value.as_u64().and_then(|value| u16::try_from(value).ok());
+    Ok(across.map(|across| across.min(10_000)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::geometry::Geometry;
@@ -173,7 +192,11 @@ mod tests {
     }
 
     fn place(edge: Edge, offset: u16) -> Place {
-        Place { edge, offset }
+        Place {
+            edge,
+            offset,
+            across: None,
+        }
     }
 
     fn drag(layout: &mut Layout, displays: &[Display], home: Option<&str>, on: usize, to: Place) {
@@ -223,6 +246,30 @@ mod tests {
         ];
         assert_eq!(at(&back, RIGHT), Some(place(Edge::Left, 9_000)));
         assert_eq!(at(&back, LEFT), Some(place(Edge::Right, OFFSET)));
+    }
+
+    #[test]
+    fn a_floating_dock_is_kept_until_an_edge_is_chosen() {
+        let displays = two();
+        let mut layout = Layout::default();
+        let floating = Place {
+            across: Some(4_000),
+            ..place(Edge::Left, 2_000)
+        };
+        drag(&mut layout, &displays, None, 1, floating);
+        let mut reopened: Layout =
+            serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert!(reopened.floats());
+        assert_eq!(reopened.spot(&displays, None).unwrap().place, floating);
+        reopened.set_edge(Edge::Left);
+        let place = reopened.spot(&displays, None).unwrap().place;
+        assert_eq!(
+            place,
+            super::Place {
+                across: None,
+                ..floating
+            }
+        );
     }
 
     #[test]
@@ -308,18 +355,19 @@ mod tests {
                 for offset in [0, 1, 3_000, 6_543, 10_000] {
                     let dock = rail(place(edge, offset)).window;
                     let at = (dock.x + dock.width / 2, dock.y + 40);
-                    let dropped = rail(edge.into()).dropped(work, at, 40);
+                    let dropped = rail(edge.into()).dropped(work, at, (dock.width / 2, 40));
                     assert_eq!(dropped.edge, edge);
                     assert_eq!(rail(dropped).window, dock, "{edge:?} {offset}");
                 }
             }
             // Past the ends it stops at the margin.
-            let middle = work.x + work.width / 2;
+            let hung = rail(Edge::Left.into());
             let ends = [work.y - 500, work.y + work.height + 500];
-            let ends = ends.map(|y| rail(Edge::Left.into()).dropped(work, (middle - 1, y), 0));
+            let ends = ends.map(|y| hung.dropped(work, (work.x, y), (0, 0)));
             assert_eq!(ends, [place(Edge::Left, 0), place(Edge::Left, 10_000)]);
-            let right = rail(Edge::Left.into()).dropped(work, (middle, work.y), 0);
-            assert_eq!(right.edge, Edge::Right);
+            let far = work.x + work.width - hung.rail.width;
+            let right = hung.dropped(work, (far, work.y), (0, 0));
+            assert_eq!((right.edge, right.across), (Edge::Right, None));
         }
         // A rail that fills the screen can't move, so it keeps the usual place.
         let short = Rect {
@@ -327,7 +375,7 @@ mod tests {
             ..Rect::default()
         };
         let rail = Geometry::new(short, Edge::Left, 96, false, &rings, None);
-        assert_eq!(rail.dropped(short, (0, 90), 0).offset, OFFSET);
+        assert_eq!(rail.dropped(short, (0, 90), (0, 0)).offset, OFFSET);
     }
 
     #[test]

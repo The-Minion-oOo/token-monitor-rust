@@ -1146,6 +1146,7 @@ impl View {
             tall: true,
             form: false,
             sheet: false,
+            below: false,
         };
         let days = std::slice::from_ref(day);
         let shown = self.drawer.show(ui, head, |ui| {

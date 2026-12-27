@@ -119,8 +119,8 @@ unsafe extern "system" fn pointer_due(_: HWND, _: u32, _: usize, _: u32) {
 /// A press on the rail that is or can become a drag.
 struct Drag {
     start: POINT,
-    /// How far below the top of the rail it holds, without the scale of the display.
-    grab: i32,
+    /// How far from the corner of the rail it holds, without the scale of the display.
+    grab: (i32, i32),
     /// Where the dock is now, once it moves: the display by its name, and the place there.
     at: Option<(String, Place)>,
 }
@@ -202,10 +202,11 @@ impl Window {
         let mut state = self.popup.state.borrow_mut();
         let changed = state.layout != *layout;
         if changed {
-            state.hover = Hover::new(layout.visibility() == Visibility::AutoHide);
             state.pressed = None;
             state.release(window);
             state.layout = layout.clone();
+            state.displays = displays();
+            state.hover = Hover::new(state.folds());
             state.items = layout.items();
             state.first = 0;
         }
@@ -228,7 +229,9 @@ impl Window {
             state.data = Some(data);
         }
         if changed || state.geometry.is_none() {
-            state.displays = displays();
+            if !changed {
+                state.displays = displays();
+            }
             state.reflow(window, true);
         } else if changed_data {
             state.reflow(window, false);
@@ -292,6 +295,15 @@ impl State {
             return Some(Spot { display, place });
         }
         self.layout.spot(&self.displays, self.home.as_deref())
+    }
+
+    /// Whether the dock hangs on no edge. Then it stays open.
+    fn floats(&self) -> bool {
+        self.spot().is_some_and(|spot| spot.place.across.is_some())
+    }
+
+    fn folds(&self) -> bool {
+        self.layout.visibility() == Visibility::AutoHide && !self.floats()
     }
 
     fn reflow(&mut self, window: HWND, recheck_display: bool) {
@@ -465,7 +477,7 @@ impl State {
 
     fn sync_visibility(&mut self, window: HWND, recheck_display: bool) {
         let previous = self.fullscreen;
-        let collapses = self.layout.collapses_on_fullscreen();
+        let collapses = self.layout.collapses_on_fullscreen() && !self.floats();
         self.fullscreen = if collapses || self.layout.hides_on_fullscreen() {
             let display = self.spot().map(|spot| spot.display);
             fullscreen::tracked_window(window, display, previous, recheck_display)
@@ -742,9 +754,11 @@ impl State {
             && let Some(start) = cursor()
         {
             let below = start.y - geometry.window.y - geometry.rail.y;
+            let beside = start.x - geometry.window.x - geometry.rail.x;
+            let held = |points| points * 96 / geometry.scales.rail as i32;
             self.drag = Some(Drag {
                 start,
-                grab: below * 96 / geometry.scales.rail as i32,
+                grab: (held(beside), held(below)),
                 at: None,
             });
             unsafe { SetCapture(window) };
@@ -771,7 +785,9 @@ impl State {
         let work = display.work;
         let scales = self.layout.scales(display.dpi, work);
         let rail = Geometry::new(work, Edge::Left, scales, false, &self.layout.rings(), None);
-        let place = rail.dropped(work, (at.x, at.y), px(drag.grab, scales.rail));
+        let (beside, below) = drag.grab;
+        let grab = (px(beside, scales.rail), px(below, scales.rail));
+        let place = rail.dropped(work, (at.x, at.y), grab);
         let next = Some((display.preferred_id().to_owned(), place));
         if drag.at != next {
             let from = drag.at.as_ref().map(|(name, _)| name);
@@ -796,6 +812,8 @@ impl State {
         if let Some(moved) = moved {
             // The settings follow with the same place, so the rail stays open meanwhile.
             self.layout.apply(&moved);
+            let folds = self.folds();
+            self.hover.set_auto_hide(folds);
             (self.tell)(Event::Moved(moved));
             self.update_hover(window);
         }
@@ -1587,7 +1605,7 @@ mod tests {
             };
             let hold = || Drag {
                 start,
-                grab: 40,
+                grab: (30, 40),
                 at: None,
             };
             state.drag = Some(hold());
@@ -1621,6 +1639,16 @@ mod tests {
             let [Event::Moved(moved)] = told.as_slice() else {
                 panic!("{told:?}");
             };
+            // In the middle it floats, and stays open with every choice of visibility.
+            state.drag = Some(hold());
+            let middle = POINT {
+                x: last.x - 600,
+                y: far.y,
+            };
+            state.follow(window, middle);
+            assert!(state.floats() && !state.folds());
+            state.cancel_drag(window);
+            assert!(!state.floats() && state.folds());
             let mut saved = Layout {
                 all_displays: home.is_some(),
                 ..Layout::default()
@@ -1645,7 +1673,7 @@ mod tests {
             let start = POINT { x: 0, y: 0 };
             state.drag = Some(Drag {
                 start,
-                grab: 0,
+                grab: (0, 0),
                 at: None,
             });
             unsafe { SetCapture(window) };

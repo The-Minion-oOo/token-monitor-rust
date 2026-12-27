@@ -1,4 +1,5 @@
-//! The drawer over the right side of the Dashboard, and the rows it shares with the panels.
+//! The drawer over the right side of the Dashboard, which comes up from below in the main window,
+//! and the rows it shares with the panels.
 //! Everything here is plain painting, so another look only has to change this file.
 //!
 //! A page keeps one [`Drawer`] beside whatever says what is open. It calls [`Drawer::open`] with
@@ -70,7 +71,16 @@ pub(super) struct Head<'a> {
     pub form: bool,
     /// Has the smaller head and margins of a form.
     pub sheet: bool,
+    /// Comes up from the bottom over the whole width, as in the main window. It draws no title,
+    /// and the first row of its contents leaves [`BESIDE`] for the close button.
+    pub below: bool,
 }
+
+/// The space for the close button of a sheet from below.
+pub(super) const BESIDE: f32 = 44.0;
+
+/// A sheet that is let go further down than this closes, in points.
+const PULLED: f32 = 80.0;
 
 pub(super) struct Shown<T> {
     pub(super) contents: T,
@@ -85,8 +95,13 @@ pub(super) struct Drawer {
     opener: Option<egui::Id>,
     focus_close: bool,
     pane: Pane,
-    /// The space beside its contents.
-    margin: i8,
+    /// The space beside its contents, above and under them.
+    margin: [i8; 3],
+    /// When a sheet from below started to come up.
+    opened: Option<f64>,
+    /// How far it is pulled down.
+    pull: f32,
+    height: f32,
     pub(super) scroll: f32,
     restore_scroll: Option<f32>,
 }
@@ -94,6 +109,7 @@ pub(super) struct Drawer {
 impl Drawer {
     pub(super) fn open(&mut self, opener: egui::Id) {
         self.opener = Some(opener);
+        (self.opened, self.pull) = (None, 0.0);
         self.turn_to(0.0);
     }
 
@@ -136,8 +152,21 @@ impl Drawer {
         let id = ui.make_persistent_id("dashboard-drawer");
         let view = ui.ctx().content_rect();
         let palette = Palette::workspace(ui);
-        let width = (view.width() - 28.0).clamp(100.0, 410.0);
-        let area = egui::Modal::default_area(id).anchor(Align2::RIGHT_TOP, vec2(-14.0, 48.0));
+        let (width, tallest, corner, area) = if head.below {
+            let now = ui.input(|input| input.time);
+            let opened = *self.opened.get_or_insert(now);
+            let down = self.height * motion::away(ui, opened, motion::allowed()) + self.pull;
+            let area = egui::Modal::default_area(id)
+                .constrain(false)
+                .anchor(Align2::CENTER_BOTTOM, vec2(0.0, down));
+            // A low window has no room to leave free above it.
+            let tallest = (view.height() * 0.88).max(view.height().min(260.0));
+            (view.width(), tallest - 8.0, 16, area)
+        } else {
+            let width = (view.width() - 28.0).clamp(100.0, 410.0);
+            let area = egui::Modal::default_area(id).anchor(Align2::RIGHT_TOP, vec2(-14.0, 48.0));
+            (width, view.height() - 70.0, 14, area)
+        };
         let look = Look::of(ui);
         let shadow = egui::Shadow {
             offset: [0, 20],
@@ -150,7 +179,7 @@ impl Drawer {
             tint: palette.panel.gamma_multiply(0.46),
             light: look.overlay(1.0),
             shine: [0.075, 0.025],
-            radius: 14.0,
+            radius: f32::from(corner),
         };
         let modal = egui::Modal::new(id)
             .area(area)
@@ -160,39 +189,50 @@ impl Drawer {
                 let back = ui.painter().add(egui::Shape::Noop);
                 ui.set_width(width - 8.0);
                 // The area offers only its last height, which would keep longer contents cut off.
-                let tallest = view.height() - 70.0;
                 ui.set_max_height(tallest);
                 if head.tall {
                     ui.set_min_height(tallest);
                 }
-                let (side, above, under) = if head.sheet {
-                    (16, 14, 14)
-                } else {
-                    (18, 17, 15)
-                };
-                self.margin = side;
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().top();
-                egui::Frame::new()
-                    .inner_margin(egui::Margin {
-                        left: side,
-                        right: side,
-                        top: above,
-                        bottom: under,
-                    })
-                    .show(ui, |ui| self.head(ui, &head, view.height() * 0.3, palette));
-                let below = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), below + 0.5, (1.0, line(ui)));
-                ui.add_space(1.0);
-                let output = contents(self, ui, tallest - (below + 1.0 - top));
+                if head.below {
+                    self.margin = [10, 0, 14];
+                    self.grip(ui);
+                } else {
+                    let (side, above, under) = if head.sheet {
+                        (16, 14, 14)
+                    } else {
+                        (18, 17, 15)
+                    };
+                    self.margin = [side, side - 2, side];
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: side,
+                            right: side,
+                            top: above,
+                            bottom: under,
+                        })
+                        .show(ui, |ui| self.head(ui, &head, view.height() * 0.3, palette));
+                    let below = ui.cursor().top() + 0.5;
+                    ui.painter()
+                        .hline(ui.max_rect().x_range(), below, (1.0, line(ui)));
+                    ui.add_space(1.0);
+                }
+                let output = contents(self, ui, tallest - (ui.cursor().top() - top));
+                if head.below {
+                    let right = ui.max_rect().right() - 10.0;
+                    let place =
+                        Rect::from_min_size(pos2(right - 34.0, top + 15.0), vec2(34.0, 28.0));
+                    self.close(ui, place, palette);
+                }
                 let rect = ui.min_rect().expand(4.0);
-                let solid = || egui::Shape::rect_filled(rect, 14, palette.panel);
+                self.height = rect.height();
+                let solid = || egui::Shape::rect_filled(rect, corner, palette.panel);
                 let glass = self.pane.paint(ui.ctx(), rect, glass);
                 let outline = egui::Stroke::new(1.0, look.line(0.18));
                 let outline = egui::Shape::from(egui::epaint::RectShape::stroke(
                     rect,
-                    14,
+                    corner,
                     outline,
                     egui::StrokeKind::Inside,
                 ));
@@ -201,7 +241,7 @@ impl Drawer {
                 // Inside the panel, the shadow would show through the glass.
                 for around in around(rect) {
                     let painter = ui.painter().with_clip_rect(around);
-                    painter.add(shadow.as_shape(rect, 14));
+                    painter.add(shadow.as_shape(rect, corner));
                 }
                 output
             });
@@ -230,18 +270,18 @@ impl Drawer {
     ) -> T {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("dashboard-drawer-body")
-            .max_height(height.max(60.0));
+            .max_height(height.max(30.0));
         if let Some(offset) = self.restore_scroll.take() {
             scroll = scroll.vertical_scroll_offset(offset);
         }
-        let side = self.margin;
+        let [side, above, under] = self.margin;
         let output = scroll.show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: side,
                     right: side,
-                    top: side - 2,
-                    bottom: side,
+                    top: above,
+                    bottom: under,
                 })
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -251,6 +291,46 @@ impl Drawer {
         });
         self.scroll = output.state.clamped_offset().y;
         output.inner
+    }
+
+    /// The bar at the top of a sheet from below. Pulled down far enough, it closes the sheet.
+    fn grip(&mut self, ui: &mut Ui) {
+        let size = vec2(ui.available_width(), 18.0);
+        let (rect, grip) = ui.allocate_exact_size(size, egui::Sense::drag());
+        let bar = Rect::from_center_size(pos2(rect.center().x, rect.top() + 5.0), vec2(36.0, 4.0));
+        ui.painter().rect_filled(bar, 2, Look::of(ui).line(0.28));
+        if grip.dragged() {
+            self.pull = (self.pull + grip.drag_delta().y).max(0.0);
+        } else if std::mem::take(&mut self.pull) > PULLED {
+            ui.close();
+        }
+    }
+
+    /// The close button over the contents of a sheet from below.
+    fn close(&mut self, ui: &Ui, rect: Rect, palette: Palette) {
+        let name = desktop_locale::text(ui, Text::DashboardActivityClose);
+        let close = ui.interact(rect, ui.make_persistent_id("close"), egui::Sense::click());
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        if std::mem::take(&mut self.focus_close) {
+            close.request_focus();
+        }
+        let look = Look::of(ui);
+        let lit = close.hovered() || close.has_focus();
+        let line = if desktop_look::outlined(&close) {
+            look.accent
+        } else {
+            look.line(0.14)
+        };
+        let (paint, line) = (ui.painter(), egui::Stroke::new(1.0, line));
+        // What scrolls under it stays faint, and the sheet still shows through.
+        paint.rect_filled(rect, 7, look.tint(palette.panel, 0.35));
+        let fill = look.overlay(if lit { 0.09 } else { 0.055 });
+        desktop_look::bordered(paint, rect, 7, fill, line);
+        let cross = Rect::from_center_size(rect.center(), egui::Vec2::splat(11.0));
+        icons::paint(paint, icons::CLOSE, cross, look.text);
+        if close.clicked() {
+            ui.close();
+        }
     }
 
     fn head(&mut self, ui: &mut Ui, head: &Head<'_>, tallest: f32, palette: Palette) {
@@ -842,6 +922,7 @@ mod tests {
                     tall: false,
                     form,
                     sheet: form,
+                    below: false,
                 };
                 let result = drawer.show(ui, head, |ui| {
                     let edit = ui.add(egui::TextEdit::singleline(&mut text).id(field));
@@ -924,6 +1005,7 @@ mod tests {
                             tall: false,
                             form: false,
                             sheet: false,
+                            below: false,
                         };
                         open = !drawer.show(ui, head, |_| ()).closed;
                     } else {

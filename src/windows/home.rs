@@ -794,6 +794,12 @@ impl Settings {
             return;
         }
         let first = Layout::default();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(4.0);
+        let line = egui::Stroke::new(1.0, Look::of(ui).line(0.08));
+        let top = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), top, line);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             note(ui, "Home modules");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -906,7 +912,7 @@ impl Settings {
             ui.painter().galley(at, galley, look.text);
         };
         let color = look.text.gamma_multiply(if shown { 1.0 } else { 0.72 });
-        text(line, bold(ui, name).color(color));
+        text(line, egui::RichText::new(name).color(color));
         if let Some(summary) = &summary {
             let small = egui::RichText::new(summary).size(scaled(ui, 9.0));
             text(7.0, small.color(look.muted));

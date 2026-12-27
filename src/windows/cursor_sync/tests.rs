@@ -248,6 +248,13 @@ fn an_incomplete_sync_is_marked_and_a_failed_one_changes_no_usage() {
     test.later(TimeDelta::days(2));
     test.run();
     assert_eq!(test.outcomes(), [(Outcome::Failed, 6)]);
+    assert!(test.sync.needs_attention());
+    let report = test.sync.report(desktop_locale::Language::English);
+    let starts = ["The last sync failed.", "Last tried ", "Last succeeded "];
+    assert_eq!(report.len(), starts.len());
+    for (line, start) in report.iter().zip(starts) {
+        assert!(line.starts_with(start), "{line}");
+    }
     assert_eq!(test.profile(), PROFILE);
 }
 

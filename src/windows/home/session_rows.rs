@@ -3,7 +3,7 @@ use crate::desktop_locale::{Language, Text, fill, language, phrase, text};
 use crate::desktop_look::icons;
 use crate::session_activity::State;
 use crate::transcripts::{is_conversation_uuid, process_tool, transcript_id};
-use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
+use crate::usage::{ClaudeProcessSession, HomeSession, Tool, with_subagents};
 use crate::windows::{
     appearance::Palette,
     detail_tokens,
@@ -111,6 +111,7 @@ pub(in crate::windows) fn show(
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let palette = Palette::workspace(ui);
+    let rows = &*with_subagents(rows, now);
     let (active, recent): (Vec<_>, Vec<_>) = preview_rows(rows, processes, now, limit)
         .partition(|(_, state)| detailed || *state != State::Idle);
     let running = active

@@ -107,7 +107,7 @@ fn a_partial_cost_is_not_shown_as_complete() {
         texts(&reader.resolve(Drawn::Custom, &[item.clone()], true).parts).remove(0)
     };
     with_facts(None, |facts| assert_eq!(cost(facts), "$12.34"));
-    with_partial_facts(|facts| assert_eq!(cost(facts), "--"));
+    with_partial_facts(|facts| assert_eq!(cost(facts), "≥$12.34"));
 }
 
 #[test]
@@ -434,6 +434,32 @@ fn an_icon_and_a_count_follow_the_tool_in_use() {
         let picture = fit(&[Part::Icon(mark)], 16, look(true)).unwrap();
         assert!(picture.pixels.iter().any(|pixel| pixel[3] > 0));
     }
+}
+
+#[test]
+fn an_item_shows_the_chosen_window_of_a_fresh_reading() {
+    let provider = Provider::CODEX;
+    // Session and week, with an empty week that replaces the session in a preset.
+    let windows = vec![
+        Window::timed(300, 28.0, None),
+        Window::timed(10_080, 100.0, None),
+    ];
+    let mut quotas = [quota(provider, windows)];
+    let read = |quotas: &[Quota], window| {
+        let mut item = Item::new(Style::Percent);
+        item.rows[0].window = window;
+        texts(&resolved(Drawn::Custom, &[item], false, true, Some(quotas)).parts).remove(0)
+    };
+    assert_eq!(read(&quotas, Choice::Primary), "72%");
+    assert_eq!(read(&quotas, Choice::Secondary), "0%");
+    let preset = resolved(Drawn::Limits, &[], false, true, Some(&quotas));
+    assert!(
+        texts(&preset.parts)[0].starts_with("0%"),
+        "{:?}",
+        texts(&preset.parts)
+    );
+    quotas[0].stale = true;
+    assert_eq!(read(&quotas, Choice::Primary), "--");
 }
 
 #[test]
@@ -825,6 +851,22 @@ fn a_logo_is_drawn_once_for_each_size_and_color() {
     let red = draw::shape((name, svg), 24, Look { ink, ..look });
     assert_ne!(red.pixels, drawn.pixels);
     assert_eq!(draw::shape((name, svg), 30, look).width, 30);
+}
+
+#[test]
+fn the_badge_covers_one_corner_and_lets_the_background_through_its_mark() {
+    let palette = Palette::for_dark(true);
+    let icon = |mark, look| picture(&[Part::Icon(mark)], 44, look).unwrap();
+    let marks = [Mark::App, Mark::Tool(Provider::CODEX)];
+    let [app, codex] = marks.map(|mark| icon(mark, Look::on_card(palette)));
+    let [own, badged] = marks.map(|mark| icon(mark, Look::badged_card(palette)));
+    assert_eq!(app, own);
+    assert_ne!(codex, badged);
+    let alpha = |x: i32, y: i32| badged.pixels[(y * badged.width + x) as usize][3];
+    // The square, the upper line of its Σ, and the corner outside of it.
+    assert_eq!(alpha(26, 33), 255);
+    assert!(alpha(33, 29) < 60, "{}", alpha(33, 29));
+    assert!(alpha(43, 43) < 128);
 }
 
 #[test]

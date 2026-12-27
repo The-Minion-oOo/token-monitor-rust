@@ -736,20 +736,18 @@ impl View {
         );
 
         let bar = row(42.0, 0.0);
-        card(ui, bar, 13.0, look);
-        let place = tile(ui, bar.shrink2(vec2(14.0, 0.0)), icons::POWER, look);
-        let line = Layout::left_to_right(Align::Center);
-        ui.scope_builder(UiBuilder::new().max_rect(place).layout(line), |ui| {
-            let mut on = self.now.login.unwrap_or_default();
-            ui.add_enabled_ui(self.now.login.is_some(), |ui| {
-                let label = phrase(ui, "Launch at login");
-                ui.add(Label::new(RichText::new(label).size(12.5)).selectable(false));
-                rows::push_right(ui, 34.0);
-                if rows::switch(ui, label, &mut on) {
-                    self.now.login = Some(on);
-                }
-            });
-        });
+        let half = (bar.width() - 10.0) / 2.0;
+        let mut login = self.now.login.unwrap_or_default();
+        let place = bar.with_max_x(bar.left() + half);
+        let offered = self.now.login.is_some();
+        let label = "Launch at login";
+        if switch_card(ui, place, icons::POWER, label, offered, &mut login, look) {
+            self.now.login = Some(login);
+        }
+        let place = bar.with_min_x(bar.right() - half);
+        let label = "Check GitHub for updates";
+        let updates = &mut self.now.updates;
+        switch_card(ui, place, icons::IMPORT, label, true, updates, look);
         before != (self.now.material, self.now.theme, self.now.accent)
     }
 }
@@ -764,6 +762,37 @@ impl Service {
 }
 
 /// Text on the accent color.
+/// A switch in a card of its own. Returns whether it was changed.
+fn switch_card(
+    ui: &mut Ui,
+    place: Rect,
+    icon: icons::Icon,
+    label: &str,
+    offered: bool,
+    on: &mut bool,
+    look: Look,
+) -> bool {
+    card(ui, place, 13.0, look);
+    let place = tile(ui, place.shrink2(vec2(14.0, 0.0)), icon, look);
+    let line = Layout::left_to_right(Align::Center);
+    let builder = UiBuilder::new().id_salt(label).max_rect(place).layout(line);
+    let mut changed = false;
+    ui.scope_builder(builder, |ui| {
+        ui.add_enabled_ui(offered, |ui| {
+            let label = phrase(ui, label);
+            let width = ui.available_width() - 42.0;
+            let text = Label::new(RichText::new(label).size(12.5)).selectable(false);
+            ui.scope(|ui| {
+                ui.set_max_width(width);
+                ui.add(text.truncate());
+            });
+            rows::push_right(ui, 34.0);
+            changed = rows::switch(ui, label, on);
+        });
+    });
+    changed
+}
+
 fn ink(look: Look) -> Color32 {
     if is_light(look.accent) {
         hex(0x121212)
