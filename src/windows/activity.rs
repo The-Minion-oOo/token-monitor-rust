@@ -415,8 +415,7 @@ mod tests {
 
     #[test]
     fn narrow_calendar_keeps_the_month_boundaries_without_overlapping_labels() {
-        let (first, mut selected) =
-            calendar_range(NaiveDate::from_ymd_opt(2026, 12, 27).unwrap(), None);
+        let (first, today) = calendar_range(NaiveDate::from_ymd_opt(2026, 12, 27).unwrap(), None);
         let days: Vec<_> = (0..370)
             .map(|offset| ChartDay {
                 date: first + chrono::Days::new(offset),
@@ -424,44 +423,57 @@ mod tests {
             })
             .collect();
         let viewport_scale = 2.0;
-        let ctx = egui::Context::default();
         // 330 physical pixels wide at 200% effective scaling.
         let viewport =
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(330.0, 580.0) / viewport_scale);
-        let mut input = egui::RawInput {
-            screen_rect: Some(viewport),
-            ..Default::default()
-        };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .native_pixels_per_point = Some(viewport_scale);
-        let mut output = ctx.run_ui(input, |ui| activity_grid(ui, &days, &mut selected, 1.0));
-        let months: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text)
-                    if text.galley.job.sections[0].format.font_id.size == 11.0 =>
-                {
-                    Some((text.galley.text(), text.visual_bounding_rect()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(months.iter().any(|(name, _)| *name == "Jan"));
-        assert!(months.iter().any(|(name, _)| *name == "Jul"));
-        for (index, (name, bounds)) in months.iter().enumerate() {
-            assert!(
-                viewport.contains_rect(*bounds),
-                "{name} goes outside the grid"
-            );
-            for (other, other_bounds) in &months[index + 1..] {
-                assert!(!bounds.intersects(*other_bounds), "{name} overlaps {other}");
+        for (language, text_size) in [
+            (Language::English, TextSize::Standard),
+            (Language::Portuguese, TextSize::Largest),
+        ] {
+            let ctx = egui::Context::default();
+            let profile = tempfile::tempdir().unwrap();
+            let mut locale = desktop_locale::Settings::open(profile.path(), &ctx, true);
+            assert!(locale.choose(language, &ctx));
+            let mut input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(viewport_scale);
+            let mut selected = today;
+            let scale = text_size.factor();
+            let mut output = ctx.run_ui(input, |ui| activity_grid(ui, &days, &mut selected, scale));
+            let months: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.job.sections[0].format.font_id.size == 11.0 * scale =>
+                    {
+                        Some((text.galley.text(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for month in [1, 7] {
+                let date = NaiveDate::from_ymd_opt(today.year(), month, 1).unwrap();
+                let boundary = language.short_month(date);
+                assert!(months.iter().any(|(name, _)| *name == boundary));
             }
+            for (index, (name, bounds)) in months.iter().enumerate() {
+                assert!(
+                    viewport.contains_rect(*bounds),
+                    "{name} goes outside the grid"
+                );
+                for (other, other_bounds) in &months[index + 1..] {
+                    assert!(!bounds.intersects(*other_bounds), "{name} overlaps {other}");
+                }
+            }
+            output.textures_delta.clear();
         }
-        output.textures_delta.clear();
     }
 
     #[test]

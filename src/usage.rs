@@ -94,6 +94,7 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const STOPPED: &str = "The scanner stopped before returning a report.";
 const LIVE_THREADS: usize = 4;
 const COLD_START_THREADS: usize = 8;
+const RAYON_THREADS: &str = "RAYON_NUM_THREADS";
 const REPORT_LIMIT: u64 = if cfg!(test) {
     1024 * 1024
 } else {
@@ -1751,7 +1752,7 @@ fn read_live<T: Output + Send + 'static>(
     let report = match empty {
         Some(report) => report,
         None => {
-            let again = same_command(&command);
+            let again = retry_command(&command);
             let mut report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled);
             if matches!(report, Err(STOPPED)) && wsl.joined() && !cancelled() {
                 // A slow distribution must not hold up the usage of Windows.
@@ -1766,16 +1767,18 @@ fn read_live<T: Output + Send + 'static>(
     Ok(read(&mut report.as_slice()))
 }
 
-fn same_command(command: &Command) -> Command {
-    let mut same = Command::new(command.get_program());
-    same.args(command.get_args());
+fn retry_command(command: &Command) -> Command {
+    let mut retry = Command::new(command.get_program());
+    retry.args(command.get_args());
     for (name, value) in command.get_envs() {
         match value {
-            Some(value) => same.env(name, value),
-            None => same.env_remove(name),
+            // Only limit_threads sets an explicit cap. A user's override is inherited.
+            Some(_) if name == RAYON_THREADS => retry.env(name, LIVE_THREADS.to_string()),
+            Some(value) => retry.env(name, value),
+            None => retry.env_remove(name),
         };
     }
-    same
+    retry
 }
 
 /// What the scanner returns for these arguments when it finds nothing.
@@ -1937,13 +1940,13 @@ fn limit_threads(
     chosen: impl Fn(&str) -> Option<OsString>,
 ) {
     let limit = if cold_start {
-        COLD_START_THREADS
+        processors.min(COLD_START_THREADS)
     } else {
         LIVE_THREADS
     };
-    let names = ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"];
-    if processors > limit && names.iter().all(|name| chosen(name).is_none()) {
-        command.env(names[0], limit.to_string());
+    let names = [RAYON_THREADS, "RAYON_RS_NUM_CPUS"];
+    if processors > LIVE_THREADS && names.iter().all(|name| chosen(name).is_none()) {
+        command.env(RAYON_THREADS, limit.to_string());
     }
 }
 
@@ -4101,24 +4104,30 @@ mod tests {
     }
 
     #[test]
-    fn today_scan_limits_preserve_explicit_thread_counts() {
+    fn today_scan_and_retry_limits_preserve_explicit_thread_counts() {
         let threads = |processors, cold_start, chosen: Option<&str>| {
             let mut command = Command::new("scanner");
             limit_threads(&mut command, processors, cold_start, |name| {
                 (chosen == Some(name)).then(|| "9".into())
             });
-            let mut set = command.get_envs();
-            set.next()
-                .and_then(|(_, value)| value?.to_str()?.parse().ok())
+            let limit = |command: &Command| -> Option<u8> {
+                command
+                    .get_envs()
+                    .find(|(name, _)| *name == RAYON_THREADS)
+                    .and_then(|(_, value)| value?.to_str()?.parse().ok())
+            };
+            (limit(&command), limit(&retry_command(&command)))
         };
-        assert_eq!(threads(5, false, None), Some(4));
-        assert_eq!(threads(64, false, None), Some(4));
-        assert_eq!(threads(4, false, None), None::<u8>);
-        assert_eq!(threads(16, true, None), Some(8));
-        assert_eq!(threads(8, true, None), None);
-        for chosen in ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"] {
-            assert_eq!(threads(16, false, Some(chosen)), None);
-            assert_eq!(threads(16, true, Some(chosen)), None);
+        assert_eq!(threads(5, false, None), (Some(4), Some(4)));
+        assert_eq!(threads(64, false, None), (Some(4), Some(4)));
+        assert_eq!(threads(4, false, None), (None, None));
+        assert_eq!(threads(16, true, None), (Some(8), Some(4)));
+        assert_eq!(threads(6, true, None), (Some(6), Some(4)));
+        assert_eq!(threads(8, true, None), (Some(8), Some(4)));
+        assert_eq!(threads(4, true, None), (None, None));
+        for chosen in [RAYON_THREADS, "RAYON_RS_NUM_CPUS"] {
+            assert_eq!(threads(16, false, Some(chosen)), (None, None));
+            assert_eq!(threads(16, true, Some(chosen)), (None, None));
         }
     }
 

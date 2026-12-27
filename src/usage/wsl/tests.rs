@@ -1494,31 +1494,31 @@ fn a_slow_home_does_not_hold_up_windows_or_other_homes() {
             .count()
     };
     let calendar = Calendar::read().unwrap();
-    let scan = || {
+    let scan = |cold_start| {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, cold_start).unwrap();
         today.snapshot.total
     };
     let sources = &fixture.config.wsl_sources;
     *sources.time_limit.lock().unwrap() = Some(Duration::from_secs(6));
-    assert_eq!(scan(), 355);
+    assert_eq!(scan(true), 355);
     assert_eq!(calls(), 4);
     assert_eq!(
         sources.notice().unwrap(),
         "Could not read some WSL usage, so totals may be low."
     );
     // Its logs are read once for each pass, and a home that failed waits for the next one.
-    assert_eq!((scan(), calls()), (355, 5));
+    assert_eq!((scan(false), calls()), (355, 5));
     *sources.time_limit.lock().unwrap() = None;
     fs::write(folder.join("fast"), b"").unwrap();
     sources.invalidate();
-    assert_eq!((scan(), calls()), (635, 8));
+    assert_eq!((scan(false), calls()), (635, 8));
     assert_eq!(sources.notice(), None);
-    assert_eq!((scan(), calls()), (635, 9));
+    assert_eq!((scan(false), calls()), (635, 9));
     // Other distributions are tried together with Windows again.
     write("main.json", "windows", 630);
     fixture.run(&["Sample"]);
-    assert_eq!((scan(), calls()), (630, 10));
+    assert_eq!((scan(false), calls()), (630, 10));
 }
 
 #[test]
