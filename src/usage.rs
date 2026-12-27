@@ -503,6 +503,8 @@ pub(crate) struct LifetimeOverview {
     pub year: Option<YearUsage>,
     /// The last year by day and model, when the daily prices are verified.
     pub days: Option<DailyUsage>,
+    #[cfg(windows)]
+    pub archive: Option<Arc<crate::hub_wire::ArchiveHistory>>,
     /// What the recap can only learn about a year during it.
     pub recap_note: Option<(i32, recap::YearNote)>,
 }
@@ -651,6 +653,10 @@ fn lifetime_overview(
         activity_prices,
         year: year.map(YearUsage::new),
         days,
+        #[cfg(windows)]
+        archive: graph_prices_match
+            .then(|| crate::hub_wire::ArchiveHistory::read(graph, models).map(Arc::new))
+            .flatten(),
         recap_note,
     })
 }

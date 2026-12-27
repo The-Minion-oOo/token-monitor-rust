@@ -436,7 +436,9 @@ impl<'a> Scanner<'a> {
             "periodWindows":period_windows(day),
         });
         // A Hub keeps the last history when an update has none.
-        if let Some(history) = graph.and_then(|graph| scanned_history(graph, &reports[0])) {
+        if let Some(history) =
+            graph.and_then(|graph| scanned_history(graph, &reports[0], &reports[2]))
+        {
             report["history"] = history;
             report["historyAvailable"] = true.into();
         }
@@ -720,8 +722,19 @@ mod tests {
         };
         let client = serde_json::from_value(json!("codex")).unwrap();
         let scanner = Scanner::new(Path::new("scanner"), vec![client], PathBuf::new()).unwrap();
-        let update = |graph| {
-            let reports = std::array::from_fn(|_| report.clone());
+        let update = |graph: Option<&Graph>| {
+            let mut all = report.clone();
+            if let Some(graph) = graph {
+                all.tools.clear();
+                for row in graph.contributions.iter().flat_map(|row| &row.clients) {
+                    all.tools
+                        .entry(row.client.tool)
+                        .or_default()
+                        .add(row.usage().unwrap())
+                        .unwrap();
+                }
+            }
+            let reports = [report.clone(), report.clone(), all];
             scanner
                 .update(&reports, graph, "generated", "Generated", Duration::ZERO)
                 .unwrap()
@@ -764,9 +777,22 @@ mod tests {
         );
         assert_eq!(
             old["perClient"]["claude"],
-            json!({"tokens": 46, "unpricedTokens": 46})
+            json!({"tokens": 46, "unpricedTokens": 46, "messages": 1})
         );
         assert_eq!(old["unclassifiedTokens"], 146);
+        let history = &body["history"];
+        let old_month = ago(400).format("%Y-%m").to_string();
+        let older = history["monthly"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["month"] == old_month)
+            .unwrap();
+        assert_eq!(older["tokens"], 1_010);
+        assert_eq!(older["cost"], 0.5);
+        // Today's separately verified tokens were different, so its old timing isn't attached.
+        assert_eq!(history["summary"]["activeDaysComplete"], false);
+        assert!(on(0).get("messages").is_none());
         assert!(!body.to_string().contains("private"));
         // The first month is whole, or its total would be missing.
         let used = json!({"date": ago(40), "clients": [row("codex", 9, "estimated")]});

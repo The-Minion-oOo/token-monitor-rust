@@ -3914,6 +3914,10 @@ impl TrayApp {
                 lifetime: self.lifetime.as_ref(),
                 recent: self.recent_models.as_ref(),
                 costs: year.map(|year| &year.days),
+                archive: self
+                    .lifetime_overview
+                    .as_ref()
+                    .and_then(|all| all.archive.as_ref()),
             };
             let usage = crate::hub::LocalUsage::new(self.hub_receiver.computer(), usage);
             hub.publish(usage, observed, self.hub_stale);
@@ -3971,13 +3975,12 @@ impl TrayApp {
                 lifetime: Some(self.lifetime.as_ref()?),
                 recent: Some(self.recent_models.as_ref()?),
                 costs: None,
+                archive: None,
             };
             let interval = self.collection_settings.interval();
             // A Hub can keep the pages of sessions until the totals have another time.
             let at = at + chrono::TimeDelta::milliseconds(1);
-            let mut device = crate::hub_wire::sender_device(id, usage, at, interval);
-            // The Hub keeps the days that it has.
-            device.as_object_mut()?.remove("history");
+            let mut device = crate::hub_wire::sender_periods(id, usage, at, interval);
             // It keeps the earlier limits as well, unless there are others without the spend.
             device["limits"] = self.shared_limits.upload(false)?;
             Some(device)
@@ -4049,6 +4052,10 @@ impl TrayApp {
                 lifetime: self.lifetime.as_ref(),
                 recent: self.recent_models.as_ref(),
                 costs: year.map(|year| &year.days),
+                archive: self
+                    .lifetime_overview
+                    .as_ref()
+                    .and_then(|all| all.archive.as_ref()),
             },
             stamp,
             days: self

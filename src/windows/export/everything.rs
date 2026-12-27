@@ -53,6 +53,7 @@ impl Everything {
     /// All three ranges have to be known.
     pub(super) fn new(data: UsageView<'_>, days: Option<&DailyUsage>) -> Result<Self, Missing> {
         let usage = Usage {
+            archive: None,
             snapshot: data.snapshot.ok_or(Missing::Usage)?,
             history: data.history,
             lifetime: data.lifetime,

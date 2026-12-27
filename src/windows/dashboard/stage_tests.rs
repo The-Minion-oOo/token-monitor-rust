@@ -127,6 +127,7 @@ fn summary(report: &ModelReport) -> Summary {
         current_streak: 2,
         favorite_model: Some("gpt-5.5".to_owned()),
         activity_prices: BTreeMap::new(),
+        archive: None,
         year: Default::default(),
         days: None,
         recap_note: None,
