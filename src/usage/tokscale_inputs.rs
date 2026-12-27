@@ -1,0 +1,440 @@
+//! Read the user's Tokscale inputs and prepare a separate configuration for the app's scanner.
+
+use super::wsl::RunningDistributions;
+use crate::profile_json;
+use crate::scanner_report::{ScannerClient, Tool};
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub(crate) const PER_TOOL: usize = 16;
+pub(crate) const TOTAL: usize = 64;
+const SETTINGS_BYTES: u64 = 1024 * 1024;
+const PRICE_BYTES: u64 = 16 * 1024 * 1024;
+const SETTINGS: &str = "settings.json";
+const PRICES: &str = "custom-pricing.json";
+const LOCAL_PRICES: &str = "custom-pricing.local.json";
+
+#[derive(Default)]
+pub(crate) struct Inputs {
+    source: Option<PathBuf>,
+    prepare: Mutex<()>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScannerSettings {
+    #[serde(default)]
+    extra_scan_paths: BTreeMap<String, Vec<PathBuf>>,
+}
+
+/// Tokscale applies case-insensitive pricing keys in file order.
+#[derive(Default)]
+struct Prices(Vec<(String, Value)>);
+
+impl<'de> Deserialize<'de> for Prices {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Ordered;
+        impl<'de> Visitor<'de> for Ordered {
+            type Value = Prices;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map of Tokscale model prices")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(pair) = map.next_entry()? {
+                    entries.push(pair);
+                }
+                Ok(Prices(entries))
+            }
+        }
+        deserializer.deserialize_map(Ordered)
+    }
+}
+
+impl Serialize for Prices {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct PriceFile {
+    #[serde(default)]
+    models: Prices,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    provider_overrides: Vec<Value>,
+}
+
+pub(crate) fn supports_folders(tool: Tool) -> bool {
+    !matches!(tool, Tool::Kilo | Tool::Goose)
+}
+
+fn read_bytes(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    Ok(Some(bytes))
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> io::Result<Option<T>> {
+    read_bytes(path, limit)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::from))
+        .transpose()
+}
+
+impl Inputs {
+    pub(crate) fn new(source: PathBuf) -> Self {
+        Self {
+            source: Some(source),
+            ..Self::default()
+        }
+    }
+
+    fn external(&self, cache: &Path, running: &RunningDistributions) -> Option<&Path> {
+        self.source.as_deref().filter(|source| {
+            running.reaches(source)
+                && *source != cache
+                && !source
+                    .canonicalize()
+                    .ok()
+                    .zip(cache.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        })
+    }
+
+    pub(super) fn folders(
+        &self,
+        cache: &Path,
+        configured: &BTreeMap<Tool, Vec<PathBuf>>,
+        defaults: &[(Tool, PathBuf)],
+        running: &RunningDistributions,
+    ) -> BTreeMap<Tool, Vec<PathBuf>> {
+        let mut roots = configured.clone();
+        for (tool, paths) in self.user_folders(cache, running) {
+            roots.entry(tool).or_default().extend(paths);
+        }
+        bounded(roots, defaults, running)
+    }
+
+    pub(super) fn user_folders(
+        &self,
+        cache: &Path,
+        running: &RunningDistributions,
+    ) -> BTreeMap<Tool, Vec<PathBuf>> {
+        #[derive(Default, Deserialize)]
+        struct Settings {
+            #[serde(default)]
+            scanner: ScannerSettings,
+        }
+        let mut roots = BTreeMap::<_, Vec<_>>::new();
+        if let Some(source) = self.external(cache, running)
+            && let Ok(Some(found)) = read::<Settings>(&source.join(SETTINGS), SETTINGS_BYTES)
+        {
+            for (name, paths) in found.scanner.extra_scan_paths {
+                let id = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&name);
+                if let Ok(client) = ScannerClient::deserialize(id) {
+                    roots.entry(client.tool).or_default().extend(paths);
+                }
+            }
+        }
+
+        roots
+    }
+
+    pub(super) fn prepare(
+        &self,
+        cache: &Path,
+        extras: &BTreeMap<Tool, Vec<PathBuf>>,
+        running: &RunningDistributions,
+    ) -> io::Result<()> {
+        let _guard = self
+            .prepare
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let source = self.external(cache, running);
+        let settings = cache.join(SETTINGS);
+        let paths: BTreeMap<_, _> = extras
+            .iter()
+            .map(|(tool, paths)| (tool.scanner_id(), paths))
+            .collect();
+        if !paths.is_empty() || settings.is_file() {
+            let mut value = read::<Value>(&settings, SETTINGS_BYTES)?.unwrap_or_else(|| json!({}));
+            if !value.is_object() || !value["scanner"].is_null() && !value["scanner"].is_object() {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            value["scanner"]["extraScanPaths"] = json!(paths);
+            write_changed(&settings, serde_json::to_vec(&value)?, SETTINGS_BYTES)?;
+        }
+        let external_file = source.map(|path| path.join(PRICES));
+        let external = external_file
+            .as_deref()
+            .and_then(|file| read::<PriceFile>(file, PRICE_BYTES).ok().flatten());
+        if external.is_some() || cache.join(LOCAL_PRICES).is_file() {
+            let local = managed_prices(cache)?;
+            let own = read::<PriceFile>(&local, PRICE_BYTES)?;
+            if own.is_none() {
+                write_changed(&local, b"{}".to_vec(), PRICE_BYTES)?;
+            }
+            let value = merge_prices(external.unwrap_or_default(), own);
+            write_changed(
+                &cache.join(PRICES),
+                serde_json::to_vec(&value)?,
+                PRICE_BYTES,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn bounded(
+    mut roots: BTreeMap<Tool, Vec<PathBuf>>,
+    defaults: &[(Tool, PathBuf)],
+    running: &RunningDistributions,
+) -> BTreeMap<Tool, Vec<PathBuf>> {
+    let mut remaining = TOTAL;
+    roots.retain(|&tool, paths| {
+        if !supports_folders(tool) || remaining == 0 {
+            return false;
+        }
+        let covered: Vec<_> = defaults
+            .iter()
+            .filter(|(owner, _)| *owner == tool)
+            .filter_map(|(_, path)| path_key(path, running).map(|(key, _)| key))
+            .collect();
+        let mut distinct: BTreeMap<_, _> = std::mem::take(paths)
+            .into_iter()
+            .take(TOTAL * 2)
+            .filter_map(|path| path_key(&path, running))
+            .filter(|(key, _)| !covered.iter().any(|seen| key.starts_with(seen)))
+            .collect();
+        let keys: Vec<_> = distinct.keys().cloned().collect();
+        distinct.retain(|key, _| {
+            !key.ancestors().skip(1).any(|parent| {
+                keys.binary_search_by(|candidate| candidate.as_path().cmp(parent))
+                    .is_ok()
+            })
+        });
+        paths.extend(distinct.into_values().take(remaining.min(PER_TOOL)));
+        remaining -= paths.len();
+        !paths.is_empty()
+    });
+    roots
+}
+
+fn path_key(path: &Path, running: &RunningDistributions) -> Option<(PathBuf, PathBuf)> {
+    let text = path.to_str()?;
+    if !path.is_absolute()
+        || text.len() > 4096
+        || text.contains(['\0', '\r', '\n'])
+        || !running.reaches(path)
+    {
+        return None;
+    }
+    let path = std::path::absolute(path).ok()?;
+    // Network paths may be offline, including WSL. Never open them to resolve a link.
+    let path = if path.to_str()?.starts_with(r"\\") {
+        path
+    } else {
+        path.canonicalize().unwrap_or(path)
+    };
+    if cfg!(windows) {
+        let text = path.to_str()?;
+        let native = if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{unc}"))
+        } else {
+            let text = text
+                .strip_prefix(r"\\?\")
+                .filter(|text| Path::new(text).is_absolute())
+                .unwrap_or(text);
+            PathBuf::from(text)
+        };
+        return Some((PathBuf::from(native.to_str()?.to_lowercase()), native));
+    }
+    Some((path.clone(), path))
+}
+
+/// Move no data. The original app cache is a compatibility input on first use.
+pub(crate) fn managed_prices(cache: &Path) -> io::Result<PathBuf> {
+    let local = cache.join(LOCAL_PRICES);
+    if !local.try_exists()?
+        && let Some(bytes) = read_bytes(&cache.join(PRICES), PRICE_BYTES)?
+    {
+        serde_json::from_slice::<Map<String, Value>>(&bytes)?;
+        write_changed(&local, bytes, PRICE_BYTES)?;
+    }
+    Ok(local)
+}
+
+fn merge_prices(mut external: PriceFile, local: Option<PriceFile>) -> PriceFile {
+    if let Some(local) = local {
+        let local_keys: BTreeSet<_> = local
+            .models
+            .0
+            .iter()
+            .map(|(key, _)| key.to_ascii_lowercase())
+            .collect();
+        external
+            .models
+            .0
+            .retain(|(key, _)| !local_keys.contains(&key.to_ascii_lowercase()));
+        external.models.0.extend(local.models.0);
+        if !local.provider_overrides.is_empty() {
+            external.provider_overrides = local.provider_overrides;
+        }
+    }
+    external
+}
+
+fn write_changed(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result<()> {
+    if read_bytes(path, limit)
+        .ok()
+        .flatten()
+        .is_some_and(|old| old == bytes)
+    {
+        return Ok(());
+    }
+    profile_json::write_bytes(path, bytes, limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_user_files_without_changing_them_and_keeps_app_rates_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("user-tokscale");
+        let cache = root.path().join("app-tokscale");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&cache).unwrap();
+        let folder = root.path().join("extra,claude");
+        fs::create_dir(&folder).unwrap();
+        let user_settings = json!({
+            "signIn": "unrelated generated property",
+            "scanner": {"extraScanPaths": {"claude": [&folder, &folder], "goose": [&folder]}}
+        });
+        fs::write(source.join(SETTINGS), user_settings.to_string()).unwrap();
+        let external = br#"{"models":{"ZETA":{"input_cost_per_million_tokens":3},"zeta":{"input_cost_per_million_tokens":7},"GPT-A":{"input_cost_per_million_tokens":11}}}"#;
+        fs::write(source.join(PRICES), external).unwrap();
+        let saved = br#"{"models":{"gpt-a":{"input_cost_per_million_tokens":19}}}"#;
+        fs::write(cache.join(PRICES), saved).unwrap();
+
+        let inputs = Inputs::new(source.clone());
+        let running = RunningDistributions::default();
+        let files = inputs.folders(&cache, &BTreeMap::new(), &[], &running);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[&Tool::Claude].len(), 1);
+        assert_eq!(
+            files[&Tool::Claude][0].canonicalize().unwrap(),
+            folder.canonicalize().unwrap()
+        );
+        inputs.prepare(&cache, &files, &running).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(source.join(SETTINGS)).unwrap(),
+            user_settings.to_string()
+        );
+        assert_eq!(fs::read(source.join(PRICES)).unwrap(), external);
+        assert_eq!(fs::read(cache.join(LOCAL_PRICES)).unwrap(), saved);
+        let effective: PriceFile = read(&cache.join(PRICES), PRICE_BYTES).unwrap().unwrap();
+        let names: Vec<_> = effective
+            .models
+            .0
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(names, ["ZETA", "zeta", "gpt-a"]);
+        let scanner: Value = read(&cache.join(SETTINGS), SETTINGS_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            scanner["scanner"]["extraScanPaths"]["claude"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(scanner.get("signIn").is_none());
+    }
+
+    #[test]
+    fn removing_an_external_price_drops_only_the_effective_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("user-tokscale");
+        let cache = root.path().join("app-tokscale");
+        fs::create_dir(&source).unwrap();
+        let incoming = source.join(PRICES);
+        fs::write(
+            &incoming,
+            br#"{"models":{"example":{"input_cost_per_million_tokens":5}}}"#,
+        )
+        .unwrap();
+        let inputs = Inputs::new(source);
+        let none = BTreeMap::new();
+        let running = RunningDistributions::default();
+        inputs.prepare(&cache, &none, &running).unwrap();
+
+        let found: PriceFile = read(&cache.join(PRICES), PRICE_BYTES).unwrap().unwrap();
+        assert_eq!(found.models.0.len(), 1);
+        fs::remove_file(incoming).unwrap();
+        inputs.prepare(&cache, &none, &running).unwrap();
+        let found: PriceFile = read(&cache.join(PRICES), PRICE_BYTES).unwrap().unwrap();
+        assert!(found.models.0.is_empty());
+    }
+
+    #[test]
+    fn paths_are_deduplicated_before_both_limits_are_applied() {
+        let root = tempfile::tempdir().unwrap();
+        let running = RunningDistributions::default();
+        let folder = root.path().join("parent");
+        fs::create_dir_all(folder.join("child")).unwrap();
+        let candidates = [(
+            Tool::Codex,
+            vec![folder.join("child"), folder.clone(), folder],
+        )]
+        .into();
+        assert_eq!(bounded(candidates, &[], &running)[&Tool::Codex].len(), 1);
+
+        let candidates = [
+            Tool::Codex,
+            Tool::Claude,
+            Tool::OpenCode,
+            Tool::Mcode,
+            Tool::Gemini,
+        ]
+        .into_iter()
+        .map(|tool| {
+            let folders = (0..20)
+                .map(|i| root.path().join(format!("{tool:?}-{i}")))
+                .collect();
+            (tool, folders)
+        })
+        .collect();
+        let bounded = bounded(candidates, &[], &running);
+        assert_eq!(bounded.values().map(Vec::len).sum::<usize>(), TOTAL);
+        assert!(bounded.values().all(|paths| paths.len() <= PER_TOOL));
+    }
+}

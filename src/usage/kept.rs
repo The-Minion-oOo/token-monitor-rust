@@ -10,11 +10,12 @@ use super::{
 };
 use crate::history;
 use crate::profile_json;
-use crate::scanner_report::{Graph, ScannerClient, ScannerRow, WindowBatch};
+use crate::scanner_report::{
+    Graph, Outline, Performance, Rows, ScannerClient, ScannerRow, WindowBatch,
+};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -387,11 +388,19 @@ impl Used {
 
 /// A report that saved usage can be added to.
 pub(super) trait Completed: Sized {
+    fn partial(&self) -> bool {
+        false
+    }
+
     fn seen(&self) -> Option<Seen<'_>>;
     fn add(&mut self, additions: Vec<Addition>);
 }
 
 impl Report {
+    pub(super) fn partial(&self) -> bool {
+        !self.entries.left_out().is_empty() || !self.sessions.left_out().is_empty()
+    }
+
     fn add_kept(&mut self, addition: Addition) {
         let by_project = self.group_by == SESSION_WORKSPACE_GROUP;
         let mut added = BTreeSet::new();
@@ -447,6 +456,10 @@ impl Report {
 }
 
 impl Completed for serde_json::Result<Report> {
+    fn partial(&self) -> bool {
+        self.as_ref().is_ok_and(Report::partial)
+    }
+
     fn seen(&self) -> Option<Seen<'_>> {
         let mut seen = Seen::new();
         self.as_ref().ok()?.note(&mut seen);
@@ -463,6 +476,11 @@ impl Completed for serde_json::Result<Report> {
 }
 
 impl Completed for serde_json::Result<WindowBatch<Report>> {
+    fn partial(&self) -> bool {
+        self.as_ref()
+            .is_ok_and(|batch| batch.windows.values().any(Report::partial))
+    }
+
     fn seen(&self) -> Option<Seen<'_>> {
         let mut seen = Seen::new();
         for report in self.as_ref().ok()?.windows.values() {
@@ -544,35 +562,6 @@ impl Completed for io::Result<Vec<u8>> {
     }
 }
 
-/// A row of a report by session and model. Only these fields of the report are used.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionRow<'a> {
-    #[serde(borrow)]
-    client: Cow<'a, str>,
-    #[serde(borrow)]
-    session_id: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    model: Cow<'a, str>,
-    input: i64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-    #[serde(default)]
-    reasoning: u64,
-    cost: f64,
-    performance: Option<Timed>,
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Timed {
-    timed_tokens: Option<u64>,
-    timed_output_tokens: Option<u64>,
-    timed_reasoning_tokens: Option<u64>,
-    total_duration_ms: Option<u64>,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelRow<'a> {
@@ -583,16 +572,9 @@ struct ModelRow<'a> {
     cache_read: u64,
     cache_write: u64,
     reasoning: u64,
-    cost: f64,
+    cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    performance: Option<Timed>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionRows<'a> {
-    #[serde(borrow)]
-    entries: Vec<SessionRow<'a>>,
+    performance: Option<Performance>,
 }
 
 #[derive(Serialize)]
@@ -602,40 +584,75 @@ struct ModelRows<'a> {
     entries: Vec<ModelRow<'a>>,
 }
 
+#[derive(Deserialize)]
+struct SessionRows {
+    entries: Rows<ScannerRow>,
+    #[serde(default)]
+    sessions: Rows<SessionTime>,
+    error: Option<serde::de::IgnoredAny>,
+}
+
 /// Either one report or one for each window.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionReports<'a> {
-    #[serde(borrow)]
-    entries: Option<Vec<SessionRow<'a>>>,
-    #[serde(borrow, default)]
-    windows: BTreeMap<String, SessionRows<'a>>,
+struct SessionReports {
+    entries: Option<Rows<ScannerRow>>,
+    #[serde(default)]
+    sessions: Rows<SessionTime>,
+    #[serde(default)]
+    windows: BTreeMap<String, SessionRows>,
     schema_version: Option<u8>,
+    error: Option<serde::de::IgnoredAny>,
 }
 
-impl SessionReports<'_> {
+impl SessionReports {
     fn seen(&self) -> Seen<'_> {
         let mut seen = Seen::new();
         let windows = self.windows.values().flat_map(|report| &report.entries);
         for row in self.entries.iter().flatten().chain(windows) {
-            let id = row.session_id.as_deref().filter(|id| !id.is_empty());
-            if let Some((tool, id)) = tool(&row.client).zip(id) {
-                seen.entry(tool).or_default().insert(id);
+            if let Some(id) = row.session_id.as_deref().filter(|id| !id.is_empty()) {
+                seen.entry(row.client.tool).or_default().insert(id);
             }
         }
         seen
     }
+
+    fn partial(&self) -> bool {
+        !self.sessions.left_out().is_empty()
+            || self
+                .entries
+                .as_ref()
+                .is_some_and(|rows| !rows.left_out().is_empty())
+            || self.windows.values().any(|report| {
+                !report.entries.left_out().is_empty() || !report.sessions.left_out().is_empty()
+            })
+    }
 }
 
-fn tool(client: &str) -> Option<Tool> {
-    let id = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(client);
-    ScannerClient::deserialize(id)
-        .ok()
-        .map(|client| client.tool)
+impl super::Output for serde_json::Result<SessionReports> {
+    fn outline(&self) -> Outline {
+        let Ok(report) = self else {
+            return Outline::default();
+        };
+        let mut outline = Outline {
+            error: report.error.is_some(),
+            left_out: report.sessions.left_out().clone(),
+            ..Outline::default()
+        };
+        if let Some(rows) = &report.entries {
+            outline.add(rows, |row| row.client);
+        }
+        for window in report.windows.values() {
+            outline.error |= window.error.is_some();
+            outline.left_out.extend(window.sessions.left_out());
+            outline.add(&window.entries, |row| row.client);
+        }
+        outline
+    }
 }
 
 /// Adds up the rows of the sessions, so the report is the same as one by model.
-fn by_model<'a>(rows: &'a [SessionRow<'a>], addition: Option<&'a Addition>) -> ModelRows<'a> {
+fn by_model<'a>(rows: &'a [ScannerRow], addition: Option<&'a Addition>) -> ModelRows<'a> {
     let mut entries = Vec::<ModelRow<'a>>::new();
     let mut places = HashMap::<(&str, &str), usize>::new();
     let mut add = |row: ModelRow<'a>| {
@@ -648,7 +665,7 @@ fn by_model<'a>(rows: &'a [SessionRow<'a>], addition: Option<&'a Addition>) -> M
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
-                cost: 0.0,
+                cost: None,
                 performance: None,
             });
             entries.len() - 1
@@ -663,7 +680,9 @@ fn by_model<'a>(rows: &'a [SessionRow<'a>], addition: Option<&'a Addition>) -> M
         ] {
             *sum = sum.saturating_add(value);
         }
-        sum.cost += row.cost;
+        if let Some(cost) = row.cost {
+            *sum.cost.get_or_insert_default() += cost;
+        }
         if let Some(timed) = row.performance {
             let sum = sum.performance.get_or_insert_default();
             for (sum, value) in [
@@ -682,14 +701,15 @@ fn by_model<'a>(rows: &'a [SessionRow<'a>], addition: Option<&'a Addition>) -> M
         }
     };
     for row in rows {
+        let tokens = row.reported_tokens();
         add(ModelRow {
-            client: &row.client,
+            client: row.client.id,
             model: &row.model,
-            input: row.input,
-            output: row.output,
-            cache_read: row.cache_read,
-            cache_write: row.cache_write,
-            reasoning: row.reasoning,
+            input: tokens.input,
+            output: tokens.output,
+            cache_read: tokens.cache_read,
+            cache_write: tokens.cache_write,
+            reasoning: tokens.reasoning,
             cost: row.cost,
             performance: row.performance,
         });
@@ -706,7 +726,7 @@ fn by_model<'a>(rows: &'a [SessionRow<'a>], addition: Option<&'a Addition>) -> M
             cache_read: row.tokens.cache_read,
             cache_write: row.tokens.cache_write,
             reasoning: row.tokens.reasoning,
-            cost: row.cost,
+            cost: Some(row.cost),
             performance: None,
         });
     }
@@ -881,10 +901,14 @@ impl<C: Fn() -> bool> Scan<'_, C> {
         };
         let mut read = || {
             if totals {
-                part.read_totals(windows.remove(EVERYTHING).ok_or(missing)?)?;
+                let report = windows.remove(EVERYTHING).ok_or(missing)?;
+                super::complete_history(&report)?;
+                part.read_totals(report)?;
             }
             for (i, &day) in days.iter().enumerate() {
-                part.read_days(day, windows.remove(&format!("d{i}")).ok_or(missing)?)?;
+                let report = windows.remove(&format!("d{i}")).ok_or(missing)?;
+                super::complete_history(&report)?;
+                part.read_days(day, report)?;
             }
             Ok(())
         };
@@ -898,15 +922,20 @@ impl<C: Fn() -> bool> Scan<'_, C> {
         &self,
         first: Option<NaiveDate>,
         last: Option<NaiveDate>,
-    ) -> Result<Vec<u8>, &'static str> {
+    ) -> Result<SessionReports, &'static str> {
         let bound =
             |name: &str, day: Option<NaiveDate>| day.map(|day| [name.to_owned(), day.to_string()]);
         let bounds = [bound("--since", first), bound("--until", last)];
         let bounds = bounds.into_iter().flatten().flatten();
         let command = report_command(self.config, self.zone, super::SESSION_GROUP, bounds);
         let limit = super::SESSION_REPORT_LIMIT;
-        read_live(self.config, command, limit, read_bytes, self.cancelled)?
-            .map_err(|_| super::UNREADABLE_OUTPUT)
+        let report: SessionReports =
+            read_live(self.config, command, limit, read_json, self.cancelled)?
+                .map_err(|_| super::UNREADABLE_OUTPUT)?;
+        if report.partial() {
+            return Err("The scanner did not return complete session usage.");
+        }
+        Ok(report)
     }
 
     fn graph(&self, from: Option<(NaiveDate, NaiveDate)>) -> Result<Graph, &'static str> {
@@ -916,10 +945,14 @@ impl<C: Fn() -> bool> Scan<'_, C> {
             command.args(["--since", &days[0], "--until", &days[1]]);
         }
         let limit = super::REPORT_LIMIT;
-        read_live(self.config, command, limit, read_bytes, self.cancelled)?
+        let graph: Graph = read_live(self.config, command, limit, read_bytes, self.cancelled)?
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or("The scanner returned an unreadable usage graph.")
+            .ok_or("The scanner returned an unreadable usage graph.")?;
+        if graph.partial() {
+            return Err("The scanner did not return a complete usage graph.");
+        }
+        Ok(graph)
     }
 
     /// The same for only these tools.
@@ -1101,6 +1134,9 @@ impl Archive {
         request: &Request,
         report: &mut T,
     ) -> Stopped {
+        if report.partial() {
+            return Ok(());
+        }
         let additions = self.additions(scan, request, report.seen())?;
         if !additions.is_empty() {
             report.add(additions);
@@ -1261,9 +1297,7 @@ impl Archive {
             return Ok(());
         }
         for (_, first, last) in &request.windows {
-            let bytes = scan.sessions(*first, *last)?;
-            let report: SessionReports<'_> =
-                serde_json::from_slice(&bytes).map_err(|_| super::UNREADABLE_OUTPUT)?;
+            let report = scan.sessions(*first, *last)?;
             let mut state = self.lock();
             self.note(&mut state, &report.seen());
         }
@@ -1828,10 +1862,7 @@ impl State {
             .iter()
             .flat_map(|(_, kept)| kept.rows.iter().map(|row| row.day));
         // Nothing comes before a missing day.
-        let bytes = windows.sessions(first.min().flatten(), None).ok();
-        let report = (bytes.as_deref())
-            .and_then(|bytes| serde_json::from_slice::<SessionReports<'_>>(bytes).ok());
-        let Some(report) = report else {
+        let Ok(report) = windows.sessions(first.min().flatten(), None) else {
             return BTreeMap::new();
         };
         let seen = report.seen();
@@ -2268,13 +2299,15 @@ pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
         }
     }));
     let limit = super::SESSION_REPORT_LIMIT;
-    let bytes = read_live(config, command, limit, read_bytes, cancelled)?
+    let reports: SessionReports = read_live(config, command, limit, read_json, cancelled)?
         .map_err(|_| super::UNREADABLE_OUTPUT)?;
-    let reports: SessionReports<'_> =
-        serde_json::from_slice(&bytes).map_err(|_| super::UNREADABLE_OUTPUT)?;
-    let additions = config
-        .kept
-        .additions(&scan, &request, Some(reports.seen()))?;
+    let additions = if reports.partial() {
+        Vec::new()
+    } else {
+        config
+            .kept
+            .additions(&scan, &request, Some(reports.seen()))?
+    };
     let addition = |name: Option<&str>| {
         let mut additions = additions.iter();
         additions.find(|addition| addition.window.as_deref() == name)
@@ -3503,9 +3536,11 @@ mod tests {
             row
         };
         let report = json!({"groupBy": "client,session,model",
-            "entries": [row("a", 1, None), row("b", 5, Some(7)), row("c", 6, Some(8))]});
+            "entries": [row("a", 1, None), row("b", 5, Some(7)), row("c", 6, Some(8)),
+                {"client": "codex", "sessionId": "bad", "model": "gpt-test", "input": "bad"}]});
         let bytes = report.to_string();
-        let report: SessionReports<'_> = serde_json::from_str(&bytes).unwrap();
+        let report: SessionReports = serde_json::from_str(&bytes).unwrap();
+        assert!(report.partial());
         assert_eq!(report.seen()[&Tool::Codex].len(), 3);
         let folded = by_model(report.entries.as_deref().unwrap(), None);
         let expected = json!({"groupBy": "client,model", "entries": [{

@@ -34,15 +34,19 @@ pub(super) fn merge(report: &mut Value, copied: Value) {
                     }
                 }
             }
-            ("entries", Some(Value::Array(rows)), Value::Array(mut copied)) => {
-                rows.retain(|row| !unreadable(row));
-                copied.retain(|row| !unreadable(row));
+            ("entries", Some(Value::Array(rows)), Value::Array(copied)) => {
                 let mut index: HashMap<_, _> = rows
                     .iter()
                     .enumerate()
+                    .filter(|(_, row)| !unreadable(row))
                     .map(|(position, row)| (row_key(row), position))
                     .collect();
                 for row in copied {
+                    // Leave the warning intact for the final reader, without adding bad counts.
+                    if unreadable(&row) {
+                        rows.push(row);
+                        continue;
+                    }
                     match index.entry(row_key(&row)) {
                         Entry::Occupied(old) => add(&mut rows[*old.get()], &row),
                         Entry::Vacant(new) => {

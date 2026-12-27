@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -384,13 +385,48 @@ impl Tool {
         }
     }
 
+    pub(crate) fn shared_model(self, model: &str) -> Cow<'_, str> {
+        let label = canonical_model_label(self.model_label(model));
+        if self != Self::Antigravity {
+            return label;
+        }
+        let alias = match label.as_ref() {
+            "gemini-flash-worker-agy"
+            | "model_placeholder_m669"
+            | "model_placeholder_m525"
+            | "model_placeholder_m526"
+            | "model_placeholder_m527"
+            | "model_placeholder_m528" => "gemini-4-hydrogen",
+            "gemini-pro-orchestrator-neon"
+            | "model_placeholder_m537"
+            | "model_placeholder_m532"
+            | "model_placeholder_m533"
+            | "model_placeholder_m534"
+            | "model_placeholder_m535" => "gemini-4-neon",
+            "gemini-pro-orchestrator-g1-pro"
+            | "gemini-pro-orchestrator-argon"
+            | "model_placeholder_m668"
+            | "model_placeholder_m681"
+            | "model_placeholder_m417"
+            | "model_placeholder_m418"
+            | "model_placeholder_m419" => "gemini-4-argon",
+            "gemini-pro-orchestrator"
+            | "model_placeholder_m667"
+            | "model_placeholder_m427"
+            | "model_placeholder_m437"
+            | "model_placeholder_m438" => "gemini-4-carbon",
+            _ => return label,
+        };
+        Cow::Borrowed(alias)
+    }
+
     #[cfg(desktop)]
     pub(crate) fn local_model(self, model: String) -> String {
-        let label = self.model_label(&model);
+        let label = self.shared_model(&model);
         if label == model {
             model
         } else {
-            label.to_owned()
+            label.into_owned()
         }
     }
 }
@@ -438,7 +474,6 @@ impl<T> Rows<T> {
         self.rows.retain(keep);
     }
 
-    #[cfg(desktop)]
     pub(crate) fn left_out(&self) -> &BTreeSet<Option<Tool>> {
         &self.left_out
     }
@@ -625,6 +660,21 @@ impl WholeReports {
         arguments
     }
 
+    pub(crate) fn accept_scan(
+        &self,
+        arguments: Vec<OsString>,
+        outline: Outline,
+        ended: bool,
+        skipped: &LeftOut,
+    ) -> bool {
+        let left_out = outline.left_out.clone();
+        let accepted = self.accept(arguments.clone(), outline, ended);
+        if accepted || !left_out.is_empty() {
+            skipped.record(&arguments, left_out);
+        }
+        accepted
+    }
+
     /// Whether a report counts. The scanner can return a whole one and still end with an error.
     /// Then no tool of the last whole one may be missing, because its logs may only be locked.
     pub(crate) fn accept(&self, arguments: Vec<OsString>, outline: Outline, ended: bool) -> bool {
@@ -784,13 +834,13 @@ impl Counters {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Performance {
-    timed_tokens: Option<u64>,
-    timed_output_tokens: Option<u64>,
-    timed_reasoning_tokens: Option<u64>,
-    total_duration_ms: Option<u64>,
+    pub(crate) timed_tokens: Option<u64>,
+    pub(crate) timed_output_tokens: Option<u64>,
+    pub(crate) timed_reasoning_tokens: Option<u64>,
+    pub(crate) total_duration_ms: Option<u64>,
 }
 
 impl Performance {
@@ -865,8 +915,30 @@ impl ModelUsage {
     }
 }
 
+#[cfg(desktop)]
+pub(crate) fn known_cost(cost: f64, tokens: u128, unpriced: u128) -> bool {
+    cost.is_finite() && cost >= 0.0 && (cost > 0.0 || unpriced == 0 || unpriced < tokens)
+}
+
 pub const OTHER_MODELS: &str = "Other models";
 const MAX_NAMED_MODELS: usize = 128;
+
+/// Groups display and share labels after accounting has used the original keys.
+pub(crate) fn canonical_model_label(model: &str) -> Cow<'_, str> {
+    let model = model.trim();
+    if model.len() > 96 {
+        return Cow::Borrowed(OTHER_MODELS);
+    }
+    if !model.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return Cow::Borrowed(shared_model_label(model));
+    }
+    let lower = model.to_ascii_lowercase();
+    if shared_model_label(&lower) == OTHER_MODELS {
+        Cow::Borrowed(OTHER_MODELS)
+    } else {
+        Cow::Owned(lower)
+    }
+}
 
 pub(crate) fn shared_model_label(model: &str) -> &str {
     if model == "tools/summaries" {
@@ -887,6 +959,18 @@ pub(crate) fn shared_model_label(model: &str) -> &str {
     };
     // Keep version dots, while excluding filenames, directory components and
     // arbitrary text. The scanner's original ID is used only to match prices.
+    let id = if let Some((name, tag)) = id.split_once(':') {
+        let sized = tag.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && tag
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'));
+        if name.len() <= 1 || tag.len() > 48 || (!sized && !tag.eq_ignore_ascii_case("latest")) {
+            return OTHER_MODELS;
+        }
+        name
+    } else {
+        id
+    };
     let bytes = id.as_bytes();
     if bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
@@ -895,7 +979,8 @@ pub(crate) fn shared_model_label(model: &str) -> &str {
                 || matches!(c, b'-' | b'_')
                 || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
         })
-        && !matches!(id, "constructor" | "prototype")
+        && !id.eq_ignore_ascii_case("constructor")
+        && !id.eq_ignore_ascii_case("prototype")
     {
         model
     } else {
@@ -945,7 +1030,7 @@ pub(crate) struct ScannerRow {
     cache_write: u64,
     #[serde(default)]
     reasoning: u64,
-    performance: Option<Performance>,
+    pub(crate) performance: Option<Performance>,
     pub(crate) cost: Option<f64>,
     #[serde(default, deserialize_with = "optional_counter")]
     pub(crate) message_count: Option<u64>,
@@ -981,7 +1066,7 @@ impl ScannerRow {
         }
     }
 
-    pub(crate) fn tokens(&self) -> Result<Tokens, &'static str> {
+    pub(crate) fn reported_tokens(&self) -> ScannerTokens {
         ScannerTokens {
             input: self.input,
             output: self.output,
@@ -989,7 +1074,10 @@ impl ScannerRow {
             cache_write: self.cache_write,
             reasoning: self.reasoning,
         }
-        .counts(self.client.tool)
+    }
+
+    pub(crate) fn tokens(&self) -> Result<Tokens, &'static str> {
+        self.reported_tokens().counts(self.client.tool)
     }
 
     pub(crate) fn timed(&self, tokens: Tokens) -> Option<Counters> {
@@ -1080,6 +1168,14 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    pub(crate) fn partial(&self) -> bool {
+        !self.contributions.left_out().is_empty()
+            || self
+                .contributions
+                .iter()
+                .any(|day| !day.clients.left_out().is_empty())
+    }
+
     pub(crate) fn reported_active_ms(&self) -> Option<u64> {
         self.time_metrics["totalActiveTimeMs"].as_u64()
     }
@@ -1262,7 +1358,7 @@ fn read_model_report_inner<'a>(
         total.add(tokens)?;
         let cost = row.cost.unwrap_or(0.0);
         add_cost(&mut total_cost, cost)?;
-        let label = shared_model_label(tool.model_label(&row.model)).to_owned();
+        let label = tool.shared_model(&row.model).into_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let graph_price = prices.remove(&(row.client, row.model));

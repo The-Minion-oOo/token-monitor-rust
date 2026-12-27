@@ -4,7 +4,7 @@
 use super::DeviceAccounting;
 use super::devices::{clean, cost, count, field};
 use crate::scanner_report::Counters;
-use crate::scanner_report::shared_model_label;
+use crate::scanner_report::canonical_model_label;
 use crate::usage::{ModelReport, ModelUsage, Tokens, Tool, Unsorted};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -178,7 +178,7 @@ impl DeviceReport {
                 if let Some(kinds) = kinds.get_mut(name.as_str()) {
                     usage.tokens = take(kinds, tokens);
                 }
-                add(&mut models, shared_model_label(&label), usage);
+                add(&mut models, tool.shared_model(&label).as_ref(), usage);
             }
             let fits = sum(models.values().copied())
                 .is_some_and(|sum| sum.tokens.total() <= known.tokens.total());
@@ -201,7 +201,7 @@ impl DeviceReport {
                     },
                 )
             });
-            report.unsorted.models = loose(total, models);
+            report.unsorted.models = loose(total, report.sole_tool(total.tokens.total()), models);
         }
         Some(report)
     }
@@ -224,21 +224,22 @@ impl DeviceReport {
         let mut report = Self::new(total, tools);
         report.timing = timing(day, total.tokens);
         let models = entries(&day["perModel"]).filter_map(|(name, row)| Some((name, parts(row)?)));
-        let models = loose(total, models);
-        // With a single tool on that day, all of them are its own.
-        let mut used = report
-            .tools
-            .iter()
-            .filter(|(_, row)| row.tokens.total() > 0);
-        match (used.next(), used.next()) {
-            (Some((&tool, row)), None) if row.tokens.total() == total.tokens.total() => {
-                if !models.is_empty() {
-                    report.models.insert(tool, models);
-                }
+        let owner = report.sole_tool(total.tokens.total());
+        let models = loose(total, owner, models);
+        if let Some(tool) = owner {
+            if !models.is_empty() {
+                report.models.insert(tool, models);
             }
-            _ => report.unsorted.models = models,
+        } else {
+            report.unsorted.models = models;
         }
         Some(report)
+    }
+
+    fn sole_tool(&self, total: u64) -> Option<Tool> {
+        self.tools
+            .iter()
+            .find_map(|(&tool, row)| (total > 0 && row.tokens.total() == total).then_some(tool))
     }
 
     fn new(total: ModelUsage, tools: impl Iterator<Item = (Tool, ModelUsage)>) -> Self {
@@ -382,11 +383,19 @@ fn take(kinds: &mut Tokens, tokens: u64) -> Tokens {
 }
 
 /// Models without their tool, or none when they are more than the total.
-fn loose<'a>(total: ModelUsage, rows: impl Iterator<Item = (&'a String, Parts<'a>)>) -> Models {
+fn loose<'a>(
+    total: ModelUsage,
+    owner: Option<Tool>,
+    rows: impl Iterator<Item = (&'a String, Parts<'a>)>,
+) -> Models {
     let mut models = Models::new();
     for (name, parts) in rows {
         if let Some(name) = clean(name, 120) {
-            add(&mut models, shared_model_label(&name), parts.usage());
+            let label = owner.map_or_else(
+                || canonical_model_label(&name),
+                |tool| tool.shared_model(&name),
+            );
+            add(&mut models, label.as_ref(), parts.usage());
         }
     }
     let fits =

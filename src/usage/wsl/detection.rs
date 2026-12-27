@@ -174,6 +174,7 @@ fn tools_with_data(
     let path = || empty.path().to_owned();
     let config = Config {
         cache: path(),
+        tokscale_inputs: Default::default(),
         home: path(),
         scanner_home: path(),
         codex_home: path(),

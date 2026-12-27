@@ -396,11 +396,13 @@ fn export_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
             };
             for (label, usage) in std::mem::take(items) {
                 let label = if name == "perClient" {
-                    super::device_report::tool(&label).map_or("other", |tool| tool.id())
+                    std::borrow::Cow::Borrowed(
+                        super::device_report::tool(&label).map_or("other", |tool| tool.id()),
+                    )
                 } else {
-                    crate::scanner_report::shared_model_label(&label)
+                    crate::scanner_report::canonical_model_label(&label)
                 };
-                match items.get_mut(label) {
+                match items.get_mut(label.as_ref()) {
                     Some(current) => {
                         let mut sum = current.clone();
                         if let Some((sum_fields, usage)) =
@@ -411,7 +413,7 @@ fn export_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
                         }
                     }
                     None => {
-                        items.insert(label.into(), usage);
+                        items.insert(label.into_owned(), usage);
                     }
                 }
             }

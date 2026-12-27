@@ -13,8 +13,12 @@ impl Totals {
     pub(super) fn new(tokens: u128, estimated_usd: f64, unpriced_tokens: u128) -> Self {
         Self {
             tokens: tokens.to_string(),
-            estimated_usd: (estimated_usd.is_finite() && estimated_usd >= 0.0)
-                .then_some(estimated_usd),
+            estimated_usd: crate::scanner_report::known_cost(
+                estimated_usd,
+                tokens,
+                unpriced_tokens,
+            )
+            .then_some(estimated_usd),
             unpriced_tokens: unpriced_tokens.to_string(),
         }
     }
@@ -34,6 +38,6 @@ impl Totals {
 impl From<&ModelReport> for Totals {
     fn from(report: &ModelReport) -> Self {
         let (cost, unpriced) = report.pricing_totals();
-        Self::new(report.tool_totals().into_iter().sum(), cost, unpriced)
+        Self::new(report.total_tokens(), cost, unpriced)
     }
 }

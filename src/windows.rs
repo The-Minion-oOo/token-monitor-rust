@@ -466,6 +466,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            tokscale_inputs: Arc::new(crate::usage::tokscale_inputs::Inputs::new(provider_cache)),
             left_out: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -5808,20 +5809,6 @@ fn data_card_frame(ui: &Ui) -> egui::Frame {
         ))
 }
 
-fn estimated_cost(
-    report: &ModelReport,
-    currency: currency::Display,
-    language: Language,
-) -> (String, f64, u128) {
-    let total = report.total_tokens();
-    let (cost, unpriced) = report.pricing_totals();
-    (
-        currency.localized_cost(language, cost, total, unpriced),
-        cost,
-        unpriced,
-    )
-}
-
 /// The cost under a total is a little larger than the text around it.
 fn cost_size(ui: &Ui) -> f32 {
     egui::TextStyle::Body.resolve(ui.style()).size * 12.0 / 11.0
@@ -5844,7 +5831,12 @@ fn show_cost_metric(ui: &mut Ui, (label, usd, unpriced, currency): CostMetric<'_
         price.on_hover_text(format!("{name} · {source}"));
         if unpriced > 0 {
             ui.small(format!(
-                "{} {}",
+                "{}{} {}",
+                if label == language.text(Text::NoPricing) {
+                    ""
+                } else {
+                    "+ "
+                },
                 language.count(unpriced),
                 language.text(Text::UnpricedTokens)
             ));

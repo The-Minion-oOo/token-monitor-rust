@@ -2,7 +2,9 @@
 
 Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. [Tool list](WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
 
-Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose Codex or Claude, paste the full path to an extra log folder, and click **Add folder**. Both tools still read their default locations. Each extra folder includes its subfolders. A folder inside WSL is only opened while its distribution is running, so live totals leave it out while the distribution is stopped.
+Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose a tool, paste the full path to an extra log folder, and click **Add folder**. The menu lists the tools that support extra folders. Their default locations still count. A folder and its children count once, including when a link points to the same folder. Collection reads up to 16 extra folders per tool and 64 in all.
+
+The app also reads extra folders from Tokscale’s `settings.json`, and reads hand-written rates from its `custom-pricing.json`. The app keeps these files as they are. Rates saved in **Models and pricing** take precedence for the same model. On Windows, logs from `tokscale headless` for Codex and mcode are collected too.
 
 ![Current Collection section and source controls.](assets/windows-settings-collection.jpg)
 
@@ -14,7 +16,7 @@ Every control saves as soon as it changes, and only the edited setting changes i
 
 **Start scan** under **Full scan** reads Today, the daily history, This Month, and All Time again. The button stays off until every report is in, then the line below it says whether the scan finished.
 
-If a record in a scanner report can’t be read, or one of its numbers can’t be right, the app leaves out only that record. The tool then says **Needs review** in the list, and its details say that some records aren’t counted. That stays until a later scan can read them all or collection starts again. If the record doesn’t name a tool that I can track, the same note stands under **Full scan** instead.
+If a record in a scanner report can’t be read, or one of its numbers can’t be right, the app leaves out only that record. The tool then says **Needs review** in the list, and its details say that some records aren’t counted. That stays until a later scan can read them all or collection starts again. If the record doesn’t name a tracked tool, the same note stands under **Full scan**. An incomplete history scan keeps the last saved history.
 
 **Preserve deleted session usage** is on by default. The active archive keeps up to 400 calendar days of observed usage. The app also keeps what each session used, with its models, projects and costs, so Today, This Month and All Time stay whole when a tool deletes its logs or you stop tracking it. [Usage of deleted logs](WINDOWS_HISTORY.md#usage-of-deleted-logs) Turning the switch off skips both, so every total uses counts from the available logs. The existing archive stays on disk and is available again when the switch is turned back on. After the Sessions view has loaded, Collection also shows how many sessions exist only in the archive. Each set of source folders and time zone has its own archive. Switching folders leaves the previous set’s archive available if you switch back.
 
@@ -22,7 +24,7 @@ If a record in a scanner report can’t be read, or one of its numbers can’t b
 
 **Cursor usage** chooses between export files on this computer and a sync with Cursor, which is off by default. Only one of them counts. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md)
 
-**Scan tools inside WSL** reads the running WSL distributions and is off by default.
+**Scan tools inside WSL** reads the running WSL distributions and is off by default. The app reads session titles from its copies of OpenCode, Zcode and Devin databases while the source distribution is running. If two databases give a session different titles, neither title is chosen. A folder inside WSL is only opened while its distribution is running.
 
 If the saved settings can’t be read when the app starts, Collection uses the defaults and leaves the file alone. The next change tries the file again. If it opens, the app loads your saved settings and asks you to make the change again. If its contents are damaged, the app keeps it beside the new file as `collection.unreadable-1.json`. AI Tool Limits and the export schedule work the same way.
 

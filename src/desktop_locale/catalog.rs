@@ -939,6 +939,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Explore model scores, compare API rates and find the best results within a budget.", "比較模型評分與 API 定價，找出預算內表現最佳的模型。", "比较模型评分与 API 定价，找出预算内表现最佳的模型。", "모델 점수와 API 가격을 비교하고 예산에 맞는 모델을 찾습니다.", "モデルの評価と API 料金を比較し、予算内で最適なモデルを探します。", "Compare notas e preços de API para encontrar modelos dentro do orçamento.", "Compara puntuaciones y tarifas de API para encontrar los mejores modelos dentro de tu presupuesto."],
     ["Export failed", "匯出失敗", "导出失败", "내보내기 실패", "エクスポート失敗", "Falha na exportação", "Error al exportar"],
     ["Exported", "已匯出", "已导出", "내보냄", "エクスポートしました", "Exportado", "Exportado"],
+    ["Extra folders are limited to 64.", "最多可新增 64 個資料夾。", "最多可添加 64 个文件夹。", "추가 폴더는 최대 64개입니다.", "追加フォルダーは最大64個です。", "O limite é de 64 pastas extras.", "El límite es de 64 carpetas adicionales."],
     ["Extra source folder", "額外來源資料夾", "额外来源文件夹", "추가 소스 폴더", "追加ソースのフォルダー", "Pasta de fonte extra", "Carpeta de fuente adicional"],
     ["Extra sources", "額外來源", "额外来源", "추가 소스", "追加ソース", "Fontes extras", "Fuentes adicionales"],
     ["Fetch spending history", "讀取支出記錄", "读取支出记录", "지출 내역 가져오기", "支出履歴を取得", "Buscar histórico de gastos", "Consultar el historial de gastos"],

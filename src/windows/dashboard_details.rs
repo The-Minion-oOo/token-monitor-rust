@@ -736,15 +736,20 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
     let total = data.total();
     let tokens = total.map(|total| units.compact_count(total, language));
     let cost = data.range_cost.map(|(usd, tokens, unpriced)| {
-        if usd == 0.0 && unpriced > 0 && unpriced == tokens {
+        if !crate::scanner_report::known_cost(usd, tokens, unpriced) {
             "—".to_owned()
         } else {
-            data.display.dashboard_cost(language, usd)
+            let amount = data.display.dashboard_cost(language, usd);
+            if unpriced == 0 {
+                amount
+            } else {
+                format!("{amount} + ?")
+            }
         }
     });
-    let partial = data
-        .range_cost
-        .is_some_and(|(_, tokens, unpriced)| unpriced > 0 && unpriced < tokens);
+    let partial = data.range_cost.is_some_and(|(usd, tokens, unpriced)| {
+        unpriced > 0 && crate::scanner_report::known_cost(usd, tokens, unpriced)
+    });
     let report = data.report;
     let sessions = report.map(|report| language.count(report.conversation_count() as u128));
     let activity = data.rate_text(ui).map_or_else(
@@ -1124,7 +1129,7 @@ mod tests {
         page.escape();
         page.click("Devices");
         page.click("TEST-PC · 42 tok/s · Windows · 4.7K · 100%");
-        for text in ["42 tok/s", "Windows", "$1.28"] {
+        for text in ["42 tok/s", "Windows", "$1.28 + ?"] {
             assert!(page.shows(text), "{text}");
         }
     }

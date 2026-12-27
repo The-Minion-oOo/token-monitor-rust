@@ -503,14 +503,14 @@ async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) 
             return Err(io::Error::other("Tokscale returned an oversized report."));
         }
         let ended = child.wait().await?.success();
-        let mut outline = Outline::read(&bytes);
-        let left_out = std::mem::take(&mut outline.left_out);
-        if !scanner.whole.accept(arguments.clone(), outline, ended) {
+        if !scanner
+            .whole
+            .accept_scan(arguments, Outline::read(&bytes), ended, &scanner.left_out)
+        {
             return Err(io::Error::other(
                 "Tokscale could not finish collecting usage.",
             ));
         }
-        scanner.left_out.record(&arguments, left_out);
         serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::other("Tokscale returned an invalid report."))
     })

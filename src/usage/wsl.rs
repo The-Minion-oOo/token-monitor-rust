@@ -220,6 +220,34 @@ impl Sources {
         Ok(mounts.collect())
     }
 
+    /// A title lookup only reads a staged database. It never opens a WSL network path.
+    pub(crate) fn with_title_databases(
+        &self,
+        wanted: impl Fn(Tool) -> bool,
+        cancelled: &impl Fn() -> bool,
+        mut read: impl FnMut(Tool, &Path),
+    ) {
+        let snapshots: Vec<_> = self
+            .lock()
+            .homes
+            .iter()
+            .filter_map(|home| Some((home.path.clone(), Arc::clone(home.current.as_ref()?))))
+            .collect();
+        for (home, snapshot) in snapshots {
+            let paths = snapshot.title_databases().filter(|(tool, _)| wanted(*tool));
+            for (tool, path) in paths {
+                if cancelled() {
+                    return;
+                }
+                let Ok(running) = self.running() else { return };
+                if !running.iter().any(|mount| home.starts_with(&mount.path)) {
+                    break;
+                }
+                read(tool, &path);
+            }
+        }
+    }
+
     pub(super) fn read(&self, cache: &Path, cancelled: &impl Fn() -> bool) -> Roots {
         let mut state = self.lock();
         let mut roots = self.read_homes(&mut state, cache, cancelled);

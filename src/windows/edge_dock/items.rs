@@ -12,7 +12,7 @@ use crate::windows::{
     Period, RangeUsage,
     appearance::Palette,
     composition::provider_mark,
-    currency, estimated_cost,
+    currency,
     limit_history::Chart,
     limit_readings::{self, Choice, Provider, Quota},
     limit_settings, limits_view, ordered_rows,
@@ -806,23 +806,33 @@ fn window_menu(ui: &mut Ui, provider: Provider, chosen: &mut Choice, quotas: &[Q
 
 fn cost_row(language: Language, usage: &RangeUsage<'_>, style: &Style) -> Option<String> {
     let total = usage.tokens()?;
-    let (label, _, unpriced) = estimated_cost(usage.pricing?, style.currency, language);
-    Some(if unpriced > 0 && unpriced < total {
-        format!("{label} {}", language.phrase("(partial)"))
-    } else {
-        label
-    })
+    let (cost, unpriced) = usage.pricing?.pricing_totals();
+    Some(
+        style
+            .currency
+            .reported_cost(language, cost, total, unpriced),
+    )
 }
 
 fn rail_cost(usage: &RangeUsage<'_>, style: &Style, compact: Compact) -> String {
-    usage
+    let known = usage
         .pricing
-        .map(|report| report.pricing_totals())
-        .filter(|(_, unpriced)| *unpriced == 0)
-        .map_or_else(
-            || "—".into(),
-            |(cost, _)| style.currency.short_cost(cost, compact),
-        )
+        .zip(usage.tokens())
+        .and_then(|(report, total)| {
+            let (cost, unpriced) = report.pricing_totals();
+            crate::scanner_report::known_cost(cost, total, unpriced).then_some((cost, unpriced))
+        });
+    known.map_or_else(
+        || "—".into(),
+        |(cost, unpriced)| {
+            let amount = style.currency.short_cost(cost, compact);
+            if unpriced == 0 {
+                amount
+            } else {
+                format!("{amount} + ?")
+            }
+        },
+    )
 }
 
 fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> Option<String> {
@@ -832,13 +842,16 @@ fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> O
     let period = language.text(period.title());
     let mut row = format!("{period} · {}", cards::tokens(language, count));
     let price = usage.pricing.and_then(|report| report.tools.get(&tool));
-    if let Some(price) = price.filter(|price| u128::from(price.unpriced_tokens) < count) {
-        let cost = style.currency.dashboard_cost(language, price.cost_usd);
+    if let Some(price) = price.filter(|price| {
+        crate::scanner_report::known_cost(price.cost_usd, count, price.unpriced_tokens.into())
+    }) {
+        let cost = style.currency.reported_cost(
+            language,
+            price.cost_usd,
+            count,
+            price.unpriced_tokens.into(),
+        );
         row.push_str(&format!(" · {cost}"));
-        if price.unpriced_tokens > 0 {
-            row.push(' ');
-            row.push_str(language.phrase("(partial)"));
-        }
     }
     Some(row)
 }
@@ -1215,7 +1228,10 @@ pub(super) mod tests {
         };
         let whole = with_facts(None, row);
         assert!(whole.contains('$') && !whole.contains("partial"), "{whole}");
-        assert_eq!(with_partial_facts(row), format!("{whole} (partial)"));
+        assert_eq!(
+            with_partial_facts(row),
+            format!("{whole} + 5 unpriced tokens")
+        );
     }
 
     #[test]

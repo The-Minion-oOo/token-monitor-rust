@@ -196,12 +196,16 @@ impl Display {
         tokens: u128,
         unpriced: u128,
     ) -> String {
-        let mut result = self.localized_cost(language, usd, tokens, unpriced);
-        if unpriced != 0 && unpriced < tokens {
-            result.push(' ');
-            result.push_str(language.phrase("(partial)"));
+        let amount = self.localized_cost(language, usd, tokens, unpriced);
+        if unpriced > 0 && crate::scanner_report::known_cost(usd, tokens, unpriced) {
+            let unknown = language.fill(
+                "{count} unpriced tokens",
+                &[("count", &language.count(unpriced))],
+            );
+            format!("{amount} + {unknown}")
+        } else {
+            amount
         }
-        result
     }
 
     /// A total for a headline: whole units with grouped thousands.
@@ -310,7 +314,7 @@ impl Display {
         tokens: u128,
         unpriced: u128,
     ) -> String {
-        if usd == 0.0 && unpriced > 0 && unpriced == tokens {
+        if !crate::scanner_report::known_cost(usd, tokens, unpriced) {
             return language.text(Text::NoPricing).into();
         }
         self.dashboard_cost(language, usd)

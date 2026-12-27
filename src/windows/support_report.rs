@@ -771,6 +771,7 @@ pub(super) mod tests {
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            tokscale_inputs: Default::default(),
             left_out: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
@@ -979,12 +980,12 @@ systemFreeMemoryMb: 16000.0
         let mut config = config(&root);
         config.scanner = root.join("private-scanner.exe");
         config.cursor_error = Some(ERROR);
-        config.extra_roots = BTreeMap::from([(Tool::Goose, vec![source])]);
+        config.extra_roots = BTreeMap::from([(Tool::Qwen, vec![source])]);
         let mut measured = Measured::read(&config);
         assert!(measured.scanner.is_none());
         assert!(measured.os.is_some() && measured.memory.is_some());
         assert!(measured.started.is_some_and(|started| started <= now));
-        assert_eq!(measured.sources[&Tool::Goose], [1, 1]);
+        assert_eq!(measured.sources[&Tool::Qwen][1], 1);
         measured.scanner = Version::parse("4.25.0-private-build+private-machine").ok();
 
         let snapshot = Snapshot {

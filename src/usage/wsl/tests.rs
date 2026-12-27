@@ -2269,3 +2269,58 @@ fn copied_homes_match_the_pinned_scanner() {
     // The aliases for Antigravity, Devin, Kilo and MiMo belong to one tool each.
     assert_eq!(found.tools.len(), expected.len() - 4);
 }
+
+#[test]
+fn copied_database_titles_require_live_wsl_and_skip_ambiguous_sessions() {
+    let fixture = Fixture::new();
+    let source = opencode(&fixture);
+    source.run("CREATE TABLE session_v2 (id TEXT, title TEXT); INSERT INTO session_v2 VALUES ('one', 'First generated title')");
+    fixture.read();
+
+    let title = |config: &Config| {
+        let catalog = crate::transcripts::TitleCache::default().scan_home(
+            config,
+            [(Tool::OpenCode, "one".to_owned())].into_iter(),
+            &RunningDistributions::default(),
+            || false,
+        );
+        catalog.sources[&(Tool::OpenCode, "one".into())]
+            .title
+            .clone()
+    };
+    assert_eq!(
+        title(&fixture.config).as_deref(),
+        Some("First generated title")
+    );
+    let mut disabled = fixture.config.clone();
+    disabled.scan_wsl = false;
+    assert_eq!(title(&disabled), None);
+    fixture
+        .config
+        .hide_titles
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(title(&fixture.config), None);
+    fixture
+        .config
+        .hide_titles
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    fixture.run(&[]);
+    // The copied database still exists in the cache. It cannot supply a new title while stopped.
+    assert_eq!(title(&fixture.config), None);
+
+    let second = opencode_database(
+        &fixture
+            .mount("Other")
+            .join("home/person/.local/share/opencode/opencode.db"),
+    );
+    second.run("CREATE TABLE session_v2 (id TEXT, title TEXT); INSERT INTO session_v2 VALUES ('one', 'Second generated title')");
+    fixture.run(&["Sample", "Other"]);
+    fixture.refresh();
+    assert_eq!(title(&fixture.config), None);
+    fixture.run(&["Other"]);
+    assert_eq!(
+        title(&fixture.config).as_deref(),
+        Some("Second generated title")
+    );
+}

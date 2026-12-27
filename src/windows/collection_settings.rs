@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
-const MAX_FOLDERS_PER_TOOL: usize = 16;
+const MAX_FOLDERS_PER_TOOL: usize = crate::usage::tokscale_inputs::PER_TOOL;
 
 /// Makes `cursor_cache` the only folder the scanner reads for Cursor. `own` is where the
 /// synced usage goes, so a folder in it was never somebody else's choice.
@@ -207,16 +207,18 @@ fn load(path: &Path, base: &Config) -> io::Result<Profile> {
             return true;
         };
         let mut distinct = Vec::new();
-        for folder in folders.iter().filter_map(|path| clean_path(path).ok()) {
+        for folder in folders
+            .iter()
+            .take(crate::usage::tokscale_inputs::TOTAL)
+            .filter_map(|path| clean_path(path).ok())
+        {
             if !is_covered(&defaults, tool, &folder, &distinct) {
                 remove_children(&mut distinct, &folder);
                 distinct.push(folder);
             }
-            if distinct.len() >= MAX_FOLDERS_PER_TOOL {
-                break;
-            }
         }
         distinct.sort_by_key(|path| path_key(path));
+        distinct.truncate(MAX_FOLDERS_PER_TOOL);
         *folders = distinct;
         !folders.is_empty()
     });
@@ -440,6 +442,14 @@ impl Settings {
         remove_children(&mut folders, &path);
         if folders.len() >= MAX_FOLDERS_PER_TOOL {
             return Err("A tool can have up to 16 extra folders.");
+        }
+        let others: usize = self
+            .extra_roots()
+            .filter(|(tool, _)| *tool != self.tool)
+            .map(|(_, paths)| paths.len())
+            .sum();
+        if others + folders.len() >= crate::usage::tokscale_inputs::TOTAL {
+            return Err("Extra folders are limited to 64.");
         }
         folders.push(path.clone());
         folders.sort_by_key(|path| path_key(path));
@@ -776,7 +786,10 @@ impl Settings {
         }
         note(ui, "Default Codex and Claude folders are always included.");
         menu_with(ui, "Tool", self.tool.name(), |ui| {
-            for tool in [Tool::Codex, Tool::Claude] {
+            for tool in Tool::ALL
+                .into_iter()
+                .filter(|&tool| crate::usage::tokscale_inputs::supports_folders(tool))
+            {
                 ui.selectable_value(&mut self.tool, tool, tool.name());
             }
         });
@@ -873,8 +886,8 @@ fn clean_path_with(
     resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
 ) -> Result<PathBuf, &'static str> {
     let value = path.to_str().ok_or("Use a folder path with valid text.")?;
-    if !path.is_absolute() || value.len() > 4096 || value.contains([',', '\0', '\r', '\n']) {
-        return Err("Enter a full Windows folder path without commas.");
+    if !path.is_absolute() || value.len() > 4096 || value.contains(['\0', '\r', '\n']) {
+        return Err("Use a folder path with valid text.");
     }
     let absolute = std::path::absolute(path).map_err(|_| "Could not read the folder path.")?;
     // A share can be offline for a while, and this runs while the window opens.
@@ -898,9 +911,9 @@ fn clean_path_with(
     };
     if path
         .to_str()
-        .is_none_or(|value| value.len() > 4096 || value.contains([',', '\0', '\r', '\n']))
+        .is_none_or(|value| value.len() > 4096 || value.contains(['\0', '\r', '\n']))
     {
-        return Err("Enter a full Windows folder path without commas.");
+        return Err("Use a folder path with valid text.");
     }
     Ok(path)
 }

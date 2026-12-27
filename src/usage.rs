@@ -29,6 +29,7 @@ pub(crate) use device_work::DevicesWork;
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
 mod source_paths;
+pub(crate) mod tokscale_inputs;
 #[cfg_attr(not(windows), path = "usage/without_wsl.rs")]
 pub(crate) mod wsl;
 
@@ -308,7 +309,7 @@ fn read_usage(
             && let Some(performance) = performance
         {
             counters
-                .entry((tool, tool.model_label(&row.model).to_owned()))
+                .entry((tool, tool.shared_model(&row.model).into_owned()))
                 .or_default()
                 .add(performance);
         }
@@ -527,7 +528,7 @@ fn lifetime_overview(
     let mut today = empty_tool_counts::<u64>();
     let mut counts = OverviewCounts::ZERO;
     let mut peak_tokens = 0;
-    let mut rolling_models = BTreeMap::<&str, u128>::new();
+    let mut rolling_models = BTreeMap::<std::borrow::Cow<'_, str>, u128>::new();
     let mut activity_prices = BTreeMap::new();
     let mut year = graph_prices_match.then(YearDays::new);
     let mut days = graph_prices_match.then(DailyUsage::new);
@@ -556,7 +557,7 @@ fn lifetime_overview(
             let day = models.entry(row.date).or_default();
             let added = row.clients.iter().try_for_each(|client| {
                 let tool = client.client.tool;
-                let model = tool.model_label(&client.model_id).to_owned();
+                let model = tool.shared_model(&client.model_id).into_owned();
                 let usage = day.entry((tool, model)).or_default();
                 client.usage().and_then(|row| usage.add(row))
             });
@@ -568,7 +569,7 @@ fn lifetime_overview(
         let mut known_usd = 0.0;
         let day = OverviewDay::from_graph(row, omitted, |client, total| {
             if row.date >= rolling_start && total > 0 {
-                let label = shared_model_label(client.client.tool.model_label(&client.model_id));
+                let label = client.client.tool.shared_model(&client.model_id);
                 *rolling_models.entry(label).or_default() += u128::from(total);
             }
             if price_calendar_day {
@@ -607,7 +608,7 @@ fn lifetime_overview(
     let favorite_model = rolling_models
         .into_iter()
         .max_by(|(a, left), (b, right)| left.cmp(right).then_with(|| b.cmp(a)))
-        .map(|(label, _)| label.to_owned());
+        .map(|(label, _)| label.into_owned());
     let active_dates: Box<[_]> = dates
         .into_iter()
         .filter_map(|(day, active)| active.then_some(day))
@@ -838,6 +839,7 @@ fn parse_recent_models(
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
+    pub(crate) tokscale_inputs: Arc<tokscale_inputs::Inputs>,
     pub home: PathBuf,
     pub scanner_home: PathBuf,
     pub codex_home: PathBuf,
@@ -917,18 +919,43 @@ impl Config {
         crate::scanner_report::transcript_roots(&self.codex_home, &self.claude_home)
     }
 
-    pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
-        let recorded = self.codex_work_logs().map(|path| (Tool::Codex, path));
-        self.source_roots().chain(recorded)
+    pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + use<> {
+        let running = wsl::RunningDistributions::default();
+        self.roots_for(&running)
     }
 
-    /// The folders of the tools themselves, without what this app recorded.
+    fn roots_for(
+        &self,
+        running: &wsl::RunningDistributions,
+    ) -> impl Iterator<Item = (Tool, PathBuf)> + use<> {
+        let recorded = self.codex_work_logs().map(|path| (Tool::Codex, path));
+        let extras = self
+            .scan_folders(running)
+            .into_iter()
+            .flat_map(|(tool, paths)| paths.into_iter().map(move |path| (tool, path)));
+        self.default_roots()
+            .into_iter()
+            .chain(extras)
+            .chain(recorded)
+    }
+
+    /// The configured folders, including those that might be temporarily unreachable.
     fn source_roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
-        self.default_roots().into_iter().chain(
-            self.extra_roots
-                .iter()
-                .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
-        )
+        let external = self
+            .tokscale_inputs
+            .user_folders(&self.cache, &wsl::RunningDistributions::default());
+        self.default_roots()
+            .into_iter()
+            .chain(
+                self.extra_roots
+                    .iter()
+                    .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
+            )
+            .chain(
+                external
+                    .into_iter()
+                    .flat_map(|(tool, paths)| paths.into_iter().map(move |path| (tool, path))),
+            )
     }
 
     /// The recorded tasks of ChatGPT, once there are any.
@@ -948,25 +975,30 @@ impl Config {
         source_paths::antigravity_conversations(&self.scanner_home, running)
     }
 
-    /// Extra folders and `wsl_paths` for the scanner, which would start a stopped distribution.
+    fn scan_folders(&self, running: &wsl::RunningDistributions) -> BTreeMap<Tool, Vec<PathBuf>> {
+        self.tokscale_inputs.folders(
+            &self.cache,
+            &self.extra_roots,
+            &self.default_roots(),
+            running,
+        )
+    }
+
+    /// The app’s recorded tasks and a separate WSL scan use environment roots.
     fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
-        let running = wsl::RunningDistributions::default();
         let mut value = self
-            .extra_roots
-            .iter()
-            .flat_map(|(&tool, paths)| {
-                paths
-                    .iter()
-                    .filter(|path| running.reaches(path))
-                    .map(move |path| (tool, path.clone()))
-            })
-            .chain(self.codex_work_logs().map(|path| (Tool::Codex, path)))
-            .map(|(tool, path)| format!("{}:{}", tool.scanner_id(), path.display()))
-            .collect::<Vec<_>>()
-            .join(",");
+            .codex_work_logs()
+            .filter(|path| path.to_str().is_some_and(|text| !text.contains(',')))
+            .map_or_else(String::new, |path| format!("codex:{}", path.display()));
         // Win32 environment variable values have a 32,767-character limit.
+        if value.encode_utf16().count() >= 32_767 {
+            value.clear();
+        }
         let mut units = value.encode_utf16().count();
         for (tool, path) in wsl_paths {
+            if path.to_str().is_none_or(|text| text.contains(',')) {
+                continue;
+            }
             let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
             let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
             if units + added >= 32_767 {
@@ -1008,6 +1040,9 @@ impl Config {
     }
 
     fn source_key(&self) -> String {
+        let external = self
+            .tokscale_inputs
+            .user_folders(&self.cache, &wsl::RunningDistributions::default());
         let paths: Vec<_> = self
             .default_roots()
             .into_iter()
@@ -1016,7 +1051,10 @@ impl Config {
             .chain((self.scanner_home != self.home).then(|| self.scanner_home.clone()))
             .map(|path| path_units(&path))
             .collect();
-        if self.scan_wsl {
+        if !external.is_empty() {
+            serde_json::to_string(&(paths, &self.extra_roots, self.scan_wsl, external))
+                .expect("configured source paths are UTF-8")
+        } else if self.scan_wsl {
             serde_json::to_string(&(paths, &self.extra_roots, "wsl"))
                 .expect("configured source paths are UTF-8")
         } else if self.extra_roots.is_empty() {
@@ -1051,6 +1089,7 @@ impl Config {
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            tokscale_inputs: Default::default(),
             left_out: Default::default(),
             scan_wsl: false,
             wsl_sources: Default::default(),
@@ -1289,6 +1328,13 @@ fn project_entries(
     Ok(report)
 }
 
+fn complete_history(report: &Report) -> Result<(), &'static str> {
+    if report.error.is_some() || report.partial() {
+        return Err("The scanner did not return complete history.");
+    }
+    Ok(())
+}
+
 /// Reads the days since `first`, after those `earlier` ones.
 fn scan_history(
     config: &Config,
@@ -1331,6 +1377,7 @@ fn read_days(
                 .windows
                 .remove(&format!("d{i}"))
                 .ok_or("A history date is missing from the report.")?;
+            complete_history(&report)?;
             read_usage(report, day, projects, None)
         })
         .collect()
@@ -1398,6 +1445,7 @@ fn scan_shared_history(
             .windows
             .remove("all")
             .ok_or("The scanner did not return project usage.")?;
+        complete_history(&report)?;
         let ProjectReader {
             agents,
             titles,
@@ -1543,7 +1591,7 @@ fn scan_model_trends(
                     .or_default()
                     .entry(tool)
                     .or_default()
-                    .entry(shared_model_label(tool.model_label(&row.model_id)).to_owned())
+                    .entry(tool.shared_model(&row.model_id).into_owned())
                     .or_default();
                 *sum = sum
                     .checked_add(tokens)
@@ -1921,6 +1969,12 @@ fn read_scanner<T: Output + Send + 'static>(
     if cancelled() {
         return Err(STOPPED);
     }
+    let running = wsl::RunningDistributions::default();
+    let paths = config.scan_folders(&running);
+    config
+        .tokscale_inputs
+        .prepare(&config.cache, &paths, &running)
+        .map_err(|_| "Could not prepare Tokscale’s scanner settings.")?;
     let extra = config.scan_path_env(wsl.scan_paths());
     command
         .env("HOME", &config.scanner_home)
@@ -1930,15 +1984,15 @@ fn read_scanner<T: Output + Send + 'static>(
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .env("TOKSCALE_EXTRA_DIRS", extra)
         .env_remove(crate::hub::SECRET_ENV);
-    // Elsewhere the runs that Tokscale recorded for Codex have always counted.
-    if cfg!(windows) {
-        command.env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"));
+    if std::env::var_os("TOKSCALE_HEADLESS_DIR").is_some_and(|path| !Path::new(&path).is_absolute())
+    {
+        command.env_remove("TOKSCALE_HEADLESS_DIR");
     }
     hide_stopped_folders(
         &mut command,
         std::env::vars_os(),
         &config.cache.join("stopped-distribution"),
-        &wsl::RunningDistributions::default(),
+        &running,
     );
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     let mut child = in_background(&mut command)
@@ -1989,15 +2043,12 @@ fn read_scanner<T: Output + Send + 'static>(
         return Err("The scanner's report is too large to read.");
     }
     let ended = result?;
-    let mut outline = value.outline();
-    let left_out = std::mem::take(&mut outline.left_out);
     if !config
         .whole_reports
-        .accept(arguments.clone(), outline, ended)
+        .accept_scan(arguments, value.outline(), ended, &config.left_out)
     {
         return Err("The scanner could not finish this report.");
     }
-    config.left_out.record(&arguments, left_out);
     Ok(value)
 }
 
@@ -3757,8 +3808,8 @@ mod tests {
         let stopped = PathBuf::from(r"\\wsl.localhost\Stopped\home\test\sessions");
         let local = root.path().join("sessions");
         config.extra_roots = [(Tool::Codex, vec![stopped, local.clone()])].into();
-        let paths = config.scan_path_env(None);
-        assert_eq!(paths, format!("codex:{}", local.display()));
+        let paths = config.scan_folders(&wsl::RunningDistributions::default());
+        assert_eq!(paths, [(Tool::Codex, vec![local])].into());
 
         let hermes = |distribution: &str| format!(r"\\wsl.localhost\{distribution}\home\test");
         let mut command = Command::new("scanner");
@@ -5132,6 +5183,8 @@ exec cat "${0%/*}/$kind.json""#;
             "claude-sonnet-4-6",
             "anthropic/claude-opus-4-6",
             "cline-pass/glm-5.2",
+            "qwen3:30b",
+            "ollama-model:latest",
         ] {
             assert_eq!(shared_model_label(id), id);
         }
@@ -5141,6 +5194,9 @@ exec cat "${0%/*}/$kind.json""#;
             "openai/../secret",
             "openai/log.jsonl",
             "C:/Users",
+            "C:30b",
+            "openai/file.jsonl:30b",
+            "model:latest:2",
             "gpt\nsecret",
             "<model>",
             "model?token=private",
@@ -5148,6 +5204,53 @@ exec cat "${0%/*}/$kind.json""#;
         ] {
             assert_eq!(shared_model_label(id), OTHER_MODELS);
         }
+    }
+
+    #[test]
+    fn shared_model_names_fold_case_and_scope_antigravity_names() {
+        assert_eq!(Tool::Codex.shared_model("  GPT-5  "), "gpt-5");
+        assert_eq!(Tool::Codex.shared_model("OPENAI/GPT-5"), "openai/gpt-5");
+        assert_eq!(Tool::Codex.shared_model("QWEN3:30B"), "qwen3:30b");
+        assert_eq!(
+            Tool::Antigravity.shared_model("Gemini-Flash-Worker-AGY"),
+            "gemini-4-hydrogen"
+        );
+        assert_eq!(
+            Tool::Antigravity.shared_model("model_placeholder_m437"),
+            "gemini-4-carbon"
+        );
+        assert_eq!(
+            Tool::Antigravity.shared_model("model_placeholder_m419"),
+            "gemini-4-argon"
+        );
+        assert_eq!(
+            Tool::Antigravity.shared_model("model_placeholder_m535"),
+            "gemini-4-neon"
+        );
+        assert_eq!(
+            Tool::Codex.shared_model("model_placeholder_m535"),
+            "model_placeholder_m535"
+        );
+    }
+
+    #[test]
+    fn a_partial_scanner_report_cannot_change_the_last_whole_roster() {
+        let whole = WholeReports::default();
+        let arguments = vec![OsString::from("report")];
+        let tools = |tools: &'static [&'static str], missing| Outline {
+            error: false,
+            tools: Some(tools.iter().copied().collect()),
+            left_out: if missing {
+                [Some(Tool::Claude)].into()
+            } else {
+                BTreeSet::new()
+            },
+        };
+        assert!(whole.accept(arguments.clone(), tools(&["codex", "claude"], false), true));
+        assert!(whole.accept(arguments.clone(), tools(&["codex"], true), true));
+        assert!(!whole.accept(arguments.clone(), tools(&[], true), true));
+        assert!(!whole.accept(arguments.clone(), tools(&["codex"], false), false));
+        assert!(whole.accept(arguments, tools(&["codex", "claude"], false), false));
     }
 
     #[test]
