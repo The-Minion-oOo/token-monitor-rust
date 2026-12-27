@@ -2533,14 +2533,13 @@ impl TrayApp {
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root, options.new_profile)?;
         tray.sync_window_mode(chrome.window_mode());
-        // Without a tray icon the window has to open, or nothing could.
         let presence = tray.presence();
         // A folder from the command line belongs to a test or a comparison.
         let first = options.new_profile && !options.benchmark && !options.isolated_profile;
         let setup = setup::Setup::open(&state_root, sender.clone(), first);
-        // The main window waits until the setup is done.
-        let waits = setup.is_due() || options.tray_start || presence.tray_only;
-        let tray_start = presence.show_icon && waits;
+        // Sign-in starts quietly even with no icon. A normal relaunch can reveal this instance.
+        let tray_start =
+            options.tray_start || (presence.show_icon && (setup.is_due() || presence.tray_only));
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         tray.sync_dock(&edge_dock);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
