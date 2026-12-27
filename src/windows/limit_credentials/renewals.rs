@@ -109,7 +109,11 @@ impl Renewals {
 
     /// Forgets what belongs to no saved account, without waiting for an active renewal.
     pub(super) fn tidy(&self) -> io::Result<()> {
-        // A first renewal can be writing the file, even when no entry exists yet.
+        // A first renewal creates its lock file before reading the saved account. If neither
+        // file exists, there is no stale account and no earlier renewal to wait for.
+        if !self.0.join(LOCK).try_exists()? && !self.0.join(FILE).try_exists()? {
+            return Ok(());
+        }
         let _lock = profile_json::lock_directory(&self.0, LOCK)?;
         self.tidy_latest()
     }
