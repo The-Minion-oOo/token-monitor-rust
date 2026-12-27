@@ -206,6 +206,7 @@ fn frame(directory: &std::path::Path, live: bool) -> OverviewFrame {
         activity: Some(Arc::new(activity(&trends))),
         work: None,
         work_error: false,
+        scoped: None,
     }
 }
 

@@ -168,11 +168,6 @@ impl Pane {
 
 enum Frame {
     Overview(Box<OverviewFrame>),
-    DeviceUsage(
-        Box<DeviceUsage>,
-        super::currency::Display,
-        Option<Box<super::device_work::Frame>>,
-    ),
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(Box<billing::Frame>),
@@ -291,10 +286,7 @@ impl WindowContent {
             self.overview.close_drawer();
             self.overview.close_flow();
             self.period = period;
-            if matches!(
-                self.frame,
-                Some(Frame::Overview(_) | Frame::DeviceUsage(..))
-            ) {
+            if matches!(self.frame, Some(Frame::Overview(_))) {
                 self.frame = None;
             }
         }
@@ -642,27 +634,7 @@ impl Window {
                     } = &mut *content;
                     match pane {
                         Pane::Overview => {
-                            if scoped {
-                                if period == *previous_period
-                                    && let Some(Frame::DeviceUsage(usage, currency, work)) = frame
-                                {
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("dashboard-devices")
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            super::dashboard::draw_device_usage(
-                                                ui,
-                                                **usage,
-                                                *currency,
-                                                preferences.ribbon_grouping,
-                                                work.as_deref(),
-                                                overview,
-                                            );
-                                        });
-                                } else {
-                                    ui.small(desktop_locale::text(ui, Text::CollectingUsage));
-                                }
-                            } else if period == *previous_period
+                            if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
                                 open =
@@ -1364,8 +1336,7 @@ impl Window {
         ctx: &Context,
         scope: &devices::State,
         period: Period,
-        (usage, work): (DeviceUsage, Option<super::device_work::Frame>),
-        currency: super::currency::Display,
+        (usage, frame): (DeviceUsage, OverviewFrame),
         benchmark: bool,
     ) {
         let mut content = self.content.lock().expect("Dashboard content");
@@ -1376,16 +1347,8 @@ impl Window {
             return;
         }
         let evidence = scope.evidence(period, &usage);
-        if !matches!(
-            &content.frame,
-            Some(Frame::DeviceUsage(stored, display, shown))
-                if **stored == usage && *display == currency && shown.as_deref() == work.as_ref()
-        ) {
-            content.frame = Some(Frame::DeviceUsage(
-                Box::new(usage),
-                currency,
-                work.map(Box::new),
-            ));
+        if !matches!(&content.frame, Some(Frame::Overview(stored)) if **stored == frame) {
+            content.frame = Some(Frame::Overview(Box::new(frame)));
             ctx.request_repaint_of(id());
         }
         if benchmark && content.reported_scope != Some(evidence) {
@@ -2075,16 +2038,21 @@ mod tests {
         };
 
         for (tokens, changed) in [(1, true), (1, false), (2, true)] {
+            let usage = DeviceUsage::from_local(Some(tokens), None, None, None);
             assert_eq!(
                 repaints(&|ctx| window.publish_device_usage(
                     ctx,
                     &scope,
                     window.period,
                     (
-                        DeviceUsage::from_local(Some(tokens), None, None, None),
-                        None
+                        usage,
+                        OverviewFrame::for_devices(
+                            window.period,
+                            usage,
+                            currency,
+                            Default::default()
+                        ),
                     ),
-                    currency,
                     false,
                 )),
                 changed

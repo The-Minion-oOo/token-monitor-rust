@@ -372,16 +372,20 @@ impl View {
         let complete = data
             .report
             .is_some_and(|report| data.totals == Some(report.projects.totals));
-        let rows = data.report.map_or(0, |report| match self.mode {
-            Mode::All => report.entries.len(),
+        let rows = match self.mode {
+            Mode::All => data.report.map_or(0, |report| report.entries.len()),
             Mode::Running => self.rows.active,
-            Mode::Workspaces => report.projects.rows.len(),
+            Mode::Workspaces => data.report.map_or(0, |report| report.projects.rows.len()),
             Mode::Devices => data.devices.map_or(1, <[_]>::len),
-        });
+        };
         // An empty list only says so when the records cover the whole range.
-        let ghosts = data.report.is_some() && rows == 0 && (complete || self.mode == Mode::Running);
+        let ghosts = rows == 0
+            && (self.mode == Mode::Devices
+                || data.report.is_some() && (complete || self.mode == Mode::Running));
         let summary = if ghosts {
             language.text(empty).to_owned()
+        } else if self.mode == Mode::Devices {
+            language.count(rows as u128)
         } else {
             match (self.rows.active, data.report) {
                 (_, None) => String::new(),

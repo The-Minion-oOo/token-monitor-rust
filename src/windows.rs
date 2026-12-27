@@ -3674,12 +3674,17 @@ impl TrayApp {
                 });
                 let devices = own.into_iter().chain(peers).collect();
                 let work = self.device_work_frame(&scope, period, devices, ctx);
+                let frame = dashboard::OverviewFrame::for_devices(
+                    period,
+                    usage,
+                    self.currency.display(),
+                    work,
+                );
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
                     period,
-                    (usage, Some(work)),
-                    self.currency.display(),
+                    (usage, frame),
                     self.benchmark,
                 );
                 return;
@@ -3815,7 +3820,6 @@ impl TrayApp {
             } else {
                 Default::default()
             },
-            current: !matches!(period, Period::Yesterday),
             aliases: self.model_settings.aliases.clone(),
             devices,
         }

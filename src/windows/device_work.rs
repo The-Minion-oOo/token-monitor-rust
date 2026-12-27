@@ -3,7 +3,7 @@
 use super::appearance::Palette;
 use super::dashboard_drawer::{self as drawer, Mark};
 use super::dashboard_window::{DeviceSource, DeviceState, DeviceUsage};
-use super::dashboard_work::{Data, cost_text};
+use super::dashboard_work::cost_text;
 use super::model_settings::Aliases;
 use super::{currency, dashboard_details, dashboard_work, detail_tokens, device_icons};
 use crate::desktop_locale::{self, Text};
@@ -13,7 +13,7 @@ use crate::hub_client::Endpoint;
 use crate::hub_client::work::{DeviceWork, Reader, Request};
 use crate::projects::ProjectRange;
 use crate::usage::{DevicesWork, HomeSession, SessionCost, WorkReport};
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use eframe::egui::{self, Align2, Context, Ui, pos2, vec2};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -138,65 +138,15 @@ pub(super) struct Device {
 }
 
 /// What the Dashboard shows below the total of the devices.
-#[derive(Clone)]
+#[derive(Default)]
 pub(super) struct Frame {
     /// `None` until it is known.
     pub work: Option<Arc<DevicesWork>>,
     pub error: bool,
     /// What runs on this computer, if it is one of the devices.
     pub live: Arc<[HomeSession]>,
-    /// Whether the range includes what runs now.
-    pub current: bool,
     pub aliases: Aliases,
     pub devices: Vec<Device>,
-}
-
-impl PartialEq for Frame {
-    fn eq(&self, other: &Self) -> bool {
-        self.work.as_ref().map(Arc::as_ptr) == other.work.as_ref().map(Arc::as_ptr)
-            && self.error == other.error
-            && self.live == other.live
-            && self.current == other.current
-            && self.aliases == other.aliases
-            && self.devices == other.devices
-    }
-}
-
-impl Frame {
-    pub(super) fn draw(
-        &self,
-        ui: &mut Ui,
-        usage: &DeviceUsage,
-        display: currency::Display,
-        list: &mut dashboard_work::View,
-        details: &mut dashboard_details::View,
-    ) {
-        let report = self.work.as_ref().map(|work| &work.report);
-        let data = Data {
-            report,
-            error: self.error,
-            totals: report.map(|report| report.projects.totals),
-            range_cost: usage.price,
-            parts: usage.parts,
-            attribution: None,
-            live: &self.live,
-            current: self.current,
-            rate: None,
-            aliases: &self.aliases,
-            devices: Some(&self.devices),
-            display,
-            now: Utc::now(),
-        };
-        list.rows.update(&data);
-        if let Some((item, opener)) = list.draw(ui, &data) {
-            details.open(item, opener);
-        }
-        if self.work.as_ref().is_some_and(|work| work.partial) {
-            ui.add_space(6.0);
-            ui.small(desktop_locale::text(ui, Text::DashboardPartialDevices));
-        }
-        details.draw(ui, &data, &list.rows);
-    }
 }
 
 pub(super) fn device_mark(ui: &Ui, device: &Device) -> Mark {
