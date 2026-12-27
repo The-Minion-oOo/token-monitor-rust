@@ -16,6 +16,7 @@ pub(super) struct For<'a> {
     pub device: &'a str,
     pub sharing: SessionSharing,
     pub details: bool,
+    pub lifetime_history: bool,
     pub connection: uuid::Uuid,
     /// The longest time between two uploads.
     pub interval: Duration,
@@ -39,8 +40,11 @@ impl Known<'_> {
             return None;
         }
         let interval = self.interval.max(to.interval);
-        let mut summary =
-            crate::hub_wire::sender_device(to.device, self.usage, self.stamp, interval);
+        let mut usage = self.usage;
+        if !to.lifetime_history {
+            usage.archive = None;
+        }
+        let mut summary = crate::hub_wire::sender_device(to.device, usage, self.stamp, interval);
         let tracks = |tool| !self.untracked.contains(&tool);
         crate::hub_wire::name_tracked(&mut summary, tracks);
         if let Some(limits) = to.limits {

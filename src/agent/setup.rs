@@ -237,6 +237,7 @@ fn choose<A: Ask>(
     )?];
     if settings.role != Some(role) {
         settings.limits_spend = false;
+        settings.share_lifetime_history = false;
     }
     settings.role = Some(role);
     if role.serves() {
@@ -317,10 +318,12 @@ fn own_hub<A: Ask>(
     if let Some(secret) = own_secret(questions, settings.own_secret.is_some(), private)? {
         settings.own_secret = Some(Secret::new(&secret)?);
         settings.limits_spend = false;
+        settings.share_lifetime_history = false;
     }
     let bind = SocketAddrV4::new(ip, port);
     if saved != Some(bind) {
         settings.limits_spend = false;
+        settings.share_lifetime_history = false;
     }
     settings.bind = bind.to_string();
     HubSettings::new(&settings.bind, "generated".to_owned())?;
@@ -387,6 +390,7 @@ fn remote_hub<A: Ask>(
         let entered = questions.secret(saved.is_some())?;
         if !same_hub || entered.is_some() {
             settings.limits_spend = false;
+            settings.share_lifetime_history = false;
         }
         settings.secret = match entered {
             Some(secret) => Some(Secret::new(&secret)?),
@@ -695,6 +699,7 @@ mod tests {
                 hub: "https://original.example".into(),
                 secret: Some(Secret::new("generated-first").unwrap()),
                 limits_spend: true,
+                share_lifetime_history: true,
                 ..Settings::default()
             };
             let mut script = Script {
@@ -707,6 +712,7 @@ mod tests {
             };
             remote_hub(&mut questions, &mut settings, &computer).unwrap();
             assert_eq!(settings.limits_spend, retained, "{address}");
+            assert_eq!(settings.share_lifetime_history, retained, "{address}");
             assert!(script.answers.is_empty());
         }
     }

@@ -186,10 +186,27 @@ impl HistoryDocument {
         let monthly = normalize_rows(&raw["monthly"], "month", true);
         let mut wire =
             json!({"daily":daily, "monthly":monthly, "summary":{"activeDaysComplete":false}});
-        for field in ["activeDays", "totalTokens"] {
+        for field in [
+            "activeDays",
+            "activeTimeMs",
+            "currentStreak",
+            "longestStreak",
+            "messages",
+            "peakDayTokens",
+            "totalTokens",
+            "unpricedTokens",
+        ] {
             if let Some(value) = count(&raw["summary"][field]) {
                 wire["summary"][field] = value.into();
             }
+        }
+        if let Some(value) = cost(&raw["summary"]["totalCost"]) {
+            wire["summary"]["totalCost"] = json!(value);
+        }
+        if let Some(model) = raw["summary"]["favoriteModel"].as_str() {
+            let model =
+                (!model.is_empty()).then(|| crate::scanner_report::canonical_model_label(model));
+            wire["summary"]["favoriteModel"] = model.as_deref().unwrap_or("").into();
         }
         // The yearly recap of a device tells its longest run and its most sessions at once.
         if raw["summary"]["timeMetrics"].is_object() {
@@ -237,7 +254,7 @@ impl HistoryDocument {
                 day.is_some_and(|day| window.contains(&day))
             })
             .collect();
-        let mut months = months(days.iter().copied());
+        let mut months = months(days.iter().copied()).0;
         // A month in the history can have more than its days.
         for row in rows(&previous.wire["monthly"]) {
             if let Some((month, row)) = row_key(row, "month").zip(row.as_object()) {
@@ -687,7 +704,12 @@ pub(super) fn aggregate(sources: &[Source<'_>], today: NaiveDate) -> Value {
             })
         });
     let (compact, bad_compact) = if complete {
-        merge_rows(&histories, "dailyTotals", "date", None)
+        merge_rows(
+            &histories,
+            "dailyTotals",
+            "date",
+            Some((NaiveDate::MIN, today)),
+        )
     } else {
         (Vec::new(), false)
     };
@@ -701,23 +723,109 @@ pub(super) fn aggregate(sources: &[Source<'_>], today: NaiveDate) -> Value {
                 .filter(|sum| *sum <= i64::MAX as u64)
         })
         .flatten();
-    let total_cost = monthly
-        .iter()
-        .filter_map(|row| cost(&row["cost"]))
-        .sum::<f64>();
+    let mut summary = summary(&daily, &monthly, active, today, complete);
+    summary["totalTokens"] = json!(total_tokens);
     let mut wire = json!({
-        "daily":daily, "monthly":monthly, "coverage":coverage,
-        "summary": {
-            "totalTokens":total_tokens, "totalCost":total_cost,
-            "activeDaysComplete":complete,
-            "activeDays":active.iter().filter(|row| count(&row["tokens"]).unwrap_or(0) > 0).count(),
-            "peakDayTokens":active.iter().filter_map(|row| count(&row["tokens"])).max().unwrap_or(0),
-        },
+        "daily":daily, "monthly":monthly, "coverage":coverage, "summary":summary,
     });
     if complete {
         wire["dailyTotals"] = compact.into();
     }
     wire
+}
+
+fn sum_counters(values: impl Iterator<Item = u64>) -> Option<u64> {
+    let mut values = values.peekable();
+    values.peek()?;
+    values
+        .try_fold(0_u64, |sum, value| sum.checked_add(value))
+        .filter(|sum| count(&(*sum).into()).is_some())
+}
+
+fn favorite_model(rows: &[Value]) -> String {
+    let mut models = BTreeMap::new();
+    for (name, value) in rows
+        .iter()
+        .filter_map(|row| row["perModel"].as_object())
+        .flatten()
+    {
+        let Some(tokens) = count(&value["tokens"]).filter(|tokens| *tokens > 0) else {
+            continue;
+        };
+        *models
+            .entry(crate::scanner_report::canonical_model_label(name))
+            .or_insert(0_u128) += u128::from(tokens);
+    }
+    models
+        .into_iter()
+        .max_by(|(a, left), (b, right)| left.cmp(right).then_with(|| b.cmp(a)))
+        .map_or_else(String::new, |(model, _)| model.into_owned())
+}
+
+fn summary(
+    daily: &[Value],
+    monthly: &[Value],
+    active: &[Value],
+    today: NaiveDate,
+    complete: bool,
+) -> Value {
+    let (mut previous, mut run, mut longest) = (None::<NaiveDate>, 0, 0);
+    let (mut days, mut peak) = (0, 0);
+    for row in active {
+        let Some(date) = row["date"]
+            .as_str()
+            .and_then(parse_date)
+            .filter(|date| *date <= today)
+        else {
+            continue;
+        };
+        let tokens = count(&row["tokens"]).unwrap_or(0);
+        if tokens == 0 {
+            continue;
+        }
+        days += 1;
+        peak = peak.max(tokens);
+        run = if date.pred_opt() == previous {
+            run + 1
+        } else {
+            1
+        };
+        longest = longest.max(run);
+        previous = Some(date);
+    }
+    let total_cost = monthly
+        .iter()
+        .filter_map(|row| cost(&row["cost"]))
+        .sum::<f64>();
+    let time = if monthly.is_empty() { daily } else { monthly };
+    let active_time = sum_counters(time.iter().filter_map(|row| count(&row["activeTimeMs"])));
+    let messages = monthly
+        .iter()
+        .filter_map(|row| row["perClient"].as_object())
+        .flat_map(Map::values)
+        .filter_map(|row| count(&row["messages"]));
+    let unpriced = monthly
+        .iter()
+        .filter_map(|row| Some(count(&row["unpricedTokens"])?.min(count(&row["tokens"])?)));
+    let mut result = json!({
+        "totalCost": total_cost,
+        "activeDaysComplete": complete,
+        "activeDays": days,
+        "peakDayTokens": peak,
+        "currentStreak": if previous == Some(today) { run } else { 0 },
+        "longestStreak": longest,
+        "favoriteModel": favorite_model(daily),
+    });
+    if let Some(messages) = sum_counters(messages) {
+        result["messages"] = messages.into();
+    }
+    if let Some(time) = active_time {
+        result["activeTimeMs"] = time.into();
+    }
+    if let Some(unpriced) = sum_counters(unpriced).filter(|tokens| *tokens > 0) {
+        result["unpricedTokens"] = unpriced.into();
+    }
+    result
 }
 
 pub(crate) fn decorate_stats(stats: &mut Value, history: &Value) {
@@ -769,12 +877,14 @@ pub(crate) fn keep_local_preview_attribution(stats: &mut Value, history: &Value)
 }
 
 /// The sum of the days in each month, and how many there are.
-fn months<'a>(
-    daily: impl Iterator<Item = &'a Value>,
-) -> BTreeMap<String, (Map<String, Value>, usize)> {
-    let mut months = BTreeMap::<String, (Map<String, Value>, usize)>::new();
+type Months = BTreeMap<String, (Map<String, Value>, usize)>;
+
+fn months<'a>(daily: impl Iterator<Item = &'a Value>) -> (Months, bool) {
+    let mut months = Months::new();
+    let mut invalid = false;
     for row in daily {
         let Some(day) = row_key(row, "date") else {
+            invalid = true;
             continue;
         };
         let month = &day[..7];
@@ -782,11 +892,12 @@ fn months<'a>(
             .entry(month.into())
             .or_insert_with(|| (Map::from_iter([("month".into(), month.into())]), 0));
         if add_fields(total, row.as_object().unwrap()).is_none() {
+            invalid = true;
             continue;
         }
         *observed += 1;
     }
-    months
+    (months, invalid)
 }
 
 /// The histories of several devices as one.
@@ -803,33 +914,118 @@ pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
 }
 
 /// The daily rows of one device with the months that they cover completely.
+#[cfg(windows)]
 pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
-    let months = months(daily.iter());
+    let (months, _) = months(daily.iter());
     // The local collector may have only part of the first or newest month.
-    let through = today.to_string();
     let monthly = months
         .into_iter()
-        .filter_map(|(month, (row, observed))| {
-            let first = parse_date(&format!("{month}-01"))?;
-            let last = first
-                .checked_add_months(chrono::Months::new(1))?
-                .pred_opt()?
-                .min(today);
-            let expected = 1 + last.signed_duration_since(first).num_days();
-            (month.as_str() <= &through[..7] && i64::try_from(observed).ok()? == expected)
-                .then_some(row)
-        })
+        .filter_map(|(month, (row, observed))| covers_month(&month, observed, today).then_some(row))
         .collect::<Vec<_>>();
     let local = json!({"daily":daily,"monthly":monthly});
+    local_preview(&local, today)
+}
+
+fn covers_month(month: &str, observed: usize, today: NaiveDate) -> bool {
+    let Some(first) = parse_date(&format!("{month}-01")).filter(|date| *date <= today) else {
+        return false;
+    };
+    first
+        .checked_add_months(chrono::Months::new(1))
+        .and_then(|next| next.pred_opt())
+        .is_some_and(|last| {
+            let expected = 1 + last.min(today).signed_duration_since(first).num_days();
+            i64::try_from(observed) == Ok(expected)
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn local_preview(local: &Value, today: NaiveDate) -> Value {
     aggregate(
         &[Source {
-            history: Some(&local),
+            history: Some(local),
             zero_usage: false,
             reports_current: true,
             cutoff: None,
         }],
         today,
     )
+}
+
+/// Keeps the rich daily window separate from the lifetime month and date totals.
+pub(crate) fn upload_parts(daily: Vec<Value>, today: NaiveDate, complete: bool) -> Option<Value> {
+    let (monthly, invalid) = months(daily.iter());
+    if invalid {
+        return None;
+    }
+    let monthly: Vec<_> = monthly
+        .into_iter()
+        .filter_map(|(month, (row, observed))| {
+            (complete || covers_month(&month, observed, today)).then_some(Value::Object(row))
+        })
+        .collect();
+    let compact = complete.then(|| daily.iter().filter_map(compact_day).collect::<Vec<_>>());
+    let first = activity_start(today);
+    let daily: Vec<_> = daily
+        .into_iter()
+        .filter(|row| {
+            row["date"]
+                .as_str()
+                .and_then(parse_date)
+                .is_some_and(|date| (first..=today).contains(&date))
+        })
+        .collect();
+    let mut wire = json!({"daily": daily, "monthly": monthly});
+    if let Some(compact) = compact {
+        wire["dailyTotals"] = compact.into();
+    }
+    Some(wire)
+}
+
+fn compact_day(row: &Value) -> Option<Value> {
+    let mut value = number_fields(row)?;
+    value.retain(|name, _| {
+        matches!(
+            name.as_str(),
+            "tokens" | "cost" | "activeTimeMs" | "unpricedTokens"
+        )
+    });
+    value.insert("date".into(), row["date"].clone());
+    Some(Value::Object(value))
+}
+
+/// Adds the live day to the already prepared history through yesterday.
+pub(crate) fn append_today(wire: &mut Value, point: Value, complete: bool) -> Option<()> {
+    let month = &row_key(&point, "date")?[..7];
+    let months = wire["monthly"].as_array_mut()?;
+    if months.last().is_none_or(|row| row["month"] != month) {
+        months.push(json!({"month":month}));
+    }
+    add_fields(months.last_mut()?.as_object_mut()?, point.as_object()?)?;
+    if complete {
+        wire["dailyTotals"]
+            .as_array_mut()?
+            .push(compact_day(&point)?);
+    } else {
+        wire.as_object_mut()?.remove("dailyTotals");
+    }
+    wire["daily"].as_array_mut()?.push(point);
+    Some(())
+}
+
+pub(crate) fn summarize_upload(history: &mut Value, today: NaiveDate) {
+    let daily = history["daily"].as_array().map_or(&[][..], |rows| rows);
+    let monthly = history["monthly"].as_array().map_or(&[][..], |rows| rows);
+    let compact = history["dailyTotals"].as_array();
+    let active = compact.map_or(daily, |rows| rows.as_slice());
+    let mut result = summary(daily, monthly, active, today, compact.is_some());
+    if let Some(tokens) = sum_counters(monthly.iter().filter_map(|row| count(&row["tokens"]))) {
+        result["totalTokens"] = tokens.into();
+    }
+    if !monthly.is_empty() {
+        result["favoriteModel"] = favorite_model(monthly).into();
+    }
+    history["summary"] = result;
 }
 
 #[cfg(any(desktop, test))]
@@ -963,6 +1159,47 @@ impl RangeHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_lifetime_summary_counts_a_shared_day_once() {
+        let today = parse_date("2027-01-01").unwrap();
+        let recent = |tokens, messages, ms| {
+            json!({
+                "date":"2027-01-01", "tokens":tokens, "activeTimeMs":ms,
+                "perClient":{"codex":{"tokens":tokens,"messages":messages}},
+                "perModel":{"gpt-5":{"tokens":tokens}},
+            })
+        };
+        let older = json!({
+            "date":"2025-12-25","tokens":500,"cost":1.0,"activeTimeMs":1000,
+            "perModel":{"claude-sonnet-4":{"tokens":500}},
+        });
+        let mut a = upload_parts(vec![older, recent(10, 2, 50)], today, true).unwrap();
+        let mut b = upload_parts(vec![recent(40, 4, 400)], today, true).unwrap();
+        summarize_upload(&mut a, today);
+        summarize_upload(&mut b, today);
+        let sources = [&a, &b].map(|history| Source {
+            history: Some(history),
+            zero_usage: false,
+            reports_current: true,
+            cutoff: None,
+        });
+        let merged = aggregate(&sources, today);
+        assert_eq!(
+            merged["summary"],
+            json!({
+                "activeDaysComplete":true,"activeDays":2,"totalTokens":550,"totalCost":1.0,
+                "activeTimeMs":1450,"messages":6,"favoriteModel":"gpt-5","peakDayTokens":500,
+                "longestStreak":1,"currentStreak":1,
+            })
+        );
+        let mut legacy = sources;
+        legacy[1].reports_current = false;
+        let partial = aggregate(&legacy, today);
+        assert_eq!(partial["summary"]["activeDaysComplete"], false);
+        assert_eq!(partial["summary"]["activeDays"], 1);
+        assert_eq!(partial["summary"]["totalCost"], 1.0);
+    }
 
     fn range_value(report: Value, first: &str, through: &str) -> RangeTotal {
         serde_json::from_value::<RangeHistory>(report)

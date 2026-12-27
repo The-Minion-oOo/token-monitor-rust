@@ -595,6 +595,7 @@ pub(crate) struct LocalUsage {
     lifetime: Option<ModelReport>,
     recent: Option<RecentModelReports>,
     costs: Option<Arc<YearDays>>,
+    archive: Option<Arc<hub_wire::ArchiveHistory>>,
     computer: Arc<str>,
 }
 
@@ -621,6 +622,7 @@ impl LocalUsage {
                 graph_matched: recent.graph_matched,
             }),
             costs: usage.costs.cloned(),
+            archive: usage.archive.cloned(),
             computer: computer.into(),
         }
     }
@@ -632,6 +634,7 @@ impl LocalUsage {
             lifetime: self.lifetime.as_ref(),
             recent: self.recent.as_ref(),
             costs: self.costs.as_ref(),
+            archive: self.archive.as_ref(),
         }
     }
 }

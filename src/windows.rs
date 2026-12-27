@@ -3914,6 +3914,15 @@ impl TrayApp {
                 lifetime: self.lifetime.as_ref(),
                 recent: self.recent_models.as_ref(),
                 costs: year.map(|year| &year.days),
+                archive: self
+                    .lifetime_overview
+                    .as_ref()
+                    .and_then(|all| all.archive.as_ref())
+                    .filter(|_| {
+                        self.android_sync
+                            .as_ref()
+                            .is_some_and(|sync| sync.choices().lifetime_history)
+                    }),
             };
             let usage = crate::hub::LocalUsage::new(self.hub_receiver.computer(), usage);
             hub.publish(usage, observed, self.hub_stale);
@@ -3971,13 +3980,12 @@ impl TrayApp {
                 lifetime: Some(self.lifetime.as_ref()?),
                 recent: Some(self.recent_models.as_ref()?),
                 costs: None,
+                archive: None,
             };
             let interval = self.collection_settings.interval();
             // A Hub can keep the pages of sessions until the totals have another time.
             let at = at + chrono::TimeDelta::milliseconds(1);
-            let mut device = crate::hub_wire::sender_device(id, usage, at, interval);
-            // The Hub keeps the days that it has.
-            device.as_object_mut()?.remove("history");
+            let mut device = crate::hub_wire::sender_periods(id, usage, at, interval);
             // It keeps the earlier limits as well, unless there are others without the spend.
             device["limits"] = self.shared_limits.upload(false)?;
             Some(device)
@@ -4049,6 +4057,10 @@ impl TrayApp {
                 lifetime: self.lifetime.as_ref(),
                 recent: self.recent_models.as_ref(),
                 costs: year.map(|year| &year.days),
+                archive: self
+                    .lifetime_overview
+                    .as_ref()
+                    .and_then(|all| all.archive.as_ref()),
             },
             stamp,
             days: self
@@ -4060,6 +4072,7 @@ impl TrayApp {
             untracked: self.collection_settings.config().untracked,
         });
         let spend = self.hub_receiver.shares_spend();
+        let lifetime_history = self.hub_receiver.shares_lifetime_history();
         self.hub_receiver.offer_usage(
             observed.filter(|_| sends).map(|_| self.hub_usage_version),
             summary,
@@ -4069,6 +4082,7 @@ impl TrayApp {
                     device: id,
                     sharing,
                     details,
+                    lifetime_history,
                     connection,
                     interval: upload_interval,
                     titles: self
@@ -4101,6 +4115,7 @@ impl TrayApp {
                     device,
                     sharing: own.sharing(),
                     details: own.details,
+                    lifetime_history: own.lifetime_history,
                     connection,
                     interval: std::time::Duration::ZERO,
                     titles: None,

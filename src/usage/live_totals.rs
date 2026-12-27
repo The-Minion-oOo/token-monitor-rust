@@ -545,6 +545,8 @@ mod tests {
             activity_prices: BTreeMap::new(),
             year: Some(YearUsage::new(BTreeMap::new())),
             days: None,
+            #[cfg(windows)]
+            archive: None,
             recap_note: None,
         };
         let live = models(&[("gpt-5.4", usage(400, 4.0, 0))]);

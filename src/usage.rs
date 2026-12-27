@@ -503,6 +503,8 @@ pub(crate) struct LifetimeOverview {
     pub year: Option<YearUsage>,
     /// The last year by day and model, when the daily prices are verified.
     pub days: Option<DailyUsage>,
+    #[cfg(windows)]
+    pub archive: Option<Arc<crate::hub_wire::ArchiveHistory>>,
     /// What the recap can only learn about a year during it.
     pub recap_note: Option<(i32, recap::YearNote)>,
 }
@@ -545,6 +547,7 @@ fn lifetime_overview(
     graph: &Graph,
     models: &ModelReport,
     graph_prices_match: bool,
+    #[cfg(windows)] report_complete: bool,
 ) -> Option<LifetimeOverview> {
     let omitted = graph.omitted_daily_active_ms();
     let mut dates = BTreeMap::new();
@@ -651,6 +654,10 @@ fn lifetime_overview(
         activity_prices,
         year: year.map(YearUsage::new),
         days,
+        #[cfg(windows)]
+        archive: (graph_prices_match && report_complete)
+            .then(|| crate::hub_wire::ArchiveHistory::read(graph, models).map(Arc::new))
+            .flatten(),
         recap_note,
     })
 }
@@ -730,6 +737,8 @@ pub(crate) fn parse_lifetime(
 ) -> Result<LifetimeReport, &'static str> {
     let report: ScannerModelReport = serde_json::from_slice(bytes)
         .map_err(|_| "The scanner returned an unreadable All Time report.")?;
+    #[cfg(windows)]
+    let report_complete = report.entries.left_out().is_empty() && !report.retained_partial;
     let graph: Option<Graph> = graph
         .map(serde_json::from_slice)
         .transpose()
@@ -738,7 +747,15 @@ pub(crate) fn parse_lifetime(
         read_model_report_with_coverage(report, graph.iter().flat_map(|g| &g.contributions), day)?;
     let overview = graph
         .as_ref()
-        .and_then(|graph| lifetime_overview(graph, &models, prices_match))
+        .and_then(|graph| {
+            lifetime_overview(
+                graph,
+                &models,
+                prices_match,
+                #[cfg(windows)]
+                report_complete,
+            )
+        })
         .map(Box::new);
     let today = graph
         .as_ref()
@@ -4744,6 +4761,21 @@ exec cat "${0%/*}/$kind.json""#;
             parse_lifetime(&bytes, Some(&serde_json::to_vec(graph).unwrap()), day).unwrap()
         };
         let result = parse(&graph).overview.unwrap();
+        #[cfg(windows)]
+        {
+            assert!(result.archive.is_some());
+            let mut partial = report.clone();
+            partial["retainedPartial"] = true.into();
+            let overview = parse_lifetime(
+                &serde_json::to_vec(&partial).unwrap(),
+                Some(&serde_json::to_vec(&graph).unwrap()),
+                day,
+            )
+            .unwrap()
+            .overview
+            .unwrap();
+            assert!(overview.archive.is_none());
+        }
         assert_eq!(result.today, core_counts(11, 0));
         assert_eq!(
             result.counts,

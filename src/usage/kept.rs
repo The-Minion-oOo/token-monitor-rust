@@ -582,6 +582,8 @@ struct ModelRow<'a> {
 struct ModelRows<'a> {
     group_by: &'static str,
     entries: Vec<ModelRow<'a>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    retained_partial: bool,
 }
 
 #[derive(Deserialize)]
@@ -733,6 +735,7 @@ fn by_model<'a>(rows: &'a [ScannerRow], addition: Option<&'a Addition>) -> Model
     ModelRows {
         group_by: "client,model",
         entries,
+        retained_partial: false,
     }
 }
 
@@ -2301,7 +2304,8 @@ pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
     let limit = super::SESSION_REPORT_LIMIT;
     let reports: SessionReports = read_live(config, command, limit, read_json, cancelled)?
         .map_err(|_| super::UNREADABLE_OUTPUT)?;
-    let additions = if reports.partial() {
+    let partial = reports.partial();
+    let additions = if partial {
         Vec::new()
     } else {
         config
@@ -2312,11 +2316,15 @@ pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
         let mut additions = additions.iter();
         additions.find(|addition| addition.window.as_deref() == name)
     };
+    let fold = |rows, name| ModelRows {
+        retained_partial: partial,
+        ..by_model(rows, addition(name))
+    };
     let folded = match &reports.entries {
-        Some(rows) => serde_json::to_vec(&by_model(rows, addition(None))),
+        Some(rows) => serde_json::to_vec(&fold(rows, None)),
         None => {
             let windows: BTreeMap<_, _> = (reports.windows.iter())
-                .map(|(name, report)| (name, by_model(&report.entries, addition(Some(name)))))
+                .map(|(name, report)| (name, fold(&report.entries, Some(name))))
                 .collect();
             serde_json::to_vec(&json!({
                 "schemaVersion": reports.schema_version, "windows": windows,

@@ -11,6 +11,7 @@ const LATE_UPLOAD: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Choices {
     pub spend: bool,
+    pub lifetime_history: bool,
     pub sessions: bool,
     pub details: bool,
     pub projects: bool,
@@ -62,13 +63,18 @@ impl OwnHub {
             *self = Self::default();
             return;
         };
+        if let Some(at) = self.remove_again {
+            if at <= Instant::now() {
+                self.remove_again = None;
+                hub.remove_device(device);
+            } else if choices.sessions {
+                return;
+            }
+        }
         if !choices.sessions {
             if self.producer.take().is_some() {
                 self.sent = None;
                 self.remove_again = Some(Instant::now() + LATE_UPLOAD);
-                hub.remove_device(device);
-            } else if self.remove_again.is_some_and(|at| at <= Instant::now()) {
-                self.remove_again = None;
                 hub.remove_device(device);
             }
             return;
@@ -112,6 +118,16 @@ impl OwnHub {
     /// Stops without taking anything back, because another program sends the same usage.
     pub(super) fn leave(&mut self) {
         *self = Self::default();
+    }
+
+    pub(super) fn withdraw_lifetime_history(&mut self, hub: &Hub, device: &str) {
+        if self.sent.is_some_and(|(_, sent)| sent.lifetime_history) {
+            self.producer = None;
+            self.sent = None;
+            self.remove_again = Some(Instant::now() + LATE_UPLOAD);
+            hub.remove_device(device);
+        }
+        hub.reset();
     }
 }
 

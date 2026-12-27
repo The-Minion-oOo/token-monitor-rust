@@ -1,5 +1,5 @@
 use super::appearance::Palette;
-use super::hub_receiver::{SPEND, spend_row};
+use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
 use super::own_hub::Choices;
 use super::secret_clipboard;
 use crate::desktop_locale::{self, Language, fill, phrase};
@@ -44,6 +44,8 @@ struct SavedPairing {
     /// Whether the limits have what was spent from balances.
     #[serde(default)]
     share_spend: bool,
+    #[serde(default)]
+    share_lifetime_history: bool,
     /// What this computer shows of its own sessions on this Hub.
     #[serde(default)]
     share_sessions: bool,
@@ -92,6 +94,7 @@ impl SavedPairing {
     fn choices(&self) -> Choices {
         Choices {
             spend: self.share_spend,
+            lifetime_history: self.share_lifetime_history,
             sessions: self.share_sessions,
             details: self.share_sessions && self.share_details,
             projects: self.share_sessions && self.share_projects,
@@ -100,6 +103,7 @@ impl SavedPairing {
 
     fn choose(&mut self, choices: Choices) {
         self.share_spend = choices.spend;
+        self.share_lifetime_history = choices.lifetime_history;
         self.share_sessions = choices.sessions;
         self.share_details = choices.sessions && choices.details;
         self.share_projects = choices.sessions && choices.projects;
@@ -459,6 +463,7 @@ impl AndroidSync {
             protected_secret,
             accept_titles: self.accepts_titles(),
             share_spend: false,
+            share_lifetime_history: false,
             share_sessions: false,
             share_details: false,
             share_projects: false,
@@ -579,6 +584,7 @@ impl AndroidSync {
         note(ui, "What this computer adds to the Hub it hosts:");
         spend_row(ui, &mut choices.spend);
         note(ui, SPEND);
+        lifetime_history_row(ui, &mut choices.lifetime_history);
         switch_row(ui, "Session usage", &mut choices.sessions);
         note(ui, "Send token counts for each session without its name.");
         ui.add_enabled_ui(choices.sessions, |ui| {
@@ -611,6 +617,7 @@ impl AndroidSync {
             let both = |old, new| old && new;
             saved.choose(Choices {
                 spend: both(old.spend, choices.spend),
+                lifetime_history: both(old.lifetime_history, choices.lifetime_history),
                 sessions: both(old.sessions, choices.sessions),
                 details: both(old.details, choices.details),
                 projects: both(old.projects, choices.projects),
@@ -1006,6 +1013,7 @@ mod tests {
         let mut file = serde_json::to_value(&saved).unwrap();
         let fields = [
             "share_spend",
+            "share_lifetime_history",
             "share_sessions",
             "share_details",
             "share_projects",
@@ -1019,10 +1027,12 @@ mod tests {
         assert_eq!(sync.choices(), Choices::default());
         let labels = rows::drawn(|ui| sync.sessions_ui(ui));
         assert!(labels["Session usage"]);
+        assert!(labels["Lifetime usage history"]);
         assert!(!labels["Session details"] && !labels["Project names"]);
 
         let all = Choices {
             spend: true,
+            lifetime_history: true,
             sessions: true,
             details: true,
             projects: true,
@@ -1040,6 +1050,7 @@ mod tests {
             AndroidSync::open(&profile.0).0.choices(),
             Choices {
                 spend: true,
+                lifetime_history: true,
                 ..Choices::default()
             }
         );
@@ -1053,6 +1064,7 @@ mod tests {
             protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
             accept_titles: false,
             share_spend: false,
+            share_lifetime_history: false,
             share_sessions: false,
             share_details: false,
             share_projects: false,
