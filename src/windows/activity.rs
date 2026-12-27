@@ -317,8 +317,43 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let language = desktop_locale::language(ui);
+    let grid_left = rect.left() + label_width;
     for row in 0..rows {
         let y = rect.top() + row as f32 * (row_height + 4.0);
+        let first = (row * columns * 7).saturating_sub(lead).min(days.len());
+        let end = ((row + 1) * columns * 7)
+            .saturating_sub(lead)
+            .min(days.len());
+        let row_days = &days[first..end];
+        let boundaries = row_days
+            .iter()
+            .enumerate()
+            .filter(|(_, day)| day.date.day() == 1);
+        let opening = row_days.first().filter(|day| day.date.day() != 1);
+        let mut occupied = Vec::new();
+        // Keep actual month boundaries ahead of the partial month at a row's start.
+        for (offset, day) in boundaries.chain(opening.map(|day| (0, day))) {
+            let galley = ui.painter().layout_no_wrap(
+                language.short_month(day.date),
+                egui::FontId::proportional(11.0 * scale),
+                palette.secondary,
+            );
+            let width = galley.size().x;
+            let col = (first + offset + lead) / 7 % columns;
+            let x = (grid_left + col as f32 * pitch).min(rect.right() - width);
+            let right = x + width;
+            let gap = 3.0 * scale;
+            if x >= grid_left
+                && occupied
+                    .iter()
+                    .all(|&(start, end)| right + gap <= start || x >= end + gap)
+            {
+                ui.painter()
+                    .galley(egui::pos2(x, y), galley, palette.secondary);
+                occupied.push((x, right));
+            }
+        }
         let names = phrase(ui, "Mon Tue Wed Thu Fri Sat Sun").split(' ');
         for (weekday, name) in names.enumerate().step_by(2) {
             ui.painter().text(
@@ -333,22 +368,12 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
             );
         }
     }
-    let language = desktop_locale::language(ui);
     for (i, day) in days.iter().enumerate() {
         let week = (i + lead) / 7;
         let col = week % columns;
         let row = week / columns;
-        let x = rect.left() + label_width + col as f32 * pitch;
+        let x = grid_left + col as f32 * pitch;
         let y = rect.top() + row as f32 * (row_height + 4.0);
-        if i == 0 || day.date.day() == 1 || col == 0 && (i + lead).is_multiple_of(7) {
-            ui.painter().text(
-                egui::pos2(x.min(rect.right() - 23.0 * scale), y),
-                egui::Align2::LEFT_TOP,
-                language.short_month(day.date),
-                egui::FontId::proportional(11.0 * scale),
-                palette.secondary,
-            );
-        }
         let weekday = (i + lead) % 7;
         let cell = egui::Rect::from_min_size(
             egui::pos2(x, y + header_height + weekday as f32 * height),
@@ -387,6 +412,69 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_calendar_keeps_the_month_boundaries_without_overlapping_labels() {
+        let (first, today) = calendar_range(NaiveDate::from_ymd_opt(2026, 12, 27).unwrap(), None);
+        let days: Vec<_> = (0..370)
+            .map(|offset| ChartDay {
+                date: first + chrono::Days::new(offset),
+                tokens: None,
+            })
+            .collect();
+        let viewport_scale = 2.0;
+        // 330 physical pixels wide at 200% effective scaling.
+        let viewport =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(330.0, 580.0) / viewport_scale);
+        for (language, text_size) in [
+            (Language::English, TextSize::Standard),
+            (Language::Portuguese, TextSize::Largest),
+        ] {
+            let ctx = egui::Context::default();
+            let profile = tempfile::tempdir().unwrap();
+            let mut locale = desktop_locale::Settings::open(profile.path(), &ctx, true);
+            assert!(locale.choose(language, &ctx));
+            let mut input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(viewport_scale);
+            let mut selected = today;
+            let scale = text_size.factor();
+            let mut output = ctx.run_ui(input, |ui| activity_grid(ui, &days, &mut selected, scale));
+            let months: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.job.sections[0].format.font_id.size == 11.0 * scale =>
+                    {
+                        Some((text.galley.text(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for month in [1, 7] {
+                let date = NaiveDate::from_ymd_opt(today.year(), month, 1).unwrap();
+                let boundary = language.short_month(date);
+                assert!(months.iter().any(|(name, _)| *name == boundary));
+            }
+            for (index, (name, bounds)) in months.iter().enumerate() {
+                assert!(
+                    viewport.contains_rect(*bounds),
+                    "{name} goes outside the grid"
+                );
+                for (other, other_bounds) in &months[index + 1..] {
+                    assert!(!bounds.intersects(*other_bounds), "{name} overlaps {other}");
+                }
+            }
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn home_counts_verified_retained_and_live_dates_once_and_falls_back() {

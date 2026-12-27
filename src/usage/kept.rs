@@ -944,24 +944,21 @@ fn scanned(config: &Config) -> BTreeSet<Tool> {
 }
 
 /// The folder of a tool that can change to one with other sessions.
-fn source(config: &Config, tool: Tool) -> Option<Arc<str>> {
-    let sources = config.history_sources();
-    match tool {
-        Tool::Cursor => sources.cursor,
-        Tool::Antigravity => sources.antigravity,
-        Tool::Amp => sources.amp,
-        _ => None,
-    }
-    .map(Arc::from)
-}
-
 /// The sessions that count with these settings.
 struct Current(HashMap<Tool, Option<Arc<str>>>);
 
 impl Current {
     fn read(config: &Config) -> Self {
-        let tools = [Tool::Cursor, Tool::Antigravity, Tool::Amp];
-        Self(tools.map(|tool| (tool, source(config, tool))).into())
+        let sources = config.history_sources();
+        Self(
+            [
+                (Tool::Cursor, sources.cursor),
+                (Tool::Antigravity, sources.antigravity),
+                (Tool::Amp, sources.amp),
+            ]
+            .map(|(tool, source)| (tool, source.map(Arc::from)))
+            .into(),
+        )
     }
 
     fn has(&self, tool: Tool, kept: &Kept) -> bool {
@@ -1193,7 +1190,9 @@ impl Archive {
                         !id.is_empty()
                             && tools.contains(&tool)
                             && !is_seen(tool, id)
-                            && (kept.gone || state.unseen.contains(&(tool, id.clone())))
+                            && (kept.gone
+                                || (!state.unseen.is_empty()
+                                    && state.unseen.contains(&(tool, id.clone()))))
                     } else {
                         true
                     };
@@ -1726,7 +1725,7 @@ impl State {
                 kept.settle(totals);
             }
             kept.price(totals);
-            kept.source = source(scan.config, key.0);
+            kept.source = current.0.get(&key.0).cloned().flatten();
         }
         self.price(scan, &mut live, &mut found, &recent)?;
         let in_wsl = self.in_wsl(scan, &live);
@@ -2520,7 +2519,8 @@ mod tests {
             assert!(!dated || (life.today.is_some() && life.overview.is_some()));
             let recent = scan_recent_models(config, calendar, || false).unwrap();
             assert!(recent.graph_matched && recent.ranges.len() == 4);
-            let today = scan_today(config, calendar, &AtomicBool::new(false), false).unwrap();
+            let today =
+                scan_today(config, calendar, &AtomicBool::new(false), false, false).unwrap();
             assert_eq!(today.snapshot.total, sum(&recent.today).0);
             let range = ProjectRange::AllTime;
             let projects = project_entries(config, calendar, range, || false).unwrap();
