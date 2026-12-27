@@ -494,8 +494,7 @@ impl Item {
                     cell.title = language.phrase("Today's usage").into();
                 }
                 let usage = facts.range(period);
-                if let Some(totals) = usage.totals {
-                    let total = totals.into_iter().sum::<u128>();
+                if let Some((totals, total)) = usage.totals.zip(usage.tokens()) {
                     cell.value = facts.compact.tray_count(total);
                     cell.rows.push(cards::total(facts.compact, total));
                     cell.rows
@@ -806,7 +805,7 @@ fn window_menu(ui: &mut Ui, provider: Provider, chosen: &mut Choice, quotas: &[Q
 }
 
 fn cost_row(language: Language, usage: &RangeUsage<'_>, style: &Style) -> Option<String> {
-    let total = usage.totals?.into_iter().sum::<u128>();
+    let total = usage.tokens()?;
     let (label, _, unpriced) = estimated_cost(usage.pricing?, style.currency, language);
     Some(if unpriced > 0 && unpriced < total {
         format!("{label} {}", language.phrase("(partial)"))

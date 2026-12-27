@@ -326,6 +326,7 @@ impl SessionView {
         (*day == today && *range == self.range).then_some(Headline {
             tokens: known.then_some(total.tokens),
             cost: Ok((total.cost_usd, total.unpriced)),
+            devices: Default::default(),
         })
     }
 
@@ -4724,6 +4725,7 @@ mod tests {
         let headline = Headline {
             tokens: Some(123_456_789_012),
             cost: Ok((123_456.123_456, 1)),
+            devices: Default::default(),
         };
         let root = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(root.path()).display();

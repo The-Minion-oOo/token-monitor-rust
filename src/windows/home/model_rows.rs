@@ -38,7 +38,8 @@ impl ModelTotals {
 
 pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str, ModelTotals> {
     let mut models = BTreeMap::new();
-    for (tool, rows) in &report.models {
+    let tools = report.models.iter().map(|(tool, rows)| (Some(*tool), rows));
+    for (tool, rows) in tools.chain([(None, &report.unsorted.models)]) {
         for (model, usage) in rows {
             let tokens = usage.tokens.total();
             if tokens == 0 && usage.cost_usd == 0.0 {
@@ -56,7 +57,7 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
             combined.tokens += u128::from(tokens);
             combined.cost_usd += usage.cost_usd;
             combined.unpriced += u128::from(usage.unpriced_tokens);
-            if *tool == Tool::Codex {
+            if tool == Some(Tool::Codex) {
                 combined.codex += u128::from(tokens);
             }
         }
@@ -75,7 +76,7 @@ pub(in crate::windows) fn model_mark(model: &str, codex_only: bool) -> Mark<'sta
 }
 
 fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
-    let total: u128 = report.tool_totals().into_iter().sum();
+    let total = report.total_tokens();
     if total == 0 {
         return Vec::new();
     }
@@ -151,6 +152,7 @@ mod tests {
     #[test]
     fn model_shares_use_all_tokens_and_merge_a_model_across_tools() {
         let report = ModelReport {
+            unsorted: Default::default(),
             day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
             tools: BTreeMap::from([(Tool::Claude, usage(200)), (Tool::Codex, usage(400))]),
             models: BTreeMap::from([
@@ -202,6 +204,7 @@ mod tests {
             let mut models = BTreeMap::from([(Tool::Codex, unknown(usage(90)))]);
             models.extend(claude.map(|usage| (Tool::Claude, unknown(usage))));
             let report = ModelReport {
+                unsorted: Default::default(),
                 timing: Default::default(),
                 day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
                 tools: BTreeMap::new(),
@@ -223,6 +226,7 @@ mod tests {
     #[test]
     fn home_model_limit_caps_the_ranked_list_at_fifty() {
         let report = ModelReport {
+            unsorted: Default::default(),
             day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
             tools: BTreeMap::from([(Tool::Codex, usage((1..=55).sum()))]),
             models: BTreeMap::from([(

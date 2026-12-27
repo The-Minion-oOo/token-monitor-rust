@@ -226,7 +226,7 @@ impl Layout {
                 rows.push(self.usage_row(
                     language,
                     period.into(),
-                    usage.totals.map(|totals| totals.into_iter().sum()),
+                    usage.tokens(),
                     usage.pricing.map(|report| report.pricing_totals()),
                     currency,
                 ));
@@ -1997,7 +1997,11 @@ mod tests {
         let localized = |language, totals, pricing| {
             layout.readouts(
                 language,
-                RangeUsage { totals, pricing },
+                RangeUsage {
+                    totals,
+                    pricing,
+                    shared: None,
+                },
                 display,
                 None,
                 false,
@@ -2009,6 +2013,7 @@ mod tests {
             ["Today · Usage unavailable · Cost unavailable"]
         );
         let report = ModelReport {
+            unsorted: Default::default(),
             day: Utc::now().date_naive(),
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -2019,6 +2024,7 @@ mod tests {
             ["Today · 0 tokens · $0.00"]
         );
         let priced = ModelReport {
+            unsorted: Default::default(),
             tools: BTreeMap::from([(
                 Tool::Codex,
                 ModelUsage {

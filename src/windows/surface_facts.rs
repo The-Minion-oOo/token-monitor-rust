@@ -168,6 +168,7 @@ pub(super) mod tests {
             unpriced_tokens: 0,
         };
         let lifetime = ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: [
                 (Tool::Codex, price(1_000_000, 10.0)),
@@ -195,6 +196,7 @@ pub(super) mod tests {
         ];
         read(&Facts {
             usage: UsageView {
+                others: None,
                 today,
                 snapshot: Some(&snapshot),
                 history: None,

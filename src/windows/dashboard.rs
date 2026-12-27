@@ -475,7 +475,9 @@ pub(super) fn same_report<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
 
 impl PartialEq for ChartDay {
     fn eq(&self, other: &Self) -> bool {
-        self.date == other.date && self.tokens == other.tokens
+        self.date == other.date
+            && self.tokens == other.tokens
+            && self.other_tokens == other.other_tokens
     }
 }
 
@@ -1558,6 +1560,7 @@ mod tests {
     fn scoped_dashboard_ranges_select_their_own_pricing_reports() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
         let report = |offset| crate::usage::ModelReport {
+            unsorted: Default::default(),
             day: today + chrono::Days::new(offset),
             tools: Default::default(),
             models: Default::default(),
@@ -1632,6 +1635,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let blank_report = || ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -1663,6 +1667,7 @@ mod tests {
             ranges: Vec::new(),
         };
         let usage = UsageView {
+            others: None,
             today,
             snapshot: Some(&snapshot),
             history: None,
@@ -1671,14 +1676,17 @@ mod tests {
         };
         let mut days = [
             ChartDay {
+                other_tokens: 0,
                 date: retained,
                 tokens: Some(core_counts(35, 0)),
             },
             ChartDay {
+                other_tokens: 0,
                 date: earlier,
                 tokens: Some(core_counts(50, 0)),
             },
             ChartDay {
+                other_tokens: 0,
                 date: today,
                 tokens: Some(core_counts(120, 0)),
             },
@@ -1726,6 +1734,7 @@ mod tests {
         let day = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
         let next = day.succ_opt().unwrap();
         let model_report = || ModelReport {
+            unsorted: Default::default(),
             day: next,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -1874,6 +1883,7 @@ mod tests {
             sessions: Vec::new(),
         };
         let model_report = || ModelReport {
+            unsorted: Default::default(),
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -1911,6 +1921,7 @@ mod tests {
             graph_matched: true,
             ranges: Vec::new(),
             today: ModelReport {
+                unsorted: Default::default(),
                 tools: snapshot
                     .tools
                     .iter()
@@ -2051,10 +2062,12 @@ mod tests {
         let second = first.succ_opt().unwrap();
         let days = [
             ChartDay {
+                other_tokens: 0,
                 date: first,
                 tokens: Some(crate::usage::core_counts(240, 290)),
             },
             ChartDay {
+                other_tokens: 0,
                 date: second,
                 tokens: Some(crate::usage::core_counts(60, 90)),
             },

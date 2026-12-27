@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+use super::DeviceReport;
 use super::Published;
 use super::history::{self, HistoryDocument, HistoryUpdate, Source};
 use super::limits;
@@ -493,6 +495,7 @@ pub(crate) struct DeviceSummary {
     accounting: [Option<DeviceAccounting>; 3],
     tools: [Box<[DeviceTool]>; 3],
     models: [Option<Box<[ModelTotal]>>; 3],
+    reports: [Option<DeviceReport>; 3],
     ends_at: [Option<DateTime<Utc>>; 2],
 }
 
@@ -623,6 +626,25 @@ impl DeviceAccounting {
         Some(Self::read_fields(row, tokens, &row["clients"]))
     }
 
+    pub(crate) fn usd(&self) -> f64 {
+        let usd = self.cost_usd.as_ref();
+        usd.and_then(serde_json::Number::as_f64).unwrap_or(0.0)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn unknown_components(&self) -> u64 {
+        let known = [self.cache_read, self.cache_write, self.output]
+            .into_iter()
+            .flatten()
+            .fold(0, u64::saturating_add);
+        let remaining = self.tokens.saturating_sub(known);
+        match self.unclassified {
+            Some(value) if value > 0 => value.min(remaining),
+            _ if !self.token_components => remaining,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn read_day(row: &Value) -> Option<Self> {
         let tokens = count(&row["tokens"])?;
         let mut usage = Self::read_fields(row, tokens, &row["perClient"]);
@@ -679,6 +701,19 @@ impl DeviceSummary {
     pub(crate) fn tools(&self, period: &str) -> &[DeviceTool] {
         let index = PERIODS.iter().position(|&key| key == period);
         index.map_or(&[], |index| &self.tools[index])
+    }
+
+    /// Whether the device never used anything, so that it has no history to wait for.
+    #[cfg(windows)]
+    pub(crate) fn unused(&self) -> bool {
+        let known = self.raw_accounting("allTime");
+        known.is_some_and(|usage| usage.tokens == 0)
+    }
+
+    /// The tools and models behind `accounting` for the same period, with their costs.
+    pub(crate) fn report(&self, period: &str) -> Option<&DeviceReport> {
+        let index = PERIODS.iter().position(|&key| key == period)?;
+        self.reports[index].as_ref()
     }
 
     /// The models behind `accounting` for the same period, when they are complete.
@@ -762,11 +797,15 @@ impl DeviceSummary {
         let Some(devices) = devices.as_array() else {
             return Vec::new();
         };
+        let mut seen = BTreeSet::new();
         devices
             .iter()
             .filter_map(|row| {
                 let id = row["deviceId"].as_str()?;
                 if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                    return None;
+                }
+                if !seen.insert(id) {
                     return None;
                 }
                 let received_at = time(&row["receivedAt"]).or_else(|| time(&row["updatedAt"]));
@@ -788,6 +827,7 @@ impl DeviceSummary {
                     accounting: PERIODS.map(|key| period(key).and_then(DeviceAccounting::read)),
                     tools: PERIODS.map(|key| period(key).map(DeviceTool::read).unwrap_or_default()),
                     models: PERIODS.map(|key| period(key).and_then(model_totals)),
+                    reports: PERIODS.map(|key| period(key).and_then(DeviceReport::period)),
                     ends_at: std::array::from_fn(|index| {
                         time(&row["periodWindows"][PERIODS[index]]["endsAt"])
                     }),
@@ -852,7 +892,7 @@ fn display_text(value: &Value, limit: usize) -> Option<String> {
     clean(value.as_str()?, limit)
 }
 
-fn clean(value: &str, limit: usize) -> Option<String> {
+pub(super) fn clean(value: &str, limit: usize) -> Option<String> {
     let value: String = value
         .trim()
         .chars()
@@ -870,7 +910,7 @@ pub(super) fn cost(value: &Value) -> Option<f64> {
     value.as_f64().filter(|&n| n.is_finite() && n >= 0.0)
 }
 
-fn field<'a>(source: &'a Value, key: &str, alias: &str) -> &'a Value {
+pub(super) fn field<'a>(source: &'a Value, key: &str, alias: &str) -> &'a Value {
     source
         .get(key)
         .filter(|value| !value.is_null())

@@ -1089,13 +1089,11 @@ impl Reader<'_> {
                     (true, tool) => tool,
                 };
                 let text = if row.metric == Metric::Tokens {
-                    usage
-                        .totals
-                        .map(|totals| match only {
-                            Some(tool) => totals[tool.index()],
-                            None => totals.into_iter().sum(),
-                        })
-                        .map(|total| compact.tray_count(total))
+                    match only {
+                        Some(tool) => usage.totals.map(|totals| totals[tool.index()]),
+                        None => usage.tokens(),
+                    }
+                    .map(|total| compact.tray_count(total))
                 } else {
                     // There is no room to mark a partial cost.
                     let price = usage.pricing.map(|report| match only {

@@ -32,6 +32,7 @@ fn report(day: NaiveDate, models: Rows, timing: Option<Counters>) -> Option<Mode
         }
     }
     Some(ModelReport {
+        unsorted: Default::default(),
         day,
         tools,
         models,
@@ -456,6 +457,7 @@ mod tests {
         };
         let row = [("gpt-5.4", usage(100, 1.0, 0))];
         let report = |timing| ModelReport {
+            unsorted: Default::default(),
             timing,
             ..models(&row)
         };

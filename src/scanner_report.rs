@@ -591,6 +591,20 @@ pub struct ModelReport {
     /// The part of the usage that has a duration, or `None` when it wasn't read.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub timing: Option<Counters>,
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub unsorted: Unsorted,
+}
+
+/// What other devices report without one of the tools here. This computer has none of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub struct Unsorted {
+    /// Models without the tool that used them. The days of a device name both, but not together.
+    pub models: BTreeMap<String, ModelUsage>,
+    /// The usage of tools that this version doesn't know.
+    pub rest: ModelUsage,
+    /// A device can report a price for the whole range without prices for each tool.
+    pub reported_price: Option<(f64, u128)>,
 }
 
 /// Usage with the time it took to generate. Only this usage counts toward a rate.
@@ -662,8 +676,17 @@ impl ModelReport {
         })
     }
 
+    pub fn total_tokens(&self) -> u128 {
+        let tools = self.tool_totals().into_iter().sum::<u128>();
+        tools + u128::from(self.unsorted.rest.tokens.total())
+    }
+
     pub fn pricing_totals(&self) -> (f64, u128) {
-        self.tools.values().fold((0.0, 0), |(cost, unpriced), row| {
+        if let Some(price) = self.unsorted.reported_price {
+            return price;
+        }
+        let rows = self.tools.values().chain([&self.unsorted.rest]);
+        rows.fold((0.0, 0), |(cost, unpriced), row| {
             (
                 cost + row.cost_usd,
                 unpriced + u128::from(row.unpriced_tokens),
@@ -1044,6 +1067,7 @@ fn read_model_report_inner<'a>(
     }
     let timing = Some(timing);
     let report = ModelReport {
+        unsorted: Default::default(),
         day,
         tools,
         models,

@@ -25,6 +25,8 @@ pub(super) struct HubProfile {
     protected_secret: Vec<u8>,
     #[serde(default)]
     share_usage: bool,
+    #[serde(default, skip_serializing_if = "is_off")]
+    download_history: bool,
     /// What was spent from balances. An earlier yes to usage was only about what is left.
     #[serde(default)]
     share_spend: bool,
@@ -37,6 +39,10 @@ pub(super) struct HubProfile {
     share_projects: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title_grant: Option<TitleGrant>,
+}
+
+fn is_off(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -662,6 +668,23 @@ impl Profiles {
             .any(|profile| profile.id == id && profile.share_spend)
     }
 
+    pub(super) fn downloads_history(&self, id: u64) -> bool {
+        self.hubs()
+            .iter()
+            .any(|profile| profile.id == id && profile.download_history)
+    }
+
+    pub(super) fn download_history(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
+        if profile.download_history != enabled {
+            profile.download_history = enabled;
+            self.install(next)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn share_spend(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
         let mut next = self.file.clone().ok_or(READ_ERROR)?;
         let index = next.index(id)?;
@@ -1013,6 +1036,7 @@ impl Profiles {
             address: address.into(),
             protected_secret: Vec::new(),
             share_usage: false,
+            download_history: false,
             share_spend: false,
             share_sessions: false,
             share_details: false,
@@ -1035,6 +1059,7 @@ impl Profiles {
                 .ok_or("Enter the secret for this Hub address.")?;
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
+            record.download_history = saved.download_history;
             record.share_spend = saved.share_spend;
             record.share_sessions = saved.share_sessions;
             record.share_details = saved.share_details;
@@ -1273,6 +1298,27 @@ mod tests {
             .save(Some(id), "Moved", SECOND, "fixture-second-secret")
             .unwrap();
         assert!(!profiles.shares_details(id));
+    }
+
+    #[test]
+    fn additional_history_is_off_by_default_and_belongs_to_the_saved_hub() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (first, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        let (second, _) = profiles
+            .save(None, "Second", SECOND, "fixture-second-secret")
+            .unwrap();
+        assert!(!profiles.downloads_history(first) && !profiles.downloads_history(second));
+        profiles.download_history(first, true).unwrap();
+        profiles.save(Some(first), "Renamed", FIRST, "").unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.downloads_history(first) && !profiles.downloads_history(second));
+        profiles
+            .save(Some(first), "Renamed", FIRST, "fixture-new-secret")
+            .unwrap();
+        assert!(!profiles.downloads_history(first));
     }
 
     #[test]

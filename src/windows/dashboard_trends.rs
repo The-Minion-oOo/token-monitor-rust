@@ -418,7 +418,11 @@ fn day_before(
         [recent, retained]
     };
     let tokens = super::saved_tokens(first, date).or_else(|| super::saved_tokens(then, date));
-    ChartDay { date, tokens }
+    ChartDay {
+        date,
+        tokens,
+        other_tokens: 0,
+    }
 }
 
 impl TrayApp {

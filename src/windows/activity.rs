@@ -1,4 +1,5 @@
 use super::activity_home::HomeActivity;
+use super::all_devices::AllDevices;
 use super::appearance::{Palette, TextSize, muted};
 use super::dashboard_trends::ExtendedRange;
 use super::{BenchmarkEvent, ChartDay, data_card, emit_benchmark, saved_tokens, snapshot_totals};
@@ -66,6 +67,7 @@ impl ActivityView {
             .iter_days()
             .take_while(|day| *day <= today)
             .map(|date| ChartDay {
+                other_tokens: 0,
                 date,
                 tokens: if date == today {
                     today_tokens
@@ -134,8 +136,9 @@ impl ActivityView {
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
         lifetime_dates: Option<&[NaiveDate]>,
+        others: Option<&AllDevices>,
     ) -> HomeActivity {
-        let (ready, days) = self.days(
+        let (ready, mut days) = self.days(
             crate::calendar::activity_scan_start(today),
             today,
             recent,
@@ -149,13 +152,23 @@ impl ActivityView {
                     .last()
                     .is_some_and(|day| day.date == today && day.total().is_some_and(|n| n > 0))
                     && live.binary_search(&today).is_err();
+                let known = |day: &NaiveDate| {
+                    live.binary_search(day).is_ok()
+                        || (*day < today && retained.contains(day))
+                        || (*day == today && retained_today)
+                };
+                let others = others.into_iter().flat_map(AllDevices::dates);
                 live.len()
                     + usize::from(retained_today)
+                    + others.filter(|day| !known(day)).count()
                     + retained
                         .iter()
                         .filter(|day| **day < today && live.binary_search(day).is_err())
                         .count()
             });
+        if let Some(others) = others {
+            others.add_days(&mut days);
+        }
         HomeActivity::new(days, ready, self.loading, self.warning, lifetime_days)
     }
 
@@ -418,6 +431,7 @@ mod tests {
         let (first, today) = calendar_range(NaiveDate::from_ymd_opt(2026, 12, 27).unwrap(), None);
         let days: Vec<_> = (0..370)
             .map(|offset| ChartDay {
+                other_tokens: 0,
                 date: first + chrono::Days::new(offset),
                 tokens: None,
             })
@@ -484,6 +498,7 @@ mod tests {
         let older_live = today - chrono::Days::new(500);
         let row = DailyTotal::new(today, crate::usage::core_counts(100, 0));
         let days = [ChartDay {
+            other_tokens: 0,
             date: today,
             tokens: Some(row.tokens),
         }];
@@ -499,20 +514,20 @@ mod tests {
             retained_active_dates: Some(Box::new([retained, today])),
         });
         let live = [older_live, today];
-        let current = view.home(today, None, None, Some(&live));
+        let current = view.home(today, None, None, Some(&live), None);
         assert_eq!(current.count(&days, AllTime), Some((AllTime, 3)));
         assert_eq!(current.count(&days, Last12Months), Some((Last12Months, 1)));
-        let unverified = view.home(today, None, None, None);
+        let unverified = view.home(today, None, None, None, None);
         assert_eq!(unverified.count(&days, AllTime), Some((Last12Months, 1)));
-        let removed_live = view.home(today, None, None, Some(&[older_live]));
+        let removed_live = view.home(today, None, None, Some(&[older_live]), None);
         assert_eq!(removed_live.count(&days, AllTime), Some((AllTime, 3)));
         view.update_today(Some(DailyTotal::new(
             today,
             crate::usage::core_counts(0, 0),
         )));
-        let removed_today = view.home(today, None, None, Some(&[older_live]));
+        let removed_today = view.home(today, None, None, Some(&[older_live]), None);
         assert_eq!(removed_today.count(&days, AllTime), Some((AllTime, 2)));
-        let stale = view.home(today.succ_opt().unwrap(), None, None, None);
+        let stale = view.home(today.succ_opt().unwrap(), None, None, None, None);
         assert_eq!(stale.count(&days, AllTime), None);
         view.update(ActivityReport {
             history: history.clone(),
@@ -520,7 +535,7 @@ mod tests {
             retained_active_dates: None,
         });
         assert_eq!(
-            view.home(today, None, None, Some(&live))
+            view.home(today, None, None, Some(&live), None)
                 .count(&days, AllTime),
             Some((Last12Months, 1))
         );
@@ -530,7 +545,7 @@ mod tests {
             retained_active_dates: None,
         });
         assert_eq!(
-            view.home(today, None, None, Some(&live))
+            view.home(today, None, None, Some(&live), None)
                 .count(&days, AllTime),
             None
         );
@@ -603,10 +618,15 @@ mod tests {
         ]
         .into_iter()
         .zip(first.iter_days())
-        .map(|(tokens, date)| ChartDay { date, tokens })
+        .map(|(tokens, date)| ChartDay {
+            date,
+            tokens,
+            other_tokens: 0,
+        })
         .collect();
         assert_eq!(activity_streaks(&days), [1, 3]);
         days.push(ChartDay {
+            other_tokens: 0,
             date: days.last().unwrap().date.succ_opt().unwrap(),
             tokens: Some([0; Tool::ALL.len()]),
         });

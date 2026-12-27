@@ -17,7 +17,7 @@ Open **Settings → Collection → Sources and export** and go to **Data export*
 | `token-monitor-daily.csv` | One row for each day and tool of the last 370 days |
 | `token-monitor-daily-models.csv` | One row for each day and model, with the kinds of tokens |
 
-The button works once all three ranges are known. Model rows need the verified daily prices of the All Time report, so older days whose logs are gone only have their tools. Unlike Javis, a cost that is unknown stays empty, where his files say 0. The files cover this computer and leave out its sessions. I ran a generated export through the Javis v0.114.0 exporter and got the same rows.
+The button works once all three ranges are known. Model rows need the verified daily prices of the All Time report, so older days whose logs are gone only have their tools. Unlike Javis, a cost that is unknown stays empty, where his files say 0. The files leave out sessions. I ran a generated export through the Javis v0.114.0 exporter and got the same rows.
 
 ## One range
 
@@ -28,6 +28,12 @@ Both formats contain the same usage rows. The total and tool rows summarize the 
 CSV uses UTF-8 with a byte-order mark and opens in Excel. JSON includes a schema version and the selected range. All Time covers the available logs, so its date bounds are empty.
 
 To keep both formats updated automatically, turn on **Auto-export to a folder** in the same place. [Windows scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md)
+
+## Devices
+
+With a Hub, **Manual export devices** and **Auto-export devices** choose between **All devices** and **This computer**. Manual exports, new schedules and schedules saved before this setting start with **This computer**. For **All ranges** and other exports that need daily history from a connected Hub, enable [Hub history downloads](WINDOWS_HUB_DEVICES.md#usage-of-every-device) first.
+
+The JSON files say how many `devices` are in them, and never name one. The CSV files keep their columns, so another program can still read them. While the Hub is away, the last known numbers count and the JSON has their time as `othersAsOf`. If another device didn’t send its usage or the daily history needed for the range, a manual export writes nothing and says so. A schedule waits, says why under its settings, and tries again.
 
 ## Compare with Javis
 

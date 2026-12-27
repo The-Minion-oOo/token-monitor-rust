@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+pub(crate) use crate::scanner_report::Unsorted;
 #[cfg(test)]
 pub(crate) use crate::scanner_report::core_counts;
 pub(crate) use crate::scanner_report::{
@@ -560,6 +562,7 @@ impl YearUsage {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ActivityDayPrice {
     pub tokens: ByTool<u64>,
     pub usd: f64,

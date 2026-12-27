@@ -97,6 +97,8 @@ struct Saved {
     application: Option<u64>,
     include_tool: bool,
     include_estimate: bool,
+    /// Counts the other devices on the Hub too.
+    all_devices: bool,
 }
 
 fn application_id(value: &str) -> Option<u64> {
@@ -159,6 +161,11 @@ impl Presence {
 
     pub(crate) fn enabled(&self) -> bool {
         self.saved.enabled && !matches!(self.endpoint, Endpoint::Disabled)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn counts_all(&self) -> bool {
+        self.saved.all_devices
     }
 
     fn claim(&mut self) -> bool {
@@ -260,7 +267,8 @@ impl Presence {
         self.state != previous
     }
 
-    pub(crate) fn settings(&mut self, ui: &mut Ui, today: Option<Today>) {
+    /// `hub` is whether there can be other devices.
+    pub(crate) fn settings(&mut self, ui: &mut Ui, today: Option<Today>, hub: bool) {
         let mut next = self.saved;
         let application = application_id(&self.application_input);
         ui.add_enabled_ui(next.enabled || application.is_some(), |ui| {
@@ -287,6 +295,9 @@ impl Presence {
             });
             rows::switch_row(ui, "Include most-used tool", &mut next.include_tool);
             rows::switch_row(ui, "Include estimated cost", &mut next.include_estimate);
+            if hub {
+                rows::switch_row(ui, "Count all devices", &mut next.all_devices);
+            }
             if let Some(today) = &today {
                 let preview = today.activity(next.include_tool, next.include_estimate);
                 rows::note(ui, "Activity preview");
@@ -301,13 +312,17 @@ impl Presence {
             }
         });
         // Save on a consent or field choice, not on each edit of the application ID.
-        if (next.enabled, next.include_tool, next.include_estimate)
-            != (
-                self.saved.enabled,
-                self.saved.include_tool,
-                self.saved.include_estimate,
-            )
-        {
+        let choices = |saved: &Saved| {
+            let Saved {
+                enabled,
+                include_tool,
+                include_estimate,
+                all_devices,
+                ..
+            } = *saved;
+            [enabled, include_tool, include_estimate, all_devices]
+        };
+        if choices(&next) != choices(&self.saved) {
             self.save(next);
             ui.ctx().request_repaint();
         }

@@ -405,6 +405,7 @@ mod tests {
     fn attribution_ranks_each_metric_and_keeps_the_full_range_denominator() {
         let (codex, claude) = (usage(280, 0.002, 0), usage(210, 0.003, 0));
         let mut report = ModelReport {
+            unsorted: Default::default(),
             day: chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
             tools: [(Tool::Codex, codex), (Tool::Claude, claude)].into(),
             models: [

@@ -32,6 +32,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
+#[cfg(desktop)]
+mod device_report;
 mod devices;
 pub(crate) mod fixed_ranges;
 pub(crate) mod history;
@@ -45,6 +47,8 @@ pub(crate) mod subscriptions;
 pub(crate) mod titles;
 mod tracked;
 mod uploads;
+#[cfg(desktop)]
+pub(crate) use device_report::DeviceReport;
 #[cfg(desktop)]
 pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, DeviceTool};
 

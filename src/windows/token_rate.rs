@@ -431,8 +431,9 @@ fn history_chart(ui: &mut Ui, area: Rect, readings: &[(Instant, f64)], unit: Rat
 impl TrayApp {
     /// The average rate of the range on screen, for the title.
     pub(super) fn average_rate(&self, ui: &Ui) -> Option<String> {
-        let usage = self.current_usage().detail_for_period(
-            self.view_period(self.shown_view()),
+        let view = self.shown_view();
+        let usage = self.usage_for_headline(view).detail_for_period(
+            self.view_period(view),
             self.usage_freshness(),
             &self.retained_history_days,
         );

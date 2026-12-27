@@ -109,6 +109,19 @@ impl Receiver {
                         );
                     }
                 });
+                if let Some(id) = self.active
+                    && !self.sending_to_own_hub()
+                {
+                    let mut download = self.downloads_history();
+                    if switch_row(
+                        ui,
+                        "Download Hub history for all-device views and exports",
+                        &mut download,
+                    ) && let Err(error) = self.profiles.download_history(id, download)
+                    {
+                        self.error = Some(error);
+                    }
+                }
             }
             if let Some(detail) = detail {
                 ui.label(RichText::new(phrase(ui, &detail)).small().color(error));

@@ -505,6 +505,141 @@ pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2
     [device["periods"].take(), history]
 }
 
+/// Adds what another device used to a period of `export`.
+#[cfg(windows)]
+pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::DeviceReport) {
+    let cost = period["costUsd"].as_f64().unwrap_or_default() + more.price.0;
+    let unpriced = u128::from(period["unpricedTokens"].as_u64().unwrap_or_default()) + more.price.1;
+    let components = [
+        ("cacheReadTokens", more.components.cache_read),
+        ("cacheWriteTokens", more.components.cache_write),
+        (
+            "outputTokens",
+            more.components.output + more.components.reasoning,
+        ),
+    ];
+    let components = components.map(|(name, value)| {
+        (
+            name,
+            value.saturating_add(period[name].as_u64().unwrap_or_default()),
+        )
+    });
+    let report = ModelReport {
+        day,
+        tools: more.tools.clone(),
+        models: more.models.clone(),
+        timing: None,
+        unsorted: Default::default(),
+    };
+    if let Some(more) = model_period(&report) {
+        add(period, &more);
+    }
+    let mut fields = ModelFields::default();
+    for (model, usage) in &more.unsorted.models {
+        fields.insert(model, usage);
+    }
+    let rest = more.unsorted.rest;
+    let more = json!({
+        "totalTokens": rest.tokens.total(),
+        "costUsd": rest.cost_usd,
+        "unpricedTokens": rest.unpriced_tokens,
+        "cacheReadTokens": rest.tokens.cache_read,
+        "cacheWriteTokens": rest.tokens.cache_write,
+        "outputTokens": rest.tokens.output + rest.tokens.reasoning,
+        "models": fields.tokens,
+        "modelCosts": fields.costs,
+        "modelUnpricedTokens": fields.unpriced,
+        "modelCacheReads": fields.cache_reads,
+        "modelCacheWrites": fields.cache_writes,
+        "modelOutputs": fields.outputs,
+    });
+    add(period, &more);
+    period["costUsd"] = json!(cost);
+    period["unpricedTokens"] = u64::try_from(unpriced).unwrap_or(u64::MAX).into();
+    for (name, count) in components {
+        period[name] = count.into();
+    }
+}
+
+/// A history row for an export, from a device's current period report.
+#[cfg(windows)]
+pub(crate) fn export_device_day(
+    day: NaiveDate,
+    report: &crate::hub::DeviceReport,
+    accounting: &crate::hub::DeviceAccounting,
+) -> Option<Value> {
+    let usage = Breakdown::priced(&usage_by_tool(&report.tools));
+    let mut row = usage.history_point(day)?;
+    row["tokens"] = accounting.tokens.into();
+    row.as_object_mut()?.remove("cost");
+    let unpriced = accounting.unpriced_tokens.unwrap_or_else(|| {
+        if accounting.cost_usd.is_some() {
+            0
+        } else {
+            accounting.tokens
+        }
+    });
+    add_price(&mut row, accounting.usd(), unpriced);
+    let unknown = accounting.unknown_components();
+    row["unclassifiedTokens"] = unknown.into();
+    row["tokenComponentsAvailable"] = accounting.token_components.into();
+    let components = [
+        ("cacheReadTokens", accounting.cache_read),
+        ("cacheWriteTokens", accounting.cache_write),
+        ("outputTokens", accounting.output),
+    ];
+    for (name, value) in components {
+        match value {
+            Some(value) => row[name] = value.into(),
+            None => {
+                row.as_object_mut()?.remove(name);
+            }
+        }
+    }
+    let models = report.models.values().flat_map(|rows| rows.iter());
+    let loose = report.unsorted.models.iter();
+    row["perModel"] = model_points(models.chain(loose).collect()).into();
+    if unknown != 0 || !accounting.token_components {
+        for kind in ["perClient", "perModel"] {
+            for entry in row[kind]
+                .as_object_mut()
+                .into_iter()
+                .flat_map(Map::values_mut)
+            {
+                for (name, _) in components {
+                    entry.as_object_mut()?.remove(name);
+                }
+                entry["tokenComponentsAvailable"] = false.into();
+                entry["unclassifiedTokens"] = entry["tokens"].clone();
+            }
+        }
+    }
+    Some(row)
+}
+
+/// Adds every number, and keeps a capability only if both have it.
+#[cfg(windows)]
+fn add(sum: &mut Value, more: &Value) {
+    match (sum, more) {
+        (Value::Object(sum), Value::Object(more)) => {
+            for (key, more) in more {
+                match sum.get_mut(key) {
+                    Some(sum) => add(sum, more),
+                    None => _ = sum.insert(key.clone(), more.clone()),
+                }
+            }
+        }
+        (Value::Bool(sum), Value::Bool(more)) => *sum &= more,
+        (sum, more) => {
+            if let (Some(a), Some(b)) = (sum.as_u64(), more.as_u64()) {
+                *sum = a.saturating_add(b).into();
+            } else if let (Some(a), Some(b)) = (sum.as_f64(), more.as_f64()) {
+                *sum = json!(a + b);
+            }
+        }
+    }
+}
+
 /// What each model used on a day, with the usage of all its tools together.
 #[cfg(windows)]
 fn model_points(rows: Vec<(&String, &ModelUsage)>) -> Map<String, Value> {
@@ -1104,6 +1239,7 @@ mod tests {
     #[test]
     fn lifetime_subtotal_and_coverage_are_published_to_android_without_history_inference() {
         let mut lifetime = ModelReport {
+            unsorted: Default::default(),
             day: "2026-12-03".parse().unwrap(),
             models: BTreeMap::new(),
             tools: BTreeMap::from([
@@ -1170,6 +1306,7 @@ mod tests {
             unpriced_tokens,
         };
         let mut lifetime = ModelReport {
+            unsorted: Default::default(),
             day: "2026-12-03".parse().unwrap(),
             tools: BTreeMap::new(),
             models: BTreeMap::from([
@@ -1236,6 +1373,7 @@ mod tests {
                 unpriced_tokens: 0,
             };
             ModelReport {
+                unsorted: Default::default(),
                 day,
                 tools: BTreeMap::from([(Tool::Codex, usage)]),
                 models: BTreeMap::from([(Tool::Codex, BTreeMap::from([(model.into(), usage)]))]),

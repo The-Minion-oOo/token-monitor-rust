@@ -26,6 +26,7 @@ fn report(day: NaiveDate, scale: u64) -> ModelReport {
         (Tool::Claude, "house-model", usage(60_000, 60_000)),
     ];
     let mut report = ModelReport {
+        unsorted: Default::default(),
         day,
         tools: [
             (Tool::Codex, usage(280_000, 0)),
@@ -72,6 +73,7 @@ fn trends() -> Arc<ModelTrends> {
 
 fn activity(trends: &Arc<ModelTrends>) -> activity_stage::Frame {
     let days = trends.first.iter_days().take(370).map(|date| ChartDay {
+        other_tokens: 0,
         date,
         tokens: Some(trends.pricing.as_ref().unwrap().get(&date).map_or(
             core_counts(0, 0),

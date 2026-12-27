@@ -821,6 +821,7 @@ mod tests {
     /// What the scan says about each model over the same range.
     fn model_report(report: &WorkReport) -> ModelReport {
         let mut models = ModelReport {
+            unsorted: Default::default(),
             day: report.projects.day,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
