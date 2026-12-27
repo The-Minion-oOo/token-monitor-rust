@@ -93,6 +93,7 @@ const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const STOPPED: &str = "The scanner stopped before returning a report.";
 const LIVE_THREADS: usize = 4;
+const COLD_START_THREADS: usize = 8;
 const REPORT_LIMIT: u64 = if cfg!(test) {
     1024 * 1024
 } else {
@@ -1130,12 +1131,15 @@ fn scan_today(
     calendar: &Calendar,
     stopping: &AtomicBool,
     live_rate: bool,
+    cold_start: bool,
 ) -> Result<TodayScan, &'static str> {
     let date = calendar.day.to_string();
     let arguments = ["--since", &date, "--until", &date];
     let mut command = report_command(config, &calendar.zone, SESSION_GROUP, arguments);
     let processors = thread::available_parallelism().map_or(1, usize::from);
-    limit_threads(&mut command, processors, |name| std::env::var_os(name));
+    limit_threads(&mut command, processors, cold_start, |name| {
+        std::env::var_os(name)
+    });
     let stopped = || stopping.load(Ordering::Relaxed);
     let report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
         .map_err(|_| "The scanner returned an unreadable report.")?;
@@ -1925,16 +1929,21 @@ impl Output for serde_json::Result<WindowBatch<Report>> {
     }
 }
 
-/// Live scans of today run often. With a thread for each processor they aren't faster and use
-/// more processor time.
+/// Cap repeat scans, and give the first uncached Windows scan more room to paint Today.
 fn limit_threads(
     command: &mut Command,
     processors: usize,
+    cold_start: bool,
     chosen: impl Fn(&str) -> Option<OsString>,
 ) {
+    let limit = if cold_start {
+        COLD_START_THREADS
+    } else {
+        LIVE_THREADS
+    };
     let names = ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"];
-    if processors > LIVE_THREADS && names.iter().all(|name| chosen(name).is_none()) {
-        command.env(names[0], LIVE_THREADS.to_string());
+    if processors > limit && names.iter().all(|name| chosen(name).is_none()) {
+        command.env(names[0], limit.to_string());
     }
 }
 
@@ -2488,6 +2497,7 @@ impl Collector {
         let worker = {
             let left_behind = Arc::clone(&left_behind);
             thread::spawn(move || {
+                let mut uncached_start = cfg!(windows) && previous.is_none();
                 if let Some((worker, updates)) = previous {
                     // A settings change must finish the old scans before loading the new scope.
                     worker.finish(STOP_WAIT);
@@ -2722,6 +2732,7 @@ impl Collector {
                         if let Some(key) = scanner_key(&config)
                             && let Some(cached) = store.load_today(calendar.day, &key)
                         {
+                            uncached_start = false;
                             send(Update::Cached(cached));
                         }
                         send(Update::History {
@@ -2787,7 +2798,9 @@ impl Collector {
                         let revision = rate_requested.load(Ordering::Relaxed);
                         let enabled = revision % 2 == 1;
                         let prices = price_requested.load(Ordering::Relaxed);
-                        let update = scan_today(&config, calendar, &stop_worker, enabled);
+                        let cold_start = std::mem::take(&mut uncached_start);
+                        let update =
+                            scan_today(&config, calendar, &stop_worker, enabled, cold_start);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -3820,12 +3833,12 @@ mod tests {
         config.scanner = root.path().join("missing.exe");
         let calendar = Calendar::read().unwrap();
         let stop = AtomicBool::new(false);
-        assert!(scan_today(&config, &calendar, &stop, false).is_err());
+        assert!(scan_today(&config, &calendar, &stop, false, false).is_err());
 
         config.untracked = Tool::ALL.into();
         config.untracked.remove(&Tool::Cursor);
         config.cursor_error = Some("The export folder can't be read.");
-        let today = scan_today(&config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&config, &calendar, &stop, false, false).unwrap();
         assert_eq!(today.snapshot.total, 0);
         let first = calendar.day - chrono::Days::new(2);
         let days = scan_history(&config, &calendar, Vec::new(), first, || false).unwrap();
@@ -4088,21 +4101,25 @@ mod tests {
     }
 
     #[test]
-    fn live_scans_use_few_threads_unless_the_user_chose_a_number() {
-        let threads = |processors, chosen: Option<&str>| {
+    fn today_scan_limits_preserve_explicit_thread_counts() {
+        let threads = |processors, cold_start, chosen: Option<&str>| {
             let mut command = Command::new("scanner");
-            limit_threads(&mut command, processors, |name| {
+            limit_threads(&mut command, processors, cold_start, |name| {
                 (chosen == Some(name)).then(|| "9".into())
             });
             let mut set = command.get_envs();
             set.next()
                 .and_then(|(_, value)| value?.to_str()?.parse().ok())
         };
-        assert_eq!(threads(5, None), Some(4));
-        assert_eq!(threads(64, None), Some(4));
-        assert_eq!(threads(4, None), None::<u8>);
-        assert_eq!(threads(16, Some("RAYON_NUM_THREADS")), None);
-        assert_eq!(threads(16, Some("RAYON_RS_NUM_CPUS")), None);
+        assert_eq!(threads(5, false, None), Some(4));
+        assert_eq!(threads(64, false, None), Some(4));
+        assert_eq!(threads(4, false, None), None::<u8>);
+        assert_eq!(threads(16, true, None), Some(8));
+        assert_eq!(threads(8, true, None), None);
+        for chosen in ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"] {
+            assert_eq!(threads(16, false, Some(chosen)), None);
+            assert_eq!(threads(16, true, Some(chosen)), None);
+        }
     }
 
     #[test]

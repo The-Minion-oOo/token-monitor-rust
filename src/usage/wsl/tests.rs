@@ -1080,7 +1080,7 @@ fn saved_history_counts_a_session_once_when_the_other_tool_takes_it_over() {
     let mut scan = |fixture: &Fixture| {
         fixture.config.wsl_sources.invalidate();
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
         store.claim(fixture.config.wsl_sources.claims());
         store.record(&today.snapshot).unwrap();
         let mut earlier = today.snapshot;
@@ -1386,7 +1386,7 @@ fn a_stopped_distribution_leaves_live_usage_but_not_history() {
     let mut store = Store::new(&fixture.config.state_root(), "fixture", &calendar.zone);
     let mut scan = |fixture: &Fixture| {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
         let saved = store.record(&today.snapshot).unwrap().tokens;
         (today.snapshot.total, saved.iter().sum::<u64>())
     };
@@ -1424,7 +1424,7 @@ fn kept_usage_stands_for_a_stopped_distribution_and_never_counts_twice() {
     fixture.scanner(&answer("codex", "host", 350), &answer("kilo", "linux", 280));
     let scan = |fixture: &Fixture| {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
         let life = scan_lifetime(&fixture.config, &calendar, || false).unwrap();
         let all: u128 = life.models.tool_totals().iter().sum();
         (today.snapshot.total, all as u64)
@@ -1496,7 +1496,7 @@ fn a_slow_home_does_not_hold_up_windows_or_other_homes() {
     let calendar = Calendar::read().unwrap();
     let scan = || {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
         today.snapshot.total
     };
     let sources = &fixture.config.wsl_sources;
@@ -1531,7 +1531,7 @@ fn a_copied_home_is_scanned_again_only_after_a_change() {
     let calendar = Calendar::read().unwrap();
     let scan = |fixture: &Fixture| {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
         (today.snapshot.total, fixture.copied_scans())
     };
     let notice = |fixture: &Fixture| fixture.config.wsl_sources.notice();
@@ -1731,7 +1731,7 @@ fn a_failed_detection_leaves_the_collector_alone() {
     fixture.copied_report(&copied.to_string());
     let calendar = Calendar::read().unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+    let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
     assert_eq!(today.snapshot.total, 140);
 }
 
@@ -1861,7 +1861,7 @@ fn a_windows_session_counts_once_after_opencode_claims_it() {
     let mut store = saved.store();
     let mut scan = || {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
         crate::usage::claim_sessions(&fixture.config, &mut store);
         store.record(&today.snapshot).unwrap();
         (today.snapshot.total, saved.totals())
@@ -1956,7 +1956,7 @@ fn a_recorded_task_counts_until_codex_logs_it() {
     let mut store = saved.store();
     let mut scan = |config: &Config| {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(config, &calendar, &stop, false)
+        let today = scan_today(config, &calendar, &stop, false, false)
             .unwrap()
             .snapshot;
         crate::usage::claim_sessions(config, &mut store);
@@ -2062,7 +2062,7 @@ fn an_archive_of_the_earlier_scanner_counts_each_session_once() {
     };
     let scan = |config: &Config, store: &mut Store| {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(config, &calendar, &stop, false).unwrap();
+        let today = scan_today(config, &calendar, &stop, false, false).unwrap();
         store.record(&today.snapshot).unwrap();
         let report = crate::usage::scan_activity(config, &calendar, store, || false).unwrap();
         assert_eq!(report.warning, None);
