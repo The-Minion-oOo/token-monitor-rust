@@ -779,6 +779,16 @@ impl Tokens {
         self.reasoning += other.reasoning;
         Ok(())
     }
+
+    pub(crate) fn checked_sub(self, part: Self) -> Option<Self> {
+        Some(Self {
+            input: self.input.checked_sub(part.input)?,
+            output: self.output.checked_sub(part.output)?,
+            cache_read: self.cache_read.checked_sub(part.cache_read)?,
+            cache_write: self.cache_write.checked_sub(part.cache_write)?,
+            reasoning: self.reasoning.checked_sub(part.reasoning)?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1305,11 +1315,19 @@ pub(crate) fn read_model_report<'a>(
     read_model_report_inner(report, dates, day, false).map(|(report, _)| report)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GraphCoverage {
+    Matched,
+    /// Every graph row fits within the corresponding unredacted client and model totals.
+    DatedSubset,
+    Unmatched,
+}
+
 pub(crate) fn read_model_report_with_coverage<'a>(
     report: ScannerModelReport,
     dates: impl Iterator<Item = &'a Contribution>,
     day: NaiveDate,
-) -> Result<(ModelReport, bool), &'static str> {
+) -> Result<(ModelReport, GraphCoverage), &'static str> {
     read_model_report_inner(report, dates, day, false)
 }
 
@@ -1327,7 +1345,7 @@ fn read_model_report_inner<'a>(
     dates: impl Iterator<Item = &'a Contribution>,
     day: NaiveDate,
     require_match: bool,
-) -> Result<(ModelReport, bool), &'static str> {
+) -> Result<(ModelReport, GraphCoverage), &'static str> {
     if report.group_by != "client,model" {
         return Err("The scanner did not return usage by model.");
     }
@@ -1351,6 +1369,7 @@ fn read_model_report_inner<'a>(
     let mut total = Tokens::default();
     let mut total_cost = 0.0;
     let mut graph_matches = true;
+    let mut dated_subset = true;
     let mut timing = Counters::default();
     for row in report.entries {
         let tool = row.client.tool;
@@ -1374,6 +1393,9 @@ fn read_model_report_inner<'a>(
                 return Err("Model details do not match the dated usage graph.");
             }
             graph_matches = false;
+            dated_subset &= graph_price
+                .as_ref()
+                .is_none_or(|graph| tokens.checked_sub(graph.tokens).is_some());
         }
         let (cost_usd, unpriced_tokens) = match covered {
             Some(model) if model.unavailable_tokens == 0 => (cost, 0),
@@ -1413,7 +1435,14 @@ fn read_model_report_inner<'a>(
         models,
         timing,
     };
-    Ok((report, graph_matches))
+    let coverage = if graph_matches {
+        GraphCoverage::Matched
+    } else if dated_subset && prices.is_empty() {
+        GraphCoverage::DatedSubset
+    } else {
+        GraphCoverage::Unmatched
+    };
+    Ok((report, coverage))
 }
 
 #[derive(Deserialize)]

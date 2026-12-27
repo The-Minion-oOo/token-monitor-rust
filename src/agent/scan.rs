@@ -2,8 +2,8 @@ use crate::hub_wire::{
     local_zone, model_period, name_tracked, period_windows, rolling_history, scanned_history,
 };
 use crate::scanner_report::{
-    Counters, Graph, LeftOut, ModelReport, Outline, Rows, ScannerClient, ScannerModelReport,
-    ScannerRow, SessionTime, Tokens, Tool, WholeReports, WindowBatch,
+    Counters, Graph, GraphCoverage, LeftOut, ModelReport, Outline, Rows, ScannerClient,
+    ScannerModelReport, ScannerRow, SessionTime, Tokens, Tool, WholeReports, WindowBatch,
     read_model_report_with_coverage,
 };
 use crate::this_system::{os, platform};
@@ -374,7 +374,12 @@ impl<'a> Scanner<'a> {
                     .flat_map(|row| &row.clients)
                     .all(|row| self.clients.contains(&row.client))
         });
-        Ok(([today, month, all], graph, partial, matched))
+        Ok((
+            [today, month, all],
+            graph,
+            partial,
+            matched == GraphCoverage::Matched,
+        ))
     }
 
     fn windows(&self, zone: &str, day: NaiveDate, group_by: &str) -> Command {

@@ -129,7 +129,7 @@ fn price_today(
                 continue;
             }
             let added = previous.and_then(|row| {
-                let added = subtract(usage.tokens, row.tokens)?.total();
+                let added = usage.tokens.checked_sub(row.tokens)?.total();
                 crate::scanner_report::known_cost(
                     row.cost_usd,
                     row.tokens.total().into(),
@@ -149,16 +149,6 @@ fn price_today(
     Some((report(live.day, models, live.timing)?, known))
 }
 
-fn subtract(from: Tokens, part: Tokens) -> Option<Tokens> {
-    Some(Tokens {
-        input: from.input.checked_sub(part.input)?,
-        output: from.output.checked_sub(part.output)?,
-        cache_read: from.cache_read.checked_sub(part.cache_read)?,
-        cache_write: from.cache_write.checked_sub(part.cache_write)?,
-        reasoning: from.reasoning.checked_sub(part.reasoning)?,
-    })
-}
-
 /// Replaces the `before` reading of Today inside a wider report with `after`.
 fn shift(wide: &ModelReport, before: &ModelReport, after: &ModelReport) -> Option<ModelReport> {
     let mut models = wide.models.clone();
@@ -175,7 +165,7 @@ fn shift(wide: &ModelReport, before: &ModelReport, after: &ModelReport) -> Optio
             let usage = models.get_mut(&tool)?.get_mut(label)?;
             let total = usage.tokens.total();
             let uncovered = total > 0 && usage.unpriced_tokens == total;
-            usage.tokens = subtract(usage.tokens, old.tokens)?;
+            usage.tokens = usage.tokens.checked_sub(old.tokens)?;
             if uncovered {
                 usage.unpriced_tokens = usage.tokens.total();
             } else {
@@ -540,6 +530,8 @@ mod tests {
             counts: OverviewCounts::ZERO,
             peak_tokens: 300,
             active_dates: dates.map(|date| date.parse().unwrap()).into(),
+            #[cfg(windows)]
+            dates_complete: true,
             current_streak: 0,
             favorite_model: None,
             activity_prices: BTreeMap::new(),

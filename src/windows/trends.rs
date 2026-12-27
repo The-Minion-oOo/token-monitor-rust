@@ -41,7 +41,8 @@ impl TrayApp {
         let usage = self.current_usage();
         let fresh = self.usage_freshness();
         let lifetime = self.lifetime_overview.as_deref();
-        let lifetime = dashboard::verified_lifetime_overview(usage, fresh, lifetime);
+        let lifetime = dashboard::verified_lifetime_overview(usage, fresh, lifetime)
+            .filter(|report| report.dates_complete);
         let dates = lifetime.map(|report| report.active_dates.as_ref());
         let others = Some(&self.all_devices);
         let activity =

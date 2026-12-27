@@ -3400,7 +3400,9 @@ impl TrayApp {
     /// Offers the recap of the year in its season.
     fn invite_to_recap(&mut self, ui: &Ui) {
         let active = self.lifetime_overview.as_deref();
-        let active = active.map(|report| &*report.active_dates);
+        let active = active
+            .filter(|report| report.dates_complete)
+            .map(|report| &*report.active_dates);
         self.recap_invite
             .consider(Local::now().date_naive(), active);
         if self.recap_invite.ask(ui, self.lifetime.as_ref()) {
@@ -4266,7 +4268,8 @@ impl TrayApp {
             data,
             self.usage_freshness(),
             self.lifetime_overview.as_deref(),
-        );
+        )
+        .filter(|report| report.dates_complete);
         let lifetime_dates = (active_days_range == home::ActiveDaysRange::AllTime)
             .then_some(lifetime)
             .flatten()

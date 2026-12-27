@@ -7,9 +7,9 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Contribution, Counters, Graph, LeftOut, Outline, Rows, SCANNER_ALIASES, ScannerModelReport,
-    ScannerRow, SessionTime, WholeReports, WindowBatch, add_cost, read_matched_model_report,
-    read_model_report, read_model_report_with_coverage, retry_after,
+    Contribution, Counters, Graph, GraphCoverage, LeftOut, Outline, Rows, SCANNER_ALIASES,
+    ScannerModelReport, ScannerRow, SessionTime, WholeReports, WindowBatch, add_cost,
+    read_matched_model_report, read_model_report, read_model_report_with_coverage, retry_after,
 };
 mod agent_sources;
 mod amp_cache;
@@ -496,6 +496,8 @@ pub(crate) struct LifetimeOverview {
     pub counts: OverviewCounts,
     pub peak_tokens: u128,
     pub active_dates: Box<[NaiveDate]>,
+    #[cfg(windows)]
+    pub(crate) dates_complete: bool,
     pub current_streak: usize,
     pub favorite_model: Option<String>,
     pub activity_prices: BTreeMap<NaiveDate, ActivityDayPrice>,
@@ -546,9 +548,10 @@ pub(crate) struct ActivityDayPrice {
 fn lifetime_overview(
     graph: &Graph,
     models: &ModelReport,
-    graph_prices_match: bool,
-    #[cfg(windows)] report_complete: bool,
+    coverage: GraphCoverage,
+    report_complete: bool,
 ) -> Option<LifetimeOverview> {
+    let graph_prices_match = coverage == GraphCoverage::Matched;
     let omitted = graph.omitted_daily_active_ms();
     let mut dates = BTreeMap::new();
     let mut totals = empty_tool_counts::<u128>();
@@ -625,7 +628,13 @@ fn lifetime_overview(
         }
         counts = counts.add(day.counts);
     }
-    if totals != models.tool_totals() {
+    let complete = totals == models.tool_totals();
+    let dated_activity = cfg!(windows)
+        && report_complete
+        && coverage == GraphCoverage::DatedSubset
+        && !graph.partial()
+        && peak_tokens > 0;
+    if !complete && !dated_activity {
         return None;
     }
     counts.active_ms = graph.reported_active_ms().or(counts.active_ms);
@@ -640,7 +649,9 @@ fn lifetime_overview(
         .into_iter()
         .filter_map(|(day, active)| active.then_some(day))
         .collect();
-    let ends = active_dates.first().zip(active_dates.last());
+    let ends = complete
+        .then_some(&active_dates)
+        .and_then(|dates| dates.first().zip(dates.last()));
     let recap_note = ends
         .zip(recap::Records::read(&graph.time_metrics))
         .and_then(|((&first, &last), records)| recap::year_note([first, last], records));
@@ -649,6 +660,8 @@ fn lifetime_overview(
         counts,
         peak_tokens,
         active_dates,
+        #[cfg(windows)]
+        dates_complete: complete,
         current_streak,
         favorite_model,
         activity_prices,
@@ -737,25 +750,18 @@ pub(crate) fn parse_lifetime(
 ) -> Result<LifetimeReport, &'static str> {
     let report: ScannerModelReport = serde_json::from_slice(bytes)
         .map_err(|_| "The scanner returned an unreadable All Time report.")?;
+    let report_complete = report.entries.left_out().is_empty();
     #[cfg(windows)]
-    let report_complete = report.entries.left_out().is_empty() && !report.retained_partial;
+    let report_complete = report_complete && !report.retained_partial;
     let graph: Option<Graph> = graph
         .map(serde_json::from_slice)
         .transpose()
         .map_err(|_| "The scanner returned an unreadable All Time pricing report.")?;
-    let (models, prices_match) =
+    let (models, coverage) =
         read_model_report_with_coverage(report, graph.iter().flat_map(|g| &g.contributions), day)?;
     let overview = graph
         .as_ref()
-        .and_then(|graph| {
-            lifetime_overview(
-                graph,
-                &models,
-                prices_match,
-                #[cfg(windows)]
-                report_complete,
-            )
-        })
+        .and_then(|graph| lifetime_overview(graph, &models, coverage, report_complete))
         .map(Box::new);
     let today = graph
         .as_ref()
@@ -871,7 +877,8 @@ fn parse_recent_models(
         overview,
         today,
         month,
-        graph_matched: today_matched && month_matched,
+        graph_matched: today_matched == GraphCoverage::Matched
+            && month_matched == GraphCoverage::Matched,
         ranges,
     })
 }
@@ -4766,15 +4773,13 @@ exec cat "${0%/*}/$kind.json""#;
             assert!(result.archive.is_some());
             let mut partial = report.clone();
             partial["retainedPartial"] = true.into();
-            let overview = parse_lifetime(
+            let partial = parse_lifetime(
                 &serde_json::to_vec(&partial).unwrap(),
                 Some(&serde_json::to_vec(&graph).unwrap()),
                 day,
             )
-            .unwrap()
-            .overview
             .unwrap();
-            assert!(overview.archive.is_none());
+            assert!(partial.overview.unwrap().archive.is_none());
         }
         assert_eq!(result.today, core_counts(11, 0));
         assert_eq!(
@@ -5169,6 +5174,22 @@ exec cat "${0%/*}/$kind.json""#;
         assert_eq!(usage.unpriced_tokens, 11);
         assert_eq!(usage.cost_usd, 0.00123456789);
 
+        #[cfg(windows)]
+        {
+            let day = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+            let dated = parse_lifetime(
+                &serde_json::to_vec(&report).unwrap(),
+                Some(&serde_json::to_vec(&graph).unwrap()),
+                day,
+            )
+            .unwrap()
+            .overview
+            .unwrap();
+            assert_eq!(dated.active_dates.as_ref(), &[day]);
+            assert_eq!(dated.peak_tokens, 11);
+            assert!(dated.year.is_none() && dated.days.is_none() && dated.archive.is_none());
+        }
+
         let missing = parse_lifetime(
             &serde_json::to_vec(&report).unwrap(),
             None,
@@ -5180,6 +5201,101 @@ exec cat "${0%/*}/$kind.json""#;
         assert_eq!(usage.tokens.total(), 22);
         assert_eq!(usage.unpriced_tokens, 22);
         assert_eq!(usage.cost_usd, 0.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lifetime_activity_uses_a_verified_subset_of_the_same_raw_model() {
+        let (mut report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        report["entries"][0]["input"] = json!(8);
+        graph["contributions"][0]["activeTimeMs"] = json!(60_000);
+        graph["contributions"][0]["clients"][0]["messages"] = json!(2);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let read = |report: &Value, graph: &Value| {
+            parse_lifetime(
+                &serde_json::to_vec(report).unwrap(),
+                Some(&serde_json::to_vec(graph).unwrap()),
+                day,
+            )
+            .unwrap()
+        };
+        let lifetime = read(&report, &graph);
+        assert_eq!(lifetime.models.tool_totals()[Tool::Codex.index()], 13);
+        assert_eq!(lifetime.models.tools[&Tool::Codex].unpriced_tokens, 13);
+        let activity = lifetime.overview.unwrap();
+        assert_eq!(activity.today, core_counts(11, 0));
+        assert_eq!(activity.active_dates.as_ref(), &[day]);
+        assert!(!activity.dates_complete);
+        assert_eq!(activity.current_streak, 1);
+        assert_eq!(activity.peak_tokens, 11);
+        assert_eq!(activity.counts.messages, Some(2));
+        assert_eq!(activity.counts.active_ms, Some(60_000));
+        assert!(activity.days.is_none() && activity.year.is_none() && activity.archive.is_none());
+        assert!(activity.activity_prices.is_empty() && activity.recap_note.is_none());
+
+        let mut wrong_component = graph.clone();
+        wrong_component["contributions"][0]["clients"][0]["tokens"]["input"] = json!(2);
+        wrong_component["contributions"][0]["clients"][0]["tokens"]["output"] = json!(7);
+        assert!(read(&report, &wrong_component).overview.is_none());
+
+        let mut wrong_model = graph.clone();
+        wrong_model["contributions"][0]["clients"][0]["modelId"] = json!("SAMPLE");
+        assert!(read(&report, &wrong_model).overview.is_none());
+        let mut incomplete = report.clone();
+        incomplete["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"client":"codex"}));
+        assert!(read(&incomplete, &graph).overview.is_none());
+        let mut incomplete = graph.clone();
+        incomplete["contributions"][0]["clients"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"client":"codex"}));
+        assert!(read(&report, &incomplete).overview.is_none());
+        assert!(
+            read(&report, &json!({"contributions": []}))
+                .overview
+                .is_none()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_week_of_dated_activity_is_not_complete_when_all_time_also_has_undated_usage() {
+        let (mut report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let base = graph["contributions"][0].clone();
+        let entries = (0..7)
+            .map(|ago| {
+                let mut entry = base.clone();
+                entry["date"] = json!(today - chrono::Days::new(ago));
+                entry
+            })
+            .collect::<Vec<_>>();
+        graph["contributions"] = entries.into();
+        let model = &mut report["entries"][0];
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            model[field] = json!(7 * model[field].as_u64().unwrap());
+        }
+        model["cost"] = json!(1.75);
+        let read = |report: &Value| {
+            parse_lifetime(
+                &serde_json::to_vec(report).unwrap(),
+                Some(&serde_json::to_vec(&graph).unwrap()),
+                today,
+            )
+            .unwrap()
+            .overview
+            .unwrap()
+        };
+        let complete = read(&report);
+        assert!(complete.dates_complete);
+        assert_eq!(complete.active_dates.len(), 7);
+        report["entries"][0]["input"] = json!(43);
+        let partial = read(&report);
+        assert!(!partial.dates_complete);
+        assert_eq!(partial.active_dates, complete.active_dates);
     }
 
     #[test]
