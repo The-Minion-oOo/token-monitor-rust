@@ -334,12 +334,29 @@ fn path_key(path: &Path, running: &RunningDistributions) -> Option<(PathBuf, Pat
     Some((key, path))
 }
 
+#[cfg(windows)]
+fn plain_windows_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::borrow::Cow;
+    use std::path::{Component, Prefix};
+
+    match (path.components().next(), path.to_str()) {
+        (Some(Component::Prefix(prefix)), Some(text)) => match prefix.kind() {
+            Prefix::VerbatimDisk(_) => Cow::Borrowed(Path::new(&text[4..])),
+            Prefix::VerbatimUNC(_, _) => Cow::Owned(PathBuf::from(format!(r"\\{}", &text[8..]))),
+            _ => Cow::Borrowed(path),
+        },
+        _ => Cow::Borrowed(path),
+    }
+}
+
 fn same_folder(first: &Path, second: &Path) -> bool {
+    #[cfg(windows)]
+    let (plain_first, plain_second) = (plain_windows_path(first), plain_windows_path(second));
+    #[cfg(windows)]
+    let (first, second) = (plain_first.as_ref(), plain_second.as_ref());
+
     if first == second
-        || cfg!(windows)
-            && first
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&second.to_string_lossy())
+        || cfg!(windows) && first.as_os_str().eq_ignore_ascii_case(second.as_os_str())
     {
         return true;
     }
@@ -551,8 +568,8 @@ mod failure_tests {
         let running = RunningDistributions::default();
         let inputs = Inputs::new(source.clone());
         assert_eq!(
-            inputs.user_folders(&cache, &running)[&Tool::Codex],
-            [logs.clone()]
+            inputs.user_folders(&cache, &running)[&Tool::Codex].as_slice(),
+            std::slice::from_ref(&logs)
         );
 
         fs::write(&settings, b"{").unwrap();
@@ -577,10 +594,30 @@ mod failure_tests {
         let inputs = Inputs::new(source.clone());
         let result = inputs.prepare(&source, &BTreeMap::new(), &RunningDistributions::default());
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(fs::read(settings).unwrap(), before);
         assert_eq!(
             isolated_cache(source.clone(), &source).unwrap(),
             root.path().join("tokscale-managed")
         );
+
+        #[cfg(windows)]
+        {
+            let full = source.canonicalize().unwrap();
+            assert!(same_folder(&full, &source));
+            assert!(same_folder(
+                Path::new(r"\\?\UNC\server\share\tokscale"),
+                Path::new(r"\\SERVER\SHARE\Tokscale")
+            ));
+            assert_eq!(
+                isolated_cache(source.clone(), &full).unwrap(),
+                root.path().join("tokscale-managed")
+            );
+            let result = Inputs::new(full).prepare(
+                &source,
+                &BTreeMap::new(),
+                &RunningDistributions::default(),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(fs::read(settings).unwrap(), before);
     }
 }
