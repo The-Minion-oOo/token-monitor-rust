@@ -914,6 +914,7 @@ pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
 }
 
 /// The daily rows of one device with the months that they cover completely.
+#[cfg(windows)]
 pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
     let (months, _) = months(daily.iter());
     // The local collector may have only part of the first or newest month.
@@ -1173,8 +1174,10 @@ mod tests {
             "date":"2025-12-25","tokens":500,"cost":1.0,"activeTimeMs":1000,
             "perModel":{"claude-sonnet-4":{"tokens":500}},
         });
-        let a = upload_parts(vec![older, recent(10, 2, 50)], today, true).unwrap();
-        let b = upload_parts(vec![recent(40, 4, 400)], today, true).unwrap();
+        let mut a = upload_parts(vec![older, recent(10, 2, 50)], today, true).unwrap();
+        let mut b = upload_parts(vec![recent(40, 4, 400)], today, true).unwrap();
+        summarize_upload(&mut a, today);
+        summarize_upload(&mut b, today);
         let sources = [&a, &b].map(|history| Source {
             history: Some(history),
             zero_usage: false,

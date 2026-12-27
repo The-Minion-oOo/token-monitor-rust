@@ -1013,7 +1013,7 @@ fn limit_models(models: &mut BTreeMap<String, ModelUsage>) -> Result<(), &'stati
 pub(crate) struct ScannerModelReport {
     pub(crate) group_by: String,
     pub(crate) entries: Rows<ScannerRow>,
-    #[cfg(desktop)]
+    #[cfg(windows)]
     #[serde(default)]
     pub(crate) retained_partial: bool,
 }

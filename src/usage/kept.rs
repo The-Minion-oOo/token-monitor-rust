@@ -582,6 +582,7 @@ struct ModelRow<'a> {
 struct ModelRows<'a> {
     group_by: &'static str,
     entries: Vec<ModelRow<'a>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     retained_partial: bool,
 }
 
