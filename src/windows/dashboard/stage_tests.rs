@@ -124,6 +124,7 @@ fn summary(report: &ModelReport) -> Summary {
         },
         peak_tokens: 5_390_000,
         active_dates: vec![today(); 246].into(),
+        dates_complete: true,
         current_streak: 2,
         favorite_model: Some("gpt-5.5".to_owned()),
         activity_prices: BTreeMap::new(),

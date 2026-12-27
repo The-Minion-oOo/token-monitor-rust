@@ -496,6 +496,8 @@ pub(crate) struct LifetimeOverview {
     pub counts: OverviewCounts,
     pub peak_tokens: u128,
     pub active_dates: Box<[NaiveDate]>,
+    #[cfg(windows)]
+    pub(crate) dates_complete: bool,
     pub current_streak: usize,
     pub favorite_model: Option<String>,
     pub activity_prices: BTreeMap<NaiveDate, ActivityDayPrice>,
@@ -549,11 +551,6 @@ fn lifetime_overview(
     coverage: GraphCoverage,
     report_complete: bool,
 ) -> Option<LifetimeOverview> {
-    if cfg!(windows)
-        && (!report_complete || graph.partial() || coverage == GraphCoverage::Unmatched)
-    {
-        return None;
-    }
     let graph_prices_match = coverage == GraphCoverage::Matched;
     let omitted = graph.omitted_daily_active_ms();
     let mut dates = BTreeMap::new();
@@ -632,7 +629,11 @@ fn lifetime_overview(
         counts = counts.add(day.counts);
     }
     let complete = totals == models.tool_totals();
-    let dated_activity = cfg!(windows) && coverage == GraphCoverage::DatedSubset && peak_tokens > 0;
+    let dated_activity = cfg!(windows)
+        && report_complete
+        && coverage == GraphCoverage::DatedSubset
+        && !graph.partial()
+        && peak_tokens > 0;
     if !complete && !dated_activity {
         return None;
     }
@@ -659,6 +660,8 @@ fn lifetime_overview(
         counts,
         peak_tokens,
         active_dates,
+        #[cfg(windows)]
+        dates_complete: complete,
         current_streak,
         favorite_model,
         activity_prices,
@@ -4776,7 +4779,7 @@ exec cat "${0%/*}/$kind.json""#;
                 day,
             )
             .unwrap();
-            assert!(partial.overview.is_none());
+            assert!(partial.overview.unwrap().archive.is_none());
         }
         assert_eq!(result.today, core_counts(11, 0));
         assert_eq!(
@@ -5222,6 +5225,7 @@ exec cat "${0%/*}/$kind.json""#;
         let activity = lifetime.overview.unwrap();
         assert_eq!(activity.today, core_counts(11, 0));
         assert_eq!(activity.active_dates.as_ref(), &[day]);
+        assert!(!activity.dates_complete);
         assert_eq!(activity.current_streak, 1);
         assert_eq!(activity.peak_tokens, 11);
         assert_eq!(activity.counts.messages, Some(2));
@@ -5237,10 +5241,6 @@ exec cat "${0%/*}/$kind.json""#;
         let mut wrong_model = graph.clone();
         wrong_model["contributions"][0]["clients"][0]["modelId"] = json!("SAMPLE");
         assert!(read(&report, &wrong_model).overview.is_none());
-        let mut same_total = report.clone();
-        same_total["entries"][0]["input"] = json!(6);
-        assert!(read(&same_total, &wrong_model).overview.is_none());
-
         let mut incomplete = report.clone();
         incomplete["entries"]
             .as_array_mut()
@@ -5258,6 +5258,44 @@ exec cat "${0%/*}/$kind.json""#;
                 .overview
                 .is_none()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_week_of_dated_activity_is_not_complete_when_all_time_also_has_undated_usage() {
+        let (mut report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let base = graph["contributions"][0].clone();
+        let entries = (0..7)
+            .map(|ago| {
+                let mut entry = base.clone();
+                entry["date"] = json!(today - chrono::Days::new(ago));
+                entry
+            })
+            .collect::<Vec<_>>();
+        graph["contributions"] = entries.into();
+        let model = &mut report["entries"][0];
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            model[field] = json!(7 * model[field].as_u64().unwrap());
+        }
+        model["cost"] = json!(1.75);
+        let read = |report: &Value| {
+            parse_lifetime(
+                &serde_json::to_vec(report).unwrap(),
+                Some(&serde_json::to_vec(&graph).unwrap()),
+                today,
+            )
+            .unwrap()
+            .overview
+            .unwrap()
+        };
+        let complete = read(&report);
+        assert!(complete.dates_complete);
+        assert_eq!(complete.active_dates.len(), 7);
+        report["entries"][0]["input"] = json!(43);
+        let partial = read(&report);
+        assert!(!partial.dates_complete);
+        assert_eq!(partial.active_dates, complete.active_dates);
     }
 
     #[test]

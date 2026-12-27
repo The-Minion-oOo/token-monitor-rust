@@ -530,6 +530,8 @@ mod tests {
             counts: OverviewCounts::ZERO,
             peak_tokens: 300,
             active_dates: dates.map(|date| date.parse().unwrap()).into(),
+            #[cfg(windows)]
+            dates_complete: true,
             current_streak: 0,
             favorite_model: None,
             activity_prices: BTreeMap::new(),
