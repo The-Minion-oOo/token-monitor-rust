@@ -1237,6 +1237,7 @@ mod tests {
         assert_eq!(read(&limits, &[PC]).len(), 2);
     }
 
+    #[cfg(windows)]
     #[test]
     fn dashboard_peer_limits_only_use_the_selected_device() {
         use crate::windows::dashboard_window::{DeviceFeed, DeviceSource, DeviceState};
