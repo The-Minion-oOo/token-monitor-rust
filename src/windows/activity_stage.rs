@@ -220,6 +220,7 @@ pub(super) struct Frame {
     active: usize,
     total: u128,
     cost: f64,
+    cost_complete: bool,
     status: Option<&'static str>,
     trends: Option<Arc<ModelTrends>>,
     device_days: Option<Arc<TrendDays>>,
@@ -276,7 +277,11 @@ impl Frame {
             });
         let mut frame = Self::from_cells(through, cells, aliases, None);
         frame.device_days = Some(Arc::clone(&history.days));
-        frame.partial = history.partial;
+        frame.partial = history.partial
+            || history
+                .missing_detail
+                .iter()
+                .any(|day| (data_start..=through).contains(day));
         frame
     }
 
@@ -294,6 +299,7 @@ impl Frame {
         let mut active = 0;
         let mut total = 0;
         let mut cost = 0.0;
+        let mut cost_complete = true;
         for cell in days {
             let tokens = cell.total.unwrap_or(0);
             let usd = cell.known_cost().unwrap_or(0.0);
@@ -303,6 +309,7 @@ impl Frame {
                 active += 1;
                 total += tokens;
                 cost += usd;
+                cost_complete &= cell.price.is_some_and(|price| price.unpriced == 0);
             }
             if cell.day >= first {
                 cells.push(cell);
@@ -317,6 +324,7 @@ impl Frame {
             active,
             total,
             cost,
+            cost_complete,
             status: None,
             trends: None,
             device_days: None,
@@ -467,7 +475,10 @@ impl View {
         let units = detail_tokens::Mode::read(ui);
         let average_label = match metric {
             Metric::Tokens => units.compact_count(average.round() as u128, language),
-            Metric::Cost => display.compact_dashboard_cost(average, units.compact(language)),
+            Metric::Cost if frame.cost_complete && !frame.partial => {
+                display.compact_dashboard_cost(average, units.compact(language))
+            }
+            Metric::Cost => language.text(Text::NoPricing).to_owned(),
         };
         ui.horizontal(|ui| {
             if frame.active > 0 {
@@ -845,12 +856,13 @@ mod tests {
         };
         let history = RetainedTrends {
             days: Arc::new([(previous, day)].into()),
-            partial: true,
-            missing_detail: Arc::from([]),
+            partial: false,
+            missing_detail: Arc::from([previous]),
         };
         let aliases = [("observed".to_owned(), "Fixture model".to_owned())].into();
         let frame = Frame::from_devices(today, &history, &aliases);
         assert!(frame.partial);
+        assert!(!frame.cost_complete);
         assert_eq!(frame.active, 1);
         assert_eq!(frame.peak_tokens, 90);
         assert!(frame.index(today).is_none());

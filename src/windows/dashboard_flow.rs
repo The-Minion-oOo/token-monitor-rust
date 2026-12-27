@@ -122,6 +122,7 @@ struct SessionGraph {
     device_usage: Usage,
     device_name: &'static str,
     devices: Option<Vec<super::device_work::Device>>,
+    current: bool,
     rates_expire: Option<Instant>,
     graph: Graph,
 }
@@ -170,11 +171,12 @@ impl View {
                     || cache.device_usage != usage
                     || cache.device_name != name
                     || cache.devices.as_deref() != data.page.devices
+                    || cache.current != data.page.current
                     || cache.rates_expire.is_some_and(|end| now >= end)
             }) {
                 let mut graph = Graph::sessions(name, language, usage, work, data.rows);
                 if let Some(devices) = data.page.devices {
-                    graph.set_devices(devices, Some(work), language, now);
+                    graph.set_devices(devices, Some(work), language, now, data.page.current);
                 }
                 self.sessions = Some(SessionGraph {
                     version: data.rows.version,
@@ -182,6 +184,7 @@ impl View {
                     device_usage: usage,
                     device_name: name,
                     devices: data.page.devices.map(<[_]>::to_vec),
+                    current: data.page.current,
                     rates_expire: data
                         .page
                         .devices
@@ -201,10 +204,10 @@ impl View {
                 language.text(Text::DashboardFlowModelUnavailable),
                 usage,
                 data.attribution,
-                data.has_output_rate(),
+                data.page.current && data.page.devices.is_none() && data.has_output_rate(),
             );
             if let Some(devices) = data.page.devices {
-                fallback.set_devices(devices, None, language, now);
+                fallback.set_devices(devices, None, language, now, data.page.current);
             }
             &fallback
         };
@@ -648,7 +651,14 @@ fn draw_column(
 fn related(graph: &Graph, a: Spot, b: Spot) -> bool {
     let (a, b) = (a.min(b), a.max(b));
     match (a.0, b.0) {
-        (0, _) => true,
+        (0, 1) => graph
+            .first
+            .iter()
+            .any(|edge| (edge.from, edge.to) == (a.1, b.1)),
+        (0, 2) => graph
+            .second
+            .iter()
+            .any(|edge| edge.to == b.1 && lineage(graph, 1, edge, a)),
         (1, 2) => graph
             .second
             .iter()
@@ -665,13 +675,19 @@ fn card_opacity(graph: &Graph, spot: Spot, focus: Option<Focus>) -> f32 {
 
 fn lineage(graph: &Graph, hop: usize, edge: &Edge, (lane, index): Spot) -> bool {
     match (hop, lane) {
-        (_, 0) => true,
+        (0, 0) => edge.from == index,
+        (1, 0) => {
+            graph.connects_endpoint(index, edge.to)
+                && graph
+                    .first
+                    .iter()
+                    .any(|other| other.from == index && other.to == edge.from)
+        }
         (0, 1) => edge.to == index,
         (1, 1) => edge.from == index,
-        (0, 2) => graph
-            .second
-            .iter()
-            .any(|other| other.to == index && other.from == edge.to),
+        (0, 2) => graph.second.iter().any(|other| {
+            other.to == index && other.from == edge.to && graph.connects_endpoint(edge.from, index)
+        }),
         (1, 2) => edge.to == index,
         _ => false,
     }

@@ -418,6 +418,11 @@ impl State {
         self.feed.as_ref().map(|feed| feed.source)
     }
 
+    pub(super) fn rate_source(&self) -> Option<Source> {
+        let feed = self.feed.as_ref()?;
+        (feed.ready && feed.peers().next().is_some()).then_some(feed.source)
+    }
+
     pub(in crate::windows) fn uses_hosted_hub(&self) -> bool {
         self.feed
             .as_ref()
@@ -496,11 +501,15 @@ impl State {
             Scope::Peer(_) => Usage::default(),
         };
         for peer in self.peers() {
-            let rows = histories.device(&peer.id)?.derived(peer, range, now)?;
+            let history = histories.device(&peer.id)?;
+            let rows = history.derived(peer, range, now)?;
             let (sources, reported) = (total.sources + 1, total.reported + 1);
             total.tokens.get_or_insert(0);
-            for value in rows.values() {
-                total.add(Some(value));
+            for (day, value) in rows {
+                let counts = value
+                    .counts
+                    .with_fallback(history.day_counts(day, value.tokens).unwrap_or_default());
+                total.add_counts(Some(value), counts);
             }
             total.sources = sources;
             total.reported = reported;
@@ -552,10 +561,7 @@ impl State {
                     .and_then(|history| history.device(&device.id))
                     .and_then(|history| history.counts(key, device, usage.tokens, now))
                     .unwrap_or_default();
-                OverviewCounts {
-                    messages: native.messages.or(retained.messages),
-                    active_ms: native.active_ms.or(retained.active_ms),
-                }
+                native.with_fallback(retained)
             });
             totals.add_counts(usage, counts);
         };
@@ -855,14 +861,13 @@ impl State {
                                             )
                                         },
                                     );
-                                    let detail = match picker {
-                                        Some(picker) => Some(picker.detail(
+                                    let detail = picker.map(|picker| {
+                                        picker.detail(
                                             ui,
                                             picker.peers.get(&device.id).copied().flatten(),
                                             picker.rates.get(&device.id).copied(),
-                                        )),
-                                        None => None,
-                                    };
+                                        )
+                                    });
                                     let name = if device.stale {
                                         format!("{} · {}", device.name, language.phrase("Stale"))
                                     } else {
@@ -1119,7 +1124,8 @@ mod tests {
                 "periods":{"today":{"totalTokens":20},"allTime":{"totalTokens":40}},
                 "historyAvailable":true,"history":{
                     "daily":[{"date":today,"tokens":20,"messages":3,"activeTimeMs":2000}],
-                    "dailyTotals":[{"date":yesterday,"tokens":20},{"date":today,"tokens":20}],
+                    "dailyTotals":[{"date":yesterday,"tokens":20,"messages":5,"activeTimeMs":3000},
+                        {"date":today,"tokens":20}],
                     "summary":{"totalTokens":40,"activeDaysComplete":true,"messages":8,
                         "activeTimeMs":5000,"favoriteModel":"example"}}}
         ]});
@@ -1151,6 +1157,16 @@ mod tests {
             .unwrap();
         assert_eq!(days, [(yesterday, 35), (today, 20)].into());
         assert!(scope.select(2));
+        let week = scope
+            .retained_usage(DerivedRange::Week, &histories, local, now())
+            .unwrap();
+        assert_eq!(
+            week.counts,
+            OverviewCounts {
+                messages: Some(8),
+                active_ms: Some(5000),
+            }
+        );
         let all = scope.usage_with_history(Period::AllTime, local, Some(&histories), now());
         assert_eq!(all.tokens, Some(40));
         assert_eq!(
@@ -1170,6 +1186,10 @@ mod tests {
             .usage_with_history(Period::Today, local, Some(&stale), now())
             .counts;
         assert_eq!(counts, OverviewCounts::default());
+        let week = scope
+            .retained_usage(DerivedRange::Week, &stale, local, now())
+            .unwrap();
+        assert_eq!(week.counts, OverviewCounts::default());
         assert!(scope.lifetime_model(&stale, now()).is_none());
     }
 

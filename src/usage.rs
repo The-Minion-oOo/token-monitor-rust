@@ -433,6 +433,14 @@ impl OverviewCounts {
             active_ms: add(self.active_ms, other.active_ms),
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn with_fallback(self, other: Self) -> Self {
+        Self {
+            messages: self.messages.or(other.messages),
+            active_ms: self.active_ms.or(other.active_ms),
+        }
+    }
 }
 
 pub(crate) fn dashboard_token_parts(tokens: &Tokens) -> [u128; 4] {

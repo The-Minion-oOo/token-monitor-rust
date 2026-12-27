@@ -139,6 +139,7 @@ pub(super) struct Graph {
     pub(super) kind: Kind,
     pub(super) device: Node,
     scoped_devices: Vec<Node>,
+    endpoint_devices: Option<Vec<Option<usize>>>,
     pub(super) hubs: Vec<Node>,
     pub(super) endpoints: Vec<Node>,
     /// How many conversations there are. Background reviews aren't one.
@@ -163,6 +164,7 @@ impl Graph {
                 details: Details::Device,
             },
             scoped_devices: Vec::new(),
+            endpoint_devices: None,
             hubs: Vec::new(),
             endpoints: Vec::new(),
             conversations: None,
@@ -181,18 +183,39 @@ impl Graph {
         }
     }
 
+    pub(super) fn connects_endpoint(&self, device: usize, endpoint: usize) -> bool {
+        self.endpoint_devices
+            .as_ref()
+            .is_none_or(|owners| owners.get(endpoint) == Some(&Some(device)))
+    }
+
     pub(super) fn set_devices(
         &mut self,
         devices: &[Device],
         report: Option<&WorkReport>,
         language: Language,
         now: std::time::Instant,
+        current: bool,
     ) {
         let projects: BTreeMap<_, _> = report
             .into_iter()
             .flat_map(|report| &report.projects.rows)
             .map(|project| (&project.key, project))
             .collect();
+        self.endpoint_devices = report.map(|report| {
+            self.endpoints
+                .iter()
+                .map(|endpoint| {
+                    let Details::Session { entry, .. } = endpoint.details else {
+                        return None;
+                    };
+                    let owner = report.entry_device(report.entries.get(entry)?)?;
+                    devices
+                        .iter()
+                        .position(|device| device.name.as_ref().map(|(id, _)| id.as_str()) == owner)
+                })
+                .collect()
+        });
         self.first.clear();
         self.device_workspace = None;
         self.scoped_devices = devices
@@ -210,7 +233,7 @@ impl Graph {
                     .usage
                     .tools
                     .unwrap_or_else(crate::usage::empty_tool_counts);
-                let live = device.live_rate(now).is_some();
+                let live = current && device.live_rate(now).is_some_and(|rate| rate > 0.0);
                 let live_tool = live
                     && device.usage.tokens == Some(tools.iter().sum())
                     && tools.iter().filter(|&&tokens| tokens > 0).count() == 1;
@@ -232,7 +255,7 @@ impl Graph {
                             (
                                 tokens.unwrap_or_default().into(),
                                 None,
-                                owner.is_none() && hub.active_count > 0,
+                                current && owner.is_none() && hub.active_count > 0,
                             )
                         }
                         Key::Tool(tool) => (tools[tool.index()], Some(*tool), live_tool),
@@ -274,6 +297,16 @@ impl Graph {
                 }
             })
             .collect();
+        if self.kind == Kind::Tools {
+            let active: BTreeSet<_> = self
+                .first
+                .iter()
+                .filter_map(|edge| edge.active.then_some(edge.to))
+                .collect();
+            for (index, hub) in self.hubs.iter_mut().enumerate() {
+                hub.active_count = usize::from(active.contains(&index));
+            }
+        }
     }
 
     /// The device is known to have used nothing.
@@ -643,13 +676,17 @@ mod tests {
             &attribution,
             false,
         );
-        let devices = [device("first", 10, 0), device("second", 0, 20)];
-        graph.set_devices(
-            &devices,
-            None,
-            Language::default(),
-            std::time::Instant::now(),
-        );
+        let now = std::time::Instant::now();
+        let mut devices = [device("first", 10, 0), device("second", 0, 20)];
+        devices[0].rate = Some((
+            crate::live_rate::Rate::from(crate::live_rate::Counters {
+                timed_tokens: 10,
+                timed_output_tokens: 8,
+                total_duration_ms: 1000,
+            }),
+            now + std::time::Duration::from_secs(2),
+        ));
+        graph.set_devices(&devices, None, Language::default(), now, true);
         for (node, id) in graph.devices().iter().zip(["first", "second"]) {
             assert_eq!(node.key, Key::ScopedDevice(Some(id.to_owned())));
         }
@@ -679,6 +716,26 @@ mod tests {
                 ),
             ]
         );
+        let first = &graph.first[0];
+        let second = &graph.first[1];
+        let first_device = (0, first.from);
+        assert!(super::super::related(&graph, first_device, (1, first.to)));
+        assert!(!super::super::related(
+            &graph,
+            first_device,
+            (0, second.from)
+        ));
+        assert!(!super::super::related(&graph, first_device, (1, second.to)));
+        assert!(super::super::lineage(&graph, 0, first, first_device));
+        assert!(!super::super::lineage(&graph, 0, second, first_device));
+        assert!(first.active);
+        assert!(!second.active);
+        assert_eq!(graph.hubs[first.to].active_count, 1);
+        assert_eq!(graph.hubs[second.to].active_count, 0);
+
+        graph.set_devices(&devices, None, Language::default(), now, false);
+        assert!(graph.first.iter().all(|edge| !edge.active));
+        assert!(graph.hubs.iter().all(|hub| hub.active_count == 0));
     }
 
     #[test]

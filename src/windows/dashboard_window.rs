@@ -1346,6 +1346,7 @@ impl Window {
         if content.devices.sync(feed) {
             content.clear_scope();
         }
+        self.scoped_rates.sync_source(content.devices.rate_source());
         if generation != content.devices.generation() {
             ctx.request_repaint_of(id());
         }

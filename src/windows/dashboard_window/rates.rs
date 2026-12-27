@@ -37,7 +37,8 @@ impl Peer {
         let elapsed = report.observed - previous.observed;
         let counters = (report.day == previous.day && elapsed <= MAX_GAP)
             .then(|| report.totals.delta(previous.totals))
-            .flatten();
+            .flatten()
+            .filter(|delta| delta.timed_output_tokens <= delta.timed_tokens);
         let Some(counters) = counters else {
             self.current = None;
             self.history.clear();
@@ -82,6 +83,15 @@ pub(in crate::windows) struct View {
 }
 
 impl Rates {
+    pub(super) fn sync_source(&mut self, source: Option<DeviceSource>) {
+        if self.source != source {
+            *self = Self {
+                source,
+                ..Self::default()
+            };
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         scope: &DeviceState,
@@ -89,12 +99,7 @@ impl Rates {
         wall: DateTime<Utc>,
         now: Instant,
     ) -> View {
-        if self.source != scope.source() {
-            *self = Self {
-                source: scope.source(),
-                ..Self::default()
-            };
-        }
+        self.sync_source(scope.rate_source());
         let known = scope.current_peers().filter_map(|device| {
             if device.stale || device.accounting("today", wall).is_none() {
                 return None;
@@ -216,9 +221,28 @@ mod tests {
         peer.observe(first, wall, now);
         assert_eq!(peer.history.len(), 1);
         assert!(peer.active(expires).is_none());
-        let mut next = sample(2, 1, 1, 1);
-        next.day = next.day.succ_opt().unwrap();
-        peer.observe(next, wall + TimeDelta::seconds(2), now);
+        peer.observe(sample(2, 461, 240, 4000), wall + TimeDelta::seconds(2), now);
+        assert!(peer.active(now).is_none());
         assert!(peer.history.is_empty());
+        peer.observe(sample(3, 480, 250, 5000), wall + TimeDelta::seconds(3), now);
+        assert!(peer.active(now).is_some());
+        let mut next = sample(4, 1, 1, 1);
+        next.day = next.day.succ_opt().unwrap();
+        peer.observe(next, wall + TimeDelta::seconds(4), now);
+        assert!(peer.history.is_empty());
+    }
+
+    #[test]
+    fn a_hub_restart_clears_peer_and_fleet_samples() {
+        let mut rates = Rates::default();
+        rates.sync_source(Some(DeviceSource::Hosted));
+        rates
+            .peers
+            .insert("returning-device".into(), Peer::default());
+        rates.fleet_sampled = true;
+        rates.sync_source(None);
+        rates.sync_source(Some(DeviceSource::Hosted));
+        assert!(rates.peers.is_empty());
+        assert!(!rates.fleet_sampled);
     }
 }

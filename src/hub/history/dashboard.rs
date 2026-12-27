@@ -467,6 +467,19 @@ impl DeviceHistory {
     }
 
     #[cfg(windows)]
+    pub(crate) fn day_counts(
+        &self,
+        day: NaiveDate,
+        expected: u64,
+    ) -> Option<crate::usage::OverviewCounts> {
+        if self.cutoff.is_some_and(|cutoff| cutoff < day) {
+            return None;
+        }
+        let saved = self.overview.as_ref()?.days.get(&day)?;
+        (saved.tokens == expected).then_some(saved.counts)
+    }
+
+    #[cfg(windows)]
     pub(crate) fn counts(
         &self,
         period: &str,
