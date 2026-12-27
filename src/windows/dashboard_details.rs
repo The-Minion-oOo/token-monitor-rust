@@ -4,10 +4,11 @@ use super::appearance::Palette;
 use super::dashboard_attribution::{self as attribution, share_text};
 use super::dashboard_drawer::{self as drawer, BarRow, DRAWER_COLUMNS, Drawer, Head, Mark};
 use super::dashboard_ribbon::{cache_hit, composition};
+use super::dashboard_window::DeviceUsage;
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
-use super::device_work::device_mark;
+use super::device_work::{Device, device_mark};
 use super::sessions::{RowLive, model_text};
-use super::{detail_tokens, model_settings, session_settings};
+use super::{currency, detail_tokens, model_settings, session_settings};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, rows, scaled};
 use crate::device_kind::Kind;
@@ -26,22 +27,62 @@ const RELATED_SESSIONS: usize = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Item {
-    Session(Tool, String),
-    /// A group with its first session, which only tells groups of subagents apart.
-    Group(GroupKind, Tool, String),
+    Session(SessionKey),
+    /// A group identified by one of its sessions.
+    Group(GroupKind, SessionKey),
     Workspace(Option<String>),
     Tool(Tool),
     Model(String),
     Device,
+    ScopedDevice(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SessionKey {
+    tool: Tool,
+    id: String,
+    owner: Option<Arc<str>>,
+}
+
+impl SessionKey {
+    fn of(row: &crate::usage::WorkSessionRow) -> Self {
+        Self {
+            tool: row.session.tool,
+            id: row.session.id.clone(),
+            owner: row.owner.clone(),
+        }
+    }
+
+    fn matches(&self, row: &crate::usage::WorkSessionRow) -> bool {
+        self.tool == row.session.tool && self.id == row.session.id && self.owner == row.owner
+    }
 }
 
 impl Item {
+    pub(super) fn local_session(tool: Tool, id: String) -> Self {
+        Self::Session(SessionKey {
+            tool,
+            id,
+            owner: None,
+        })
+    }
+
+    pub(super) fn local_group(kind: GroupKind, tool: Tool, id: String) -> Self {
+        Self::Group(
+            kind,
+            SessionKey {
+                tool,
+                id,
+                owner: None,
+            },
+        )
+    }
+
     pub(super) fn entry(report: &WorkReport, entry: &WorkEntry) -> Self {
-        let session = &report.sessions[entry.members[0]].session;
-        let id = session.id.clone();
+        let session = SessionKey::of(&report.sessions[entry.members[0]]);
         match entry.kind {
-            Some(kind) => Self::Group(kind, session.tool, id),
-            None => Self::Session(session.tool, id),
+            Some(kind) => Self::Group(kind, session),
+            None => Self::Session(session),
         }
     }
 }
@@ -52,6 +93,7 @@ enum Page<'a> {
     Workspace(&'a WorkReport, &'a Project),
     Attribution(&'a attribution::Frame, &'a attribution::Row),
     Device,
+    ScopedDevice(&'a Device),
 }
 
 impl<'a> Page<'a> {
@@ -59,21 +101,22 @@ impl<'a> Page<'a> {
     fn find(item: &Item, data: &Data<'a>) -> Option<Self> {
         let report = data.report.map(Arc::as_ref);
         let key = match item {
-            Item::Session(tool, id) => {
+            Item::Session(session) => {
                 let report = report?;
-                let same = |row: &crate::usage::WorkSessionRow| {
-                    row.session.tool == *tool && row.session.id == *id
-                };
-                let position = report.sessions.iter().position(same)?;
+                let position = report
+                    .sessions
+                    .iter()
+                    .position(|row| session.matches(row))?;
                 return Some(Self::Session(report, position));
             }
-            Item::Group(kind, tool, id) => {
+            Item::Group(kind, session) => {
                 let report = report?;
                 let entry = report.entries.iter().find(|entry| {
-                    let first = &report.sessions[entry.members[0]].session;
                     entry.kind == Some(*kind)
-                        && (*kind != GroupKind::Subagents
-                            || (first.tool == *tool && first.id == *id))
+                        && entry
+                            .members
+                            .iter()
+                            .any(|&member| session.matches(&report.sessions[member]))
                 });
                 return Some(Self::Group(report, entry?));
             }
@@ -84,6 +127,12 @@ impl<'a> Page<'a> {
                 return Some(Self::Workspace(report, project));
             }
             Item::Device => return Some(Self::Device),
+            Item::ScopedDevice(id) => {
+                let device = data.devices?.iter().find(|device| {
+                    device.name.as_ref().map(|(id, _)| id.as_str()) == id.as_deref()
+                })?;
+                return Some(Self::ScopedDevice(device));
+            }
             Item::Tool(tool) => attribution::Key::Tool(*tool),
             Item::Model(model) => attribution::Key::Model(model.clone()),
         };
@@ -148,7 +197,7 @@ impl View {
                 let parts = [
                     Some(row.session.provider_name()),
                     project,
-                    Some(this_device),
+                    data.device_name(row.owner.as_deref()),
                 ];
                 (
                     Mark::tool(row.session.tool),
@@ -164,7 +213,9 @@ impl View {
                     tool,
                     report.project(entry),
                     badge.as_deref(),
-                    Some(this_device),
+                    report
+                        .entry_device(entry)
+                        .and_then(|owner| data.device_name(owner)),
                 ];
                 (
                     Mark::tool(first.tool),
@@ -188,6 +239,12 @@ impl View {
                 (mark, row.label.as_str(), language.text(kind).to_owned())
             }
             Page::Device => (Mark::Device, this_device, "Windows".to_owned()),
+            Page::ScopedDevice(device) => {
+                let name = device.name.as_ref().map_or(this_device, |(_, name)| name);
+                let stale = device.stale.then(|| language.phrase("Stale"));
+                let subtitle = join([Some(device.system.as_str()), stale].into_iter().flatten());
+                (device_mark(ui, device), name, subtitle)
+            }
         };
         let head = Head {
             mark: Some(mark),
@@ -226,6 +283,10 @@ impl View {
             Page::Attribution(frame, row) => shared(ui, data, frame, row, related),
             Page::Device => {
                 device(ui, data, rows);
+                None
+            }
+            Page::ScopedDevice(device) => {
+                scoped_device(ui, data.display, &device.usage);
                 None
             }
         });
@@ -478,8 +539,13 @@ fn group(
         .collect();
         let height = 26.0 + lines.iter().map(|(_, height, _)| height).sum::<f32>();
         let height = height.max(36.0);
-        let id = ("drawer-member", session.tool.id(), &session.id);
-        let open = Next::Member(Item::Session(session.tool, session.id.clone()));
+        let id = (
+            "drawer-member",
+            session.tool.id(),
+            &session.id,
+            &data_row.owner,
+        );
+        let open = Next::Member(Item::Session(SessionKey::of(data_row)));
         let place = ui.cursor().with_max_y(ui.cursor().top() + height);
         if !ui.is_rect_visible(place) {
             let row = drawer::click_row(ui, id, height, title);
@@ -762,25 +828,6 @@ fn shared(
 
 fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
     let language = desktop_locale::language(ui);
-    let units = detail_tokens::Mode::read(ui);
-    let palette = Palette::workspace(ui);
-    let total = data.total();
-    let tokens = total.map(|total| units.compact_count(total, language));
-    let cost = data.range_cost.map(|(usd, tokens, unpriced)| {
-        if !crate::scanner_report::known_cost(usd, tokens, unpriced) {
-            "—".to_owned()
-        } else {
-            let amount = data.display.dashboard_cost(language, usd);
-            if unpriced == 0 {
-                amount
-            } else {
-                format!("{amount} + ?")
-            }
-        }
-    });
-    let partial = data.range_cost.is_some_and(|(usd, tokens, unpriced)| {
-        unpriced > 0 && crate::scanner_report::known_cost(usd, tokens, unpriced)
-    });
     let report = data.report;
     let sessions = report.map(|report| language.count(report.conversation_count() as u128));
     let activity = data.rate_text(ui).map_or_else(
@@ -790,34 +837,87 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
         },
         |rate| (Text::DashboardLiveRate, Some(rate)),
     );
+    device_totals(
+        ui,
+        data.display,
+        data.total(),
+        data.range_cost,
+        data.parts,
+        &[(Text::Sessions, sessions), activity],
+    );
+    let tools = data.attribution.map_or(&[][..], |frame| &frame.tools);
+    let tools = tools.iter().map(|row| (row.tool, row.usage.tokens));
+    device_tools(ui, data.total(), tools);
+}
+
+fn scoped_device(ui: &mut Ui, display: currency::Display, usage: &DeviceUsage) {
+    device_totals(ui, display, usage.tokens, usage.price, usage.parts, &[]);
+    if let Some(tokens) = usage.tools {
+        let tools = Tool::ALL
+            .into_iter()
+            .map(|tool| (tool, tokens[tool.index()]));
+        device_tools(ui, usage.tokens, tools);
+    }
+}
+
+fn device_totals(
+    ui: &mut Ui,
+    display: currency::Display,
+    total: Option<u128>,
+    price: Option<(f64, u128, u128)>,
+    parts: Option<[u128; 5]>,
+    facts: &[(Text, Option<String>)],
+) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let tokens = total.map(|total| units.compact_count(total, language));
+    let known = price.filter(|&(usd, tokens, unpriced)| {
+        crate::scanner_report::known_cost(usd, tokens, unpriced)
+    });
+    let cost = known.map(|(usd, _, unpriced)| {
+        let amount = display.dashboard_cost(language, usd);
+        if unpriced == 0 {
+            amount
+        } else {
+            format!("{amount} + ?")
+        }
+    });
+    let partial = known.is_some_and(|(_, _, unpriced)| unpriced > 0);
     drawer::summary(
         ui,
         tokens.as_deref().unwrap_or("—"),
         cost.as_deref().unwrap_or("—"),
         partial,
-        &[(Text::Sessions, sessions), activity],
+        facts,
     );
-    if let Some(parts) = data.parts {
+    if let Some(parts) = parts {
         composition(ui, parts);
     }
-    let total = total.unwrap_or_default();
-    let tools = data.attribution.map_or(&[][..], |frame| &frame.tools);
-    let mut tools: Vec<_> = tools.iter().filter(|row| row.usage.tokens > 0).collect();
-    if tools.is_empty() || total == 0 {
+}
+
+fn device_tools(ui: &mut Ui, total: Option<u128>, tools: impl Iterator<Item = (Tool, u128)>) {
+    let Some(total) = total.filter(|&total| total > 0) else {
+        return;
+    };
+    let mut tools: Vec<_> = tools.filter(|&(_, tokens)| tokens > 0).collect();
+    if tools.is_empty() {
         return;
     }
-    tools.sort_by_key(|row| Reverse(row.usage.tokens));
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    tools.sort_by_key(|&(_, tokens)| Reverse(tokens));
     drawer::section(ui, language.text(Text::DashboardByTool), |_| ());
-    for row in tools {
-        let share = row.usage.tokens as f64 / total as f64;
-        let color = palette.tool_color(row.tool);
+    for (tool, tokens) in tools {
+        let share = tokens as f64 / total as f64;
+        let color = palette.tool_color(tool);
         BarRow {
             mark: Mark::Swatch(color),
-            label: &row.label,
+            label: tool.name(),
             note: "",
             fraction: share as f32,
             color,
-            value: &units.compact_count(row.usage.tokens, language),
+            value: &units.compact_count(tokens, language),
             share: &share_text(Some(share)),
             columns: DRAWER_COLUMNS,
         }
@@ -844,6 +944,7 @@ mod tests {
         attribution: attribution::View,
         details: View,
         report: Option<Arc<WorkReport>>,
+        devices: Option<Vec<Device>>,
         frame: attribution::Frame,
         live: Arc<[HomeSession]>,
         display: super::super::currency::Display,
@@ -899,6 +1000,7 @@ mod tests {
                 attribution: Default::default(),
                 details: View::default(),
                 report: Some(report),
+                devices: None,
                 frame,
                 live: Arc::default(),
                 display: super::super::currency::Settings::open(folder.path()).display(),
@@ -925,7 +1027,7 @@ mod tests {
                 current: true,
                 rate: Some(41.6),
                 aliases: &aliases,
-                devices: None,
+                devices: self.devices.as_deref(),
                 display: self.display,
                 now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
             };
@@ -1054,6 +1156,111 @@ mod tests {
         assert_eq!(page.draw(Vec::new()).focus, row);
         assert_eq!(page.repaint, Duration::MAX);
         assert!(!page.shows("Codex · shop · 1 subagents · TEST-PC"));
+    }
+
+    fn peer(id: &str, name: &str, system: &str, usage: DeviceUsage) -> Device {
+        Device {
+            name: Some((id.to_owned(), name.to_owned())),
+            kind: Kind::Desktop,
+            system: system.to_owned(),
+            stale: false,
+            usage,
+        }
+    }
+
+    #[test]
+    fn device_drawer_uses_only_the_selected_device_across_refreshes() {
+        let mut page = Page::new(report());
+        let mut tools = crate::usage::empty_tool_counts();
+        tools[Tool::Claude.index()] = 430;
+        let usage = DeviceUsage::from_local(
+            Some(530),
+            Some((0.25, 530, 100)),
+            Some([500, 0, 0, 30, 0]),
+            Some(tools),
+        );
+        let mut linux = peer("linux-peer", "Workstation", "Linux", usage);
+        linux.stale = true;
+        let windows = peer(
+            "windows-peer",
+            "Workstation",
+            "Windows",
+            DeviceUsage::from_local(Some(810), None, None, None),
+        );
+        page.devices = Some(vec![linux, windows]);
+        let list = page.click("Devices");
+        let row = node(&list, "Workstation · 530 · $0.25");
+        let focused = page.draw(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: row,
+            data: None,
+        })]);
+        assert_eq!(focused.focus, row);
+        page.draw(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        let opened = page.draw(Vec::new());
+        assert_eq!(opened.focus, node(&opened, "Close"));
+        for text in ["Linux · Stale", "By tool", "430", "$0.25 + ?"] {
+            assert!(page.shows(text), "{text}: {:?}", page.painted);
+        }
+        assert!(!page.shows("42 tok/s"));
+        assert!(!page.shows("$1.28 + ?"));
+        let linux = &mut page.devices.as_mut().unwrap()[0];
+        linux.usage = DeviceUsage::from_local(Some(900), Some((0.50, 900, 0)), None, None);
+        page.draw(Vec::new());
+        assert!(page.shows("Linux · Stale"));
+        assert!(page.shows("$0.50"));
+        assert!(!page.shows("$0.25 + ?"));
+        assert_eq!(page.escape().focus, row);
+
+        page.click("Workstation · 810 · —");
+        assert!(page.shows("Windows"));
+        assert!(page.shows("—"));
+        assert!(!page.shows("$0.25 + ?"));
+        page.devices
+            .as_mut()
+            .unwrap()
+            .retain(|device| device.system != "Windows");
+        page.draw(Vec::new());
+        assert!(page.details.item.is_none());
+    }
+
+    #[test]
+    fn shared_session_drawer_keeps_its_owning_device() {
+        let mut shared = report();
+        let shared_report = Arc::get_mut(&mut shared).unwrap();
+        for row in &mut shared_report.sessions {
+            row.owner = Some(Arc::from("remote-id"));
+        }
+        let row = &shared_report.sessions[0];
+        let key = SessionKey::of(row);
+        let mut local = row.clone();
+        local.owner = None;
+        assert!(!key.matches(&local));
+        let mut page = Page::new(shared);
+        page.devices = Some(vec![peer(
+            "remote-id",
+            "Lab PC",
+            "Linux",
+            DeviceUsage::default(),
+        )]);
+        page.click("Ship the basket page");
+        assert!(page.shows("Codex · shop · 1 subagents · Lab PC"));
+        page.click("Check the totals · ");
+        assert!(page.shows("Codex · shop · Lab PC"));
+        page.devices.as_mut().unwrap()[0].name.as_mut().unwrap().1 = "Lab Laptop".to_owned();
+        page.draw(Vec::new());
+        assert!(page.shows("Codex · shop · Lab Laptop"));
+        page.devices = Some(Vec::new());
+        page.draw(Vec::new());
+        assert!(page.shows("Codex · shop"));
+        assert!(!page.shows("Codex · shop · TEST-PC"));
     }
 
     #[test]

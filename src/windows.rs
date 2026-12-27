@@ -3661,11 +3661,15 @@ impl TrayApp {
                 let own = scope.local_usage().then_some(device_work::Device {
                     name: None,
                     kind: crate::device_kind::host(),
+                    system: "Windows".to_owned(),
+                    stale: false,
                     usage: local,
                 });
                 let peers = scope.peers().map(|peer| device_work::Device {
                     name: Some((peer.id.clone(), peer.name.clone())),
                     kind: peer.kind,
+                    system: peer.system.clone(),
+                    stale: peer.stale,
                     usage: read(&scope.alone(&peer.id), Default::default()),
                 });
                 let devices = own.into_iter().chain(peers).collect();

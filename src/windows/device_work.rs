@@ -132,6 +132,8 @@ pub(super) struct Device {
     pub name: Option<(String, String)>,
     /// What it says it is.
     pub kind: Kind,
+    pub system: String,
+    pub stale: bool,
     pub usage: DeviceUsage,
 }
 
@@ -205,13 +207,18 @@ pub(super) fn device_mark(ui: &Ui, device: &Device) -> Mark {
 }
 
 /// The devices, the one with the most usage first.
-pub(super) fn device_rows(ui: &mut Ui, devices: &[Device], display: currency::Display) {
+pub(super) fn device_rows(
+    ui: &mut Ui,
+    devices: &[Device],
+    display: currency::Display,
+) -> Option<(dashboard_details::Item, egui::Id)> {
     let language = desktop_locale::language(ui);
     let palette = Palette::workspace(ui);
     let units = detail_tokens::Mode::read(ui);
     let mut rows: Vec<_> = devices.iter().collect();
     rows.sort_by_key(|device| std::cmp::Reverse(device.usage.tokens));
     let total: u128 = rows.iter().filter_map(|device| device.usage.tokens).sum();
+    let mut open = None;
     for device in rows {
         let name = match &device.name {
             Some((_, name)) => name,
@@ -227,13 +234,12 @@ pub(super) fn device_rows(ui: &mut Ui, devices: &[Device], display: currency::Di
                 cost_text(language, display, &SessionCost { usd, unpriced })
             },
         );
-        let size = vec2(ui.available_width(), scaled(ui, 53.0));
-        let (rect, row) = ui.allocate_exact_size(size, egui::Sense::hover());
         let label = format!("{name} · {tokens} · {cost}");
-        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-        let rect = rect.shrink2(vec2(8.0, 7.0));
+        let id = device.name.as_ref().map(|(id, _)| id.as_str());
+        let click = drawer::click_row(ui, ("work-device", id), 53.0, &label);
+        let rect = click.rect.shrink2(vec2(8.0, 7.0));
         let icon = pos2(rect.left() + 7.0, rect.center().y);
-        device_mark(ui, device).paint(ui, icon, 13.0, false);
+        device_mark(ui, device).paint(ui, icon, 13.0, click.hovered());
         let left = rect.left() + 24.0;
         let right = dashboard_work::paint_figures(ui, rect, &tokens, &cost) - 10.0;
         let text = |y, text: &str, font, color| {
@@ -255,5 +261,12 @@ pub(super) fn device_rows(ui: &mut Ui, devices: &[Device], display: currency::Di
         let track =
             egui::Rect::from_min_max(pos2(left, rect.bottom() - 3.5), pos2(right, rect.bottom()));
         drawer::bar(ui, track, share as f32, palette.accent);
+        if click.clicked() {
+            open = Some((
+                dashboard_details::Item::ScopedDevice(id.map(str::to_owned)),
+                click.id,
+            ));
+        }
     }
+    open
 }
