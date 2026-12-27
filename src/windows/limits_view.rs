@@ -10,6 +10,7 @@ pub(super) mod refresh;
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
+use super::dashboard_window::{DeviceSource, DeviceState};
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_providers::{CODEX, Entry, Place, Providers};
@@ -83,6 +84,33 @@ impl TrayApp {
     pub(super) fn dashboard_limits(&self) -> (Vec<Account>, bool) {
         let place = Place::Dashboard;
         let accounts = in_order(&self.limit_accounts, &self.limit_providers, place);
+        (accounts.collect(), self.limit_providers.is_ordered(place))
+    }
+
+    pub(super) fn scoped_dashboard_limits(&self, scope: &DeviceState) -> (Vec<Account>, bool) {
+        let hosted = if scope.uses_hosted_hub() && scope.peers().next().is_some() {
+            self.hub.as_ref().map(crate::hub::Hub::limits)
+        } else {
+            None
+        };
+        let limits = match scope.source() {
+            Some(DeviceSource::Hosted) => hosted.as_ref(),
+            Some(DeviceSource::Connected(source)) => self.hub_receiver.dashboard_limits(source),
+            None => None,
+        };
+        let mut states = self.shared_limits.dashboard_states(scope, limits);
+        self.limit_providers.trim_for_display(&mut states);
+        let accounts = accounts(states, |slot, _| {
+            let joined = || self.limit_providers.joined_with(slot?);
+            let name = slot
+                .and_then(|slot| self.limit_credentials.name(slot))
+                .or_else(|| self.limit_credentials.name(joined()?))
+                .or_else(|| self.codex_limits.profile_name(slot?));
+            let order = slot.and_then(|slot| self.limit_providers.account_place(slot));
+            (order.map(|rank| (0, rank)), name.map(Into::into))
+        });
+        let place = Place::Dashboard;
+        let accounts = in_order(&accounts, &self.limit_providers, place);
         (accounts.collect(), self.limit_providers.is_ordered(place))
     }
 }

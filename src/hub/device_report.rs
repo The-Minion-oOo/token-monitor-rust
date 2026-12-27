@@ -108,6 +108,7 @@ fn add(rows: &mut Models, name: &str, usage: ModelUsage) {
 }
 
 impl DeviceReport {
+    #[cfg(windows)]
     pub(crate) fn into_model_report(mut self, day: chrono::NaiveDate) -> ModelReport {
         self.unsorted.reported_price = Some(self.price);
         ModelReport {

@@ -460,7 +460,7 @@ pub(super) struct OverviewFrame {
     rate_unit: RateUnit,
     home_sessions: Arc<[HomeSession]>,
     /// Every limit account in the Dashboard's order, and whether the user set that order.
-    limits: (Vec<limits_view::Account>, bool),
+    pub(super) limits: (Vec<limits_view::Account>, bool),
     history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     /// Model names for the lower panels and the drawer.

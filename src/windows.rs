@@ -3691,13 +3691,14 @@ impl TrayApp {
                 });
                 let devices = own.into_iter().chain(peers).collect();
                 let work = self.device_work_frame(&scope, period, devices, ctx);
-                let frame = dashboard::OverviewFrame::for_devices(
+                let mut frame = dashboard::OverviewFrame::for_devices(
                     period,
                     usage,
                     self.currency.display(),
                     work,
                     models.as_ref(),
                 );
+                frame.limits = self.scoped_dashboard_limits(&scope);
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
@@ -3746,6 +3747,9 @@ impl TrayApp {
                 self.dashboard_window.overview_details()
             };
             let mut frame = self.prepare_dashboard_overview(period, details, true);
+            if let Some(scope) = self.dashboard_window.local_device_scope() {
+                frame.limits = self.scoped_dashboard_limits(&scope);
+            }
             frame.activity = self.dashboard_window.activity_frame();
             let (work, error) = self.dashboard_window.work();
             frame.work = work.filter(|report| report.projects.day == today);

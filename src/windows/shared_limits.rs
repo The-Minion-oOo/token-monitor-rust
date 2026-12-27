@@ -135,6 +135,35 @@ impl Shared {
         combine(states, others, Utc::now())
     }
 
+    #[cfg(windows)]
+    pub(super) fn dashboard_states(
+        &self,
+        scope: &super::dashboard_window::DeviceState,
+        limits: Option<&SharedLimits>,
+    ) -> Vec<State> {
+        let remote = limits.into_iter().flat_map(|limits| {
+            let rows = limits.rows.as_array().into_iter().flatten();
+            rows.filter_map(|row| {
+                let device = row["sourceDeviceId"].as_str()?;
+                scope.peers().any(|peer| peer.id == device).then_some(())?;
+                read_account(row, limits)
+            })
+        });
+        let remote: Vec<_> = remote.collect();
+        let own = if scope.local_usage() {
+            self.own.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        };
+        let mut states = combine(own.to_vec(), remote.iter(), Utc::now());
+        states.extend(remote.into_iter().filter(|state| {
+            own.iter()
+                .all(|own| own.provider.entry().id != state.provider.entry().id)
+        }));
+        states.sort_by_key(|state| state.provider.entry().id);
+        states
+    }
+
     /// The other computers with readings of a provider.
     #[cfg(windows)]
     pub(super) fn devices(&self, id: &str) -> Vec<&str> {
@@ -1206,5 +1235,57 @@ mod tests {
         limits.rows = rows.into();
         assert_eq!(read(&limits, &[PC, LOCAL_DEVICE_ID]).len(), 1);
         assert_eq!(read(&limits, &[PC]).len(), 2);
+    }
+
+    #[test]
+    fn dashboard_peer_limits_only_use_the_selected_device() {
+        use crate::windows::dashboard_window::{DeviceFeed, DeviceSource, DeviceState};
+
+        let now = Utc::now();
+        let mut shared = Shared::default();
+        shared.update(
+            &[state("codex", Status::Ready, session(5.0), 0)],
+            "local",
+            AGAIN,
+        );
+        let devices = json!([
+            {"deviceId": "local", "hostname": "Desk"},
+            {"deviceId": "first", "hostname": "Workstation"},
+            {"deviceId": "second", "hostname": "Workstation"}
+        ]);
+        let mut scope = DeviceState::default();
+        scope.sync(Some(DeviceFeed {
+            source: DeviceSource::Hosted,
+            local_id: Some("local".into()),
+            devices: crate::hub::DeviceSummary::read(&devices, now).into(),
+            published_at: Some(now),
+            ready: true,
+        }));
+        let rows: Vec<_> = [("first", 20.0), ("second", 60.0)]
+            .into_iter()
+            .map(|(device, value)| {
+                let own = [state("codex", Status::Ready, session(value), 1)];
+                let mut row = write(&own, device, AGAIN)["providers"][0].clone();
+                row["sourceDeviceId"] = device.into();
+                row
+            })
+            .collect();
+        let limits = SharedLimits::read(&json!({"providers": rows}), &devices);
+        assert!(scope.select(2));
+        assert_eq!(
+            used(&shared.dashboard_states(&scope, Some(&limits))),
+            [Some(20.0)]
+        );
+        assert!(shared.dashboard_states(&scope, None).is_empty());
+        assert!(scope.select(3));
+        assert_eq!(
+            used(&shared.dashboard_states(&scope, Some(&limits))),
+            [Some(60.0)]
+        );
+        assert!(scope.select(1));
+        assert_eq!(
+            used(&shared.dashboard_states(&scope, Some(&limits))),
+            [Some(5.0)]
+        );
     }
 }

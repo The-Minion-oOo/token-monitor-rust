@@ -507,12 +507,21 @@ impl Providers {
     pub(super) fn trim(&mut self, states: &mut [State]) {
         let mut left_out = BTreeSet::new();
         for state in states {
-            self.trim_one(state, &mut left_out);
+            self.trim_one(state, |id, item| {
+                left_out.insert(format!("{id}/{item}"));
+            });
         }
         self.left_out = left_out;
     }
 
-    fn trim_one(&self, state: &mut State, left_out: &mut BTreeSet<String>) {
+    #[cfg(windows)]
+    pub(super) fn trim_for_display(&self, states: &mut [State]) {
+        for state in states {
+            self.trim_one(state, |_, _| {});
+        }
+    }
+
+    fn trim_one(&self, state: &mut State, mut record_hidden: impl FnMut(&str, &str)) {
         let id = state.provider.entry().id;
         let Some(quota) = &mut state.quota else {
             return;
@@ -525,7 +534,7 @@ impl Providers {
         let mut hides = |item: &str| {
             let hidden = self.hides(id, item);
             if hidden {
-                left_out.insert(format!("{id}/{item}"));
+                record_hidden(id, item);
             }
             hidden
         };

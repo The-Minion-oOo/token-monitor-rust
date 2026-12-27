@@ -1338,6 +1338,11 @@ impl Window {
         content.devices.scoped().then(|| content.devices.clone())
     }
 
+    pub(super) fn local_device_scope(&self) -> Option<devices::State> {
+        let content = self.content.lock().expect("Dashboard content");
+        (content.devices.mode() == DeviceMode::Local).then(|| content.devices.clone())
+    }
+
     pub(super) fn scoped_peer_report(
         &mut self,
         scope: &devices::State,
