@@ -846,7 +846,9 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
         &[(Text::Sessions, sessions), activity],
     );
     let tools = data.attribution.map_or(&[][..], |frame| &frame.tools);
-    let tools = tools.iter().map(|row| (row.tool, row.usage.tokens));
+    let tools = tools
+        .iter()
+        .filter_map(|row| Some((row.tool?, row.usage.tokens)));
     device_tools(ui, data.total(), tools);
 }
 
@@ -1166,6 +1168,23 @@ mod tests {
             stale: false,
             usage,
         }
+    }
+
+    #[test]
+    fn device_heading_counts_rows_without_a_session_report() {
+        let mut page = Page::new(report());
+        page.report = None;
+        page.devices = Some(vec![
+            peer("linux", "Workstation", "Linux", DeviceUsage::default()),
+            peer("windows", "Workstation", "Windows", DeviceUsage::default()),
+            peer("mac", "Workstation", "macOS", DeviceUsage::default()),
+        ]);
+        page.click("Devices");
+        assert!(
+            page.painted.windows(2).any(|pair| pair == ["Devices", "3"]),
+            "{:?}",
+            page.painted,
+        );
     }
 
     #[test]

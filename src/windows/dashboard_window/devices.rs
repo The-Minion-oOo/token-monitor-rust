@@ -1,7 +1,7 @@
 use super::{Period, Text, desktop_locale};
 use crate::hub::history::dashboard::trends::TrendDays;
 use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
-use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceSummary};
+use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceReport, DeviceSummary};
 use crate::usage::ByTool;
 use crate::windows::appearance::Palette;
 use crate::windows::usage_query::Answer;
@@ -443,6 +443,42 @@ impl State {
         }
     }
 
+    /// Reads the reports covered by the same device periods as the dashboard total.
+    pub(in crate::windows) fn peer_report(
+        &self,
+        period: Period,
+        histories: Option<&DeviceHistories>,
+        now: DateTime<Utc>,
+    ) -> Option<DeviceReport> {
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        let mut combined = DeviceReport::default();
+        for peer in self.peers() {
+            if let Some(range) = period.derived() {
+                let histories = histories.filter(|histories| histories.matches(&feed.devices))?;
+                combined.add(&histories.device(&peer.id)?.report(peer, range, now)?);
+            } else {
+                let key = period.hub_key();
+                let usage = match self.scope {
+                    Scope::All => match peer.aggregate_period(key, feed.published_at, now) {
+                        AggregatePeriod::Current(usage) => usage?,
+                        AggregatePeriod::Excluded => continue,
+                        AggregatePeriod::AwaitingPublication => return None,
+                    },
+                    _ => feed.accounting(peer, key, now)?,
+                };
+                let report = peer
+                    .report(key)
+                    .filter(|report| report.tokens() == usage.tokens);
+                if let Some(report) = report {
+                    combined.add(report);
+                } else {
+                    combined.add(&DeviceReport::without_models(usage));
+                }
+            }
+        }
+        Some(combined)
+    }
+
     /// The models of the chosen devices. `local` answers for this computer. The other devices
     /// report their models for today, the month and all time, and `days` has their history.
     pub(in crate::windows) fn model_totals(
@@ -760,6 +796,23 @@ mod tests {
         assert_eq!(state.usage(Period::Month, local, now()).tokens, Some(80));
         assert!(state.select(1));
         assert!(!state.scoped());
+    }
+
+    #[test]
+    fn peer_attribution_follows_scope_and_excludes_the_local_copy() {
+        let mut state = State::default();
+        state.sync(Some(fixture(Source::Hosted, true)));
+        let all = state.peer_report(Period::Today, None, now()).unwrap();
+        assert_eq!(all.tokens(), 50);
+        assert_eq!(all.tools[&crate::usage::Tool::Codex].tokens.total(), 20);
+        assert_eq!(all.tools[&crate::usage::Tool::Claude].tokens.total(), 30);
+        assert!(state.select(2));
+        let one = state.peer_report(Period::Today, None, now()).unwrap();
+        assert_eq!(one.tokens(), 20);
+        assert_eq!(one.tools.len(), 1);
+        assert!(state.peer_report(Period::Week, None, now()).is_none());
+        state.sync(Some(fixture(Source::Hosted, false)));
+        assert!(state.peer_report(Period::Today, None, now()).is_none());
     }
 
     #[test]

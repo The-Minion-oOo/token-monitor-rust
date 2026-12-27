@@ -352,7 +352,7 @@ impl TrayApp {
         &self,
         period: Period,
         derived: Option<DerivedRange>,
-    ) -> super::dashboard_window::DeviceUsage {
+    ) -> (DeviceUsage, Option<&crate::usage::ModelReport>) {
         let (usage, days, mut range) = self.dashboard_range_usage(period, derived);
         if let Some(derived) = derived {
             range.pricing = usage.gated_pricing(
@@ -369,11 +369,9 @@ impl TrayApp {
         let parts = totals.map(|total| {
             self.dashboard_token_parts(usage, period, &days, total, self.usage_freshness())
         });
-        super::dashboard_window::DeviceUsage::from_local(
-            totals,
-            dashboard_price(&range),
-            parts,
-            range.totals,
+        (
+            DeviceUsage::from_local(totals, dashboard_price(&range), parts, range.totals),
+            range.pricing,
         )
     }
 
@@ -553,13 +551,14 @@ impl OverviewFrame {
         usage: DeviceUsage,
         currency: currency::Display,
         work: device_work::Frame,
+        report: Option<&crate::usage::ModelReport>,
     ) -> Self {
         let by_tool = usage.tools;
         let work_partial = work.work.as_ref().is_some_and(|report| report.partial);
         let work_report = work.work.map(|report| Arc::clone(&report.report));
-        let attributed =
-            by_tool.filter(|counts| usage.tokens == Some(counts.iter().sum()) && !usage.partial());
-        let attribution = dashboard_attribution::Frame::new(attributed, None, &work.aliases);
+        let covered = usage.tokens.filter(|_| !usage.partial());
+        let attribution =
+            dashboard_attribution::Frame::scoped(covered, by_tool, report, &work.aliases);
         Self {
             period,
             totals: usage.tokens,

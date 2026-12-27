@@ -369,23 +369,24 @@ impl Graph {
             .tools
             .iter()
             .filter(|row| row.usage.tokens > 0)
+            .filter_map(|row| Some((row.tool?, row)))
             .collect();
-        tools.sort_by_key(|row| (Reverse(row.usage.tokens), row.tool));
+        tools.sort_by_key(|&(tool, row)| (Reverse(row.usage.tokens), tool));
         graph.device.sources = largest(
             tools
                 .iter()
-                .map(|row| Source::tool(row.tool, row.usage.tokens)),
+                .map(|&(tool, row)| Source::tool(tool, row.usage.tokens)),
         );
         let mut positions = BTreeMap::new();
-        for row in tools.into_iter().take(HUB_CAP) {
+        for (tool, row) in tools.into_iter().take(HUB_CAP) {
             let index = graph.hubs.len();
-            let models = attribution.links.get(&row.tool);
-            positions.insert(row.tool, index);
+            let models = attribution.links.get(&tool);
+            positions.insert(tool, index);
             graph.hubs.push(Node {
-                key: Key::Tool(row.tool),
+                key: Key::Tool(tool),
                 label: row.label.clone(),
                 usage: Usage::from_attribution(row),
-                accent: Some(row.tool),
+                accent: Some(tool),
                 active_count: usize::from(live_rate),
                 sources: largest(models.into_iter().flatten().map(|value| Source {
                     label: value.label.clone(),
@@ -402,7 +403,7 @@ impl Graph {
                 to: index,
                 tokens: row.usage.tokens,
                 active: live_rate,
-                tool: Some(row.tool),
+                tool: Some(tool),
             });
         }
         let mut models: Vec<_> = attribution
@@ -437,7 +438,7 @@ impl Graph {
                 key: Key::Model(key.clone()),
                 label: row.label.clone(),
                 usage: Usage::from_attribution(row),
-                accent: Some(row.tool),
+                accent: row.tool,
                 active_count: 0,
                 sources: largest(sources),
                 details: Details::Attribution,

@@ -344,14 +344,7 @@ impl AllDevices {
             self.sums[index(period)].get_or_init(|| {
                 let mut usage = others.usage.clone();
                 usage.add_own(own);
-                usage.unsorted.reported_price = Some(usage.price);
-                ModelReport {
-                    day: own.day,
-                    tools: usage.tools,
-                    models: usage.models,
-                    timing: usage.timing,
-                    unsorted: usage.unsorted,
-                }
+                usage.into_model_report(own.day)
             })
         });
         RangeUsage {

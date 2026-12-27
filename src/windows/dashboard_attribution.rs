@@ -71,7 +71,7 @@ impl Usage {
 pub(super) struct Row {
     pub(super) key: Key,
     pub(super) label: String,
-    pub(super) tool: Tool,
+    pub(super) tool: Option<Tool>,
     pub(super) usage: Usage,
 }
 
@@ -102,32 +102,61 @@ impl Frame {
         aliases: &model_settings::Aliases,
     ) -> Self {
         let report = report.filter(|report| Some(report.tool_totals()) == counts);
+        Self::build(
+            counts.map(|counts| counts.into_iter().sum()),
+            counts,
+            report,
+            aliases,
+        )
+    }
+
+    pub(super) fn scoped(
+        total: Option<u128>,
+        counts: Option<ByTool<u128>>,
+        report: Option<&ModelReport>,
+        aliases: &model_settings::Aliases,
+    ) -> Self {
+        let report = report.filter(|report| Some(report.total_tokens()) == total);
+        let counts = report.map(ModelReport::tool_totals).or(counts);
+        Self::build(total, counts, report, aliases)
+    }
+
+    fn build(
+        total: Option<u128>,
+        counts: Option<ByTool<u128>>,
+        report: Option<&ModelReport>,
+        aliases: &model_settings::Aliases,
+    ) -> Self {
         let mut frame = Self {
-            total: counts.map(|counts| counts.into_iter().sum()),
+            total,
             ..Self::default()
         };
         if let Some(report) = report {
             let (cost, unpriced) = report.pricing_totals();
             frame.cost = cost.is_finite().then_some(cost);
             frame.cost_shares = unpriced == 0 && frame.cost.is_some_and(|cost| cost > 0.0);
-            let mut models: BTreeMap<&str, (Usage, Tool, u128)> = BTreeMap::new();
+            let mut models: BTreeMap<&str, (Usage, Option<Tool>, u128)> = BTreeMap::new();
+            for (model, usage) in &report.unsorted.models {
+                models.insert(model, (Usage::from_report(usage), None, 0));
+            }
             for (&tool, usages) in &report.models {
                 for (model, usage) in usages {
                     let usage = Usage::from_report(usage);
                     if usage.tokens == 0 && usage.known_cost().unwrap_or_default() == 0.0 {
                         continue;
                     }
-                    let entry = models.entry(model).or_insert((Usage::default(), tool, 0));
+                    let entry = models.entry(model).or_default();
                     entry.0.add(usage);
                     if usage.tokens > entry.2 {
-                        entry.1 = tool;
+                        entry.1 = Some(tool);
                         entry.2 = usage.tokens;
                     }
-                    frame
-                        .links
-                        .entry(tool)
-                        .or_default()
-                        .push(model_row(model, tool, usage, aliases));
+                    frame.links.entry(tool).or_default().push(model_row(
+                        model,
+                        Some(tool),
+                        usage,
+                        aliases,
+                    ));
                 }
             }
             frame.models = models
@@ -159,7 +188,9 @@ impl Frame {
                 .total
                 .filter(|&total| total > 0)
                 .map(|total| usage.tokens as f64 / total as f64),
-            Metric::Cost if self.cost_shares => Some(usage.known_cost()? / self.cost?),
+            Metric::Cost if self.cost_shares && usage.unpriced == 0 => {
+                Some(usage.known_cost()? / self.cost?)
+            }
             Metric::Cost => None,
         }
     }
@@ -200,7 +231,12 @@ impl Frame {
     }
 }
 
-fn model_row(model: &str, tool: Tool, usage: Usage, aliases: &model_settings::Aliases) -> Row {
+fn model_row(
+    model: &str,
+    tool: Option<Tool>,
+    usage: Usage,
+    aliases: &model_settings::Aliases,
+) -> Row {
     Row {
         key: Key::Model(model.to_owned()),
         label: model_settings::label(aliases, model).to_owned(),
@@ -213,7 +249,7 @@ fn tool_row(tool: Tool, usage: Usage) -> Row {
     Row {
         key: Key::Tool(tool),
         label: tool.name().to_owned(),
-        tool,
+        tool: Some(tool),
         usage,
     }
 }
@@ -461,6 +497,33 @@ mod tests {
             share_text(retained.share(Metric::Tokens, retained.tools[1].usage)),
             "59.4%"
         );
+    }
+
+    #[test]
+    fn scoped_rows_keep_unlinked_models_and_use_the_complete_token_total() {
+        let codex = usage(40, 0.02, 0);
+        let report = ModelReport {
+            day: chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+            tools: [(Tool::Codex, codex)].into(),
+            models: Default::default(),
+            timing: None,
+            unsorted: crate::scanner_report::Unsorted {
+                rest: usage(60, 0.0, 60),
+                models: [("shared-model".to_owned(), usage(50, 0.0, 50))].into(),
+                reported_price: Some((0.02, 60)),
+            },
+        };
+        let aliases = Default::default();
+        let scoped = Frame::scoped(Some(100), None, Some(&report), &aliases);
+        let model = scoped.row(&Key::Model("shared-model".into())).unwrap();
+        assert_eq!(model.tool, None);
+        assert_eq!(model.usage.tokens, 50);
+        assert!(scoped.linked(model).is_empty());
+        assert_eq!(scoped.token_share(scoped.tools[0].usage), "40.0%");
+        assert_eq!(scoped.share(Metric::Cost, scoped.tools[0].usage), None);
+        let incomplete = Frame::scoped(None, Some(core_counts(40, 0)), Some(&report), &aliases);
+        assert_eq!(incomplete.token_share(incomplete.tools[0].usage), "—");
+        assert!(incomplete.models.is_empty());
     }
 
     #[test]

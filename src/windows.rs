@@ -3637,12 +3637,18 @@ impl TrayApp {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let derived = period.derived();
                 let histories = self.device_histories(&scope, derived.is_some(), ctx);
-                let local = if scope.local_usage() {
+                let now = Utc::now();
+                let peer_models = self.dashboard_window.scoped_peer_report(
+                    &scope,
+                    period,
+                    histories.as_ref(),
+                    now,
+                );
+                let (local, local_models) = if scope.local_usage() {
                     self.dashboard_device_accounting(period, derived)
                 } else {
-                    dashboard_window::DeviceUsage::default()
+                    (dashboard_window::DeviceUsage::default(), None)
                 };
-                let now = Utc::now();
                 if let Some(wait) = derived
                     .and(histories.as_deref())
                     .and_then(|history| scope.next_history_day(history, now))
@@ -3658,6 +3664,17 @@ impl TrayApp {
                     None => scope.usage(period, local, now),
                 };
                 let usage = read(&scope, local);
+                let models = if usage.tokens.is_some() && !usage.partial() {
+                    peer_models.map(|report| {
+                        let mut report = (*report).clone();
+                        if let Some(local) = local_models {
+                            report.add_own(local);
+                        }
+                        report.into_model_report(now.with_timezone(&Local).date_naive())
+                    })
+                } else {
+                    None
+                };
                 let own = scope.local_usage().then_some(device_work::Device {
                     name: None,
                     kind: crate::device_kind::host(),
@@ -3679,6 +3696,7 @@ impl TrayApp {
                     usage,
                     self.currency.display(),
                     work,
+                    models.as_ref(),
                 );
                 self.dashboard_window.publish_device_usage(
                     ctx,

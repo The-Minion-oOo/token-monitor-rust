@@ -319,7 +319,9 @@ fn usage_worth_equals_the_dashboard_cost_of_the_same_tool_and_period() {
         &model_settings::Aliases::default(),
     );
     let shown = |tool: Tool| {
-        let row = frame.tools.iter().find(|row| row.tool == tool).unwrap();
+        let row = frame
+            .row(&crate::windows::dashboard_attribution::Key::Tool(tool))
+            .unwrap();
         (row.usage.cost.unwrap(), row.usage.unpriced > 0)
     };
     let root = tempfile::tempdir().unwrap();

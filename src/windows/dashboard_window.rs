@@ -19,6 +19,7 @@ use super::{
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{install_sans, sans_style};
 use crate::desktop_plugins::DashboardPage;
+use crate::hub::DeviceReport;
 use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -347,6 +348,16 @@ pub(super) struct Window {
     hosted_history: Option<(String, Arc<crate::hub::history::dashboard::DeviceHistories>)>,
     local_trends: dashboard_trends::scoped::LocalDays,
     scoped_trends: Option<TrendCache>,
+    scoped_report: Option<ScopedReport>,
+}
+
+struct ScopedReport {
+    generation: u64,
+    period: Period,
+    histories: Option<Arc<DeviceHistories>>,
+    observed: chrono::DateTime<chrono::Utc>,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    report: Option<Arc<DeviceReport>>,
 }
 
 struct TrendCache {
@@ -424,6 +435,7 @@ impl Window {
             hosted_history: None,
             local_trends: dashboard_trends::scoped::LocalDays::default(),
             scoped_trends: None,
+            scoped_report: None,
         }
     }
 
@@ -482,6 +494,7 @@ impl Window {
             self.recap = None;
             self.hosted_history = None;
             self.scoped_trends = None;
+            self.scoped_report = None;
             self.local_trends = dashboard_trends::scoped::LocalDays::default();
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -1325,6 +1338,45 @@ impl Window {
         content.devices.scoped().then(|| content.devices.clone())
     }
 
+    pub(super) fn scoped_peer_report(
+        &mut self,
+        scope: &devices::State,
+        period: Period,
+        histories: Option<&Arc<DeviceHistories>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<Arc<DeviceReport>> {
+        let histories = period.derived().and(histories);
+        let generation = scope.generation();
+        let matches = |cached: &ScopedReport| {
+            cached.generation == generation
+                && cached.period == period
+                && cached.histories.as_ref().map(Arc::as_ptr) == histories.map(Arc::as_ptr)
+                && now >= cached.observed
+                && cached.expires.is_none_or(|end| now < end)
+        };
+        if !self.scoped_report.as_ref().is_some_and(matches) {
+            let expiry = if period.derived().is_some() {
+                histories.and_then(|histories| scope.next_history_day(histories, now))
+            } else {
+                scope
+                    .peers()
+                    .filter_map(|peer| peer.next_accounting_expiry(now))
+                    .min()
+            };
+            self.scoped_report = Some(ScopedReport {
+                generation,
+                period,
+                histories: histories.cloned(),
+                observed: now,
+                expires: expiry,
+                report: scope
+                    .peer_report(period, histories.map(Arc::as_ref), now)
+                    .map(Arc::new),
+            });
+        }
+        self.scoped_report.as_ref()?.report.clone()
+    }
+
     /// Whether the usage of every device is chosen.
     pub(super) fn every_device(&self) -> bool {
         let content = self.content.lock().expect("Dashboard content");
@@ -2050,7 +2102,8 @@ mod tests {
                             window.period,
                             usage,
                             currency,
-                            Default::default()
+                            Default::default(),
+                            None,
                         ),
                     ),
                     false,
