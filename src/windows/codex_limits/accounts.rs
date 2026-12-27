@@ -36,6 +36,8 @@ pub(in crate::windows) struct Profile {
     /// place said it.
     #[serde(default)]
     slot: u64,
+    #[serde(default)]
+    app_managed: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -92,6 +94,15 @@ impl Profile {
             binding: None,
             beside: true,
             slot: 0,
+            app_managed: false,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn managed(label: String, home: PathBuf) -> Self {
+        Self {
+            app_managed: true,
+            ..Self::new(label, home)
         }
     }
 }
@@ -177,6 +188,15 @@ impl Profiles {
                 .get(index)
                 .map(|profile| profile.home.as_path()),
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn managed_home(&self, choice: Choice) -> Option<&Path> {
+        let Choice::Saved(index) = choice else {
+            return None;
+        };
+        let profile = self.saved.profiles.get(index)?;
+        profile.app_managed.then_some(profile.home.as_path())
     }
 
     pub fn binding(&self) -> Option<&str> {
@@ -317,6 +337,7 @@ impl Profiles {
         candidate.last_slot = candidate.last_slot.max(DEFAULT_SLOT) + 1;
         candidate.profiles.push(Profile {
             slot: candidate.last_slot,
+            app_managed: profile.app_managed,
             ..Profile::new(label.into(), home)
         });
         self.save(candidate)
@@ -605,6 +626,7 @@ mod tests {
             binding: None,
             beside: false,
             slot: 2,
+            app_managed: false,
         });
         profiles.saved.active = Choice::Saved(0);
         frame(Some("Codex accounts · f***t@example.com"), |ui| {

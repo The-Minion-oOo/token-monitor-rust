@@ -126,7 +126,7 @@ pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Ve
             .or_else(fallback)
         {
             let mut row = usage_meter(label, used, total, next);
-            row.detail = Some(format!("${} used of ${}", money(used), money(total)));
+            row.spending_detail(format!("${} used of ${}", money(used), money(total)));
             rows.push(row);
         }
     } else if data.get("limit") == Some(&Value::Null) {
@@ -144,7 +144,7 @@ pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Ve
             total,
             reset,
         );
-        row.detail = Some(format!(
+        row.spending_detail(format!(
             "${} remaining of ${}",
             money(remaining),
             money(total)
@@ -171,7 +171,7 @@ pub(super) fn openrouter_credits(body: &Value) -> Result<Vec<Reading>, Error> {
     let total = nonnegative(&data["total_credits"]).ok_or(Error::Invalid)?;
     let used = nonnegative(&data["total_usage"]).ok_or(Error::Invalid)?;
     let mut balance = usd("Account credit balance", (total - used).max(0.0));
-    balance.detail = Some(format!(
+    balance.spending_detail(format!(
         "${} used of ${} purchased",
         money(used),
         money(total)
@@ -198,7 +198,7 @@ pub(super) fn ollama(body: &Value, notices: &mut Vec<&'static str>) -> Result<Ve
         {
             let used = (allowance - balance).max(0.0);
             let mut row = usage_meter("Monthly included usage", used, allowance, end);
-            row.detail = Some(format!("${} used of ${}", money(used), money(allowance)));
+            row.spending_detail(format!("${} used of ${}", money(used), money(allowance)));
             rows.push(row);
         }
     } else {

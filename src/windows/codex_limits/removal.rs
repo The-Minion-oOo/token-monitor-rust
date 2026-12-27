@@ -21,6 +21,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(30);
 /// A check of the account that was stopped can hold a file for a moment.
 const TRIES: usize = 20;
 const STAYED: &str = "Could not delete the folder of the Codex account. Try again.";
+const FOREIGN: &str = "This folder wasn’t made by Token Monitor, so it stays.";
 
 #[derive(Default)]
 pub(super) struct Removals {
@@ -58,26 +59,30 @@ fn run(
 ) -> Result<bool, &'static str> {
     // Before Codex starts too, because behind a link it would sign out of another folder.
     let ours = || match private_folder::place(root, SIGNED_IN, home) {
-        Place::Ours => Ok(true),
+        Place::Ours if private_folder::marked(home) => Ok(true),
         Place::Gone => Ok(false),
-        Place::Foreign => Err("This folder wasn’t made by Token Monitor, so it stays."),
+        _ => Err(FOREIGN),
     };
     if !ours()? {
         return Ok(true);
     }
-    let signed_out = exe.is_some_and(|exe| {
-        let mut command = Command::new(exe);
-        rpc::in_home(&mut command, home)
-            .arg("logout")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(route) = route {
-            route.apply(&mut command);
-        }
-        let child = in_background(&mut command).spawn();
-        child.is_ok_and(|mut child| wait(&mut child, TIME_LIMIT, cancelled).is_ok())
-    });
+    let signed_out = {
+        let _home = private_folder::hold(home).map_err(|_| FOREIGN)?;
+        private_folder::verify_account_files(home).map_err(|_| FOREIGN)?;
+        exe.is_some_and(|exe| {
+            let mut command = Command::new(exe);
+            rpc::in_managed_home(&mut command, home)
+                .arg("logout")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(route) = route {
+                route.apply(&mut command);
+            }
+            let child = in_background(&mut command).spawn();
+            child.is_ok_and(|mut child| wait(&mut child, TIME_LIMIT, cancelled).is_ok())
+        })
+    };
     for _ in 0..TRIES {
         if !ours()? || private_folder::remove(home).is_ok() {
             return Ok(signed_out);
@@ -102,7 +107,11 @@ impl Profiles {
         if self.removing() || choice == self.active() {
             return;
         }
-        let Some(home) = self.home(choice).map(Path::to_owned) else {
+        let (Some(home), Some(normal)) = (
+            self.managed_home(choice).map(Path::to_owned),
+            self.home(Choice::Default).map(Path::to_owned),
+        ) else {
+            self.message = Some(FOREIGN);
             return;
         };
         // Nothing reads it from here on, also when its folder can't be deleted.
@@ -117,7 +126,13 @@ impl Profiles {
         let worker = thread::Builder::new()
             .name("codex-logout".into())
             .spawn(move || {
-                let _ = send.send(run(exe.as_deref(), &root, &home, route.as_ref(), &stop));
+                let same = normal.canonicalize().ok().zip(home.canonicalize().ok());
+                let result = if same.is_some_and(|(normal, home)| normal == home) {
+                    Err(FOREIGN)
+                } else {
+                    run(exe.as_deref(), &root, &home, route.as_ref(), &stop)
+                };
+                let _ = send.send(result);
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             });
         match worker {
@@ -158,7 +173,7 @@ impl Profiles {
 
     /// The button of an account that was added here, and its question.
     pub(super) fn removal_ui(&mut self, ui: &mut Ui, choice: Choice) {
-        let added = self.home(choice);
+        let added = self.managed_home(choice);
         if !added.is_some_and(|home| private_folder::is_named(home, SIGNED_IN)) {
             return;
         }
@@ -218,7 +233,12 @@ mod tests {
             for (label, home) in [("Own", own), ("Added", added), ("Prepared", prepared)] {
                 fs::create_dir_all(&home).unwrap();
                 fs::write(home.join("auth.json"), "fixture").unwrap();
-                if label != "Own" {
+                if label == "Added" {
+                    private_folder::mark_owned(&home).unwrap();
+                    test.profiles
+                        .add(Profile::managed(label.into(), home))
+                        .unwrap();
+                } else if label != "Own" {
                     test.profiles.add(Profile::new(label.into(), home)).unwrap();
                 }
             }
@@ -281,19 +301,21 @@ mod tests {
         test.profiles = Profiles::open(path, test.root.path().join(".codex"));
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join("auth.json"), "fixture").unwrap();
-        let next = Profile::new("Next".into(), home.clone());
+        private_folder::mark_owned(&home).unwrap();
+        let next = Profile::managed("Next".into(), home.clone());
         test.profiles.add(next).unwrap();
         assert_eq!(test.slots(), [(3, "Prepared"), (4, "Next")]);
 
         // A sign-out that fails doesn't keep the sign-in here, and the page says so.
         let (removed, ran) = test.remove(Choice::Saved(1), "exit /b 1");
-        assert!(removed && ran.unwrap().starts_with("logout "));
+        assert!(removed && ran.unwrap().contains(" logout "));
         assert!(!home.exists());
         let message = test.profiles.message.unwrap();
         assert!(message.contains("Codex could not sign out"));
 
         // Neither does a Codex that was uninstalled, nor a folder that is gone already.
         fs::create_dir_all(&home).unwrap();
+        private_folder::mark_owned(&home).unwrap();
         assert_eq!(
             run(
                 None,
@@ -336,11 +358,50 @@ mod tests {
         assert_eq!((removed, ran), (false, None));
         assert!(test.signed_in(".codex") && home.join("auth.json").is_file());
         // It isn't read any more.
-        assert!(test.slots().is_empty());
+        assert_eq!(test.slots(), [(3, "Prepared")]);
 
         // The default profile and the active one have no removal.
         assert_eq!(test.remove(Choice::Default, ""), (false, None));
         assert!(test.signed_in(".codex"));
+    }
+
+    #[test]
+    fn a_managed_root_that_became_a_link_is_left_alone() {
+        let mut test = Fixture::new();
+        let root = test.profiles.login_root();
+        let moved = test.root.path().join("moved-accounts");
+        fs::rename(&root, &moved).unwrap();
+        let mut junction = Command::new("cmd");
+        junction.args(["/c", "mklink", "/J"]).arg(&root).arg(&moved);
+        assert!(
+            in_background(&mut junction)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert_eq!(test.remove(Choice::Saved(0), ""), (false, None));
+        assert!(moved.join(format!("account-{NUMBER}/auth.json")).is_file());
+    }
+
+    #[test]
+    fn linked_credentials_and_manually_registered_homes_are_left_alone() {
+        let mut test = Fixture::new();
+        let own = test.root.path().join(".codex/auth.json");
+        let linked = test.added().join("auth.json");
+        fs::remove_file(&linked).unwrap();
+        fs::hard_link(&own, &linked).unwrap();
+        assert_eq!(test.remove(Choice::Saved(0), ""), (false, None));
+        assert!(own.is_file() && linked.is_file());
+
+        let prepared = test.profiles.login_root().join("account-0000000000000002");
+        fs::create_dir(&prepared).unwrap();
+        private_folder::mark_owned(&prepared).unwrap();
+        test.profiles
+            .add(Profile::new("Manual".into(), prepared.clone()))
+            .unwrap();
+        assert_eq!(test.remove(Choice::Saved(2), ""), (false, None));
+        assert!(prepared.is_dir());
     }
 
     #[test]

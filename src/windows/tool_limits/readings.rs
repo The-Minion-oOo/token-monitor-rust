@@ -47,12 +47,18 @@ pub(super) struct Reading {
     pub end: End,
     pub minutes: Option<f64>,
     pub detail: Option<String>,
+    pub spend_detail: bool,
     pub credits: Option<Credits>,
     pub spend: Option<Spend>,
     pub account: Option<AccountIdentity>,
 }
 
 impl Reading {
+    pub fn spending_detail(&mut self, detail: String) {
+        self.detail = Some(detail);
+        self.spend_detail = true;
+    }
+
     pub fn window(&self) -> Window {
         let (used, amount) = match &self.amount {
             Amount::Used(used) => (Some(*used), None),
@@ -86,6 +92,7 @@ impl Reading {
             window.spent = matches!(self.amount, Amount::Spent { .. });
         }
         window.end = self.end;
+        window.spend_detail = self.spend_detail;
         window
     }
 }
@@ -320,6 +327,7 @@ pub(super) fn meter(
         end: End::Reset,
         minutes: None,
         detail: None,
+        spend_detail: false,
         credits: None,
         spend: None,
         account: None,

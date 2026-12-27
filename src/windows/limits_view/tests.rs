@@ -394,7 +394,11 @@ fn the_alerts_get_every_session_window_and_no_other() {
     };
     let kimi = |slot| State {
         account: Some(slot),
-        ..state("kimi", Status::Ready, vec![timed(300), timed(10080)])
+        ..state(
+            "kimi",
+            Status::Ready,
+            vec![timed(300).pool(Some("private pool")), timed(10080)],
+        )
     };
     let mut stale = state("codex", Status::Ready, vec![timed(300)]);
     stale.quota.as_mut().unwrap().stale = true;
@@ -404,7 +408,11 @@ fn the_alerts_get_every_session_window_and_no_other() {
         state("grok", Status::Ready, vec![timed(300)]),
         stale,
     ];
-    let name = |slot| (slot == Some(4)).then(|| "work@example.com".to_owned());
+    let name = |slot| match slot {
+        Some(3) => Some("private account".to_owned()),
+        Some(4) => Some("work@example.com".to_owned()),
+        _ => None,
+    };
     let accounts = accounts(states, |slot, _| (None, name(slot)));
     let ctx = egui::Context::default();
     let sessions = accounts
@@ -412,7 +420,6 @@ fn the_alerts_get_every_session_window_and_no_other() {
         .flat_map(|own| own.sessions(&ctx, None, now));
     let sessions: Vec<_> = sessions.collect();
     let names: Vec<_> = sessions.iter().map(|own| own.name.as_str()).collect();
-    // Its name is an address, which no notification says.
     assert_eq!(names, ["Kimi · Account 1", "Kimi · Account 2", "Grok"]);
     let first = &sessions[0];
     assert_eq!(first.text, "Session: 8% left · Reset 1h 30m");

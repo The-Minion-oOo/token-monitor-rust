@@ -88,7 +88,7 @@ fn windows(costs: &[(DateTime<Utc>, f64)], now: DateTime<Utc>) -> Option<Vec<Rea
         let share = (spent / limit * 1000.0).round() / 10.0;
         let mut row = meter(label, Amount::Used(share.clamp(0.0, 100.0)), Some(reset));
         row.minutes = Some(minutes);
-        row.detail = Some(format!("${spent:.2} used of ${limit:.2}"));
+        row.spending_detail(format!("${spent:.2} used of ${limit:.2}"));
         row
     });
     Some(rows.collect())

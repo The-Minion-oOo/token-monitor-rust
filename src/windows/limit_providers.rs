@@ -408,15 +408,24 @@ impl Providers {
     pub(super) fn join(&mut self, states: &mut Vec<State>, now: DateTime<Utc>) {
         self.joined.clear();
         for &[key, session] in &self.saved.value.joined {
-            let place = |slot| states.iter().position(|own| own.account == Some(slot));
-            let (Some(_), Some(session)) = (place(key), place(session)) else {
+            if key == session {
+                continue;
+            }
+            let place = |slot, adapter| {
+                states
+                    .iter()
+                    .position(|own| own.account == Some(slot) && own.provider.id() == adapter)
+            };
+            let (Some(key), Some(session)) =
+                (place(key, "opencode"), place(session, "opencode-console"))
+            else {
                 continue;
             };
+            let key = key - usize::from(session < key);
             let session = states.remove(session);
             self.joined
                 .extend(session.account.map(|slot| (slot, session.status)));
-            let key = states.iter_mut().find(|own| own.account == Some(key));
-            key.expect("Joined account").join(session, now);
+            states[key].join(session, now);
         }
     }
 
@@ -438,6 +447,15 @@ impl Providers {
         pair?.iter().copied().find(|own| *own != slot)
     }
 
+    #[cfg(windows)]
+    pub(super) fn joined_console(&self, key: u64) -> Option<u64> {
+        self.saved
+            .value
+            .joined
+            .iter()
+            .find_map(|&[own, session]| (own == key && session != key).then_some(session))
+    }
+
     /// Joins two saved accounts, or separates them again.
     #[cfg(any(windows, test))]
     pub(super) fn set_joined(
@@ -446,6 +464,9 @@ impl Providers {
         session: u64,
         on: bool,
     ) -> Result<(), &'static str> {
+        if on && key == session {
+            return Err("Choose two different accounts.");
+        }
         let mut next = self.saved.value.clone();
         next.joined
             .retain(|own| !own.contains(&key) && !own.contains(&session));
@@ -826,6 +847,33 @@ mod tests {
     fn limits(codex: bool, claude: bool) -> limit_settings::Saved {
         let saved = serde_json::json!({"codex": codex, "claude": claude});
         serde_json::from_value(saved).unwrap()
+    }
+
+    #[test]
+    fn saved_joins_cannot_pair_the_same_slot_or_a_different_provider() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("limit-providers.json"),
+            r#"{"enabled":["opencode","openai"],"joined":[[1,1],[1,2],[3,1]]}"#,
+        )
+        .unwrap();
+        let mut providers = Providers::open(root.path(), limits(false, false), None);
+        let state = |adapter, slot| State {
+            provider: Provider::find(adapter).unwrap(),
+            status: Status::Ready,
+            quota: None,
+            account: Some(slot),
+            signed_in: true,
+        };
+        let mut states = vec![
+            state("opencode", 1),
+            state("openai", 2),
+            state("opencode-console", 3),
+        ];
+        providers.join(&mut states, Utc::now());
+        assert_eq!(states.len(), 3);
+        assert!(providers.joined.is_empty());
+        assert!(providers.set_joined(1, 1, true).is_err());
     }
 
     /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer

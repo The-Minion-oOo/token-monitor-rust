@@ -160,8 +160,8 @@ impl Account {
     }
 
     /// Its current session windows, for the quota alerts.
-    /// `active` is the slot of the selected Codex profile. A name with an address in it stays out
-    /// of a notification, which others can see on the screen.
+    /// `active` is the slot of the selected Codex profile. Notifications identify accounts by
+    /// provider and number.
     pub(super) fn sessions(
         &self,
         ctx: &egui::Context,
@@ -171,9 +171,7 @@ impl Account {
         let language = language_of(ctx);
         let mut name = String::from(language.phrase(self.entry().label));
         if self.goes_by_name() {
-            let own = self.name.as_ref().filter(|own| !has_address(own));
-            let own = own.cloned().unwrap_or_else(|| self.numbered(language));
-            name = format!("{name} · {own}");
+            name = format!("{name} · {}", self.numbered(language));
         }
         let details = self.details();
         let key = details.and_then(|account| Some(account.key.as_ref()?.key.clone()));
@@ -184,9 +182,10 @@ impl Account {
         let windows = quota.flat_map(|quota| quota.windows.iter().map(move |own| (quota, own)));
         let sessions = windows.filter(|(_, window)| window.kind == Kind::Session);
         let sessions = sessions.filter_map(|(quota, window)| {
+            let remaining = 100.0 - window.used?;
             let mut text = format!(
                 "{}: {}",
-                window.title(language, false),
+                language.phrase("Session"),
                 reading(language, window, false)
             );
             if let Some(reset) = window.reset {
@@ -199,7 +198,7 @@ impl Account {
                 text,
                 checked: quota.checked,
                 reset: window.reset,
-                remaining: 100.0 - window.used?,
+                remaining,
                 codex: codex && window.reset.is_some(),
             })
         });

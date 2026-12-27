@@ -341,9 +341,12 @@ impl Sub2ApiAccountsFixture {
             .request(Mode::Sub2Api)
             .ok_or(Error::Invalid)?;
             let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
-            request.check_with("fixture-key", &AtomicBool::new(false), |_, _, _, _| {
-                Ok(payload.clone())
-            })
+            request.check_with(
+                "fixture-key",
+                false,
+                &AtomicBool::new(false),
+                |_, _, _, _| Ok(payload.clone()),
+            )
         };
         let mut snapshot = check(first)?;
         snapshot.rows.extend(check(second)?.rows);
@@ -360,8 +363,8 @@ impl Request {
         }
     }
 
-    pub fn check(&self, key: &str, cancel: &AtomicBool) -> Result<Snapshot, Error> {
-        self.check_with(key, cancel, |host, port, route, auth| {
+    pub fn check(&self, key: &str, spend: bool, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+        self.check_with(key, spend, cancel, |host, port, route, auth| {
             http::get_at(host, port, route, auth)
         })
     }
@@ -369,6 +372,7 @@ impl Request {
     fn check_with(
         &self,
         key: &str,
+        spend: bool,
         cancel: &AtomicBool,
         mut get: impl FnMut(&str, u16, &str, Option<http::Auth<'_>>) -> Result<Vec<u8>, http::Error>,
     ) -> Result<Snapshot, Error> {
@@ -409,7 +413,7 @@ impl Request {
         };
         let data = read(&self.route, Some(auth))?;
         let mut rows = self.parse(&data, unit)?;
-        if let Some(spend) = rows.first_mut().and_then(|row| row.spend.as_mut()) {
+        if spend && let Some(spend) = rows.first_mut().and_then(|row| row.spend.as_mut()) {
             // The balance stands without them.
             let deadline = Instant::now() + Duration::from_secs(10);
             for (route, period) in self.spend_routes(exports, Local::now()) {
@@ -679,6 +683,7 @@ impl Request {
                     (Some(used), None) => Some(format!("{used} {} used", custom.currency)),
                     _ => None,
                 };
+                row.spend_detail = row.detail.is_some();
                 vec![row]
             }
         };
@@ -719,6 +724,7 @@ fn quota_row(
     if let Some(used) = used {
         let unit_label = if unit.is_some() { "USD" } else { "quota units" };
         row.detail = Some(format!("{} {unit_label} used", shown(used)));
+        row.spend_detail = unit.is_some();
     }
     Ok(row)
 }

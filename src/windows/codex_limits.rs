@@ -307,14 +307,15 @@ impl Limits {
         let due = if self.background {
             self.timing.due(self.settings, now)
         } else {
-            self.attempted? + self.timing.interval(self.settings)
+            self.attempted
+                .map(|attempted| attempted + self.timing.interval(self.settings))
         };
-        Some(match self.signed_out {
+        match self.signed_out {
             // After a sign-in in a terminal the limits come without a click.
-            Some(before) if self.sign_in_written() != before => now,
-            Some(_) => due.min(now + limit_checks::LOOK),
+            Some(before) if self.sign_in_written() != before => Some(now),
+            Some(_) => Some(now + limit_checks::LOOK),
             None => due,
-        })
+        }
     }
 
     /// Reads the limits again once the refresh interval has passed.

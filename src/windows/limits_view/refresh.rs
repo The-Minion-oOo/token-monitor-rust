@@ -110,7 +110,9 @@ impl TrayApp {
         self.refreshes.retain(|refresh| !refresh.is_of(account));
         // The estimate stands in for checks that failed, so those are tried again.
         let own = provider.id() != OPENCODE_LOCAL;
-        let joined = slot.and_then(|slot| self.limit_providers.joined_with(slot));
+        let joined = slot
+            .filter(|_| provider.id() == "opencode")
+            .and_then(|slot| self.limit_providers.joined_console(slot));
         let joined = joined.filter(|_| self.limit_checks.holds(OPENCODE_CONSOLE, joined));
         let asked = if own && self.limit_checks.holds(provider.id(), slot) {
             if joined.is_some() {

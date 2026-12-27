@@ -64,7 +64,7 @@ fn rows(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
         let end = end.and_then(|end| DateTime::parse_from_rfc3339(end.trim()).ok());
         let share = Amount::Used((used / all * 100.0).min(100.0));
         let mut row = meter("Monthly credits", share, end.map(|end| end.to_utc()));
-        row.detail = Some(format!("${} used of ${}", money(used), money(all)));
+        row.spending_detail(format!("${} used of ${}", money(used), money(all)));
         rows.push(row);
     }
     let usable = access["total_usable_credits"].as_f64().or(purchased);

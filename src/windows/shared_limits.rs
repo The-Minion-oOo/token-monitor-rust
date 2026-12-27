@@ -84,8 +84,22 @@ impl Shared {
         self.own.as_ref()?;
         let mut limits = self.written.clone();
         let rows = limits["providers"].as_array_mut().into_iter().flatten();
-        for row in rows.filter_map(Value::as_object_mut).filter(|_| !spend) {
-            row.shift_remove("balance");
+        for row in rows.filter_map(Value::as_object_mut) {
+            if !spend {
+                row.shift_remove("balance");
+            }
+            if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
+                if !spend {
+                    windows.retain(|window| window["metric"] != "spend");
+                }
+                for window in windows.iter_mut().filter_map(Value::as_object_mut) {
+                    if let Some(detail) = window.shift_remove("spendDetail")
+                        && spend
+                    {
+                        window.insert("detail".into(), detail);
+                    }
+                }
+            }
         }
         limits["updatedAt"] = stamp(Utc::now()).into();
         Some(limits)
@@ -323,7 +337,12 @@ fn write_window(window: &Window) -> Value {
         row["windowMinutes"] = json!(length.num_seconds() as f64 / 60.0);
     }
     if let Some(detail) = &window.detail {
-        row["detail"] = plain(detail, 96).into();
+        let key = if window.spend_detail {
+            "spendDetail"
+        } else {
+            "detail"
+        };
+        row[key] = plain(detail, 96).into();
     }
     if window.extra {
         row["additional"] = true.into();
@@ -400,6 +419,7 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
         } else {
             let mut read = read_window(provider, window);
             if let Some(read) = &mut read
+                && !read.spent
                 && window["metric"] == "credits"
                 && window["currency"] == row["balance"]["currency"]
             {
@@ -528,7 +548,21 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
             _ => "Monthly",
         };
         let left = remaining(window);
-        let amount = if window["metric"] == "spend" {
+        let legacy_spend = window["metric"] == "credits"
+            && matches!(
+                (provider.entry().id, label),
+                (
+                    "openrouter",
+                    "Key spend today"
+                        | "Key spend this week"
+                        | "Key spend this month"
+                        | "Key spend all time"
+                ) | ("cursor", "Team pool" | "On-demand spend")
+                    | ("ollama", "Monthly credits used")
+                    | ("typesafe", "Reported spend")
+            );
+        let spends = window["metric"] == "spend" || legacy_spend;
+        let amount = if spends {
             spend.clone().or(left)
         } else {
             left.or_else(|| spend.clone())
@@ -538,11 +572,11 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
             return None;
         }
         let balance = amount.is_some();
-        let spends = window["metric"] == "spend";
+        let remaining = window["remaining"].as_f64();
         let number = if spends {
-            spent
+            spent.or(remaining)
         } else {
-            window["remaining"].as_f64()
+            remaining
         };
         let currency = window["currency"].as_str();
         let currency = currency.filter(|code| balance && currency::price_digits(code).is_some());
@@ -719,7 +753,9 @@ mod tests {
 
     /// What another computer gets from a Hub that has these.
     fn received(states: &[State], stale: bool) -> Vec<State> {
-        let mut rows = write(states, "laptop", MAX_AGE.to_std().unwrap())["providers"].clone();
+        let mut shared = Shared::default();
+        shared.update(states, "laptop", MAX_AGE.to_std().unwrap());
+        let mut rows = shared.upload(true).unwrap()["providers"].take();
         for row in rows.as_array_mut().unwrap() {
             row["sourceDeviceId"] = "laptop".into();
             row["stale"] = stale.into();
@@ -771,8 +807,15 @@ mod tests {
         };
         let windows = vec![money("Key spend today", true), money("Credits", false)];
         let own = [state("openrouter", Status::Ready, windows, 1)];
-        let sent = write(&own, "laptop", MAX_AGE.to_std().unwrap());
-        let sent = &sent["providers"][0]["windows"];
+        let mut shared = Shared::default();
+        shared.update(&own, "laptop", MAX_AGE.to_std().unwrap());
+        let offered = shared.upload(true).unwrap();
+        let private = shared.upload(false).unwrap();
+        let private_windows = private["providers"][0]["windows"].as_array().unwrap();
+        assert_eq!(private_windows.len(), 1);
+        assert_eq!(private_windows[0]["metric"], "credits");
+        assert_eq!(private_windows[0]["remaining"], 3.5);
+        let sent = &offered["providers"][0]["windows"];
         assert_eq!(
             (&sent[0]["metric"], &sent[0]["used"]),
             (&json!("spend"), &json!(3.5))
@@ -793,6 +836,34 @@ mod tests {
             [(Some("$3.50".into()), true), (Some("$3.50".into()), false)]
         );
         assert!(windows.iter().all(|own| own.money.is_some()));
+    }
+
+    #[test]
+    fn older_hub_spend_rows_remain_distinct_from_credits() {
+        for (id, label, spends) in [
+            ("openrouter", "Key spend today", true),
+            ("openrouter", "Key spend this week", true),
+            ("openrouter", "Key spend this month", true),
+            ("openrouter", "Key spend all time", true),
+            ("cursor", "Team pool", true),
+            ("cursor", "On-demand spend", true),
+            ("ollama", "Monthly credits used", true),
+            ("typesafe", "Reported spend", true),
+            ("openrouter", "Reported spend", false),
+            ("typesafe", "Credit balance", false),
+        ] {
+            let row = json!({
+                "kind": "billing",
+                "metric": "credits",
+                "label": label,
+                "currency": "USD",
+                "remaining": 3.5,
+            });
+            let read = read_window(provider(id), &row).unwrap();
+            assert_eq!(read.spent, spends, "{id} {label}");
+            assert_eq!(read.amount.as_deref(), Some("$3.50"));
+            assert_eq!(read.money, Some(("USD".into(), "3.5".into())));
+        }
     }
 
     #[test]
@@ -830,6 +901,8 @@ mod tests {
         });
         let mut spend = Window::named("On-demand".into(), None, Some(25.0), None, reset);
         spend.detail = Some("$5.00 used of $20.00".into());
+        spend.spend_detail = true;
+        balance.detail = Some("Available until renewal".into());
         let mut codex = state(
             "codex",
             Status::Ready,
@@ -862,6 +935,11 @@ mod tests {
                 .count()
         };
         assert_eq!([balances(false), balances(true)], [0, 1]);
+        let windows = |spend| shared.upload(spend).unwrap()["providers"][1]["windows"].take();
+        assert!(windows(false)[0].get("detail").is_none());
+        assert_eq!(windows(false)[1]["detail"], "Available until renewal");
+        assert_eq!(windows(true)[0]["detail"], "$5.00 used of $20.00");
+        assert!(windows(true)[0].get("spendDetail").is_none());
         let rows = received(&own, false);
         assert_eq!(rows.len(), 2);
         let spent = |state: &State| state.quota.as_ref().unwrap().windows[1].spend.clone();

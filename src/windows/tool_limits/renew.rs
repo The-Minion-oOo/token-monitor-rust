@@ -15,7 +15,11 @@ enum Token {
 
 fn token(source: Source, credential: &Credential) -> Option<Token> {
     match source {
-        Source::Web(web::Provider::StepFun) if credential.key.contains("...") => Some(Token::Stays),
+        Source::Web(web::Provider::StepFun)
+            if credential.extra_requests && credential.key.contains("...") =>
+        {
+            Some(Token::Stays)
+        }
         Source::ThirdParty(Mode::Sub2Api) if credential.third_party.renews() => Some(Token::Once),
         _ => None,
     }
@@ -141,6 +145,16 @@ mod tests {
             plan: None,
             notices: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_existing_stepfun_credential_cannot_renew_without_consent() {
+        let mut credential: Credential =
+            serde_json::from_str(r#"{"key":"synthetic-access...synthetic-refresh"}"#).unwrap();
+        let source = Source::Web(web::Provider::StepFun);
+        assert!(token(source, &credential).is_none());
+        credential.extra_requests = true;
+        assert!(token(source, &credential) == Some(Token::Stays));
     }
 
     /// One check of a saved credential. Only `good` is accepted, and `next` is what a renewal

@@ -19,7 +19,7 @@ fn sub2api_uses_the_verified_deployment_and_account_for_shared_labels() {
         .unwrap();
         let payload = to_vec(&json!({"code": 0, "data": {"id": id, "balance": "4.25"}})).unwrap();
         request
-            .check_with(key, &AtomicBool::new(false), |_, _, route, _| {
+            .check_with(key, false, &AtomicBool::new(false), |_, _, route, _| {
                 if route.contains("/api/v1/usage/") {
                     return Err(http::Error::Status(404));
                 }
@@ -141,7 +141,7 @@ fn preset_requests_keep_credentials_on_the_configured_connection() {
     ] {
         let request = draft.request(mode).unwrap();
         let mut count = 0;
-        let actual = request.check_with("fixture-key", &AtomicBool::new(false), |host, port, route, auth| {
+        let actual = request.check_with("fixture-key", false, &AtomicBool::new(false), |host, port, route, auth| {
             assert_eq!((host, port), ("deployment.example", 8443));
             let spend = ["/proxy/api/data/self?", "/proxy/api/v1/usage/"];
             if spend.iter().any(|own| route.starts_with(own)) {
@@ -176,11 +176,12 @@ fn the_server_says_what_was_spent() {
         user_id: "7".into(),
         ..Draft::default()
     };
-    let spend = |mode, status: Value| {
+    let spend = |mode, enabled, status: Value| {
         let request = draft.request(mode).unwrap();
         let mut asked = Vec::new();
         let snapshot = request.check_with(
             "fixture-key",
+            enabled,
             &AtomicBool::new(false),
             |_, _, route, auth| {
                 let answer = match route {
@@ -206,16 +207,23 @@ fn the_server_says_what_was_spent() {
     // Days that begin within an hour of UTC aren't asked for.
     let whole = Local::now().offset().local_minus_utc() % 3600 == 0;
     let status = |exports| json!({"data": {"quota_per_unit": 100, "enable_data_export": exports}});
-    let (own, asked) = spend(Mode::NewApiAccount, status(true));
+    let (own, asked) = spend(Mode::NewApiAccount, true, status(true));
     let day = whole.then_some(1.5);
     assert_eq!(
         (own.today, own.week, own.month, own.total),
         (day, day, day, Some(9.0))
     );
     assert_eq!(asked, if whole { 3 } else { 0 });
-    let (own, asked) = spend(Mode::NewApiAccount, status(false));
+    let (own, asked) = spend(Mode::NewApiAccount, true, status(false));
     assert_eq!((own.today, own.total, asked), (None, Some(9.0), 0));
-    let (own, _) = spend(Mode::Sub2Api, Value::Null);
+    let (own, asked) = spend(Mode::NewApiAccount, false, status(true));
+    assert_eq!(
+        (own.today, own.week, own.month, asked),
+        (None, None, None, 0)
+    );
+    let (own, _) = spend(Mode::Sub2Api, false, Value::Null);
+    assert_eq!((own.month, own.total), (None, None));
+    let (own, _) = spend(Mode::Sub2Api, true, Value::Null);
     assert_eq!((own.month, own.total), (Some(1.25), None));
     assert_eq!(own.text().as_deref(), Some("$1.25 spent this month"));
 }
@@ -270,7 +278,7 @@ fn custom_balance_preserves_mapping_and_checks_authorization_failures() {
     let request = draft.request(Mode::Custom).unwrap();
     let cancel = AtomicBool::new(false);
     let actual = request
-        .check_with("fixture-key", &cancel, |host, port, route, auth| {
+        .check_with("fixture-key", false, &cancel, |host, port, route, auth| {
             assert_eq!(
                 (host, port, route),
                 ("deployment.example", 443, "/base/user/balance")
@@ -300,14 +308,14 @@ fn custom_balance_preserves_mapping_and_checks_authorization_failures() {
         Err(Error::Invalid)
     );
     assert_eq!(
-        request.check_with("fixture-key", &cancel, |_, _, _, _| Err(
+        request.check_with("fixture-key", false, &cancel, |_, _, _, _| Err(
             http::Error::Status(401)
         )),
         Err(Error::Unauthorized)
     );
     cancel.store(true, Ordering::Relaxed);
     assert_eq!(
-        request.check_with("fixture-key", &cancel, |_, _, _, _| panic!(
+        request.check_with("fixture-key", false, &cancel, |_, _, _, _| panic!(
             "cancelled request"
         )),
         Err(Error::Unavailable)
@@ -324,13 +332,21 @@ fn missing_new_api_conversion_preserves_quota_units_and_never_relabels_a_failed_
     .request(Mode::NewApiAccount)
     .unwrap();
     let actual = request
-        .check_with("fixture-key", &AtomicBool::new(false), |_, _, route, _| {
-            if route == "/api/status" {
-                Ok(to_vec(&json!({"success": false, "data": {"quota_per_unit": 1000}})).unwrap())
-            } else {
-                Ok(to_vec(&fixture["newapi_account"]).unwrap())
-            }
-        })
+        .check_with(
+            "fixture-key",
+            false,
+            &AtomicBool::new(false),
+            |_, _, route, _| {
+                if route == "/api/status" {
+                    Ok(
+                        to_vec(&json!({"success": false, "data": {"quota_per_unit": 1000}}))
+                            .unwrap(),
+                    )
+                } else {
+                    Ok(to_vec(&fixture["newapi_account"]).unwrap())
+                }
+            },
+        )
         .unwrap();
     assert_eq!(actual.rows[0].amount, Amount::QuotaUnits("2500".into()));
     assert_eq!(actual.notices.len(), 1);

@@ -35,20 +35,18 @@ pub(super) struct Logins {
     label: String,
     /// The button was clicked.
     pub(super) asked: bool,
-    /// What Codex printed at a sign-in that failed.
-    output: String,
 }
 
 struct Login {
     label: String,
-    output: String,
+    link: Option<String>,
     events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
 enum Event {
-    Output(String),
+    Link(String),
     Ended(Result<PrivateFolder, &'static str>),
 }
 
@@ -76,24 +74,18 @@ impl Login {
         let worker = thread::Builder::new().name("codex-login".into()).spawn(run);
         Some(Self {
             label,
-            output: String::new(),
+            link: None,
             events,
             cancelled,
             worker: Some(worker.ok()?),
         })
     }
 
-    /// Takes what Codex printed. Returns how the sign-in ended, once it has.
+    /// Takes the approved sign-in link and reports when the command ends.
     fn poll(&mut self) -> Option<Result<PrivateFolder, &'static str>> {
         loop {
             match self.events.try_recv() {
-                Ok(Event::Output(text)) => {
-                    let shown = |c: &char| *c == '\n' || !c.is_control();
-                    self.output.extend(text.chars().filter(shown));
-                    while self.output.len() > OUTPUT_LIMIT {
-                        self.output.remove(0);
-                    }
-                }
+                Ok(Event::Link(link)) => self.link = Some(link),
                 Ok(Event::Ended(ended)) => return Some(ended),
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => return Some(Err(FAILED)),
@@ -102,10 +94,7 @@ impl Login {
     }
 
     fn link(&self) -> Option<&str> {
-        // Its last part can still be on the way.
-        let (whole, _) = self.output.rsplit_once(char::is_whitespace)?;
-        let mut words = whole.split_whitespace();
-        words.find(|word| word.starts_with(PAGE))
+        self.link.as_deref()
     }
 }
 
@@ -128,10 +117,29 @@ fn run(
     cancelled: &AtomicBool,
     say: &(impl Fn(Event) + Clone + Send + 'static),
 ) -> Result<PrivateFolder, &'static str> {
-    let folder = fs::create_dir_all(root).and_then(|()| PrivateFolder::create(root, PENDING));
-    let folder = folder.map_err(|_| "Could not create a folder for the Codex account.")?;
+    let prepare = || -> std::io::Result<_> {
+        let parent = root.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let _parent = private_folder::hold(parent)?;
+        match fs::create_dir(root) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            result => result?,
+        }
+        let folder = PrivateFolder::create(root, PENDING)?;
+        private_folder::mark_owned(folder.path())?;
+        let held = private_folder::hold(folder.path())?;
+        std::io::Write::write_all(
+            &mut fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(folder.path().join("config.toml"))?,
+            b"cli_auth_credentials_store = \"file\"\n",
+        )?;
+        Ok((folder, held))
+    };
+    let (folder, _held) =
+        prepare().map_err(|_| "Could not create a folder for the Codex account.")?;
     let mut command = Command::new(exe);
-    rpc::in_home(&mut command, folder.path())
+    rpc::in_managed_home(&mut command, folder.path())
         .arg("login")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -187,12 +195,43 @@ fn pass_on(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = [0; 1024];
+        let mut word = Vec::new();
+        let mut oversized = false;
+        let mut offered = false;
         while let Ok(length @ 1..) = pipe.read(&mut buffer) {
-            say(Event::Output(
-                String::from_utf8_lossy(&buffer[..length]).into(),
-            ));
+            if offered {
+                continue;
+            }
+            for &byte in &buffer[..length] {
+                if byte.is_ascii_whitespace() {
+                    if !oversized && let Some(link) = approved_link(&word) {
+                        say(Event::Link(link));
+                        offered = true;
+                        break;
+                    }
+                    word.clear();
+                    oversized = false;
+                } else if word.len() == OUTPUT_LIMIT {
+                    oversized = true;
+                } else {
+                    word.push(byte);
+                }
+            }
         }
     })
+}
+
+fn approved_link(word: &[u8]) -> Option<String> {
+    let link = std::str::from_utf8(word).ok()?;
+    if !link.is_ascii()
+        || link.bytes().any(|byte| byte.is_ascii_control())
+        || !link.starts_with(PAGE)
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(link).ok()?;
+    (url.query().is_some_and(|query| !query.is_empty()) && url.fragment().is_none())
+        .then(|| link.to_owned())
 }
 
 impl Profiles {
@@ -202,7 +241,7 @@ impl Profiles {
 
     /// Removes what a sign-in left behind when the app ended during it.
     pub(super) fn clean_up_logins(&self) {
-        private_folder::clean_up(&self.login_root(), PENDING);
+        private_folder::clean_up_owned(&self.login_root(), PENDING);
     }
 
     /// Starts the sign-in with `exe`, which is the installed Codex. An empty name gets a number.
@@ -215,7 +254,6 @@ impl Profiles {
         if self.logins.running.is_some() {
             return;
         }
-        self.logins.output.clear();
         let mut label = self.logins.label.trim().to_owned();
         if label.is_empty() {
             let language = language_of(ctx);
@@ -242,16 +280,15 @@ impl Profiles {
             return false;
         };
         let label = std::mem::take(&mut login.label);
-        let output = std::mem::take(&mut login.output);
         self.logins.running = None;
         let added = ended.and_then(|folder| {
             // The last look before the folder stays.
             self.check(&label)?;
             let folder = folder.keep(SIGNED_IN);
             let home = folder.map_err(|_| "Could not keep the folder of the Codex account.")?;
-            let added = self.add(Profile::new(label, home.clone()));
+            let added = self.add(Profile::managed(label, home.clone()));
             if added.is_err() {
-                let _ = fs::remove_dir_all(home);
+                let _ = private_folder::remove(&home);
             }
             added
         });
@@ -262,7 +299,6 @@ impl Profiles {
             }
             Err(message) => {
                 self.message = Some(message);
-                self.logins.output = output;
             }
         }
         added.is_ok()
@@ -284,7 +320,6 @@ impl Profiles {
                 }
                 cancel = ui.button(phrase(ui, "Cancel")).clicked();
             });
-            output(ui, &login.output);
             if cancel {
                 login.cancelled.store(true, Ordering::Relaxed);
             }
@@ -307,22 +342,6 @@ impl Profiles {
             ui,
             "Runs the sign-in of the installed Codex in a new folder of this app. Your own Codex sign-in stays as it is.",
         );
-        output(ui, &self.logins.output);
-    }
-}
-
-/// What Codex printed, with a long link cut short.
-fn output(ui: &mut Ui, text: &str) {
-    let lines = text.lines().filter(|line| !line.trim().is_empty());
-    let lines: Vec<_> = lines
-        .map(|line| match line.find(PAGE) {
-            Some(at) => format!("{}{PAGE}…", &line[..at]),
-            None => line.to_owned(),
-        })
-        .collect();
-    if !lines.is_empty() {
-        let text = egui::RichText::new(lines.join("\n")).monospace().small();
-        ui.add(egui::Label::new(text).wrap());
     }
 }
 
@@ -354,7 +373,7 @@ mod tests {
         /// Starts a sign-in with a stand-in for Codex.
         fn sign_in(&mut self, does: &str) {
             let exe = self.root.path().join("codex.cmd");
-            let script = format!("@echo off\r\necho %1>\"%~dp0args.txt\"\r\n{does}\r\n");
+            let script = format!("@echo off\r\necho %*>\"%~dp0args.txt\"\r\n{does}\r\n");
             fs::write(&exe, script).unwrap();
             self.profiles.sign_in(Some(exe), None, &self.ctx);
         }
@@ -400,7 +419,8 @@ mod tests {
         assert!(test.end());
         assert_eq!(test.profiles.message, Some("Added the Codex account."));
         let args = fs::read_to_string(test.root.path().join("args.txt")).unwrap();
-        assert_eq!(args.trim(), "login");
+        assert!(args.trim().ends_with(" login"));
+        assert!(args.contains("cli_auth_credentials_store"));
         let beside = test.profiles.beside();
         assert_eq!(
             (beside.len(), test.profiles.name(2)),
@@ -415,6 +435,10 @@ mod tests {
         assert!(!fs::read_to_string(&path).unwrap().contains("fixture"));
         let again = Profiles::open(path, test.root.path().join("default"));
         assert!(again.beside()[0].home.join("auth.json").is_file());
+        assert_eq!(
+            again.managed_home(super::super::accounts::Choice::Saved(0)),
+            Some(beside[0].home.as_path())
+        );
 
         // A name that is taken starts nothing.
         test.profiles.logins.label = "account 2".into();
@@ -430,7 +454,6 @@ mod tests {
         assert!(!test.end());
         assert_eq!(test.profiles.message, Some(FAILED));
         assert!(test.profiles.beside().is_empty() && test.folders().is_empty());
-        assert!(test.profiles.logins.output.contains("Codex says no"));
 
         // The link shows while it runs, and cancelling ends it.
         test.sign_in(WAITS);
@@ -466,19 +489,17 @@ mod tests {
 
     #[test]
     fn a_sign_in_takes_only_so_long_and_links_only_to_its_page() {
-        let mut test = Fixture::new();
+        let test = Fixture::new();
         let exe = test.root.path().join("codex.cmd");
         fs::write(&exe, format!("@echo off\r\n{WAITS}")).unwrap();
         let stop = AtomicBool::new(false);
         let ended = run(&exe, test.root.path(), None, Duration::ZERO, &stop, &|_| ());
         assert_eq!(ended.err(), Some("The sign-in took too long. Try again."));
 
-        test.sign_in(WAITS);
-        let login = test.profiles.logins.running.as_mut().unwrap();
         for (output, link) in [
             ("open https://auth.openai.com/oauth/authorize?a=1", None),
             (
-                "open https://auth.openai.com/oauth/authorize?a=1\n",
+                "Diagnostics only: private-fixture\nhttps://auth.openai.com/oauth/authorize?a=1\n",
                 Some("https://auth.openai.com/oauth/authorize?a=1"),
             ),
             (
@@ -486,9 +507,23 @@ mod tests {
                 None,
             ),
             ("http://auth.openai.com/oauth/authorize?a=1\n", None),
+            (
+                "https://auth.openai.com/oauth/authorize?a=1#private-fixture\n",
+                None,
+            ),
         ] {
-            login.output = output.into();
-            assert_eq!(login.link(), link);
+            let (send, events) = mpsc::channel();
+            pass_on(output.as_bytes(), move |event| {
+                let _ = send.send(event);
+            })
+            .join()
+            .unwrap();
+            let mut seen = events.into_iter().map(|event| match event {
+                Event::Link(link) => link,
+                _ => panic!("unexpected output event"),
+            });
+            assert_eq!(seen.next().as_deref(), link);
+            assert!(seen.next().is_none());
         }
     }
 }

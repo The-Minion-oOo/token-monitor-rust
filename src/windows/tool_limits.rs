@@ -668,13 +668,15 @@ impl Source {
             Self::Web(web) => web.check(key, &credential.workspace, cancel),
             Self::ThirdParty(mode) => {
                 let request = credential.third_party.request(mode);
-                request.ok_or(Error::Invalid)?.check(key, cancel)
+                request
+                    .ok_or(Error::Invalid)?
+                    .check(key, credential.extra_requests, cancel)
             }
             Self::Copilot => copilot::check(key, cancel),
             Self::Hermes => hermes::check(key, cancel),
             Self::Kiro => kiro::check(cancel),
             Self::MiniMaxCode(region) => minimax_code::check(key, region, cancel),
-            _ => check(self, key, &credential.team, cancel),
+            _ => check(self, credential, cancel),
         }
     }
 }
@@ -692,6 +694,8 @@ pub(super) struct Credential {
     team: Team,
     #[serde(default)]
     third_party: third_party::Draft,
+    #[serde(default)]
+    extra_requests: bool,
 }
 
 impl Credential {
@@ -983,6 +987,17 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
     };
     let edit = egui::TextEdit::singleline(&mut credential.key).password(true);
     private_field(ui, ("limit-key", id), label, edit);
+    let extra = match source {
+        Source::ZaiGlobal | Source::ZaiChina => Some("Check cash balance"),
+        Source::ThirdParty(third_party::Mode::NewApiAccount | third_party::Mode::Sub2Api) => {
+            Some("Fetch spending history")
+        }
+        Source::Web(web::Provider::StepFun) => Some("Renew expired sign-ins"),
+        _ => None,
+    };
+    if let Some(label) = extra {
+        rows::switch_row(ui, label, &mut credential.extra_requests);
+    }
     if source == Source::Web(web::Provider::OpenAi) {
         let text = "On the billing page, open the developer tools of your browser (F12) and reload. Choose the request credit_grants under Network. Copy the values of Authorization and OpenAI-Organization from its request headers. This is a session of the website, not an API key, so paste it again when it has expired.";
         rows::note(ui, phrase(ui, text));
@@ -1044,7 +1059,7 @@ pub(super) fn takes_key(id: &str) -> bool {
     })
 }
 
-fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+fn check(source: Source, credential: &Credential, cancel: &AtomicBool) -> Result<Snapshot, Error> {
     if source == Source::AlibabaTeam {
         return alibaba_team::check(cancel);
     }
@@ -1058,7 +1073,7 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
         snapshot.rows = readings::identify(snapshot.rows, account);
         return Ok(snapshot);
     }
-    check_api_with(source, key, team, cancel, |host, route, headers| {
+    check_api_with(source, credential, cancel, |host, route, headers| {
         if route == FACTORY_IDENTITY {
             return http::request_bounded(
                 host,
@@ -1117,10 +1132,11 @@ impl TeamAccountsFixture {
                 project: fixture.project,
             };
             let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
+            let mut credential = Credential::new("fixture-key".into(), String::new());
+            credential.team = team;
             check_api_with(
                 Source::ZaiTeam,
-                "fixture-key",
-                &team,
+                &credential,
                 &AtomicBool::new(false),
                 |_, _, _| Ok(payload.clone()),
             )
@@ -1237,8 +1253,7 @@ impl FactoryAccountsFixture {
         let check = |account: FactoryAccountFixture| {
             check_api_with(
                 Source::Factory,
-                "factory-fixture-key",
-                &Team::default(),
+                &Credential::new("factory-fixture-key".into(), String::new()),
                 &AtomicBool::new(false),
                 |_, route, _| {
                     let data = if route == FACTORY_IDENTITY {
@@ -1258,11 +1273,12 @@ impl FactoryAccountsFixture {
 
 fn check_api_with(
     source: Source,
-    key: &str,
-    team: &Team,
+    credential: &Credential,
     cancel: &AtomicBool,
     mut request: impl FnMut(&str, &str, &[(&str, &str)]) -> Result<Vec<u8>, http::Error>,
 ) -> Result<Snapshot, Error> {
+    let key = &credential.key;
+    let team = &credential.team;
     if source == Source::ZaiTeam && !team.valid() {
         return Err(Error::Invalid);
     }
@@ -1315,7 +1331,8 @@ fn check_api_with(
         Source::ZaiChina => Some("CNY"),
         _ => None,
     };
-    if let (Some(currency), Some((host, ..))) = (cash, source.endpoint())
+    if credential.extra_requests
+        && let (Some(currency), Some((host, ..))) = (cash, source.endpoint())
         && matches!(snapshot, Ok(_) | Err(Error::Invalid | Error::Unavailable))
         && !cancel.load(Ordering::Relaxed)
     {

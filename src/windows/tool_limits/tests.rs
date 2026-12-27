@@ -373,10 +373,11 @@ fn a_console_sign_in_names_its_organization_to_opencode() {
         };
         let cancel = AtomicBool::new(false);
         let named = [("x-opencode-org-id", organization)];
+        let mut credential = Credential::new("fixture".into(), String::new());
+        credential.team = team;
         check_api_with(
             Source::OpenCode,
-            "fixture",
-            &team,
+            &credential,
             &cancel,
             |host, _, headers| {
                 assert_eq!(host, "opencode.ai");
@@ -396,8 +397,7 @@ fn factory_labels_require_a_verified_profile_and_survive_key_rotation() {
         let mut routes = Vec::new();
         let result = check_api_with(
             Source::Factory,
-            key,
-            &Team::default(),
+            &Credential::new(key.into(), String::new()),
             &AtomicBool::new(false),
             |host, route, headers| {
                 assert_eq!(host, "api.factory.ai");
@@ -879,8 +879,7 @@ fn minimax_regions_and_balances_stay_apart() {
         let answer = |result: Result<Value, http::Error>| {
             check_api_with(
                 source,
-                "fixture-key",
-                &Team::default(),
+                &Credential::new("fixture-key".into(), String::new()),
                 &AtomicBool::new(false),
                 |sent, route, headers| {
                     assert_eq!((sent, route), (host, "/account/query_balance"));
@@ -1006,8 +1005,7 @@ fn a_saved_key_follows_the_servers_answers() {
             let get = http::Method::Get;
             http::request("127.0.0.1", port, "/plain", get, headers, 4096)
         };
-        let team = Team::default();
-        let read = check_api_with(Source::DeepSeek, &key.key, &team, &job.cancelled, send);
+        let read = check_api_with(Source::DeepSeek, &key, &job.cancelled, send);
         let read = read.map_err(|error| saved_failure(Source::DeepSeek, error))?;
         Ok(read.quota("deepseek", job.max_age))
     };

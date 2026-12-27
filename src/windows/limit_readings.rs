@@ -320,6 +320,8 @@ pub(super) struct Window {
     pub(super) owner: usize,
     /// What the provider adds, such as `$5.00 used of $20.00`.
     pub(super) detail: Option<String>,
+    /// The detail gives an exact amount spent or enough amounts to calculate it.
+    pub(super) spend_detail: bool,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
@@ -445,6 +447,7 @@ impl Window {
             amount: None,
             money: None,
             spent: false,
+            spend_detail: false,
             credits: None,
             spend: None,
             reset: reset.filter(plausible),
@@ -491,6 +494,7 @@ impl Window {
             amount,
             money: None,
             spent: false,
+            spend_detail: false,
             credits: None,
             spend: None,
             reset: reset.filter(plausible),
