@@ -150,7 +150,7 @@ fn velocity(live: bool) -> Velocity {
             let at = now.checked_sub(Duration::from_secs(4 * (30 - index)));
             (
                 at.unwrap_or(now),
-                usage(20 + u128::from(index * 7 % 13) * 3),
+                usage(20 + u128::from(index * 7 % 13) * 3).into(),
             )
         })
         .collect();
@@ -160,7 +160,7 @@ fn velocity(live: bool) -> Velocity {
         usage: usage(value),
     };
     Velocity {
-        current: live.then(|| (usage(42), now + Duration::from_secs(600))),
+        current: live.then(|| (usage(42).into(), now + Duration::from_secs(600))),
         sampled: true,
         history,
         models: if live {
@@ -382,7 +382,14 @@ fn velocity_says_whether_it_is_idle_or_waiting() {
     let shown = |velocity: &Velocity, live, running| {
         let ctx = Context::default();
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
-            velocity::card(ui, velocity, live, RateUnit::TokensPerSecond, running);
+            velocity::card(
+                ui,
+                velocity,
+                live,
+                RateUnit::TokensPerSecond,
+                running,
+                false,
+            );
         });
         output.textures_delta.clear();
         texts(&output)

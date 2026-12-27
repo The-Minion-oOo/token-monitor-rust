@@ -73,10 +73,7 @@ pub(super) fn draw(
             }
         },
     );
-    let rate = data
-        .page
-        .rate_text(ui)
-        .filter(|_| matches!(node.details, Details::Device));
+    let rate = device_rate(ui, &node.key, data);
     let active = node.active_count > 0 || rate.is_some();
     let session = Session::of(ui, node, data);
     let live = session.as_ref().and_then(|session| session.live);
@@ -187,6 +184,14 @@ pub(super) fn draw(
     let title = inner.top() + scaled(ui, 7.0);
     let (mark, size) = match &node.key {
         Key::Device => (Mark::Device, 12.0),
+        Key::ScopedDevice(owner) => (
+            data.page
+                .device(owner.as_deref())
+                .map_or(Mark::Device, |device| {
+                    super::super::device_work::device_mark(ui, device)
+                }),
+            12.0,
+        ),
         Key::Workspace(_) => (Mark::Workspace, 10.0),
         Key::Tool(tool) => (Mark::tool(*tool), 13.0),
         Key::Model(model) => (Mark::model(model, palette.model_color(model)), 14.0),
@@ -328,7 +333,7 @@ fn bar(
         );
         left += width;
     };
-    if node.key == Key::Device {
+    if matches!(node.details, Details::Device) {
         part(
             tokens,
             palette
@@ -385,6 +390,24 @@ fn sides(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     });
 }
 
+fn device_rate(ui: &Ui, key: &Key, data: &Data<'_>) -> Option<String> {
+    if !data.page.current {
+        return None;
+    }
+    match key {
+        Key::Device => data.page.rate_text(ui),
+        Key::ScopedDevice(owner) => {
+            let device = data.page.device(owner.as_deref())?;
+            let rate = device.live_rate(std::time::Instant::now())?;
+            Some(format!(
+                "{} tok/s",
+                super::super::token_rate::amount(ui, rate)
+            ))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) {
     let language = desktop_locale::language(ui);
     let units = detail_tokens::Mode::read(ui);
@@ -394,11 +417,22 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
     let muted = |text: &str| small(text).color(palette.secondary);
     ui.set_width(236.0);
     ui.label(bold(ui, &node.label).size(scaled(ui, 13.0)));
-    let device = Some(graph.device.label.clone());
+    let device = (graph.devices().len() == 1).then(|| graph.devices()[0].label.clone());
     let meta = match &node.details {
-        Details::Device => [graph.device_workspace.clone(), data.page.rate_text(ui)],
+        Details::Device => [
+            graph.device_workspace.clone(),
+            device_rate(ui, &node.key, data),
+        ],
         Details::Workspace(_) => [device, active_text(language, node.active_count)],
-        Details::Session { workspace, .. } => [device, workspace.clone()],
+        Details::Session {
+            workspace, entry, ..
+        } => {
+            let owner = data.page.report.and_then(|report| {
+                let entry = report.entries.get(*entry)?;
+                data.page.device_name(report.entry_device(entry)?)
+            });
+            [owner.map(str::to_owned), workspace.clone()]
+        }
         Details::Attribution => [device, None],
     };
     let meta = meta.into_iter().flatten().collect::<Vec<_>>().join(" · ");

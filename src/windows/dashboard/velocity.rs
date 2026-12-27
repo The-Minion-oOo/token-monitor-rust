@@ -4,7 +4,7 @@ use super::super::{Palette, dashboard_work, motion, rate_chart};
 use super::status_label;
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{self, Look, bold_font, capitals, icons, paint, scaled};
-use crate::live_rate::{Counters, HISTORY, ModelRate, RateUnit, Velocity};
+use crate::live_rate::{HISTORY, ModelRate, Rate, RateUnit, Velocity};
 use eframe::egui::{self, Pos2, Rect, RichText, Ui, epaint, vec2};
 use std::time::Instant;
 
@@ -18,13 +18,14 @@ pub(super) fn card(
     live: bool,
     unit: RateUnit,
     running: usize,
+    unavailable: bool,
 ) -> bool {
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
     let current = velocity.current.filter(|_| live);
     let usage = current
         .map(|(usage, _)| usage)
-        .or(velocity.sampled.then(Counters::default));
+        .or(velocity.sampled.then(Rate::default));
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().interact_size.y = 15.0;
     ui.horizontal(|ui| {
@@ -34,7 +35,9 @@ pub(super) fn card(
             let status = if running > 0 {
                 dashboard_work::active_text(language, running)
             } else {
-                let status = if live {
+                let status = if unavailable {
+                    Text::UsageUnavailable
+                } else if live {
                     Text::DashboardVelocityLive
                 } else if velocity.sampled {
                     Text::DashboardVelocityIdle
@@ -69,7 +72,10 @@ pub(super) fn card(
             ui.add_space(3.0);
             let second = usage.map_or_else(
                 || "—".into(),
-                |usage| format!("≈ {}", reading(ui, usage, unit.other())),
+                |rate| {
+                    let unit = unit.other();
+                    format!("≈ {} {}", amount(ui, rate.value(unit)), unit.label())
+                },
             );
             ui.label(
                 RichText::new(second)
@@ -86,9 +92,9 @@ pub(super) fn card(
 }
 
 /// The large rate, a button that switches its unit.
-fn figure(ui: &mut Ui, usage: Option<Counters>, unit: RateUnit) -> bool {
+fn figure(ui: &mut Ui, usage: Option<Rate>, unit: RateUnit) -> bool {
     let palette = Palette::workspace(ui);
-    let value = usage.map_or_else(|| "—".into(), |usage| amount(ui, unit.of(usage)));
+    let value = usage.map_or_else(|| "—".into(), |rate| amount(ui, rate.value(unit)));
     let mut text = egui::text::LayoutJob::default();
     let large = bold_font(ui, 30.0);
     let small = bold_font(ui, 12.5);
@@ -141,7 +147,7 @@ fn sparkline(ui: &Ui, rect: Rect, velocity: &Velocity, live: bool, unit: RateUni
         .history
         .iter()
         .filter(|(at, _)| now.saturating_duration_since(*at) <= HISTORY)
-        .map(|(at, usage)| (*at, unit.of(*usage)))
+        .map(|(at, rate)| (*at, rate.value(unit)))
         .collect();
     let id = ui.scope_id().with("rates");
     let animated = motion::visible(ui);

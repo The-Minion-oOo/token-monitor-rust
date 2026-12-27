@@ -11,6 +11,7 @@ use crate::desktop_look::{self, bold_font, scaled};
 use crate::device_kind::Kind;
 use crate::hub_client::Endpoint;
 use crate::hub_client::work::{DeviceWork, Reader, Request};
+use crate::live_rate::{Rate, RateUnit};
 use crate::projects::ProjectRange;
 use crate::usage::{DevicesWork, HomeSession, SessionCost, WorkReport};
 use chrono::NaiveDate;
@@ -135,6 +136,15 @@ pub(super) struct Device {
     pub system: String,
     pub stale: bool,
     pub usage: DeviceUsage,
+    pub rate: Option<(Rate, Instant)>,
+}
+
+impl Device {
+    pub(super) fn live_rate(&self, now: Instant) -> Option<f64> {
+        self.rate
+            .filter(|(_, expiry)| now < *expiry)
+            .map(|(rate, _)| rate.value(RateUnit::TokensPerSecond))
+    }
 }
 
 /// What the Dashboard shows below the total of the devices.
@@ -168,6 +178,7 @@ pub(super) fn device_rows(
     let mut rows: Vec<_> = devices.iter().collect();
     rows.sort_by_key(|device| std::cmp::Reverse(device.usage.tokens));
     let total: u128 = rows.iter().filter_map(|device| device.usage.tokens).sum();
+    let now = Instant::now();
     let mut open = None;
     for device in rows {
         let name = match &device.name {
@@ -184,7 +195,13 @@ pub(super) fn device_rows(
                 cost_text(language, display, &SessionCost { usd, unpriced })
             },
         );
-        let label = format!("{name} · {tokens} · {cost}");
+        let rate = device
+            .live_rate(now)
+            .map(|value| format!("{} tok/s", super::token_rate::amount(ui, value)));
+        let label = match &rate {
+            Some(rate) => format!("{name} · {tokens} · {cost} · {rate}"),
+            None => format!("{name} · {tokens} · {cost}"),
+        };
         let id = device.name.as_ref().map(|(id, _)| id.as_str());
         let click = drawer::click_row(ui, ("work-device", id), 53.0, &label);
         let rect = click.rect.shrink2(vec2(8.0, 7.0));
@@ -207,7 +224,11 @@ pub(super) fn device_rows(
         text(top, name, bold_font(ui, 12.0), palette.text);
         let small = desktop_look::font(ui, 10.5);
         let percent = format!("{:.0}%", share * 100.0);
-        text(top + scaled(ui, 16.0), &percent, small, palette.secondary);
+        let detail = match rate {
+            Some(rate) => format!("{percent} · {rate}"),
+            None => percent,
+        };
+        text(top + scaled(ui, 16.0), &detail, small, palette.secondary);
         let track =
             egui::Rect::from_min_max(pos2(left, rect.bottom() - 3.5), pos2(right, rect.bottom()));
         drawer::bar(ui, track, share as f32, palette.accent);

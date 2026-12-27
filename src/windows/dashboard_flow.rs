@@ -121,6 +121,8 @@ struct SessionGraph {
     language: desktop_locale::Language,
     device_usage: Usage,
     device_name: &'static str,
+    devices: Option<Vec<super::device_work::Device>>,
+    rates_expire: Option<Instant>,
     graph: Graph,
 }
 
@@ -146,7 +148,10 @@ impl View {
         ui: &mut Ui,
         data: Data<'_>,
         benchmark: bool,
-    ) -> (Option<(Key, egui::Id)>, Option<Evidence>) {
+    ) -> (
+        Option<(super::dashboard_details::Item, egui::Id)>,
+        Option<Evidence>,
+    ) {
         let language = desktop_locale::language(ui);
         let name = super::devices::computer_name();
         let tokens = data.page.total();
@@ -156,20 +161,36 @@ impl View {
             cost: price.map(|(cost, _, _)| cost),
             unpriced: price.map_or(0, |(_, _, unpriced)| unpriced),
         };
-        let fallback;
+        let now = Instant::now();
+        let mut fallback;
         let graph = if let Some(work) = data.page.report.filter(|work| has_session_routes(work)) {
             if self.sessions.as_ref().is_none_or(|cache| {
                 cache.version != data.rows.version
                     || cache.language != language
                     || cache.device_usage != usage
                     || cache.device_name != name
+                    || cache.devices.as_deref() != data.page.devices
+                    || cache.rates_expire.is_some_and(|end| now >= end)
             }) {
+                let mut graph = Graph::sessions(name, language, usage, work, data.rows);
+                if let Some(devices) = data.page.devices {
+                    graph.set_devices(devices, Some(work), language, now);
+                }
                 self.sessions = Some(SessionGraph {
                     version: data.rows.version,
                     language,
                     device_usage: usage,
                     device_name: name,
-                    graph: Graph::sessions(name, language, usage, work, data.rows),
+                    devices: data.page.devices.map(<[_]>::to_vec),
+                    rates_expire: data
+                        .page
+                        .devices
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|device| device.rate.map(|(_, end)| end))
+                        .filter(|end| now < *end)
+                        .min(),
+                    graph,
                 });
             }
             &self.sessions.as_ref().expect("local flow graph").graph
@@ -182,6 +203,9 @@ impl View {
                 data.attribution,
                 data.has_output_rate(),
             );
+            if let Some(devices) = data.page.devices {
+                fallback.set_devices(devices, None, language, now);
+            }
             &fallback
         };
         if data.settings.animation == Animation::Stagger {
@@ -189,7 +213,12 @@ impl View {
         } else {
             self.phases.clear();
         }
-        let known = tokens.is_some() || !graph.hubs.is_empty() || graph.device.active_count > 0;
+        let known = tokens.is_some()
+            || !graph.hubs.is_empty()
+            || graph
+                .devices()
+                .iter()
+                .any(|node| node.usage.tokens.is_some() || node.active_count > 0);
         let (action, layout) = if known {
             let app_time = Instant::now();
             let active_links = graph
@@ -297,7 +326,7 @@ fn draw_graph(
     data: &Data<'_>,
     benchmark: bool,
 ) -> (
-    Option<(Key, egui::Id)>,
+    Option<(super::dashboard_details::Item, egui::Id)>,
     Option<Spot>,
     Option<LayoutEvidence>,
 ) {
@@ -309,11 +338,7 @@ fn draw_graph(
         ],
         Kind::Tools => [Text::DashboardDevices, Text::Tools, Text::Models],
     };
-    let lists = [
-        std::slice::from_ref(&graph.device),
-        &graph.hubs[..],
-        &graph.endpoints[..],
-    ];
+    let lists = [graph.devices(), &graph.hubs[..], &graph.endpoints[..]];
     let mut action = None;
     let heights = [cards::HUB_HEIGHT, cards::HUB_HEIGHT, cards::ENDPOINT_HEIGHT]
         .map(|height| scaled(ui, height));
@@ -524,10 +549,10 @@ fn draw_column(
     (lane, title, row_height): (usize, Text, f32),
     focus: Option<Focus>,
     data: &Data<'_>,
-    action: &mut Option<(Key, egui::Id)>,
+    action: &mut Option<(super::dashboard_details::Item, egui::Id)>,
 ) -> (Vec<Option<Rect>>, Option<usize>) {
     let nodes = match lane {
-        0 => std::slice::from_ref(&graph.device),
+        0 => graph.devices(),
         1 => &graph.hubs[..],
         _ => &graph.endpoints[..],
     };
@@ -585,7 +610,26 @@ fn draw_column(
                     hover = Some(index);
                 }
                 if button.clicked() {
-                    *action = Some((node.key.clone(), button.id));
+                    use super::dashboard_details::Item;
+                    let item = match &node.key {
+                        Key::Device => Some(Item::Device),
+                        Key::ScopedDevice(owner) => Some(Item::ScopedDevice(owner.clone())),
+                        Key::Workspace(key) => Some(Item::Workspace(key.clone())),
+                        Key::Tool(tool) => Some(Item::Tool(*tool)),
+                        Key::Model(model) => Some(Item::Model(model.clone())),
+                        Key::Session(..) | Key::Group(..) => match &node.details {
+                            graph::Details::Session { entry, .. } => {
+                                data.page.report.and_then(|report| {
+                                    Some(Item::entry(report, report.entries.get(*entry)?))
+                                })
+                            }
+                            _ => None,
+                        },
+                        Key::Unclassified => None,
+                    };
+                    if let Some(item) = item {
+                        *action = Some((item, button.id));
+                    }
                 }
                 if data.settings.hover_details {
                     let tooltip = |ui: &mut Ui| cards::details(ui, graph, node, data);
@@ -715,6 +759,7 @@ mod tests {
                 report: self.report.as_ref(),
                 error: false,
                 totals: self.totals,
+                range_total: self.totals.map(|counts| counts.into_iter().sum()),
                 range_cost: Some((2.0, 0, 0)),
                 parts: None,
                 attribution: Some(&self.attribution),

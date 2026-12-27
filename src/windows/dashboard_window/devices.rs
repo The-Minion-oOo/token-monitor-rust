@@ -2,6 +2,7 @@ use super::{Period, Text, desktop_locale};
 use crate::hub::history::dashboard::trends::TrendDays;
 use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
 use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceReport, DeviceSummary};
+use crate::live_rate::{Rate, RateUnit};
 use crate::usage::{ByTool, OverviewCounts};
 use crate::windows::appearance::Palette;
 use crate::windows::usage_query::Answer;
@@ -10,6 +11,7 @@ use eframe::egui::{self, Rect, Ui};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::windows) enum Source {
@@ -190,6 +192,49 @@ pub(in crate::windows) enum Mode {
 
 pub(in crate::windows) type LifetimeDays = BTreeMap<NaiveDate, u128>;
 
+#[derive(PartialEq)]
+pub(in crate::windows) struct Picker {
+    pub generation: u64,
+    pub period: Period,
+    total: Option<u128>,
+    local: Option<u128>,
+    peers: BTreeMap<String, Option<u128>>,
+    rates: BTreeMap<String, (Rate, Instant)>,
+    partial: bool,
+}
+
+impl Picker {
+    fn detail(&self, ui: &Ui, tokens: Option<u128>, rate: Option<(Rate, Instant)>) -> String {
+        let language = desktop_locale::language(ui);
+        let units = crate::windows::detail_tokens::Mode::read(ui);
+        let amount = tokens.map_or_else(
+            || "—".to_owned(),
+            |tokens| units.compact_count(tokens, language),
+        );
+        let share = tokens
+            .zip(self.total.filter(|&total| total > 0 && !self.partial))
+            .map(|(tokens, total)| format!("{:.0}%", tokens as f64 * 100.0 / total as f64));
+        let now = Instant::now();
+        let rate = rate
+            .filter(|(_, expiry)| now < *expiry)
+            .map(|(rate, expiry)| {
+                ui.ctx()
+                    .request_repaint_after(expiry.saturating_duration_since(now));
+                let unit = RateUnit::TokensPerSecond;
+                format!(
+                    "{} {}",
+                    crate::windows::token_rate::amount(ui, rate.value(unit)),
+                    unit.label()
+                )
+            });
+        [Some(amount), share, rate]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(in crate::windows) struct Evidence {
     mode: Mode,
@@ -202,6 +247,50 @@ pub(in crate::windows) struct Evidence {
 }
 
 impl State {
+    pub(in crate::windows) fn picker(
+        &self,
+        period: Period,
+        local: Usage,
+        histories: Option<&DeviceHistories>,
+        rates: BTreeMap<String, (Rate, Instant)>,
+        now: DateTime<Utc>,
+    ) -> Picker {
+        let all = Self {
+            scope: Scope::All,
+            ..self.clone()
+        };
+        let account = |scope: &Self, own| match period.derived() {
+            Some(range) => histories
+                .and_then(|history| scope.retained_usage(range, history, own, now))
+                .unwrap_or_default(),
+            None => scope.usage(period, own, now),
+        };
+        let overall = account(&all, local);
+        let peers: BTreeMap<_, _> = all
+            .peers()
+            .map(|peer| {
+                (
+                    peer.id.clone(),
+                    account(&all.alone(&peer.id), Usage::default()).tokens,
+                )
+            })
+            .collect();
+        let reported = local.tokens.and_then(|local| {
+            peers
+                .values()
+                .try_fold(local, |total, &tokens| total.checked_add(tokens?))
+        });
+        Picker {
+            generation: self.generation,
+            period,
+            total: overall.tokens,
+            local: local.tokens,
+            partial: overall.partial() || reported.is_none() || reported != overall.tokens,
+            peers,
+            rates,
+        }
+    }
+
     pub(in crate::windows) fn sync(&mut self, feed: Option<Feed>) -> bool {
         if feed == self.feed {
             return false;
@@ -236,6 +325,13 @@ impl State {
             Scope::Local => false,
             Scope::Peer(id) => id == &peer.id,
         })
+    }
+
+    pub(in crate::windows) fn current_peers(&self) -> impl Iterator<Item = &DeviceSummary> {
+        self.feed
+            .iter()
+            .filter(|feed| feed.ready)
+            .flat_map(Feed::peers)
     }
 
     /// Two Hubs can each know a device by the same ID, usually the name of the computer.
@@ -652,6 +748,7 @@ impl State {
         width: f32,
         period: Period,
         font: egui::FontId,
+        picker: Option<&Picker>,
     ) -> (Rect, Option<usize>, bool) {
         let language = desktop_locale::language(ui);
         let Some(label) = self.label(language) else {
@@ -670,6 +767,8 @@ impl State {
         let width = (ui.ctx().viewport_rect().width() - 16.0).clamp(1.0, 296.0);
         let height = (ui.ctx().viewport_rect().height() - 70.0).max(1.0);
         let palette = Palette::workspace(ui);
+        let picker =
+            picker.filter(|picker| picker.generation == self.generation && picker.period == period);
         let popup_id = egui::Popup::default_response_id(&trigger);
         let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let opened = egui::Popup::menu(&trigger)
@@ -692,7 +791,36 @@ impl State {
                             (1, Scope::Local, crate::windows::devices::computer_name()),
                         ] {
                             let selected = self.scope == key;
-                            let response = row(ui, name, selected);
+                            let text = if index == 0 {
+                                let (online, total) = self.feed.as_ref().map_or((1, 1), |feed| {
+                                    let online = feed
+                                        .peers()
+                                        .filter(|peer| feed.ready && !peer.stale)
+                                        .count()
+                                        + 1;
+                                    (online, feed.peers().count() + 1)
+                                });
+                                let availability = language
+                                    .phrase("{online}/{total} online")
+                                    .replace("{online}", &language.count(online as u128))
+                                    .replace("{total}", &language.count(total as u128));
+                                let first = format!("{name} · {availability}");
+                                match picker {
+                                    Some(picker) => format!(
+                                        "{first}\n{}",
+                                        picker.detail(ui, picker.total, None)
+                                    ),
+                                    None => first,
+                                }
+                            } else {
+                                picker.map_or_else(
+                                    || name.to_owned(),
+                                    |picker| {
+                                        format!("{name}\n{}", picker.detail(ui, picker.local, None))
+                                    },
+                                )
+                            };
+                            let response = row(ui, &text, selected);
                             if selected {
                                 selected_index = index;
                             }
@@ -727,6 +855,21 @@ impl State {
                                             )
                                         },
                                     );
+                                    let detail = match picker {
+                                        Some(picker) => Some(picker.detail(
+                                            ui,
+                                            picker.peers.get(&device.id).copied().flatten(),
+                                            picker.rates.get(&device.id).copied(),
+                                        )),
+                                        None => None,
+                                    };
+                                    let name = if device.stale {
+                                        format!("{} · {}", device.name, language.phrase("Stale"))
+                                    } else {
+                                        device.name.clone()
+                                    };
+                                    let label =
+                                        detail.map_or(label, |detail| format!("{name}\n{detail}"));
                                     let response =
                                         row(ui, &label, selected).on_hover_text(&device.name);
                                     if selected {
@@ -738,6 +881,9 @@ impl State {
                                     controls.push(response);
                                 });
                             }
+                        }
+                        if picker.is_some_and(|picker| picker.partial) {
+                            ui.small(language.text(Text::DashboardPartialDevices));
                         }
                         let focused = controls
                             .iter()
@@ -781,10 +927,38 @@ impl State {
 }
 
 fn row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    ui.add_sized(
-        [ui.available_width(), 26.0],
-        egui::Button::selectable(selected, label).truncate(),
-    )
+    let Some((name, detail)) = label.split_once('\n') else {
+        return ui.add_sized(
+            [ui.available_width(), 26.0],
+            egui::Button::selectable(selected, label).truncate(),
+        );
+    };
+    let height = crate::desktop_look::scaled(ui, 40.0);
+    let button = ui.add_sized(
+        [ui.available_width(), height],
+        egui::Button::selectable(selected, ""),
+    );
+    let palette = Palette::workspace(ui);
+    let width = (button.rect.width() - 16.0).max(1.0);
+    for (text, y, size, color) in [
+        (name, -8.0, 11.5, palette.text),
+        (detail, 8.0, 10.0, palette.secondary),
+    ] {
+        crate::windows::dashboard_drawer::text(
+            ui,
+            egui::pos2(
+                button.rect.left() + 8.0,
+                button.rect.center().y + crate::desktop_look::scaled(ui, y),
+            ),
+            egui::Align2::LEFT_CENTER,
+            text,
+            crate::desktop_look::font(ui, size),
+            color,
+            width,
+        );
+    }
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    button.on_hover_text(label)
 }
 
 #[cfg(test)]
@@ -911,6 +1085,26 @@ mod tests {
         assert!(state.peer_report(Period::Week, None, now()).is_none());
         state.sync(Some(fixture(Source::Hosted, false)));
         assert!(state.peer_report(Period::Today, None, now()).is_none());
+    }
+
+    #[test]
+    fn picker_keeps_fleet_figures_when_scoped_to_one_peer() {
+        let mut scope = State::default();
+        scope.sync(Some(fixture(Source::Hosted, true)));
+        let local = Usage::from_local(Some(10), None, None, None);
+        assert!(scope.select(2));
+        let picker = scope.picker(Period::Today, local, None, Default::default(), now());
+        assert_eq!(picker.total, Some(60));
+        assert_eq!(picker.local, Some(10));
+        assert_eq!(picker.peers["peer-1"], Some(20));
+        assert_eq!(picker.peers["peer-2"], Some(30));
+        assert!(!picker.partial);
+
+        scope.sync(Some(fixture(Source::Hosted, false)));
+        let picker = scope.picker(Period::Today, local, None, Default::default(), now());
+        assert_eq!(picker.total, Some(10));
+        assert_eq!(picker.peers["peer-1"], None);
+        assert!(picker.partial);
     }
 
     #[test]

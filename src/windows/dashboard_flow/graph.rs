@@ -1,4 +1,5 @@
 use super::super::dashboard_work::{self, Rows};
+use super::super::device_work::Device;
 use crate::desktop_locale::Language;
 use crate::session_activity::State;
 use crate::session_history::GroupKind;
@@ -15,6 +16,7 @@ const END_CAP: usize = dashboard_work::KEPT;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::windows) enum Key {
     Device,
+    ScopedDevice(Option<String>),
     Workspace(Option<String>),
     Session(Tool, String),
     /// Sessions that share a card, with the one that started the others.
@@ -28,6 +30,8 @@ impl Key {
     pub(super) fn display_id(&self) -> (&str, &str, &str) {
         match self {
             Self::Device => ("device", "", ""),
+            Self::ScopedDevice(None) => ("device", "local", ""),
+            Self::ScopedDevice(Some(id)) => ("device", "peer", id),
             Self::Workspace(Some(key)) => ("workspace", "recorded", key),
             Self::Workspace(None) => ("workspace", "unassigned", ""),
             Self::Session(tool, key) => ("session", tool.id(), key),
@@ -134,6 +138,7 @@ pub(super) enum Kind {
 pub(super) struct Graph {
     pub(super) kind: Kind,
     pub(super) device: Node,
+    scoped_devices: Vec<Node>,
     pub(super) hubs: Vec<Node>,
     pub(super) endpoints: Vec<Node>,
     /// How many conversations there are. Background reviews aren't one.
@@ -157,6 +162,7 @@ impl Graph {
                 sources: Vec::new(),
                 details: Details::Device,
             },
+            scoped_devices: Vec::new(),
             hubs: Vec::new(),
             endpoints: Vec::new(),
             conversations: None,
@@ -165,6 +171,109 @@ impl Graph {
             active_workspaces: BTreeSet::new(),
             device_workspace: None,
         }
+    }
+
+    pub(super) fn devices(&self) -> &[Node] {
+        if self.scoped_devices.is_empty() {
+            std::slice::from_ref(&self.device)
+        } else {
+            &self.scoped_devices
+        }
+    }
+
+    pub(super) fn set_devices(
+        &mut self,
+        devices: &[Device],
+        report: Option<&WorkReport>,
+        language: Language,
+        now: std::time::Instant,
+    ) {
+        let projects: BTreeMap<_, _> = report
+            .into_iter()
+            .flat_map(|report| &report.projects.rows)
+            .map(|project| (&project.key, project))
+            .collect();
+        self.first.clear();
+        self.device_workspace = None;
+        self.scoped_devices = devices
+            .iter()
+            .enumerate()
+            .map(|(from, device)| {
+                let (owner, name) = device.name.as_ref().map_or(
+                    (
+                        None,
+                        language.text(crate::desktop_locale::Text::DashboardThisDevice),
+                    ),
+                    |(id, name)| (Some(id), name.as_str()),
+                );
+                let tools = device
+                    .usage
+                    .tools
+                    .unwrap_or_else(crate::usage::empty_tool_counts);
+                let live = device.live_rate(now).is_some();
+                let live_tool = live
+                    && device.usage.tokens == Some(tools.iter().sum())
+                    && tools.iter().filter(|&&tokens| tokens > 0).count() == 1;
+                for (to, hub) in self.hubs.iter().enumerate() {
+                    let (tokens, tool, active) = match &hub.key {
+                        Key::Workspace(key) => {
+                            let Some(project) = projects.get(key) else {
+                                continue;
+                            };
+                            let tokens = match owner {
+                                Some(id) => project.devices.get(id).copied(),
+                                None => project
+                                    .devices
+                                    .values()
+                                    .try_fold(project.tokens.total(), |total, &peer| {
+                                        total.checked_sub(peer)
+                                    }),
+                            };
+                            (
+                                tokens.unwrap_or_default().into(),
+                                None,
+                                owner.is_none() && hub.active_count > 0,
+                            )
+                        }
+                        Key::Tool(tool) => (tools[tool.index()], Some(*tool), live_tool),
+                        _ => continue,
+                    };
+                    if tokens > 0 {
+                        self.first.push(Edge {
+                            from,
+                            to,
+                            tokens,
+                            active,
+                            tool,
+                        });
+                    }
+                }
+                let price = device.usage.price;
+                Node {
+                    key: Key::ScopedDevice(owner.cloned()),
+                    label: name.to_owned(),
+                    usage: Usage {
+                        tokens: device.usage.tokens,
+                        cost: price.map(|(usd, _, _)| usd),
+                        unpriced: price.map_or(0, |(_, _, unpriced)| unpriced),
+                    },
+                    accent: None,
+                    active_count: if owner.is_none() {
+                        self.device.active_count
+                    } else {
+                        0
+                    },
+                    sources: largest(
+                        Tool::ALL
+                            .into_iter()
+                            .zip(tools)
+                            .filter(|&(_, tokens)| tokens > 0)
+                            .map(|(tool, tokens)| Source::tool(tool, tokens)),
+                    ),
+                    details: Details::Device,
+                }
+            })
+            .collect();
     }
 
     /// The device is known to have used nothing.
@@ -503,7 +612,74 @@ mod tests {
     use crate::session_activity::Live;
     use crate::usage::HomeSession;
     use crate::usage::dashboard_work_fixture::{NOW_MS, report};
+    use crate::windows::dashboard_window::DeviceUsage;
     use std::sync::Arc;
+
+    #[test]
+    fn scoped_tool_routes_follow_each_device_and_keep_its_id() {
+        let device = |id: &str, codex, claude| Device {
+            name: Some((id.to_owned(), "Workstation".into())),
+            kind: crate::device_kind::Kind::Desktop,
+            system: String::new(),
+            stale: false,
+            usage: DeviceUsage::from_local(
+                Some(codex + claude),
+                None,
+                None,
+                Some(crate::usage::core_counts(codex, claude)),
+            ),
+            rate: None,
+        };
+        let counts = crate::usage::core_counts(10, 20);
+        let attribution =
+            dashboard_attribution::Frame::scoped(Some(30), Some(counts), None, &Default::default());
+        let mut graph = Graph::tools(
+            "Fleet",
+            "Unknown",
+            Usage {
+                tokens: Some(30),
+                ..Default::default()
+            },
+            &attribution,
+            false,
+        );
+        let devices = [device("first", 10, 0), device("second", 0, 20)];
+        graph.set_devices(
+            &devices,
+            None,
+            Language::default(),
+            std::time::Instant::now(),
+        );
+        for (node, id) in graph.devices().iter().zip(["first", "second"]) {
+            assert_eq!(node.key, Key::ScopedDevice(Some(id.to_owned())));
+        }
+        let links: Vec<_> = graph
+            .first
+            .iter()
+            .map(|edge| {
+                (
+                    &graph.devices()[edge.from].key,
+                    &graph.hubs[edge.to].key,
+                    edge.tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (
+                    &Key::ScopedDevice(Some("first".into())),
+                    &Key::Tool(Tool::Codex),
+                    10
+                ),
+                (
+                    &Key::ScopedDevice(Some("second".into())),
+                    &Key::Tool(Tool::Claude),
+                    20
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn groups_share_a_card_and_a_split_session_keeps_exact_route_amounts() {
@@ -522,6 +698,7 @@ mod tests {
             report: Some(&report),
             error: false,
             totals: None,
+            range_total: None,
             range_cost: None,
             parts: None,
             attribution: None,

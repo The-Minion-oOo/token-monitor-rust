@@ -3640,6 +3640,18 @@ impl TrayApp {
                 let histories = self.device_histories(&scope, true, ctx);
                 let now = Utc::now();
                 let today = now.with_timezone(&Local).date_naive();
+                let tick = Instant::now();
+                let local_velocity = if scope.local_usage() {
+                    self.live_rate.velocity(tick, |model| {
+                        model_settings::label(&self.model_settings.aliases, model)
+                    })
+                } else {
+                    Default::default()
+                };
+                let local_rate = local_velocity.current;
+                let rates = self
+                    .dashboard_window
+                    .scoped_rates(&scope, local_velocity, now, tick);
                 let peer_models = self.dashboard_window.scoped_peer_report(
                     &scope,
                     period,
@@ -3668,8 +3680,9 @@ impl TrayApp {
                     now,
                     &self.model_settings.aliases,
                 );
+                let (own_usage, own_models) = self.dashboard_device_accounting(period, derived);
                 let (local, local_models) = if scope.local_usage() {
-                    self.dashboard_device_accounting(period, derived)
+                    (own_usage, own_models)
                 } else {
                     (dashboard_window::DeviceUsage::default(), None)
                 };
@@ -3692,6 +3705,13 @@ impl TrayApp {
                 } else {
                     scope.usage_with_history(period, local, histories.as_deref(), now)
                 };
+                let picker = scope.picker(
+                    period,
+                    own_usage,
+                    histories.as_deref(),
+                    rates.peers.clone(),
+                    now,
+                );
                 let models = if usage.tokens.is_some() && !usage.partial() {
                     peer_models.map(|report| {
                         let mut report = (*report).clone();
@@ -3709,6 +3729,7 @@ impl TrayApp {
                     system: "Windows".to_owned(),
                     stale: false,
                     usage: local,
+                    rate: local_rate,
                 });
                 let peers = scope.peers().map(|peer| device_work::Device {
                     name: Some((peer.id.clone(), peer.name.clone())),
@@ -3716,6 +3737,7 @@ impl TrayApp {
                     system: peer.system.clone(),
                     stale: peer.stale,
                     usage: read(&scope.alone(&peer.id), Default::default()),
+                    rate: rates.peers.get(&peer.id).copied(),
                 });
                 let devices = own.into_iter().chain(peers).collect();
                 let work = self.device_work_frame(&scope, period, devices, ctx);
@@ -3729,6 +3751,8 @@ impl TrayApp {
                 frame.limits = self.scoped_dashboard_limits(&scope);
                 frame.activity = activity;
                 frame.history_summary = Some(summary);
+                frame.set_scoped_rates(rates, self.home_settings.rate_unit());
+                self.dashboard_window.publish_device_picker(ctx, picker);
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
@@ -3737,6 +3761,20 @@ impl TrayApp {
                     self.benchmark,
                 );
                 return;
+            }
+            if let Some(scope) = self.dashboard_window.local_device_scope() {
+                let derived = period.derived();
+                let histories = self.device_histories(&scope, derived.is_some(), ctx);
+                let now = Utc::now();
+                let rates = self.dashboard_window.scoped_rates(
+                    &scope,
+                    Default::default(),
+                    now,
+                    Instant::now(),
+                );
+                let (local, _) = self.dashboard_device_accounting(period, derived);
+                let picker = scope.picker(period, local, histories.as_deref(), rates.peers, now);
+                self.dashboard_window.publish_device_picker(ctx, picker);
             }
             let today = Local::now().date_naive();
             if self.dashboard_window.activity_frame_needed(today) {

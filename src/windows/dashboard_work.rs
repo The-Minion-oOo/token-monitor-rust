@@ -44,6 +44,7 @@ pub(super) struct Data<'a> {
     pub(super) report: Option<&'a Arc<WorkReport>>,
     pub(super) error: bool,
     pub(super) totals: Option<ByTool<u128>>,
+    pub(super) range_total: Option<u128>,
     pub(super) range_cost: Option<(f64, u128, u128)>,
     pub(super) parts: Option<[u128; 5]>,
     pub(super) attribution: Option<&'a attribution::Frame>,
@@ -60,7 +61,7 @@ pub(super) struct Data<'a> {
 
 impl Data<'_> {
     pub(super) fn total(&self) -> Option<u128> {
-        self.totals.map(|rows| rows.into_iter().sum())
+        self.range_total
     }
 
     pub(super) fn rate_text(&self, ui: &Ui) -> Option<String> {
@@ -71,11 +72,18 @@ impl Data<'_> {
     pub(super) fn device_name(&self, owner: Option<&str>) -> Option<&str> {
         match owner {
             None => Some(super::devices::computer_name()),
-            Some(owner) => self.devices?.iter().find_map(|device| {
-                let (id, name) = device.name.as_ref()?;
-                (id == owner).then_some(name.as_str())
-            }),
+            Some(owner) => self
+                .device(Some(owner))?
+                .name
+                .as_ref()
+                .map(|(_, name)| name.as_str()),
         }
+    }
+
+    pub(super) fn device(&self, owner: Option<&str>) -> Option<&device_work::Device> {
+        self.devices?
+            .iter()
+            .find(|device| device.name.as_ref().map(|(id, _)| id.as_str()) == owner)
     }
 }
 

@@ -1066,7 +1066,21 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
     let mut periods = json!({});
     let recent = recent.filter(|reports| reports.today.matches_today(snapshot));
     let today_models = recent.map(|recent| &recent.today).and_then(model_period);
-    if let Some(period) = today_models.or_else(|| today.period()) {
+    if let Some(mut period) = today_models.or_else(|| today.period()) {
+        if let Some(sample) = recent.and_then(|recent| recent.today.timing) {
+            let total = period["totalTokens"].as_u64().unwrap_or_default();
+            let output = period["outputTokens"].as_u64().unwrap_or_default();
+            if sample.total_duration_ms > 0
+                && sample.total_duration_ms <= i64::MAX as u128
+                && sample.timed_tokens <= u128::from(total)
+                && sample.timed_output_tokens <= sample.timed_tokens.min(u128::from(output))
+            {
+                period["timedTokens"] = (sample.timed_tokens as u64).into();
+                period["timedOutputTokens"] = (sample.timed_output_tokens as u64).into();
+                period["timedDurationMs"] = (sample.total_duration_ms as u64).into();
+                period["capabilities"]["throughput"] = true.into();
+            }
+        }
         periods["today"] = period;
     }
     if let Some(recent) = recent {
@@ -1523,6 +1537,65 @@ mod tests {
         assert!(wire["history"].is_null());
         assert!(wire["receivedAt"].is_null());
         assert!(!wire.to_string().contains("private-"));
+    }
+
+    #[test]
+    fn sender_shares_only_timing_that_fits_the_current_snapshot() {
+        let today = sample();
+        let models = ModelReport {
+            day: today.day,
+            tools: today
+                .tools
+                .iter()
+                .map(|(&tool, &tokens)| {
+                    (
+                        tool,
+                        ModelUsage {
+                            tokens,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+            models: Default::default(),
+            timing: Some(crate::scanner_report::Counters {
+                timed_tokens: 8,
+                timed_output_tokens: 4,
+                total_duration_ms: 2000,
+            }),
+            unsorted: Default::default(),
+        };
+        let mut recent = RecentModelReports {
+            today: models.clone(),
+            month: models,
+            overview: Default::default(),
+            ranges: Default::default(),
+            graph_matched: true,
+        };
+        let send = |recent: &RecentModelReports| {
+            sender_device(
+                "generated-sender",
+                Usage {
+                    recent: Some(recent),
+                    ..Usage::of(&today)
+                },
+                "2026-12-03T22:10:00Z".parse().unwrap(),
+                std::time::Duration::from_secs(300),
+            )
+        };
+        let ready = send(&recent);
+        let period = &ready["periods"]["today"];
+        assert_eq!(period["capabilities"]["throughput"], true);
+        assert_eq!(period["timedTokens"], 8);
+        assert_eq!(period["timedOutputTokens"], 4);
+        assert_eq!(period["timedDurationMs"], 2000);
+        recent.today.timing.as_mut().unwrap().timed_output_tokens = 6;
+        let invalid = send(&recent);
+        assert_eq!(
+            invalid["periods"]["today"]["capabilities"]["throughput"],
+            false
+        );
+        assert!(invalid["periods"]["today"]["timedOutputTokens"].is_null());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use super::activity::ActivityView;
 mod devices;
 mod header;
+mod rates;
 mod settings_popup;
 
 use super::activity_stage::{self, Metric, Stage};
@@ -32,10 +33,11 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 pub(super) use devices::{
-    Evidence as DeviceEvidence, Feed as DeviceFeed, LifetimeDays, Mode as DeviceMode,
+    Evidence as DeviceEvidence, Feed as DeviceFeed, LifetimeDays, Mode as DeviceMode, Picker,
     RetainedTrends, Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
 };
 pub(super) use header::{LayoutEvidence as HeaderLayout, action_background};
+pub(super) use rates::View as ScopedRates;
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
 
 const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
@@ -221,6 +223,7 @@ struct WindowContent {
     refresh: footer::Refresh,
     caption: Option<dashboard_display_mode::Caption>,
     devices: devices::State,
+    device_picker: Option<Picker>,
     reported_scope: Option<DeviceEvidence>,
     background: Option<dashboard_backdrop::Presentation>,
     pane: Pane,
@@ -263,6 +266,7 @@ impl WindowContent {
             refresh: footer::Refresh::default(),
             caption: None,
             devices: devices::State::default(),
+            device_picker: None,
             reported_scope: None,
             background: None,
             pane: Pane::Overview,
@@ -351,6 +355,7 @@ pub(super) struct Window {
     scoped_trends: Option<TrendCache>,
     scoped_report: Option<ScopedReport>,
     scoped_summary: Option<ScopedSummary>,
+    scoped_rates: rates::Rates,
 }
 
 struct ScopedSummary {
@@ -450,6 +455,7 @@ impl Window {
             scoped_trends: None,
             scoped_report: None,
             scoped_summary: None,
+            scoped_rates: Default::default(),
         }
     }
 
@@ -510,6 +516,7 @@ impl Window {
             self.scoped_trends = None;
             self.scoped_report = None;
             self.scoped_summary = None;
+            self.scoped_rates = Default::default();
             self.local_trends = dashboard_trends::scoped::LocalDays::default();
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -765,7 +772,7 @@ impl Window {
     }
 
     pub(super) fn needs_flow_rate(&self) -> bool {
-        self.local_overview_period()
+        self.local_accounting_period()
             .is_some_and(dashboard_flow::shows_current_activity)
             && self.preferences.activity_stage == Stage::Flow
     }
@@ -891,11 +898,11 @@ impl Window {
     }
 
     pub(super) fn show_velocity(&self) -> bool {
-        self.preferences.show_velocity && self.local_overview_period().is_some()
+        self.preferences.show_velocity && self.local_accounting_period().is_some()
     }
 
     pub(super) fn show_limits(&self) -> bool {
-        self.preferences.show_limits && self.local_overview_period().is_some()
+        self.preferences.show_limits && self.local_accounting_period().is_some()
     }
 
     pub(super) fn repaint(&self, ctx: &Context) {
@@ -1362,6 +1369,16 @@ impl Window {
         (content.devices.mode() == DeviceMode::Local).then(|| content.devices.clone())
     }
 
+    pub(super) fn scoped_rates(
+        &mut self,
+        scope: &DeviceState,
+        local: crate::live_rate::Velocity,
+        wall: chrono::DateTime<chrono::Utc>,
+        now: Instant,
+    ) -> ScopedRates {
+        self.scoped_rates.observe(scope, local, wall, now)
+    }
+
     pub(super) fn scoped_peer_report(
         &mut self,
         scope: &devices::State,
@@ -1451,6 +1468,18 @@ impl Window {
     pub(super) fn every_device(&self) -> bool {
         let content = self.content.lock().expect("Dashboard content");
         content.devices.mode() == DeviceMode::All
+    }
+
+    pub(super) fn publish_device_picker(&self, ctx: &Context, picker: Picker) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Overview
+            && content.period == picker.period
+            && content.devices.generation() == picker.generation
+            && content.device_picker.as_ref() != Some(&picker)
+        {
+            content.device_picker = Some(picker);
+            ctx.request_repaint_of(id());
+        }
     }
 
     pub(super) fn publish_device_usage(
