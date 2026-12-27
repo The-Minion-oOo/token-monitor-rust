@@ -409,6 +409,7 @@ impl Receiver {
         if let Err(error) = self.profiles.share_usage(id, enabled) {
             self.error = Some(error);
             if !enabled {
+                self.profiles.suspend_lifetime_history(id);
                 self.title_sharing.change(&mut self.profiles, id, false);
             }
         }

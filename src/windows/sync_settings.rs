@@ -281,11 +281,14 @@ impl TrayApp {
                 },
             );
         });
-        if host
+        let shares_lifetime = host
             .as_ref()
-            .is_some_and(|sync| sync.choices().lifetime_history)
-            != previous_lifetime
-        {
+            .is_some_and(|sync| sync.choices().lifetime_history);
+        if previous_lifetime != shares_lifetime {
+            if !shares_lifetime && let Some(hub) = &self.hub {
+                self.own_hub
+                    .withdraw_lifetime_history(hub, self.hub_receiver.computer());
+            }
             self.publish_hub();
         }
         if client {

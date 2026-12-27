@@ -678,6 +678,14 @@ impl Profiles {
             .any(|hub| hub.id == id && hub.share_usage && hub.share_lifetime_history)
     }
 
+    pub(super) fn suspend_lifetime_history(&mut self, id: u64) {
+        if let Some(file) = &mut self.file
+            && let Ok(index) = file.index(id)
+        {
+            file.hubs[index].share_lifetime_history = false;
+        }
+    }
+
     pub(super) fn share_lifetime_history(
         &mut self,
         id: u64,
@@ -695,7 +703,12 @@ impl Profiles {
             } else {
                 next.end(index, |hub| &mut hub.share_lifetime_history);
             }
-            self.install(next)?;
+            if let Err(error) = self.install(next) {
+                if !enabled {
+                    self.suspend_lifetime_history(id);
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -1382,6 +1395,20 @@ mod tests {
             .save(Some(first), "First", FIRST, "fixture-new-secret")
             .unwrap();
         assert!(!profiles.shares_lifetime_history(first));
+    }
+
+    #[test]
+    fn a_failed_lifetime_opt_out_stops_sharing_for_this_run() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        profiles.share_usage(id, true).unwrap();
+        profiles.share_lifetime_history(id, true).unwrap();
+        profiles.path = root.0.clone();
+        assert!(profiles.share_lifetime_history(id, false).is_err());
+        assert!(!profiles.shares_lifetime_history(id));
     }
 
     #[test]
