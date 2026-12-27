@@ -206,43 +206,44 @@ pub(super) fn sessions(facts: &Facts<'_>, now: DateTime<Utc>) -> Vec<Shown> {
     } else {
         Cow::Borrowed(details.sessions)
     };
-    let rows = preview_rows(&recorded, details.started, now, usize::MAX).map(|(row, state)| {
-        let session = match row {
-            PreviewRow::Recorded(session) => session,
-            PreviewRow::BeforeUsage(id, process) => {
-                return Shown {
-                    tool: process_tool(id),
-                    id: id.to_owned(),
-                    parent: None,
-                    name: claude_process_title(language, id, process.source.title.as_deref()),
-                    model: String::new(),
-                    tokens: None,
-                    at: Some(process.since_ms),
-                    state,
-                    finished: false,
-                    context: None,
-                    cache_ends_ms: None,
-                    members: Vec::new(),
-                    changes: process.expires_after(now.timestamp_millis()),
-                };
+    let rows =
+        preview_rows(&recorded, &recorded, details.started, now, usize::MAX).map(|(row, state)| {
+            let session = match row {
+                PreviewRow::Recorded(session) => session,
+                PreviewRow::BeforeUsage(id, process) => {
+                    return Shown {
+                        tool: process_tool(id),
+                        id: id.to_owned(),
+                        parent: None,
+                        name: claude_process_title(language, id, process.source.title.as_deref()),
+                        model: String::new(),
+                        tokens: None,
+                        at: Some(process.since_ms),
+                        state,
+                        finished: false,
+                        context: None,
+                        cache_ends_ms: None,
+                        members: Vec::new(),
+                        changes: process.expires_after(now.timestamp_millis()),
+                    };
+                }
+            };
+            Shown {
+                tool: session.key.0,
+                id: session.key.1.clone(),
+                parent: session.parent.clone(),
+                name: session_name(session),
+                model: model_line(language, session, details.aliases),
+                tokens: Some(session.tokens),
+                at: session.last_active_ms,
+                state,
+                finished: session.finished(now),
+                context: session.context(now),
+                cache_ends_ms: session.cache_ends_ms(),
+                members: Vec::new(),
+                changes: session.settles_after(now),
             }
-        };
-        Shown {
-            tool: session.key.0,
-            id: session.key.1.clone(),
-            parent: session.parent.clone(),
-            name: session_name(session),
-            model: model_line(language, session, details.aliases),
-            tokens: Some(session.tokens),
-            at: session.last_active_ms,
-            state,
-            finished: session.finished(now),
-            context: session.context(now),
-            cache_ends_ms: session.cache_ends_ms(),
-            members: Vec::new(),
-            changes: session.settles_after(now),
-        }
-    });
+        });
     folded(rows.collect())
 }
 
@@ -631,7 +632,7 @@ mod tests {
             ..at_work(State::Waiting)
         };
         let mut waiting = session(Tool::Claude, "waits", 3, live);
-        (waiting.model, waiting.model_count) = (Some("claude-opus-4-5".into()), 1);
+        waiting.set_test_model("claude-opus-4-5");
         let quiet = session(Tool::Codex, "quiet", 90, Live::default());
         let rows = [waiting, quiet];
         let cell = read(Item::RECENT, &rows);

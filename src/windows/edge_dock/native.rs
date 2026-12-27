@@ -2074,7 +2074,7 @@ mod tests {
             };
             let mut row = HomeSession::fixture(&session, Default::default(), live);
             row.title = Some(title.into());
-            (row.model, row.model_count) = (Some("claude-opus-4-5".into()), 1);
+            row.set_test_model("claude-opus-4-5");
             row
         };
         let sessions = [

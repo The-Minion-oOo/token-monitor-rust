@@ -400,7 +400,8 @@ fn an_account_is_chosen_by_what_a_person_knows_about_it() {
     };
     for (name, typed, [chosen, plan]) in [
         ("Work Plus detected", "", ["three", "Plus"]),
-        ("Codex Pro detected · Account two", "Plus", ["two", "Pro"]),
+        ("Not bound to an account", "Plus", ["", ""]),
+        ("Codex Pro detected · Account two", "", ["two", "Pro"]),
         ("Work Plus detected", "Mine", ["three", "Mine"]),
         ("Not bound to an account", "Mine", ["", "Mine"]),
     ] {
@@ -418,6 +419,12 @@ fn an_account_is_chosen_by_what_a_person_knows_about_it() {
         assert_eq!(editor.plans[0].period.terms.plan_name, plan);
         assert!(!editor.choosing_account);
     }
+    editor.plans[0].period.terms.plan_name.clear();
+    editor.choosing_account = true;
+    rows::clicked(Some("Work Plus detected"), |ui| editor.accounts(ui, data));
+    assert_eq!(editor.plans[0].period.terms.plan_name, "Plus");
+    editor.pick("claude");
+    assert!(editor.plans[0].period.terms.plan_name.is_empty());
 
     let top_up = Record {
         provider: "codex".into(),

@@ -4236,21 +4236,10 @@ impl TrayApp {
         let snapshot = data.snapshot;
         let session_limit = usize::from(self.home_settings.session_row_count());
         let titles = !self.session_settings.titles_hidden();
-        let saved_sessions: Vec<_> = snapshot
+        let saved_sessions = snapshot
             .filter(|_| self.snapshot_saved && self.home_sessions.is_empty())
-            .into_iter()
-            .flat_map(|snapshot| {
-                snapshot
-                    .sessions
-                    .iter()
-                    .take(session_limit)
-                    .map(HomeSession::new)
-                    .map(|mut session| {
-                        session.title = session.title.filter(|_| titles);
-                        session
-                    })
-            })
-            .collect();
+            .map(|snapshot| crate::usage::saved_home_sessions(snapshot, session_limit, titles))
+            .unwrap_or_default();
         let home_sessions: &[HomeSession] = if saved_sessions.is_empty() {
             &self.home_sessions
         } else {

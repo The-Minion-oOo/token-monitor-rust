@@ -111,6 +111,8 @@ struct Plan {
     date: String,
     /// Shows the date field before anything is typed in it.
     dated: bool,
+    /// The current name when it came from the account picker.
+    suggested_name: Option<String>,
     /// A move that has passed. Later renewals still count from it.
     moved: Option<NaiveDate>,
     custom_cycle: bool,
@@ -133,6 +135,7 @@ impl Plan {
             renewing: true,
             date: String::new(),
             dated: false,
+            suggested_name: None,
             moved: None,
             replaced: None,
         }
@@ -262,7 +265,9 @@ impl Plan {
 
     fn ui(&mut self, ui: &mut Ui, latest: bool, today: NaiveDate) {
         let terms = &mut self.period.terms;
-        field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus");
+        if field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus") {
+            self.suggested_name = None;
+        }
         money_field(ui, "Amount", &mut self.price, "0.00", &mut terms.currency);
         let mut cycle = match (self.custom_cycle, terms.interval) {
             (true, _) => None,
@@ -469,13 +474,17 @@ impl Editor {
     pub(super) fn add(record: Record, today: NaiveDate) -> Self {
         let picked = record.provider.is_empty();
         let plan = Plan::new("per_1".into(), record.terms.clone(), today);
-        Self {
+        let suggested = (record.bound() && !record.terms.plan_name.is_empty())
+            .then(|| record.terms.plan_name.clone());
+        let mut editor = Self {
             step: if picked { Step::Picker } else { Step::Form },
             picked,
             kind: picked.then_some(record.kind),
             beside: 0.0,
             ..Self::with(record, vec![plan], None, today)
-        }
+        };
+        editor.plans[0].suggested_name = suggested;
+        editor
     }
 
     /// Opens a saved record on its summary, or on the form.
@@ -525,6 +534,7 @@ impl Editor {
         for plan in &mut plans {
             // Only shows an empty field.
             plan.dated = false;
+            plan.suggested_name = None;
         }
         (self.record.clone(), plans, self.entry.clone())
     }
@@ -700,6 +710,7 @@ impl Editor {
             return;
         }
         let changed = self.changed();
+        self.suggest_plan(None);
         self.record.provider = id.into();
         self.record.binding = Binding::default();
         self.record.binding_mode = Some(BindingMode::None);
@@ -1202,13 +1213,14 @@ impl Editor {
                 self.record.kind = kind;
                 self.record.binding = choice.binding.clone();
                 self.record.binding_mode = Some(BindingMode::Account);
-                self.suggest_plan(held.as_ref(), choice);
+                self.suggest_plan(Some(choice));
             }
             self.choosing_account = false;
         }
         ui.add_space(1.0);
         let none = [phrase(ui, "Not bound to an account"), ""];
         if account_row(ui, None, none, Some(!self.record.bound())) {
+            self.suggest_plan(None);
             self.record.binding = Binding::default();
             self.record.binding_mode = Some(BindingMode::None);
             self.choosing_account = false;
@@ -1218,17 +1230,16 @@ impl Editor {
 
     /// The plan an account reported is nearly always the one it is paid for. A name that was
     /// typed stays.
-    fn suggest_plan(&mut self, before: Option<&Account>, account: &Account) {
-        if self.record.kind != Kind::Subscription {
-            return;
-        }
+    fn suggest_plan(&mut self, account: Option<&Account>) {
         let Some(plan) = self.plans.get_mut(self.open) else {
             return;
         };
         let name = &mut plan.period.terms.plan_name;
-        let suggested = before.and_then(|before| before.plan.as_deref());
-        if name.trim().is_empty() || Some(name.trim()) == suggested {
-            *name = account.plan.clone().unwrap_or_default();
+        let suggested = plan.suggested_name.take();
+        if name.trim().is_empty() || suggested.as_deref() == Some(name.as_str()) {
+            let next = account.filter(|_| self.record.kind == Kind::Subscription);
+            plan.suggested_name = next.and_then(|account| account.plan.clone());
+            *name = plan.suggested_name.clone().unwrap_or_default();
         }
     }
 
@@ -1889,12 +1900,14 @@ fn edit(
     .inner
 }
 
-fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
+fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> bool {
     let taken = rows::text_width(ui, phrase(ui, label)) + 34.0;
     let width = (ui.available_width() - taken).max(150.0);
+    let mut changed = false;
     rows::row(ui, label, None, width, |ui, title| {
-        edit(ui, value, hint, width, title);
+        changed = edit(ui, value, hint, width, title).changed();
     });
+    changed
 }
 
 /// A row with a date that is typed or picked from a month, and maybe a link. Returns true when
