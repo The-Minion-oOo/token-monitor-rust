@@ -631,6 +631,15 @@ impl DeviceAccounting {
         usd.and_then(serde_json::Number::as_f64).unwrap_or(0.0)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn unknown_components(&self) -> u64 {
+        match self.unclassified {
+            Some(value) if value > 0 => value,
+            _ if !self.token_components => self.tokens,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn read_day(row: &Value) -> Option<Self> {
         let tokens = count(&row["tokens"])?;
         let mut usage = Self::read_fields(row, tokens, &row["perClient"]);

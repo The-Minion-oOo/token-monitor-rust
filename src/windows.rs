@@ -1548,6 +1548,23 @@ impl<'a> UsageView<'a> {
         (days, self.whole(period, range))
     }
 
+    fn export_range(self, period: Period) -> Option<(Vec<ChartDay>, RangeUsage<'a>)> {
+        let mut days = chart_days(period, self.today, self.history, self.snapshot);
+        let range = self.range(period, self.totals(period, days.iter().cloned()));
+        if let Some(others) = self.others {
+            if period.session_range().only_tracked() {
+                let untracked = self.history.iter().flat_map(|history| &history.untracked);
+                for tool in untracked {
+                    for counts in days.iter_mut().filter_map(|day| day.tokens.as_mut()) {
+                        counts[tool.index()] = 0;
+                    }
+                }
+            }
+            others.add_export_days(period, &mut days)?;
+        }
+        Some((days, self.whole(period, range)))
+    }
+
     /// What a day has of tools that this range leaves out.
     fn left_out(self, period: Period, day: &ChartDay) -> u64 {
         let untracked = (self.history.iter())

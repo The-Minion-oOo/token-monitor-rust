@@ -603,6 +603,8 @@ pub struct Unsorted {
     pub models: BTreeMap<String, ModelUsage>,
     /// The usage of tools that this version doesn't know.
     pub rest: ModelUsage,
+    /// A device can report a price for the whole range without prices for each tool.
+    pub reported_price: Option<(f64, u128)>,
 }
 
 /// Usage with the time it took to generate. Only this usage counts toward a rate.
@@ -680,6 +682,9 @@ impl ModelReport {
     }
 
     pub fn pricing_totals(&self) -> (f64, u128) {
+        if let Some(price) = self.unsorted.reported_price {
+            return price;
+        }
         let rows = self.tools.values().chain([&self.unsorted.rest]);
         rows.fold((0.0, 0), |(cost, unpriced), row| {
             (

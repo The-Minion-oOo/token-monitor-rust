@@ -508,6 +508,8 @@ pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2
 /// Adds what another device used to a period of `export`.
 #[cfg(windows)]
 pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::DeviceReport) {
+    let cost = period["costUsd"].as_f64().unwrap_or_default() + more.price.0;
+    let unpriced = u128::from(period["unpricedTokens"].as_u64().unwrap_or_default()) + more.price.1;
     let report = ModelReport {
         day,
         tools: more.tools.clone(),
@@ -538,6 +540,8 @@ pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::
         "modelOutputs": fields.outputs,
     });
     add(period, &more);
+    period["costUsd"] = json!(cost);
+    period["unpricedTokens"] = u64::try_from(unpriced).unwrap_or(u64::MAX).into();
 }
 
 /// A history row for an export, from a device's current period report.
@@ -559,13 +563,7 @@ pub(crate) fn export_device_day(
         }
     });
     add_price(&mut row, accounting.usd(), unpriced);
-    let unknown = accounting
-        .unclassified
-        .unwrap_or(if accounting.token_components {
-            0
-        } else {
-            accounting.tokens
-        });
+    let unknown = accounting.unknown_components();
     row["unclassifiedTokens"] = unknown.into();
     row["tokenComponentsAvailable"] = accounting.token_components.into();
     let components = [

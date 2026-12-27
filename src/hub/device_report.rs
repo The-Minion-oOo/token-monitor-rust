@@ -17,6 +17,7 @@ pub(crate) struct DeviceReport {
     pub models: BTreeMap<Tool, Models>,
     pub unsorted: Unsorted,
     pub timing: Option<Counters>,
+    pub price: (f64, u128),
 }
 
 // A cost is always a number here.
@@ -115,7 +116,7 @@ impl DeviceReport {
             cache_read: field(period, "cacheReadTokens", "cache_read_tokens"),
             cache_write: field(period, "cacheWriteTokens", "cache_write_tokens"),
             cost: field(period, "costUsd", "cost_usd"),
-            unpriced: &period["unpricedTokens"],
+            unpriced: field(period, "unpricedTokens", "unpriced_tokens"),
         }
         .usage();
         let tools = entries(&period["clients"]).filter_map(|(id, tokens)| {
@@ -234,7 +235,10 @@ impl DeviceReport {
     }
 
     fn new(total: ModelUsage, tools: impl Iterator<Item = (Tool, ModelUsage)>) -> Self {
-        let mut report = Self::default();
+        let mut report = Self {
+            price: (total.cost_usd, total.unpriced_tokens.into()),
+            ..Self::default()
+        };
         let mut whole = true;
         for (tool, usage) in tools {
             whole &= report.tools.entry(tool).or_default().add(usage).is_ok();
@@ -243,7 +247,7 @@ impl DeviceReport {
             .filter(|known| whole && known.tokens.total() <= total.tokens.total());
         let Some(known) = known else {
             // They can't be right, and the total can.
-            report = Self::default();
+            report.tools.clear();
             report.unsorted.rest = total;
             return report;
         };
@@ -278,7 +282,10 @@ impl DeviceReport {
             unpriced: &kind(usage.unpriced_tokens),
         }
         .usage();
-        let mut report = Self::default();
+        let mut report = Self {
+            price: (total.cost_usd, total.unpriced_tokens.into()),
+            ..Self::default()
+        };
         // The cost is known for all tools together. It stays with the rest.
         for (tool, &tokens) in Tool::ALL
             .into_iter()
@@ -287,12 +294,11 @@ impl DeviceReport {
             if tokens == 0 {
                 continue;
             }
-            let unpriced = total.unpriced_tokens.min(tokens);
-            total.unpriced_tokens -= unpriced;
+            total.unpriced_tokens = total.unpriced_tokens.saturating_sub(tokens);
             let row = ModelUsage {
                 tokens: take(&mut total.tokens, tokens),
                 cost_usd: 0.0,
-                unpriced_tokens: unpriced,
+                unpriced_tokens: tokens,
             };
             report.tools.insert(tool, row);
         }
@@ -307,6 +313,8 @@ impl DeviceReport {
 
     /// Adds another day or device.
     pub(crate) fn add(&mut self, other: &Self) {
+        self.price.0 += other.price.0;
+        self.price.1 += other.price.1;
         for (&tool, &usage) in &other.tools {
             let _ = self.tools.entry(tool).or_default().add(usage);
         }
@@ -331,6 +339,7 @@ impl DeviceReport {
             models: own.models.clone(),
             unsorted: own.unsorted.clone(),
             timing: own.timing,
+            price: own.pricing_totals(),
         });
     }
 }

@@ -271,7 +271,11 @@ impl UsageExport {
                 ));
             }
         }
-        let dates = period.dates(today);
+        let dates = period.dates(today).map(|(first, last)| {
+            let first = days.first().map_or(first, |day| first.min(day.date));
+            let last = days.last().map_or(last, |day| last.max(day.date));
+            (first, last)
+        });
         Some(Self {
             schema_version: 1,
             period: period_key(period),
@@ -560,7 +564,10 @@ impl Settings {
             && data.snapshot.is_some()
             && (data.recent.is_some() || !matches!(period, Period::Today | Period::Month));
         if current {
-            let (days, range) = data.selected_range(period);
+            let Some((days, range)) = data.export_range(period) else {
+                self.schedule.status(WAITING_FOR_DEVICE);
+                return;
+            };
             if let Some(export) = UsageExport::new(period, data.today, &days, range) {
                 let export = export.from(data);
                 let files = Destination::Folder(folder);
@@ -601,7 +608,7 @@ impl Settings {
             Choice::Everything => Period::AllTime,
             Choice::One(period) => period,
         };
-        let (chart, range) = data.selected_range(period);
+        let range = data.for_period(period);
         let ready = match self.choice {
             Choice::Everything => {
                 range.totals.is_some() && data.for_period(Period::Month).totals.is_some()
@@ -638,7 +645,15 @@ impl Settings {
             None => "Manual export…",
         };
         let clicked = button_row(ui, "CSV / JSON", label, available).clicked();
-        if clicked && lacks_device(data, self.choice) {
+        let range = if clicked && self.choice != Choice::Everything {
+            data.export_range(period)
+        } else {
+            None
+        };
+        if clicked
+            && (lacks_device(data, self.choice)
+                || self.choice != Choice::Everything && range.is_none())
+        {
             self.message = Some(MISSING_DEVICE);
         } else if clicked {
             match choose_folder(owner, phrase(ui, SELECT_FOLDER)) {
@@ -653,8 +668,9 @@ impl Settings {
                             Err(everything::Missing::Usage) => self.message = Some(missing),
                             Err(everything::Missing::Device) => self.message = Some(MISSING_DEVICE),
                         }
-                    } else if let Some(export) = UsageExport::new(period, data.today, &chart, range)
-                    {
+                    } else if let Some(export) = range.and_then(|(chart, range)| {
+                        UsageExport::new(period, data.today, &chart, range)
+                    }) {
                         let export = export.from(data);
                         let files = Destination::Folder(folder);
                         self.write(move || files.write(&export), false, ui.ctx());
